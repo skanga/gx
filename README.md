@@ -383,12 +383,14 @@ invocation can send its first model request even when the deadline has passed.
 To move completed text and image turns to a fresh profile, call
 `const checkpoint = await engine.checkpoint()` while the engine is idle.
 Pass the returned bytes as `checkpoint` when creating the next engine.
-The SDK uses the FXCP version 2 envelope with a 4 MiB limit. It carries
-completed tool calls with inline text results, including failed calls.
-Checkpointed reasoning records retain their source model and provider binding,
-including Codex subscription and OpenAI-compatible chat. Compacted history,
-tool images, and provider-executed tool results currently require reopening
-the original session by ID.
+Checkpoints have a 4 MiB limit. They can carry completed local tool calls,
+tool images, Gateway provider-executed results, and provider-bound reasoning.
+gx writes FXCP version 2 for self-contained history and version 3 when the
+history records images dropped from the session. To restore an fx checkpoint
+that references images in your store, pass `readCheckpointImage: digest =>
+store.get(digest)` to `createGxEngine`. Return the original image bytes as an
+`ArrayBuffer` or typed view, synchronously or asynchronously. Use the saved
+session ID to reopen compacted history.
 
 To add guidance to the running turn, call
 `const guidance = turn.steer("Use the existing parser.")`. Its `id` is

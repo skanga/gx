@@ -2,6 +2,7 @@ import { connectEngine } from './node-engine.mjs';
 import { closeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { Duplex } from 'node:stream';
+import { createInterface } from 'node:readline';
 import { Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,22 +11,66 @@ const require = createRequire(import.meta.url);
 const defaultAddon = fileURLToPath(new URL('../dist/libgx.node', import.meta.url));
 
 /** Open an in-process, duplex ACP transport. End the stream to release the session. */
-export function openCore({ nativeAddon = defaultAddon, workspace, stateDir, ...options }) {
+export function openCore({ nativeAddon = defaultAddon, workspace, stateDir, readCheckpointImage, ...options }) {
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
   const addon = require(resolve(nativeAddon));
-  const [readFD, writeFD] = addon.openCore(JSON.stringify({
+  if (readCheckpointImage !== undefined && typeof readCheckpointImage !== 'function') {
+    throw new TypeError('readCheckpointImage must be a function');
+  }
+  const fds = addon.openCore(JSON.stringify({
     ...options, workspace: resolve(workspace), stateDir: resolve(stateDir),
+    checkpointImageReader: readCheckpointImage !== undefined,
   }));
-  let readable, writable;
+  const sockets = [];
   try {
-    readable = new Socket({ fd: readFD, readable: true, writable: false });
-    writable = new Socket({ fd: writeFD, readable: false, writable: true });
+    for (const [i, fd] of fds.entries()) {
+      sockets.push(new Socket({ fd, readable: i % 2 === 0, writable: i % 2 !== 0 }));
+    }
+    const [readable, writable, imageQueries, imageReplies] = sockets;
     writable.once('finish', () => writable.destroy());
-    return Duplex.from({ readable, writable });
+    const stream = Duplex.from({ readable, writable });
+    if (readCheckpointImage) {
+      if (!imageQueries || !imageReplies) throw new Error('native addon does not support checkpoint image reads');
+      const stopImages = () => { imageQueries.destroy(); imageReplies.destroy(); };
+      stream.once('close', stopImages);
+      writable.once('finish', stopImages);
+      imageReplies.on('error', error => stream.destroy(error));
+      serveImageReads(imageQueries, imageReplies, readCheckpointImage).catch(error => stream.destroy(error));
+    }
+    return stream;
   } catch (error) {
-    if (readable) readable.destroy(); else closeSync(readFD);
-    if (writable) writable.destroy(); else closeSync(writeFD);
+    for (const socket of sockets) socket.destroy();
+    for (const fd of fds.slice(sockets.length)) closeSync(fd);
     throw error;
+  }
+}
+
+// The Go decoder issues one digest at a time. Send raw bytes on a separate
+// pipe so even a large prompt image fits without an ACP JSON frame.
+async function serveImageReads(input, output, readImage) {
+  for await (const digest of createInterface({ input })) {
+    if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error('invalid checkpoint image digest');
+    let bytes;
+    try {
+      const value = await readImage(digest);
+      if (ArrayBuffer.isView(value)) bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      else if (value instanceof ArrayBuffer) bytes = new Uint8Array(value);
+      else if (value != null) throw new TypeError('expected checkpoint image bytes');
+      if (bytes?.byteLength > 20 * 1024 * 1024) throw new RangeError('checkpoint image is too large');
+    } catch (error) {
+      if (output.destroyed) return;
+      const message = Buffer.from(String(error?.message ?? error).slice(0, 1024) || 'checkpoint image read failed');
+      const header = Buffer.alloc(4);
+      // Negative lengths carry error text, zero denotes a missing image.
+      header.writeInt32LE(-message.length);
+      output.write(Buffer.concat([header, message]));
+      continue;
+    }
+    if (output.destroyed) return;
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(bytes?.byteLength ?? 0);
+    output.write(header);
+    if (bytes?.byteLength) output.write(bytes);
   }
 }
 

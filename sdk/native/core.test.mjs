@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -101,4 +102,40 @@ test('native checkpoints restore in a fresh profile and detect corruption', { ti
   bytes[bytes.length - 1] ^= 1;
   await assert.rejects(createGxEngine({ ...target, checkpoint: bytes }), /invalid engine checkpoint/);
   await assert.rejects(createGxEngine({ ...target, checkpoint: new Uint8Array(4 * 1024 * 1024 + 1) }), /too large/);
+});
+
+test('Node restores fx host images once by digest', { timeout: 10000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gx-node-image-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fixtures = new URL('../../internal/session/testdata/', import.meta.url);
+  const options = {
+    nativeAddon: process.env.GX_NATIVE_ADDON, workspace: dir, stateDir: join(dir, 'state'),
+    model: 'fixture', apiKey: 'fixture', checkpoint: await readFile(new URL('engine-v3-named.fxcp', fixtures)),
+  };
+  const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfaUAAAAASUVORK5CYII=', 'base64');
+  const digest = createHash('sha256').update(pixels).digest('hex');
+  let reads = 0;
+  const engine = await createGxEngine({ ...options, async readCheckpointImage(name) {
+    assert.equal(name, digest);
+    reads++;
+    const padded = Buffer.concat([Buffer.of(42), pixels, Buffer.of(43)]);
+    return new DataView(padded.buffer, padded.byteOffset + 1, pixels.length);
+  }});
+  try {
+    const portable = Buffer.from(await engine.checkpoint());
+    assert.equal(portable.readUInt16LE(4), 2);
+    assert.ok(portable.includes(pixels));
+    assert.ok(portable.includes(pixels.toString('base64')));
+    assert.equal(reads, 1);
+  } finally {
+    await engine.close();
+  }
+  await assert.rejects(createGxEngine({ ...options, readCheckpointImage: () => null }), /no image/);
+  await assert.rejects(createGxEngine({ ...options, readCheckpointImage: () => Buffer.alloc(pixels.length) }), /invalid engine checkpoint/);
+  await assert.rejects(createGxEngine({ ...options, readCheckpointImage: async () => { throw new Error('store offline'); } }), /store offline/);
+  const dropped = await createGxEngine({
+    ...options, checkpoint: await readFile(new URL('engine-v3-dropped.fxcp', fixtures)),
+    readCheckpointImage() { throw new Error('read a discarded image'); },
+  });
+  await dropped.close();
 });

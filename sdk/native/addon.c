@@ -20,17 +20,18 @@ static napi_value open_core(napi_env env, napi_callback_info info) {
         napi_throw_error(env, NULL, "cannot read gx configuration");
         return NULL;
     }
-    int read_fd = -1;
-    int write_fd = gxStartCore(config, &read_fd);
+    int descriptors[4];
+    int count = gxStartCore(config, descriptors);
     free(config);
-    napi_value input, output;
-    if (write_fd < 0 || napi_create_array_with_length(env, 2, &result) != napi_ok ||
-        napi_create_int32(env, read_fd, &output) != napi_ok ||
-        napi_create_int32(env, write_fd, &input) != napi_ok ||
-        napi_set_element(env, result, 0, output) != napi_ok ||
-        napi_set_element(env, result, 1, input) != napi_ok) {
-        if (write_fd >= 0) close(write_fd);
-        if (read_fd >= 0) close(read_fd);
+    napi_status status = count < 0 ? napi_generic_failure :
+        napi_create_array_with_length(env, count, &result);
+    for (int i = 0; i < count && status == napi_ok; ++i) {
+        napi_value fd;
+        status = napi_create_int32(env, descriptors[i], &fd);
+        if (status == napi_ok) status = napi_set_element(env, result, i, fd);
+    }
+    if (status != napi_ok) {
+        for (int i = 0; i < count; ++i) close(descriptors[i]);
         napi_throw_error(env, NULL, "cannot start gx core");
         return NULL;
     }

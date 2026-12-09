@@ -6,6 +6,8 @@ export interface GxCoreOptions {
   model?: string;
   provider?: 'chat' | 'codex';
   nativeAddon?: string;
+  readCheckpointImage?(sha256: string): ArrayBuffer | ArrayBufferView | null | undefined |
+    Promise<ArrayBuffer | ArrayBufferView | null | undefined>;
   baseURL?: string;
   apiKey?: string;
   systemPrompt?: string;

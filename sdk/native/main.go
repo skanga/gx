@@ -9,40 +9,93 @@ import "C"
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
+	"gx/internal/attachment"
 	"gx/sdk"
 )
 
 //export gxStartCore
-func gxStartCore(raw *C.char, outputFD *C.int) C.int {
+func gxStartCore(raw *C.char, descriptors *C.int) C.int {
 	var config struct {
 		Workspace, StateDir, Provider, Model, BaseURL, APIKey, SystemPrompt, PermissionMode string
+		CheckpointImageReader                                                               bool
 	}
 	if err := json.Unmarshal([]byte(C.GoString(raw)), &config); err != nil || config.Workspace == "" || config.StateDir == "" {
 		return -1
 	}
-	var input, output [2]int
-	if err := unix.Pipe2(input[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
-		return -1
+	// Each direction uses a nonblocking pipe. Node owns one end and Go
+	// owns the other. Additional pipes carry host image reads when enabled.
+	count := 2
+	if config.CheckpointImageReader {
+		count = 4
 	}
-	if err := unix.Pipe2(output[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
-		unix.Close(input[0])
-		unix.Close(input[1])
-		return -1
+	var files []*os.File
+	fds := unsafe.Slice(descriptors, count)
+	for i := 0; i < count; i++ {
+		var pair [2]int
+		if err := unix.Pipe2(pair[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
+			for j, f := range files {
+				f.Close()
+				unix.Close(int(fds[j]))
+			}
+			return -1
+		}
+		nodeEnd := i % 2 // node reads core output and writes core input
+		fds[i] = C.int(pair[nodeEnd])
+		files = append(files, os.NewFile(uintptr(pair[1-nodeEnd]), "gx-node-pipe"))
 	}
-	reader := os.NewFile(uintptr(input[0]), "gx-acp-input")
-	writer := os.NewFile(uintptr(output[1]), "gx-acp-output")
 	opts := sdk.Options{Workspace: config.Workspace, StateDir: config.StateDir, Provider: config.Provider, Model: config.Model, BaseURL: config.BaseURL, APIKey: config.APIKey, SystemPrompt: config.SystemPrompt, PermissionMode: config.PermissionMode}
+	if config.CheckpointImageReader {
+		opts.ReadCheckpointImage = func(digest string) ([]byte, error) { return readHostImage(files[2], files[3], digest) }
+	}
 	go func() {
-		defer reader.Close()
-		defer writer.Close()
-		_ = sdk.ServeACP(context.Background(), reader, writer, opts)
+		defer func() {
+			for _, f := range files {
+				f.Close()
+			}
+		}()
+		_ = sdk.ServeACP(context.Background(), files[1], files[0], opts)
 	}()
-	*outputFD = C.int(output[0])
-	return C.int(input[1])
+	return C.int(count)
+}
+
+// The host replies to each digest with a signed little-endian length and
+// payload. A positive length carries image bytes and a negative length an error.
+func readHostImage(query io.Writer, reply io.Reader, digest string) ([]byte, error) {
+	if _, err := io.WriteString(query, digest+"\n"); err != nil {
+		return nil, err
+	}
+	var header [4]byte
+	if _, err := io.ReadFull(reply, header[:]); err != nil {
+		return nil, err
+	}
+	n := int32(binary.LittleEndian.Uint32(header[:]))
+	if n < 0 {
+		if n < -4096 {
+			return nil, errors.New("invalid host image error")
+		}
+		message := make([]byte, -n)
+		if _, err := io.ReadFull(reply, message); err != nil {
+			return nil, err
+		}
+		return nil, errors.New(string(message))
+	}
+	if n == 0 {
+		return nil, errors.New("host has no image for this digest")
+	}
+	if n > attachment.MaxImageBytes {
+		return nil, errors.New("host image exceeds size limit")
+	}
+	data := make([]byte, n)
+	_, err := io.ReadFull(reply, data)
+	return data, err
 }
 
 func main() {}
