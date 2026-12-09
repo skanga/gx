@@ -9,16 +9,26 @@ const [workspace, sessionId, scenario] = process.argv.slice(2);
 const readable = new Socket({ fd: 3, readable: true, writable: false });
 const writable = new Socket({ fd: 4, readable: false, writable: true });
 writable.once('finish', () => writable.destroy());
-let approvals = 0;
+let approvals = 0, turn;
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
-  workspace, sessionId, confirm: ({ toolCall }) => {
+  workspace, sessionId, confirm: async ({ toolCall }) => {
     assert.equal(toolCall.title.includes('read_file'), true);
     approvals++;
+    if (approvals === 1 && !sessionId) {
+      const retained = turn.steer([{ type: 'text', text: 'Guidance to retain.' }], 'steer-1');
+      const removed = turn.steer('Guidance to withdraw.');
+      await assert.rejects(turn.steer('é'.repeat(32769)), /65536 bytes/);
+      assert.equal(await turn.withdraw('unknown'), 'already_placed');
+      assert.equal(retained.id, 'steer-1');
+      assert.deepEqual(await retained, { id: retained.id });
+      assert.deepEqual(await removed, { id: removed.id });
+      assert.equal(await turn.withdraw(removed.id), 'withdrawn');
+    }
     return true;
   },
 });
 try {
-  const turn = sessionId ? engine.resume() : engine.prompt('Read note.txt.');
+  turn = sessionId ? engine.resume() : engine.prompt('Read note.txt.');
   assert.ok(turn);
   if (sessionId) assert.equal(turn.id, scenario === 'crash' ? null : 'transfer-1');
   const events = [];
@@ -27,6 +37,7 @@ try {
   assert.equal(result.stopReason, 'end_turn');
   assert.equal(events.filter(e => e.type === 'text_delta').map(e => e.delta).join(''), 'Checked.');
   if (sessionId && scenario === 'handoff') {
+    assert.deepEqual(events.filter(e => e.type === 'user_message'), [{ type: 'user_message', id: 'saved-steer', text: 'Guidance across handoff.' }]);
     await assert.rejects(engine.followUp([{ type: 'image' }]), /text blocks/);
     await assert.rejects(engine.followUp('é'.repeat(32769)).accepted, /65536 bytes/);
     const ids = JSON.parse(await readFile(join(workspace, 'follow-ups.json'), 'utf8'));
@@ -48,11 +59,14 @@ try {
   if (sessionId) assert.equal(approvals, 0);
   if (!sessionId) {
     assert.equal(approvals, 1);
+    assert.deepEqual(events.filter(e => e.type === 'user_message'), [{ type: 'user_message', id: 'steer-1', text: 'Guidance to retain.' }]);
+    assert.equal(await turn.withdraw('steer-1'), 'already_placed');
     assert.ok(events.some(e => e.type === 'tool_end' && e.content.includes('content from file')));
     const wait = engine.prompt('Read note.txt again and report.', { turnId: 'transfer-1' });
     assert.throws(() => engine.resume(), /active turn/);
     for await (const e of wait) {
-      if (e.type === 'tool_end') {
+      if (e.type === 'text_delta' && e.delta === 'Waiting.') {
+        await wait.steer('Guidance across handoff.', 'saved-steer');
         const pending = ['stored first', 'stored second'].map(text => engine.followUp(text));
         const accepted = await Promise.all(pending.map(entry => entry.accepted));
         await writeFile(join(workspace, 'follow-ups.json'), JSON.stringify(accepted.map(item => item.id)));

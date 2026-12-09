@@ -59,14 +59,28 @@ func TestNodeEngineTurns(t *testing.T) {
 				return nil, err
 			}
 			requests++
+			if bytes.Contains(body, []byte("Guidance to withdraw.")) {
+				t.Error("withdrawn instruction reached the model")
+			}
+			if run == 0 && requests == 2 && bytes.Count(body, []byte("Guidance to retain.")) != 1 {
+				t.Error("accepted instruction must appear once")
+			}
 			if run == 0 && (requests == 1 || requests == 3) {
 				return response(r, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"read1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}]}`), nil
 			}
 			if run == 0 && requests == 4 {
-				<-r.Context().Done()
-				return nil, r.Context().Err()
+				reader, writer := io.Pipe()
+				go func() {
+					defer writer.Close()
+					io.WriteString(writer, "data: "+`{"choices":[{"delta":{"content":"Waiting."}}]}`+"\n\n")
+					<-r.Context().Done()
+				}()
+				return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil
 			}
 			if run == 1 {
+				if bytes.Count(body, []byte("Guidance across handoff.")) != 1 {
+					t.Error("resumed request missing pending guidance")
+				}
 				for i, text := range []string{"live first", "live second", "stored first", "stored second"} {
 					want := 0
 					if requests >= i+2 {

@@ -366,6 +366,13 @@ engine before opening its session in the next host. A resumed JavaScript
 turn retains its original ID. A turn started without a host ID returns
 `null` for its ID.
 
+To add guidance to the running turn, call
+`const guidance = turn.steer("Use the existing parser.")`. Its `id` is
+available immediately. Await `guidance` for acceptance. The turn emits a
+`user_message` with the same ID when the guidance joins the model history.
+`await turn.withdraw(guidance.id)` returns `"withdrawn"` if gx removed it
+before placement. Pending guidance survives a handoff with its turn.
+
 Queue another request with `const next = engine.followUp("Run the tests.")`.
 Await `next.accepted` for confirmation that gx saved the text, and await
 `next` for the streaming turn when it starts. Follow-ups submitted by the

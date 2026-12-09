@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"gx/internal/agent"
+	"gx/internal/model"
 	"slices"
 	"strings"
 	"sync"
@@ -12,12 +13,14 @@ import (
 )
 
 type steer struct {
-	id   json.RawMessage
-	text string
+	id      json.RawMessage
+	text    string
+	inputID string
 }
 type editorSteering struct {
 	mu       sync.Mutex
 	saved    *session.Session
+	turnID   string
 	promptID json.RawMessage
 	pending  []steer
 	absorbed []json.RawMessage
@@ -60,6 +63,11 @@ func (q *editorSteering) enqueue(p packet) *rpcError {
 	case strings.Trim(text, " \t\r\n") == "/compact":
 		return &rpcError{-32600, "Compaction cannot steer a running turn"}
 	}
+	return q.add(steer{id: p.ID, text: text})
+}
+
+func (q *editorSteering) add(input steer) *rpcError {
+	text := input.text
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
@@ -68,7 +76,10 @@ func (q *editorSteering) enqueue(p packet) *rpcError {
 	if len(q.pending) >= 64 || q.bytes+len(text) > 1<<20 {
 		return &rpcError{-32600, "Steering queue is full"}
 	}
-	next := append(slices.Clip(q.pending), steer{p.ID, text})
+	if input.inputID != "" && slices.ContainsFunc(q.pending, func(item steer) bool { return item.inputID == input.inputID }) {
+		return &rpcError{-32602, "Duplicate steering input ID"}
+	}
+	next := append(slices.Clip(q.pending), input)
 	if issue := q.persist(next); issue != nil {
 		return issue
 	}
@@ -78,11 +89,16 @@ func (q *editorSteering) enqueue(p packet) *rpcError {
 }
 
 func (q *editorSteering) persist(next []steer) *rpcError {
-	texts := make([]string, len(next))
-	for i, msg := range next {
-		texts[i] = msg.text
+	var texts []string
+	var host []session.HostSteer
+	for _, msg := range next {
+		if msg.inputID == "" {
+			texts = append(texts, msg.text)
+		} else {
+			host = append(host, session.HostSteer{TurnID: q.turnID, ID: msg.inputID, Text: msg.text})
+		}
 	}
-	if _, err := q.saved.ReplaceEditorInputs(texts); err != nil {
+	if err := q.saved.SaveEditorSteering(texts, host); err != nil {
 		return &rpcError{-32603, err.Error()}
 	}
 	return nil
@@ -107,11 +123,11 @@ func (q *editorSteering) place(s *server, v *active, partial string) (bool, erro
 		q.mu.Unlock()
 		return false, nil
 	}
-	texts := make([]string, len(batch))
+	inputs := make([]model.Message, len(batch))
 	for i, msg := range batch {
-		texts[i] = msg.text
+		inputs[i] = model.Message{Content: msg.text, ClientTurnID: msg.inputID}
 	}
-	first, err := v.a.Session.PlaceSteering(texts, partial)
+	first, err := v.a.Session.PlaceSteering(inputs, partial)
 	if err != nil {
 		q.mu.Unlock()
 		return false, err
@@ -119,12 +135,14 @@ func (q *editorSteering) place(s *server, v *active, partial string) (bool, erro
 	q.pending = nil
 	q.bytes = 0
 	for _, msg := range batch {
-		q.absorbed = append(q.absorbed, msg.id)
+		if msg.inputID == "" {
+			q.absorbed = append(q.absorbed, msg.id)
+		}
 	}
 	q.mu.Unlock()
 	id := v.a.Session.ID()
 	for i, msg := range batch {
-		err := s.update(id, object{"sessionUpdate": "user_message_chunk", "messageId": fmt.Sprintf("%s-%d-user_message_chunk", id, first+i), "content": object{"type": "text", "text": msg.text}, "_meta": steeringMetadata(msg.id)})
+		err := s.update(id, object{"sessionUpdate": "user_message_chunk", "messageId": fmt.Sprintf("%s-%d-user_message_chunk", id, first+i), "content": object{"type": "text", "text": msg.text}, "_meta": steeringMetadata(msg.id, msg.inputID)})
 		if err != nil {
 			return true, err
 		}
@@ -132,19 +150,30 @@ func (q *editorSteering) place(s *server, v *active, partial string) (bool, erro
 	return true, nil
 }
 
-func (q *editorSteering) finish() ([]json.RawMessage, []steer, *rpcError) {
+func (q *editorSteering) finish(handoff bool) ([]json.RawMessage, []steer, *rpcError) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
 	absorbed, pending := q.absorbed, q.pending
 	q.absorbed, q.pending = nil, nil
 	if len(pending) > 0 {
-		return absorbed, pending, q.persist(nil)
+		var held, dropped []steer
+		for _, msg := range pending {
+			if msg.inputID == "" {
+				dropped = append(dropped, msg)
+			} else if handoff {
+				held = append(held, msg)
+			}
+		}
+		return absorbed, dropped, q.persist(held)
 	}
 	return absorbed, pending, nil
 }
 
-func steeringMetadata(id json.RawMessage) object {
+func steeringMetadata(id json.RawMessage, inputID string) object {
+	if inputID != "" {
+		return object{"fx": object{"steering": object{"inputId": inputID}}}
+	}
 	return object{"fx": object{"steering": object{"requestId": id}}}
 }
 
@@ -193,4 +222,22 @@ func sameRequestID(a, b json.RawMessage) bool {
 	}
 	var left, right string
 	return json.Unmarshal(a, &left) == nil && json.Unmarshal(b, &right) == nil && left == right
+}
+
+func (q *editorSteering) withdraw(id string) (any, *rpcError) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for i, msg := range q.pending {
+		if msg.inputID != id {
+			continue
+		}
+		next := slices.Delete(slices.Clone(q.pending), i, i+1)
+		if issue := q.persist(next); issue != nil {
+			return nil, issue
+		}
+		q.bytes -= len(msg.text)
+		q.pending = next
+		return object{"result": "withdrawn"}, nil
+	}
+	return object{"result": "already_placed"}, nil
 }

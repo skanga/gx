@@ -125,6 +125,7 @@ type snapshot struct {
 	ChildReports        []string        `json:",omitempty"`
 	PendingFollowUps    []FollowUp      `json:",omitempty"`
 	PendingPrompts      []model.Message `json:",omitempty"`
+	PendingHostSteers   []HostSteer     `json:",omitempty"`
 	PendingEditorInputs []string        `json:",omitempty"`
 	DeferredFeedback    []model.Message `json:",omitempty"`
 	PendingSteering     []model.Message `json:",omitempty"`

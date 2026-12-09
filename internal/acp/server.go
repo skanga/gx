@@ -632,7 +632,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			result["sessionId"] = id
 		}
 		return result, nil
-	case "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
+	case "libfx/steer", "libfx/withdraw", "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
 	default:
 		return nil, &rpcError{-32601, "Method not found"}
 	}
@@ -645,6 +645,27 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	if v.a.Session.ID() != a.SessionID {
 		return nil, &rpcError{-32602, "Session is not active"}
+	}
+	if p.Method == "libfx/steer" || p.Method == "libfx/withdraw" {
+		if !s.embeddedClient || !observerTurnID.MatchString(a.ID) {
+			return nil, &rpcError{-32602, "Invalid steering ID"}
+		}
+		if p.Method == "libfx/withdraw" {
+			if !v.busy() || v.steering == nil {
+				return object{"result": "already_placed"}, nil
+			}
+			return v.steering.withdraw(a.ID)
+		}
+		if !v.busy() || v.steering == nil || v.compacting {
+			return nil, &rpcError{-32600, "No active prompt for steering"}
+		}
+		if a.Text == "" || len(a.Text) > 64<<10 {
+			return nil, &rpcError{-32602, "Invalid steering text"}
+		}
+		if issue := v.steering.add(steer{text: a.Text, inputID: a.ID}); issue != nil {
+			return nil, issue
+		}
+		return object{"id": a.ID}, nil
 	}
 	if p.Method == "libfx/follow_up" {
 		if !s.embeddedClient || !observerTurnID.MatchString(a.ID) || a.Text == "" || len(a.Text) > 64*1024 {
@@ -777,6 +798,15 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	compact := !recovery && string(a.Meta.FX.FreshOutput) != "true" && bareCompact(a.Prompt, a.Meta.FX.Rerun)
 	v.compacting = compact
 	steering := &editorSteering{promptID: p.ID, saved: v.a.Session}
+	steering.turnID = clientTurnID(a.Meta.FX.TurnID)
+	if s.embeddedClient && recovery {
+		for _, held := range v.a.Session.HostSteers() {
+			if held.TurnID == steering.turnID {
+				steering.pending = append(steering.pending, steer{inputID: held.ID, text: held.Text})
+				steering.bytes += len(held.Text)
+			}
+		}
+	}
 	v.steering = steering
 	v.a.PlaceSteering = func(partial string) (bool, error) { return steering.place(s, v, partial) }
 	turn, cancel := context.WithCancelCause(ctx)
@@ -868,7 +898,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			s.update(v.a.Session.ID(), object{"sessionUpdate": "usage_update", "used": contextUsed, "size": window.ContextWindow()})
 		}
 		v.a.PlaceSteering = nil
-		absorbed, dropped, dropIssue := steering.finish()
+		absorbed, dropped, dropIssue := steering.finish(errors.Is(context.Cause(turn), agent.ErrSessionClosing))
 		close(done)
 		s.reply(p.ID, object{"stopReason": reason, "usage": promptUsage(usage)}, issue)
 		for _, id := range absorbed {

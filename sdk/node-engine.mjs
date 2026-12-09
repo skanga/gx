@@ -15,7 +15,10 @@ function turnEvent(update, tools) {
       if (text) return { type: 'reasoning_delta', delta: text };
       break;
     case 'user_message_chunk':
-      if (text) return { type: 'user_message', text };
+      if (text) {
+        const inputId = update._meta?.fx?.steering?.inputId;
+        return { type: 'user_message', text, ...(inputId && { id: inputId }) };
+      }
       break;
     case 'tool_call':
       if (tools.has(id)) break;
@@ -27,6 +30,16 @@ function turnEvent(update, tools) {
         return { type: 'tool_end', id, name: tools.get(id) ?? 'tool', content, isError: update.status === 'failed' };
       }
   }
+}
+
+function steeringText(input) {
+  const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
+  if (!Array.isArray(blocks) || blocks.some(b => b?.type !== 'text' || typeof b.text !== 'string')) {
+    throw new TypeError('expected text blocks');
+  }
+  const text = blocks.map(b => b.text).join('\n');
+  if (!text || Buffer.byteLength(text) > 65536) throw new RangeError('expected 1 to 65536 bytes of text');
+  return text;
 }
 
 // Use the same client over a native stream or an editor transport.
@@ -161,12 +174,7 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
     const entry = { id, resolve, reject, stored: false };
     const accepted = (async () => {
       if (ended || closing || handedOff) throw new Error('gx engine cannot accept follow-ups');
-      const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
-      if (!Array.isArray(blocks) || blocks.some(b => b?.type !== 'text' || typeof b.text !== 'string')) {
-        throw new TypeError('follow-up requires text blocks');
-      }
-      const text = blocks.map(b => b.text).join('\n');
-      if (!text || Buffer.byteLength(text) > 65536) throw new RangeError('expected 1 to 65536 bytes of follow-up text');
+      const text = steeringText(input);
       following.push(entry);
       const acknowledgment = await request('libfx/follow_up', { sessionId, id, text });
       entry.stored = true;
@@ -207,6 +215,18 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
     if (signal?.aborted) cancel();
     return {
       id: turnId, cancel, result,
+      steer(input, id = 'in_' + randomUUID()) {
+        const accepted = (async () => {
+          if (active !== turn || controller.signal.aborted) throw new Error('no prompt is running');
+          return request('libfx/steer', { sessionId, text: steeringText(input), id });
+        })();
+        return Object.assign(accepted, { id });
+      },
+      async withdraw(id) {
+        if (active !== turn || controller.signal.aborted) return 'already_placed';
+        const reply = await request('libfx/withdraw', { sessionId, id });
+        return reply.result;
+      },
       async *[Symbol.asyncIterator]() {
         try { yield* events; await result; }
         finally { cancel(); }

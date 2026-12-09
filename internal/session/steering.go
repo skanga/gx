@@ -167,9 +167,30 @@ func (s *Session) ReplaceEditorInputs(texts []string) ([]string, error) {
 	return previous, s.saveMetadata(next)
 }
 
+type HostSteer struct {
+	TurnID, ID, Text string
+}
+
+func (s *Session) HostSteers() []HostSteer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.state.PendingHostSteers)
+}
+
+func (s *Session) SaveEditorSteering(texts []string, host []HostSteer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	if slices.Equal(next.PendingEditorInputs, texts) && slices.Equal(next.PendingHostSteers, host) {
+		return nil
+	}
+	next.PendingEditorInputs, next.PendingHostSteers = texts, host
+	return s.saveMetadata(next)
+}
+
 // PlaceSteering saves editor input at a boundary between model requests. Its
 // first transcript index lets the editor identify the same messages on replay.
-func (s *Session) PlaceSteering(texts []string, precedingReply string) (int, error) {
+func (s *Session) PlaceSteering(inputs []model.Message, precedingReply string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -181,9 +202,11 @@ func (s *Session) PlaceSteering(texts []string, precedingReply string) (int, err
 	if precedingReply != "" {
 		next.Messages[first-1].InterruptedReply = precedingReply
 	}
-	for _, text := range texts {
-		next.Messages = append(next.Messages, model.Message{Role: "steering", Content: text, SentAtMS: time.Now().UnixMilli()})
+	for _, m := range inputs {
+		m.Role, m.SentAtMS = "steering", time.Now().UnixMilli()
+		next.Messages = append(next.Messages, m)
 	}
+	next.PendingHostSteers = nil
 	next.PendingEditorInputs = nil
 	next.RequestRetry = nil
 	return first, s.save(next)

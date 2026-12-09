@@ -123,7 +123,7 @@ func (s *server) replay(saved *session.Session) error {
 		chunk := func(kind string, content object) error {
 			update := object{"sessionUpdate": kind, "messageId": messageID + "-" + kind, "content": content}
 			if kind == "user_message_chunk" && m.Role == "steering" && !m.ChildMail {
-				update["_meta"] = steeringMetadata(nil)
+				update["_meta"] = steeringMetadata(nil, m.ClientTurnID)
 			}
 			return s.update(id, update)
 		}

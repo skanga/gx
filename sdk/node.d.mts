@@ -24,13 +24,15 @@ export interface GxEngineOptions extends GxCoreOptions {
 
 export type GxTurnEvent =
   | { type: 'text_delta' | 'reasoning_delta'; delta: string }
-  | { type: 'user_message'; text: string }
+  | { type: 'user_message'; text: string; id?: string }
   | { type: 'tool_start'; id: string; name: string; input?: unknown }
   | { type: 'tool_end'; id: string; name: string; content?: string; isError: boolean };
 
 export interface GxTurn extends AsyncIterable<GxTurnEvent> {
   readonly id: string | null;
   result: Promise<{ stopReason: string; usage: Record<string, number> }>;
+  steer(input: string | readonly { type: 'text'; text: string }[], id?: string): Promise<{ id: string }> & { readonly id: string };
+  withdraw(id: string): Promise<'withdrawn' | 'already_placed'>;
   cancel(options?: { reason?: 'handoff' }): void;
 }
 
