@@ -49,7 +49,7 @@ func portableCompaction(state snapshot) (*CompactedSummary, []model.Message, err
 		summary.Compactions = state.Checkpoints[0].FX.PortableCounts.Count + last
 	}
 	retained := state.Messages[c.End:]
-	if c.RuntimeUpdate != "" && (c.FX != nil || c.Gateway != nil) {
+	if c.RuntimeUpdate != "" && (c.FX != nil || c.Gateway != nil && !c.WithinTurn) {
 		return nil, nil, unsupportedHistory
 	}
 	if c.FX != nil {
@@ -67,7 +67,12 @@ func portableCompaction(state snapshot) (*CompactedSummary, []model.Message, err
 		if start < 0 {
 			return nil, nil, invalidCheckpoint
 		}
-		retained = append([]model.Message{state.Messages[start]}, retained...)
+		// The summary owns the frozen header. This prompt is replayed after
+		// the summary, with the instructions observed at the cut.
+		prompt := state.Messages[start]
+		prompt.RuntimeBase, prompt.RuntimeBlocks, prompt.BoundaryNotes = "", nil, nil
+		prompt.RuntimeUpdate = c.RuntimeUpdate
+		retained = append([]model.Message{prompt}, retained...)
 		summary.Removed--
 	}
 	var notes []string
@@ -88,7 +93,7 @@ func portableCompaction(state snapshot) (*CompactedSummary, []model.Message, err
 	}
 	payload := map[string]any{"earlier": strings.Join(notes, "\n\n"), "saved": false}
 	runtime := c.RuntimeBase
-	if c.RuntimeUpdate != "" {
+	if !c.WithinTurn && c.RuntimeUpdate != "" {
 		runtime = c.RuntimeUpdate
 	}
 	if runtime != "" {
