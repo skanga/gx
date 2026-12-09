@@ -52,7 +52,16 @@ func TestNestedChildReportsAndDirectPrompt(t *testing.T) {
 		return turnFunc(func(ctx context.Context, history []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
 			system, last := history[0].Content, history[len(history)-1].Content
 			canDelegate := slices.ContainsFunc(tools, func(tool model.Tool) bool { return tool.Name == "subagent" })
+			parent := "lead"
 			if strings.Contains(system, `subagent "lead", started by "main"`) {
+				parent = "main"
+			}
+			for _, text := range []string{"<subagent_role>\n", `action "message" and agent "parent", if you have that tool`, "Your questions go to " + parent + ",", "\n</subagent_role>"} {
+				if !strings.Contains(system, text) {
+					t.Errorf("child prompt missing %q", text)
+				}
+			}
+			if parent == "main" {
 				if !canDelegate {
 					t.Error("lead missing delegation tool")
 				}

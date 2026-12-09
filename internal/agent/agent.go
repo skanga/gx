@@ -916,7 +916,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if parentName == "" {
 			parentName = "main"
 		}
-		basePrompt += fmt.Sprintf("\nYou are the subagent %q, started by %q. Your questions go to your immediate parent. ask_user_question sends the question and options to that parent, and the answer arrives as a message.", a.agentName, parentName)
+		basePrompt += fmt.Sprintf("\n\n<subagent_role>\nYou are the subagent %q, started by %q. When work it gives you "+
+			"ends, your output reaches it on its own as your report. To message it sooner, for example when the "+
+			"user asks you to tell %s something, call the subagent tool with action \"message\" and agent "+
+			"\"parent\", if you have that tool. Your questions go to %s, never the user: ask_user_question sends "+
+			"them to it, and its answer comes back as a message.\n</subagent_role>", a.agentName, parentName, parentName, parentName)
 		if overlay := a.Session.CurrentChildWork().Instructions; overlay != "" {
 			basePrompt += "\n\n<subagent_instructions>\n" + overlay + "\n</subagent_instructions>"
 		}
