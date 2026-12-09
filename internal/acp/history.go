@@ -139,7 +139,16 @@ func (s *server) replay(saved *session.Session) error {
 				return err
 			}
 			for _, img := range m.Images {
-				if err := chunk("user_message_chunk", object{"type": "image", "data": img.Base64, "mimeType": img.MediaType}); err != nil {
+				block := object{"type": "image", "mimeType": img.MediaType}
+				if img.Base64 != "" {
+					block["data"] = img.Base64
+				} else if img.SourceRef == "" || img.DroppedDigest != "" {
+					continue
+				}
+				if img.SourceRef != "" {
+					block["sourceRef"] = img.SourceRef
+				}
+				if err := chunk("user_message_chunk", block); err != nil {
 					return err
 				}
 			}

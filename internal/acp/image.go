@@ -11,19 +11,46 @@ import (
 )
 
 type promptBlock struct {
-	Type                      string
+	Type, URI                 string
 	Text                      *string
 	Data, MimeType, SourceRef json.RawMessage
-	Meta                      struct {
-		FX struct{ Attachment, Stored json.RawMessage }
-	} `json:"_meta"`
-	Resource *struct {
-		URI  string
-		Text *string
-	}
+	Attachment, Stored        json.RawMessage
 }
 
-func (b promptBlock) image() (model.Image, *rpcError) {
+// fx ignores unknown blocks and malformed text fields, retaining usable
+// content elsewhere in the same prompt. Image fields are validated together.
+func (b *promptBlock) UnmarshalJSON(raw []byte) error {
+	var fields map[string]json.RawMessage
+	*b = promptBlock{}
+	if json.Unmarshal(raw, &fields) != nil {
+		return nil
+	}
+	_ = json.Unmarshal(fields["type"], &b.Type)
+	switch b.Type {
+	case "resource":
+		var resource map[string]json.RawMessage
+		if json.Unmarshal(fields["resource"], &resource) != nil {
+			return nil
+		}
+		fields = resource
+		_ = json.Unmarshal(fields["uri"], &b.URI)
+		fallthrough
+	case "text":
+		var text string
+		if value := fields["text"]; len(value) > 0 && value[0] == '"' && json.Unmarshal(value, &text) == nil {
+			b.Text = &text
+		}
+	case "image":
+		b.Data, b.MimeType, b.SourceRef = fields["data"], fields["mimeType"], fields["sourceRef"]
+		var meta, fx map[string]json.RawMessage
+		_ = json.Unmarshal(fields["_meta"], &meta)
+		_ = json.Unmarshal(meta["fx"], &fx)
+		b.Attachment, b.Stored = fx["attachment"], fx["stored"]
+	}
+	return nil
+}
+
+func (b promptBlock) image(embedded bool) (model.Image, *rpcError) {
 	var img model.Image
 	invalid := &rpcError{-32602, "Invalid image prompt block"}
 	var media, ref string
@@ -37,11 +64,14 @@ func (b promptBlock) image() (model.Image, *rpcError) {
 			return img, invalid
 		}
 	}
-	if b.Meta.FX.Attachment != nil {
+	if b.Attachment != nil {
 		if b.Data != nil {
 			return img, invalid
 		}
 		return img, &rpcError{-32602, "Image prompt blocks are not supported in this runtime"}
+	}
+	if embedded && ref != "" && b.Data == nil && b.Stored == nil && attachment.SupportedImageType(media) {
+		return model.Image{MediaType: media, SourceRef: ref}, nil
 	}
 	var encoded string
 	if json.Unmarshal(b.Data, &encoded) != nil || encoded == "" || strings.ContainsAny(encoded, "\r\n") {
@@ -58,9 +88,9 @@ func (b promptBlock) image() (model.Image, *rpcError) {
 	if len(data) > attachment.MaxImageBytes {
 		return img, tooLarge
 	}
-	if b.Meta.FX.Stored != nil {
+	if b.Stored != nil {
 		var name string
-		if json.Unmarshal(b.Meta.FX.Stored, &name) != nil || len(name) != 64 || strings.Trim(name, "0123456789abcdef") != "" {
+		if json.Unmarshal(b.Stored, &name) != nil || len(name) != 64 || strings.Trim(name, "0123456789abcdef") != "" {
 			return img, invalid
 		}
 	}

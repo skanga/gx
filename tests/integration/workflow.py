@@ -2301,6 +2301,44 @@ def editor_image_references():
     assert [(im["ID"], im["SourceRef"]) for im in images] == [(1, ref), (2, ref)]
 
 
+    # The embedded host can keep the original pixels itself and pass only an opaque reference.
+    host_image = {"type": "image", "mimeType": "image/png", "sourceRef": "host:screenshot-7"}
+    for restore in (False, True):
+        with editor_process(workspace, workspace / f"host-{restore}", port,
+                            initialize_meta={"fx": {"terminal": False}}) as (_, send, receive):
+            send("session/new", {"cwd": str(workspace)}, "new")
+            sid = receive("new")[0]["result"]["sessionId"]
+            if restore:
+                send("libfx/restore", {"sessionId": sid, "checkpoint": checkpoint}, "restore")
+                assert "result" in receive("restore")[0]
+                send("session/load", {"sessionId": sid, "cwd": str(workspace)}, "load")
+                reply, updates = receive("load")
+                assert "result" in reply
+                replayed = [u["content"] for u in updates if u["sessionUpdate"] == "user_message_chunk"]
+                assert replayed == [{"type": "text", "text": "[Image #1]"}, host_image], replayed
+            else:
+                requests.clear()
+                for bad in [{"data": None}, {"_meta": {"fx": {"stored": "a" * 64}}}, {"mimeType": "text/plain"}]:
+                    send("session/prompt", {"sessionId": sid, "prompt": [{**host_image, **bad}]}, "bad")
+                    assert receive("bad")[0]["error"]["message"] == "Invalid image prompt block"
+                assert not requests
+            blocks = [{"type": "text", "text": "Review the previous screenshot."}] if restore else [host_image]
+            send("session/prompt", {"sessionId": sid, "prompt": blocks}, "prompt")
+            assert receive("prompt")[0]["result"]["stopReason"] == "end_turn"
+            history = requests[-1]["messages"]
+            assert any("Host source reference:" in str(m["content"]) and "host:screenshot-7" in str(m["content"])
+                       and "[Image #1]" in str(m["content"]) for m in history), history
+            assert "image_url" not in json.dumps(history)
+            if not restore:
+                send("libfx/checkpoint", {"sessionId": sid}, "save")
+                checkpoint = receive("save")[0]["result"]["checkpoint"]
+                frame = base64.b64decode(checkpoint)
+                header = json.loads(frame[48:48 + int.from_bytes(frame[44:48], "little")])
+                descriptor, = header["history"][0]["user"]["images"]
+                assert descriptor == {"id": 1, "path": "inline://image-1", "media_type": "image/png",
+                                      "source_ref": "host:screenshot-7", "snapshot_sha256": None}, descriptor
+
+
 def editor_system_prompt():
     workspace = tmp / "editor-client-instructions"
     workspace.mkdir()
@@ -2398,7 +2436,12 @@ def editor_resource_context():
             sid = receive(2)[0]["result"]["sessionId"]
             requests.clear()
             steps.clear()
-            blocks = [{"type": "text", "text": "Inspect the attachment."},
+            blocks = [None, 42, {"type": 9}, {"type": "text", "text": False},
+                      {"Type": "text", "text": "IGNORED_CASE_ALIAS"},
+                      {"type": "resource_link", "uri": target.as_uri(), "text": "IGNORED_LINK_BODY"},
+                      {"type": "resource", "resource": 7},
+                      {"type": "resource", "resource": {"uri": 7, "text": "Body without URI"}},
+                      {"type": "text", "text": "Inspect the attachment."},
                       {"type": "resource", "resource": {"uri": target.as_uri(), "text": "UNSAVED_EDITOR_BODY"}}]
             blocks.extend({"type": "resource", "resource": {"uri": uri}} for uri in [remote] + remotes)
             send("session/prompt", {"sessionId": sid, "prompt": blocks}, 3)
@@ -2407,7 +2450,8 @@ def editor_resource_context():
             assert len(requests) == 1
             messages = requests[0]["messages"]
             note = "\n".join(m["content"] for m in messages if m["role"] == "user")
-            assert f"File: {target.as_uri()}\nUNSAVED_EDITOR_BODY" in note
+            assert f"Body without URI\nInspect the attachment.\nFile: {target.as_uri()}\nUNSAVED_EDITOR_BODY" in note
+            assert "IGNORED_CASE_ALIAS" not in note and "IGNORED_LINK_BODY" not in note
             assert "DISK_CONTENT_SENTINEL" not in note and "REMOTE_TAIL" not in note
             assert note.count('reason="unsafe target"') == 32 and len(note) < 64 * 1024
             assert f'source_sha256="{remote_hash}"' in note and f'source_bytes="{len(remote)}"' in note

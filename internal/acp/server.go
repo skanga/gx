@@ -818,7 +818,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	var parts []string
 	for _, b := range a.Prompt {
 		if b.Type == "image" {
-			img, issue := b.image()
+			img, issue := b.image(s.embeddedClient)
 			if issue != nil {
 				return nil, issue
 			}
@@ -827,32 +827,23 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			images = append(images, img)
 			continue
 		}
-		if b.Type == "resource" {
-			if r := b.Resource; r != nil {
-				if r.URI != "" {
-					resources = append(resources, r.URI)
-				}
-				if r.Text != nil {
-					text := *r.Text
-					if r.URI != "" {
-						text = "File: " + r.URI + "\n" + text
-					}
-					parts = append(parts, text)
-				}
+		if b.URI != "" {
+			resources = append(resources, b.URI)
+		}
+		if b.Text != nil {
+			text := *b.Text
+			if b.URI != "" {
+				text = "File: " + b.URI + "\n" + text
 			}
-			continue
+			parts = append(parts, text)
 		}
-		if b.Type != "text" {
-			continue
-		}
-		if b.Text == nil {
-			continue
-		}
-		parts = append(parts, *b.Text)
 	}
 	images = v.a.Session.NumberAttachments(images)
 	for i, pos := range imagePositions {
 		parts[pos] = images[i].Placeholder()
+		if images[i].Base64 == "" && images[i].SourceRef != "" {
+			images[i].Name = fmt.Sprintf("inline://image-%d", images[i].ID)
+		}
 	}
 	// fx inserts a separator only after accumulated nonempty content.
 	for len(parts) > 0 && parts[0] == "" {

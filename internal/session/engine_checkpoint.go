@@ -25,9 +25,9 @@ type checkpointImage struct {
 	ID       int              `json:"id"`
 	Path     string           `json:"path"`
 	Type     string           `json:"media_type"`
-	Digest   string           `json:"snapshot_sha256"`
+	Digest   *string          `json:"snapshot_sha256"`
 	Blob     *int             `json:"inline_blob,omitempty"`
-	Source   string           `json:"source_ref,omitempty"`
+	Source   savedImageRef    `json:"source_ref,omitempty"`
 	Ref      string           `json:"inline_ref,omitempty"`
 	Size     *int             `json:"inline_size,omitempty"`
 	Dropped  bool             `json:"dropped,omitempty"`
@@ -249,8 +249,12 @@ func (s *Session) EngineCheckpointWithMeta(meta CheckpointMeta) ([]byte, error) 
 				if !validArtifactDigest(im.DroppedDigest) || im.Base64 != "" || im.ID <= 0 || !attachment.SupportedImageType(im.MediaType) {
 					return nil, invalidCheckpoint
 				}
-				user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: im.DroppedDigest, Source: im.SourceRef, Dropped: true})
+				user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: &im.DroppedDigest, Source: savedImageRef(im.SourceRef), Dropped: true})
 				version = max(version, 3)
+				continue
+			}
+			if im.Base64 == "" && im.SourceRef != "" && im.ID > 0 && attachment.SupportedImageType(im.MediaType) {
+				user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Source: savedImageRef(im.SourceRef)})
 				continue
 			}
 			size += 4 + base64.StdEncoding.DecodedLen(len(im.Base64))
@@ -264,7 +268,8 @@ func (s *Session) EngineCheckpointWithMeta(meta CheckpointMeta) ([]byte, error) 
 			idx := len(blobs)
 			blobs = append(blobs, raw)
 			sum := sha256.Sum256(raw)
-			user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: hex.EncodeToString(sum[:]), Blob: &idx, Source: im.SourceRef})
+			digest := hex.EncodeToString(sum[:])
+			user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: &digest, Blob: &idx, Source: savedImageRef(im.SourceRef)})
 		}
 		if execution.Version >= 11 {
 			version = 4
@@ -398,22 +403,29 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 		}
 		for _, im := range t.User.Images {
 			if im.Dropped {
-				if version < 3 || im.ID <= 0 || im.Ref != "" || im.Size != nil || im.Blob != nil || im.Snapshot != nil || (len(im.Inline) > 0 && string(im.Inline) != "null") || !validArtifactDigest(im.Digest) || !attachment.SupportedImageType(im.Type) {
+				if version < 3 || im.ID <= 0 || im.Ref != "" || im.Size != nil || im.Blob != nil || im.Snapshot != nil || (len(im.Inline) > 0 && string(im.Inline) != "null") || im.Digest == nil || !validArtifactDigest(*im.Digest) || !attachment.SupportedImageType(im.Type) {
 					return h, nil, invalidCheckpoint
 				}
-				u.Images = append(u.Images, model.Image{Name: im.Path, ID: im.ID, MediaType: im.Type, SourceRef: im.Source, DroppedDigest: im.Digest})
+				u.Images = append(u.Images, model.Image{Name: im.Path, ID: im.ID, MediaType: im.Type, SourceRef: string(im.Source), DroppedDigest: *im.Digest})
 				continue
 			}
 			if im.Ref != "" || im.Size != nil {
-				if im.ID <= 0 || im.Blob != nil || im.Ref != im.Digest {
+				if im.ID <= 0 || im.Blob != nil || im.Digest == nil || im.Ref != *im.Digest {
 					return h, nil, invalidCheckpoint
 				}
 				img, err := images.resolve(im.Ref, im.Size, im.Type)
 				if err != nil {
 					return h, nil, err
 				}
-				img.ID, img.SourceRef, img.Name = im.ID, im.Source, im.Path
+				img.ID, img.SourceRef, img.Name = im.ID, string(im.Source), im.Path
 				u.Images = append(u.Images, img)
+				continue
+			}
+			if im.Digest == nil {
+				if im.Source == "" || im.ID <= 0 || im.Inline != nil || im.Blob != nil || im.Snapshot != nil || !attachment.SupportedImageType(im.Type) {
+					return h, nil, invalidCheckpoint
+				}
+				u.Images = append(u.Images, model.Image{ID: im.ID, Name: im.Path, MediaType: im.Type, SourceRef: string(im.Source)})
 				continue
 			}
 			var raw []byte
@@ -432,10 +444,10 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 			}
 			sum := sha256.Sum256(raw)
 			img, err := attachment.ImageFromBytes(im.Path, raw)
-			if err != nil || im.ID <= 0 || img.MediaType != im.Type || im.Digest != hex.EncodeToString(sum[:]) {
+			if err != nil || im.ID <= 0 || img.MediaType != im.Type || *im.Digest != hex.EncodeToString(sum[:]) {
 				return h, nil, invalidCheckpoint
 			}
-			img.ID, img.SourceRef = im.ID, im.Source
+			img.ID, img.SourceRef = im.ID, string(im.Source)
 			u.Images = append(u.Images, img)
 		}
 		msgs = append(msgs, u)
