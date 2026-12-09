@@ -376,8 +376,9 @@ invocation can send its first model request even when the deadline has passed.
 To move completed text and image turns to a fresh profile, call
 `const checkpoint = await engine.checkpoint()` while the engine is idle.
 Pass the returned bytes as `checkpoint` when creating the next engine.
-The SDK uses the FXCP version 2 envelope with a 4 MiB limit. Tool traces,
-compacted history, and provider-specific replay records currently require
+The SDK uses the FXCP version 2 envelope with a 4 MiB limit. It carries
+completed tool calls with inline text results, including failed calls.
+Compacted history, tool images, and provider-specific replay records require
 reopening the original session by ID.
 
 To add guidance to the running turn, call

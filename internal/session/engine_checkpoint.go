@@ -32,34 +32,68 @@ type checkpointUser struct {
 	Images []checkpointImage `json:"images"`
 }
 type checkpointTurn struct {
-	Kind      string          `json:"kind"`
-	User      checkpointUser  `json:"user"`
-	Assistant *string         `json:"assistant"`
-	Execution json.RawMessage `json:"execution"`
-	Replay    json.RawMessage `json:"provider_replay,omitempty"`
+	Kind      string              `json:"kind"`
+	User      checkpointUser      `json:"user"`
+	Assistant *string             `json:"assistant"`
+	Execution checkpointExecution `json:"execution"`
+	Replay    json.RawMessage     `json:"provider_replay,omitempty"`
 }
 type engineHistory struct {
-	History []checkpointTurn `json:"history"`
-	Usage   *model.Usage     `json:"usage"`
+	operations []Operation
+	History    []checkpointTurn `json:"history"`
+	Usage      *model.Usage     `json:"usage"`
 }
 
 func (s *Session) EngineCheckpoint() ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	msgs := s.state.Messages
-	if len(msgs)%2 != 0 || len(s.state.Checkpoints) > 0 || s.state.SuspendedSystem != nil {
+	if len(s.state.Checkpoints) > 0 || s.state.SuspendedSystem != nil {
 		return nil, unsupportedHistory
 	}
-	if len(msgs)/2 > 1024 {
-		return nil, errors.New("engine checkpoint is too large")
-	}
-	h := engineHistory{History: make([]checkpointTurn, 0, len(msgs)/2), Usage: new(model.Usage)}
+
+	h := engineHistory{History: []checkpointTurn{}, Usage: new(model.Usage)}
 	h.Usage.Add(s.state.ImportedUsage)
 	var blobs [][]byte
 	size := checkpointHeader + 8
-	for i := 0; i < len(msgs); i += 2 {
-		u, a := &msgs[i], &msgs[i+1]
-		if u.Role != "user" || !a.EndsTurn() || a.Gateway != nil || a.Codex != nil || a.Anthropic != nil || a.Chat != nil || a.Gemini != nil {
+	for i := 0; i < len(msgs); {
+		if len(h.History) >= 1024 {
+			return nil, errors.New("engine checkpoint is too large")
+		}
+		u := &msgs[i]
+		i++
+		if u.Role != "user" {
+			return nil, unsupportedHistory
+		}
+		execution := checkpointExecution{Version: 1, Steps: []checkpointStep{}, Files: []json.RawMessage{}}
+		for i < len(msgs) && len(msgs[i].Calls) > 0 {
+			req := &msgs[i]
+			end := i + 1 + len(req.Calls)
+			if end > len(msgs) {
+				return nil, unsupportedHistory
+			}
+			step, err := checkpointBatch(req, msgs[i+1:end])
+			if err != nil {
+				return nil, err
+			}
+			execution.Steps = append(execution.Steps, step)
+			size += len(req.Content)
+			for _, call := range req.Calls {
+				size += len(call.Arguments) + len(call.Name) + len(call.ID)
+			}
+			for _, m := range msgs[i+1 : end] {
+				size += len(m.Content)
+				h.Usage.Add(m.Usage)
+			}
+			h.Usage.Add(req.Usage)
+			i = end
+		}
+		if i == len(msgs) {
+			return nil, unsupportedHistory
+		}
+		a := &msgs[i]
+		i++
+		if !a.EndsTurn() || hasProviderReplay(a) {
 			return nil, unsupportedHistory
 		}
 		size += len(u.Content) + len(a.Content)
@@ -81,7 +115,7 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 			sum := sha256.Sum256(raw)
 			user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: hex.EncodeToString(sum[:]), Blob: &idx, Source: im.SourceRef})
 		}
-		h.History = append(h.History, checkpointTurn{Kind: "assistant", User: user, Assistant: &a.Content, Execution: json.RawMessage(`{"schema_version":1,"tool_steps":[],"files":[]}`)})
+		h.History = append(h.History, checkpointTurn{Kind: "assistant", User: user, Assistant: &a.Content, Execution: execution})
 		h.Usage.Add(a.Usage)
 	}
 	data, err := json.Marshal(h)
@@ -140,17 +174,13 @@ func decodeEngineHistory(data []byte) (engineHistory, []model.Message, error) {
 	p = p[4:]
 	used := 0
 	var msgs []model.Message
+	calls := map[string]model.Call{}
 	for _, t := range h.History {
 		if t.Kind != "assistant" || t.Assistant == nil || t.User.Text == nil || t.User.Images == nil {
 			return h, nil, invalidCheckpoint
 		}
-		var execution struct {
-			Version  int               `json:"schema_version"`
-			Steps    []json.RawMessage `json:"tool_steps"`
-			Files    []json.RawMessage
-			Steering []json.RawMessage
-		}
-		if json.Unmarshal(t.Execution, &execution) != nil || execution.Version < 1 || execution.Version > 10 || execution.Steps == nil || execution.Files == nil || len(execution.Steps)+len(execution.Files)+len(execution.Steering) > 0 || len(t.Replay) > 0 && string(t.Replay) != "null" {
+		execution := t.Execution
+		if execution.Version < 1 || execution.Version > 10 || execution.Steps == nil || execution.Files == nil || len(execution.Files)+len(execution.Steering) > 0 || len(t.Replay) > 0 && string(t.Replay) != "null" {
 			return h, nil, unsupportedHistory
 		}
 		u := model.Message{Role: "user", Content: *t.User.Text}
@@ -168,7 +198,16 @@ func decodeEngineHistory(data []byte) (engineHistory, []model.Message, error) {
 			u.Images = append(u.Images, img)
 			used++
 		}
-		msgs = append(msgs, u, model.Message{Role: "assistant", Content: *t.Assistant})
+		msgs = append(msgs, u)
+		for _, step := range execution.Steps {
+			batch, ops, err := step.messages(calls)
+			if err != nil {
+				return h, nil, err
+			}
+			msgs = append(msgs, batch...)
+			h.operations = append(h.operations, ops...)
+		}
+		msgs = append(msgs, model.Message{Role: "assistant", Content: *t.Assistant})
 	}
 	if used != count || len(p) != 0 {
 		return h, nil, invalidCheckpoint
@@ -189,9 +228,9 @@ func (s *Session) RestoreEngineCheckpoint(data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
-	if len(next.Messages) > 0 || len(next.PendingFollowUps) > 0 || next.SuspendedSystem != nil {
+	if len(next.Messages)+len(next.Operations) > 0 || len(next.PendingFollowUps) > 0 || next.SuspendedSystem != nil {
 		return errors.New("checkpoint requires an empty session")
 	}
-	next.Messages, next.ImportedUsage = msgs, h.Usage
+	next.Messages, next.ImportedUsage, next.Operations = msgs, h.Usage, h.operations
 	return s.save(next)
 }

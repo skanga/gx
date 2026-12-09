@@ -88,7 +88,7 @@ func TestNodeEngineTurns(t *testing.T) {
 			if run == 4 && bytes.Count(body, []byte("Read note twice.")) != 1 {
 				t.Error("resumed yield duplicated or lost its prompt")
 			}
-			if ((run == 3 || run == 4) && requests == 1) || (run == 0 && (requests == 1 || requests == 3)) {
+			if ((run == 3 || run == 4 || run == 5) && requests == 1) || (run == 0 && (requests == 1 || requests == 3)) {
 				call := `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"read1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}]}`
 				if run == 4 {
 					call = strings.Replace(call, "read1", "read2", 1)
@@ -125,7 +125,7 @@ func TestNodeEngineTurns(t *testing.T) {
 				t.Error("crashed prompt must appear exactly once")
 			}
 			if run == 6 {
-				for _, part := range []string{"Remember this image.", "Checked.", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB", "Recall the image."} {
+				for _, part := range []string{"Remember this image.", "Checked.", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB", "Recall the image.", "content from file"} {
 					if bytes.Count(body, []byte(part)) != 1 {
 						t.Errorf("restored request missing or repeating %q", part)
 					}
@@ -164,6 +164,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if (run == 3 && requests != 1) || (run == 4 && requests != 2) {
 			t.Fatalf("yield scenario %d: got %d requests", run, requests)
+		}
+		if (run == 5 && requests != 2) || (run == 6 && requests != 1) {
+			t.Fatalf("checkpoint scenario %d made %d requests", run, requests)
 		}
 		if run == 1 && requests != 5 {
 			t.Fatalf("recovery and four follow-ups made %d requests", requests)

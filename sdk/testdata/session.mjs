@@ -20,7 +20,7 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
       await a;
       return true;
     }
-    if (approvals === 1 && !sessionId) {
+    if (approvals === 1 && !sessionId && scenario === 'handoff') {
       const retained = turn.steer([{ type: 'text', text: 'Guidance to retain.' }], 'steer-1');
       const removed = turn.steer('Guidance to withdraw.');
       await assert.rejects(turn.steer('é'.repeat(32769)), /65536 bytes/);
@@ -107,6 +107,7 @@ try {
     turn = engine.prompt(input);
     await assert.rejects(engine.checkpoint(), /active turn/);
     assert.equal((await turn.result).stopReason, 'end_turn');
+    assert.equal(approvals, scenario === 'restore' ? 0 : 1);
     const saved = await engine.checkpoint();
     assert.ok(saved instanceof Uint8Array);
     assert.equal(Buffer.from(saved.subarray(0, 4)).toString(), 'FXCP');
