@@ -483,6 +483,7 @@ func appendPromptContext(history []model.Message, m model.Message) []model.Messa
 
 func attachSkillContext(history []model.Message) {
 	for i := range history {
+		history[i].SkillLoad = nil
 		if note := history[i].SkillContext; note != "" {
 			history[i].Content += "\n\n" + note
 			history[i].SkillContext = ""

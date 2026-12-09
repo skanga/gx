@@ -58,7 +58,7 @@ func TestSkillLookupRevalidatesAdvertisedCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := w.SkillCatalog()
-	text, err = w.ExplicitSkillContext(context.Background(), "use it", current, []Skill{selected}, nil)
+	text, _, err = w.ExplicitSkillContext(context.Background(), "use it", current, []Skill{selected}, nil)
 	if err != nil || !strings.Contains(text, "Refresh available skills and retry") || strings.Contains(text, "OTHER") {
 		t.Fatalf("%q %v", text, err)
 	}

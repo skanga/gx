@@ -69,16 +69,16 @@ func (s *Session) QueueSteering(text string, images []model.Image, skills string
 // QueueForegroundInput returns the role saved for the submitted input. Between
 // parent turns a user prompt waits in its own queue while children finish.
 func (s *Session) QueueForegroundInput(text string, images []model.Image, skills string, spans ...model.SkillSpan) (string, error) {
-	return s.queueInput(text, images, skills, false, spans...)
+	return s.QueueInput(model.Message{Content: text, Images: images, SkillContext: skills, SkillSpans: spans}, false)
 }
 
 // QueueTerminalInput accepts input while the foreground invocation is active.
 // A prompt submitted after the session settles belongs to the next turn.
 func (s *Session) QueueTerminalInput(text string, images []model.Image, skills string, spans ...model.SkillSpan) (string, error) {
-	return s.queueInput(text, images, skills, true, spans...)
+	return s.QueueInput(model.Message{Content: text, Images: images, SkillContext: skills, SkillSpans: spans}, true)
 }
 
-func (s *Session) queueInput(text string, images []model.Image, skills string, allowNextTurn bool, spans ...model.SkillSpan) (string, error) {
+func (s *Session) QueueInput(input model.Message, allowNextTurn bool) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -86,7 +86,7 @@ func (s *Session) queueInput(text string, images []model.Image, skills string, a
 	if !running && !allowNextTurn && !next.hasPendingForegroundWork() {
 		return "", errors.New("no running turn")
 	}
-	m := model.Message{Role: "steering", SentAtMS: time.Now().UnixMilli(), Content: text, Images: s.numberAttachments(images), SkillContext: skills, SkillSpans: spans}
+	m := model.Message{Role: "steering", SentAtMS: time.Now().UnixMilli(), Content: input.Content, Images: s.numberAttachments(input.Images), SkillContext: input.SkillContext, SkillLoad: input.SkillLoad, SkillSpans: input.SkillSpans}
 	if running {
 		next.PendingSteering = append(slices.Clip(next.PendingSteering), m)
 	} else {

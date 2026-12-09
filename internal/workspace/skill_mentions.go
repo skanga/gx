@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gx/internal/gateway"
 	"gx/internal/model"
 )
 
@@ -208,9 +209,9 @@ func (w *Workspace) SlashSkill(prompt string) bool {
 	return false
 }
 
-func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, catalog []Skill, selected []Skill, notice func(string)) (string, error) {
+func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, catalog []Skill, selected []Skill, notice func(string)) (string, *model.SkillLoadNotice, error) {
 	if len(selected) == 0 && !strings.ContainsAny(prompt, "$/") && naturalSkillRequest(prompt) == "" {
-		return "", nil
+		return "", nil, nil
 	}
 	var requests []Skill
 	seenPath := map[string]bool{}
@@ -228,7 +229,7 @@ func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, cat
 		}
 	}
 	if len(requests) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 	var discoveryNotice string
 	if len(catalog) > 0 {
@@ -239,86 +240,112 @@ func (w *Workspace) ExplicitSkillContext(ctx context.Context, prompt string, cat
 		release()
 	}
 	loaded := 0
+	var emittedDiagnostic string
+	var rows, details strings.Builder
 	var out strings.Builder
 	out.WriteString("Explicitly invoked skill content for this query:\nUse every successfully loaded skill for this query. Report blocked or ambiguous requests.\nFollow each skill's complete instructions and required resources before substantive work.\nIf a skill cannot be followed, state the blocker instead of silently substituting another workflow.\n")
-	for _, request := range requests {
+	for i, request := range requests {
 		name := request.Name
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return "", nil, err
 		}
-		if discoveryNotice != "" {
-			out.WriteString(discoveryMarker)
+		result := w.loadExplicitRequest(request, catalog)
+		warning := discoveryNotice
+		if result.warning != "" {
+			warning = result.warning
 		}
-		var matches []Skill
-		mismatch := false
-		for _, s := range catalog {
-			if request.Path != "" && request.Path != s.Path {
+		body := model.EscapeCarriedTags(result.body)
+		if !result.ambiguous && warning != "" {
+			if emittedDiagnostic == "" {
+				emittedDiagnostic = warning
+			}
+			body = discoveryMarker + body
+		}
+		if len(body)+1 > emergencyContextBytes-out.Len() {
+			return "", nil, errors.New("explicit skill context exceeds the emergency byte limit")
+		}
+		out.WriteString(body)
+		out.WriteByte('\n')
+		if i+1 == len(requests) {
+			rows.WriteString("\n└ ")
+		} else {
+			rows.WriteString("\n├ ")
+		}
+		safe := gateway.SafeLine(name)
+		if !result.failed {
+			loaded++
+			rows.WriteString("Loaded skill " + safe)
+		} else {
+			rows.WriteString("Could not load " + safe)
+			if result.ambiguous {
+				rows.WriteString(": ambiguous name")
+			}
+			fmt.Fprintf(&details, "Could not load %s: %s\n", safe, gateway.SafeLine(result.body))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	if emittedDiagnostic != "" {
+		if w.SkillDiagnostic != nil {
+			w.SkillDiagnostic(emittedDiagnostic)
+		} else if notice != nil {
+			notice(emittedDiagnostic + "\n")
+		}
+	}
+	report := &model.SkillLoadNotice{Details: details.String()}
+	switch {
+	case loaded < len(requests):
+		report.Summary = fmt.Sprintf("Requested skills · %d loaded · %d failed (ctrl+o for details)", loaded, len(requests)-loaded)
+	case loaded == 1:
+		report.Summary = "1 requested skill loaded"
+	default:
+		report.Summary = fmt.Sprintf("%d requested skills loaded", loaded)
+	}
+	report.Summary += rows.String()
+	if notice != nil {
+		notice(report.Summary + "\n")
+	}
+	return out.String(), report, nil
+}
+
+type explicitSkillResult struct {
+	body, warning     string
+	failed, ambiguous bool
+}
+
+func (w *Workspace) loadExplicitRequest(request Skill, catalog []Skill) explicitSkillResult {
+	var matches []Skill
+	mismatch := false
+	for _, s := range catalog {
+		if request.Path != "" {
+			if request.Path != s.Path {
 				continue
 			}
-			if request.Path != "" && name != s.Name {
+			if request.Name != s.Name {
 				mismatch = true
 				continue
 			}
-			if strings.EqualFold(name, s.Name) {
-				matches = append(matches, s)
-			}
 		}
-		if len(matches) == 0 {
-			msg := skillLookupError(name, request.modelLocation(), mismatch, 4096).Error()
-			out.WriteString(msg + "\n")
-			if notice != nil {
-				notice(msg + "\n")
-			}
-			continue
+		if strings.EqualFold(request.Name, s.Name) {
+			matches = append(matches, s)
 		}
-		if len(matches) > 1 {
-			msg := ambiguousSkillError(name, matches, 4096).Error()
-			out.WriteString(msg + "\n")
-			if notice != nil {
-				notice(msg + "\n")
-			}
-			continue
-		}
+	}
+	switch len(matches) {
+	case 0:
+		return explicitSkillResult{body: skillLookupError(request.Name, request.modelLocation(), mismatch, 4096).Error(), failed: true}
+	case 1:
 		read := &skillRead{skill: matches[0], resource: "SKILL.md"}
 		action, err := w.prepareSkillRead(model.Call{}, read, emergencyContextBytes)
-		if read.currentWarning != "" {
-			if discoveryNotice == "" {
-				out.WriteString(discoveryMarker)
-			}
-			discoveryNotice = read.currentWarning
-		}
 		var body string
 		if err == nil {
 			body, err = action.readSkillContent(emergencyContextBytes)
 		}
-		if err == nil {
-			loaded++
-			body = model.EscapeCarriedTags(body)
-		} else {
-			body = fmt.Sprintf("Could not load skill %q: %v", name, err)
+		if err != nil {
+			return explicitSkillResult{body: err.Error(), warning: read.currentWarning, failed: true}
 		}
-		if len(body)+1 > emergencyContextBytes-out.Len() {
-			return "", errors.New("explicit skill context exceeds the emergency byte limit")
-		}
-		out.WriteString(body)
-		out.WriteByte('\n')
+		return explicitSkillResult{body: body}
+	default:
+		return explicitSkillResult{body: ambiguousSkillError(request.Name, matches, 4096).Error(), failed: true, ambiguous: true}
 	}
-	if discoveryNotice != "" && ctx.Err() == nil {
-		if w.SkillDiagnostic != nil {
-			w.SkillDiagnostic(discoveryNotice)
-		} else if notice != nil {
-			notice(discoveryNotice + "\n")
-		}
-	}
-	if notice != nil && ctx.Err() == nil {
-		switch {
-		case loaded < len(requests):
-			notice(fmt.Sprintf("Requested skills · %d loaded · %d failed\n", loaded, len(requests)-loaded))
-		case loaded == 1:
-			notice("1 requested skill loaded\n")
-		default:
-			notice(fmt.Sprintf("%d requested skills loaded\n", loaded))
-		}
-	}
-	return out.String(), ctx.Err()
 }

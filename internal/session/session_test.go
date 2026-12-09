@@ -587,7 +587,9 @@ func TestForegroundPromptQueueSurvivesResume(t *testing.T) {
 	requireOK(t, err)
 	_, wake := first.WatchNextPrompt()
 	image := model.Image{Name: "frame.png", MediaType: "image/png", Base64: "AQ=="}
-	requireOK(t, first.QueueSteering("first", []model.Image{image}, "skill context", model.SkillSpan{Name: "skill"}))
+	report := model.SkillLoadNotice{Summary: "requested skills", Details: "saved failure details"}
+	_, err = first.QueueInput(model.Message{Content: "first", Images: []model.Image{image}, SkillContext: "skill context", SkillSpans: []model.SkillSpan{{Name: "skill"}}, SkillLoad: &report}, false)
+	requireOK(t, err)
 	select {
 	case <-wake:
 	default:
@@ -603,7 +605,7 @@ func TestForegroundPromptQueueSurvivesResume(t *testing.T) {
 		if m == nil || m.Role != "user" || m.Content != text || len(m.Images) != 1 || m.Images[0].ID != i+1 {
 			t.Fatal(i, m)
 		}
-		if i == 0 && (m.SkillContext != "skill context" || len(m.SkillSpans) != 1) {
+		if i == 0 && (m.SkillContext != "skill context" || len(m.SkillSpans) != 1 || m.SkillLoad == nil || *m.SkillLoad != report) {
 			t.Fatal(m)
 		}
 		requireOK(t, resumed.BeginQueuedTurn(*m, "system", true))

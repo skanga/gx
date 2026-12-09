@@ -11828,6 +11828,7 @@ requests.clear()
 steps = []
 t = Terminal()
 exchange(t, "/gx-bounds inspect the test")
+assert b"Loaded skill gx-bounds" in t.output
 first = requests[0]["messages"][-1]
 assert first["role"] == "user" and first["content"].startswith("/gx-bounds inspect the test\n\nExplicitly invoked")
 assert 'complete="true"' in first["content"] and "ORIGINAL_SKILL_TAIL" in first["content"]
@@ -11853,6 +11854,13 @@ duplicate.write_text("---\nname: gx-bounds\ndescription: duplicate fixture\n---\
 requests.clear()
 t = Terminal()
 exchange(t, "Apply $gx-bounds.")
+assert b"Could not load gx-bounds: ambiguous name" in t.output
+assert b"Retry with the name and one advertised location" not in t.output
+os.write(t.fd,b"\x0f")
+t.expect(b"Full transcript")
+t.expect(b"Retry with the name")
+os.write(t.fd,b"\x0f")
+t.expect(b"\x1b[?1049l")
 ambiguous = requests[0]["messages"][-1]["content"]
 assert 'Skill "gx-bounds" is ambiguous' in ambiguous and "MODIFIED_SKILL_TAIL" not in ambiguous and "DUPLICATE_SKILL_BODY" not in ambiguous
 system = requests[0]["messages"][0]["content"]

@@ -849,10 +849,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		m := model.Message{Role: "user", ClientTurnID: a.ClientTurnID, TurnEffort: gatewayEffort, ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, ContextNote: promptContext}
 		if a.children != nil && a.children.nextPrompt != nil {
 			accepted := a.children.nextPrompt
-			m.SkillContext, m.SentAtMS = accepted.SkillContext, accepted.SentAtMS
+			m.SkillContext, m.SkillLoad, m.SentAtMS = accepted.SkillContext, accepted.SkillLoad, accepted.SentAtMS
 			err = a.Session.BeginQueuedTurn(m, basePrompt, a.RememberForContinue)
 		} else {
-			m.SkillContext, err = turnWorkspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
+			m.SkillContext, m.SkillLoad, err = turnWorkspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
 			if err == nil && a.ClientFollowUp {
 				err = a.Session.BeginFollowUp(m, basePrompt, a.RememberForContinue)
 			} else if err == nil {

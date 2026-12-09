@@ -4780,15 +4780,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				catalog, _, releaseSkills := t.Agent.Workspace.DiscoverSkillsPinned()
-				skills, err := t.Agent.Workspace.ExplicitSkillContext(turns, line, catalog, input.selectedSkills(), t.print)
+				skills, report, err := t.Agent.Workspace.ExplicitSkillContext(turns, line, catalog, input.selectedSkills(), t.print)
 				releaseSkills()
 				var role string
 				if err == nil {
-					queue := t.Agent.Session.QueueForegroundInput
-					if t.Agent.ChildProvider != nil {
-						queue = t.Agent.Session.QueueTerminalInput
-					}
-					role, err = queue(line, slices.Concat(t.images, input.draftImages()), skills, spans...)
+					msg := model.Message{Content: line, Images: slices.Concat(t.images, input.draftImages()), SkillContext: skills, SkillLoad: report, SkillSpans: spans}
+					role, err = t.Agent.Session.QueueInput(msg, t.Agent.ChildProvider != nil)
 				}
 				if err != nil {
 					t.print("Could not steer: " + err.Error() + "\n")

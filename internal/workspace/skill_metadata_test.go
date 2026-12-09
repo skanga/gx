@@ -91,7 +91,7 @@ func TestSkillDiscoveryReportsMalformedNeighbor(t *testing.T) {
 	}
 	var notice string
 	w.SkillDiagnostic = func(s string) { notice = s }
-	body, err := w.ExplicitSkillContext(context.Background(), "run it", catalog, catalog, nil)
+	body, _, err := w.ExplicitSkillContext(context.Background(), "run it", catalog, catalog, nil)
 	if err != nil || notice != notes[0] || !strings.Contains(body, `<skill_discovery_warning details="context_notice" />`) || !strings.Contains(body, "Usable instructions") || strings.Contains(body, notes[0]) {
 		t.Fatalf("body %q notice %q error %v", body, notice, err)
 	}
@@ -106,7 +106,7 @@ func TestSkillDiscoveryReportsMalformedNeighbor(t *testing.T) {
 	catalog, _ = w.DiscoverSkills()
 	calls := 0
 	w.SkillDiagnostic = func(string) { calls++ }
-	body, err = w.ExplicitSkillContext(context.Background(), "apply both", catalog, catalog, nil)
+	body, _, err = w.ExplicitSkillContext(context.Background(), "apply both", catalog, catalog, nil)
 	if err != nil || calls != 1 || strings.Count(body, discoveryMarker) != 2 {
 		t.Fatalf("multiple bindings: %q, %d notices, %v", body, calls, err)
 	}

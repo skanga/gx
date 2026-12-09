@@ -236,7 +236,7 @@ func TestBoundSkillsWithOrdinaryPrompt(t *testing.T) {
 		t.Fatal("missing selected skill")
 	}
 	var summary string
-	section, err := w.ExplicitSkillContext(context.Background(), "Fix the test.", skills, []Skill{selected, selected}, func(s string) { summary = s })
+	section, _, err := w.ExplicitSkillContext(context.Background(), "Fix the test.", skills, []Skill{selected, selected}, func(s string) { summary = s })
 	if err != nil || strings.Count(section, "Read the checklist.") != 1 || !strings.Contains(summary, "1 requested skill loaded") {
 		t.Fatalf("selected skills %q, summary %q, error %v", section, summary, err)
 	}
@@ -276,5 +276,30 @@ func TestSkillResourceLimitNotices(t *testing.T) {
 	_, err = run(`{"location":".gx/skills/notices/SKILL.md","resource":"help&notes.txt"}`)
 	if err == nil || len(notices) != 3 || err.Error() != notices[2] {
 		t.Fatalf("blocked whole resource: %q %v", notices, err)
+	}
+}
+
+func TestExplicitMixedSkillReport(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	w := testWorkspace(t)
+	put(t, w, "skills/check/SKILL.md", "---\nname: check\n---\nCHECK_BODY")
+	for _, folder := range []string{"first", "second"} {
+		put(t, w, "skills/"+folder+"/SKILL.md", "---\nname: review\n---\nREVIEW_BODY")
+	}
+	var printed strings.Builder
+	catalog := w.SkillCatalog()
+	body, report, err := w.ExplicitSkillContext(context.Background(), "Use $check and $review.", catalog, nil, func(s string) { printed.WriteString(s) })
+	const summary = "Requested skills · 1 loaded · 1 failed (ctrl+o for details)\n├ Loaded skill check\n└ Could not load review: ambiguous name"
+	if err != nil || report == nil || report.Summary != summary || printed.String() != summary+"\n" {
+		t.Fatalf("%+v %q %v", report, printed.String(), err)
+	}
+	if !strings.Contains(body, "CHECK_BODY") || strings.Contains(body, "REVIEW_BODY") || strings.Contains(body, "ctrl+o") {
+		t.Fatal(body)
+	}
+	for _, s := range catalog {
+		if s.Name == "review" && !strings.Contains(report.Details, s.modelLocation()) {
+			t.Fatal(report.Details)
+		}
 	}
 }

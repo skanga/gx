@@ -67,6 +67,12 @@ const EmptyReplyPrompt = "Your last reply had no text and no tool call. Continue
 const ToolSummaryPrompt = "Summarize what you just did."
 
 // SkillSpan identifies a picker-bound reference by byte offset in the original prompt.
+// SkillLoadNotice is presentation metadata for the prompt that requested skills.
+type SkillLoadNotice struct {
+	Summary string
+	Details string `json:",omitempty"`
+}
+
 type SkillSpan struct {
 	Start     int
 	Name      string
@@ -183,13 +189,14 @@ type Message struct {
 	InterruptionDetails  *InterruptionDetails `json:",omitempty"`
 
 	// InterruptedReply is the streamed response following this message when a turn stopped.
-	InterruptedReply string      `json:",omitempty"`
-	SkillSpans       []SkillSpan `json:",omitempty"`
-	SkillContext     string      `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
-	ContextNote      string      `json:",omitempty"` // Local hook or tool guidance projected into provider history.
-	ToolImageHandle  string      `json:",omitempty"`
-	Images           []Image     `json:",omitempty"`
-	Usage            *Usage      `json:",omitempty"`
+	InterruptedReply string           `json:",omitempty"`
+	SkillSpans       []SkillSpan      `json:",omitempty"`
+	SkillLoad        *SkillLoadNotice `json:",omitempty"`
+	SkillContext     string           `json:",omitempty"` // Snapshot attached to the user message sent to the provider.
+	ContextNote      string           `json:",omitempty"` // Local hook or tool guidance projected into provider history.
+	ToolImageHandle  string           `json:",omitempty"`
+	Images           []Image          `json:",omitempty"`
+	Usage            *Usage           `json:",omitempty"`
 	Role             string
 	Content          string
 	ToolCallID       string
@@ -294,6 +301,10 @@ func (m Message) Clone() Message {
 	if m.RequestEstimate != nil {
 		v := *m.RequestEstimate
 		m.RequestEstimate = &v
+	}
+	if m.SkillLoad != nil {
+		report := *m.SkillLoad
+		m.SkillLoad = &report
 	}
 	m.SkillSpans = slices.Clone(m.SkillSpans)
 	m.Images = slices.Clone(m.Images)

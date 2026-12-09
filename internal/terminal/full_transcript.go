@@ -313,16 +313,25 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 			assistant(text)
 		}
 	}
+	addInput := func(m model.Message) {
+		entries = append(entries, transcriptInputEntry(m))
+		if report := m.SkillLoad; report != nil {
+			add(report.Summary)
+			if report.Details != "" {
+				add(strings.TrimSuffix(report.Details, "\n"))
+			}
+		}
+	}
 	for i, m := range messages {
 		switch m.Role {
 		case "user":
 			flush("", false)
 			steps, steering, records = 0, 0, m.ModelCalls
-			entries = append(entries, transcriptInputEntry(m))
+			addInput(m)
 		case "steering":
 			flush("", false)
 			steering++
-			entries = append(entries, transcriptInputEntry(m))
+			addInput(m)
 		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {
