@@ -1202,7 +1202,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		t.print("The next command reloads your shell startup files. Remembered command approvals were reset.\n")
 	case "/workspace":
 		t.workspaceCommand(strings.TrimSpace(strings.TrimPrefix(line, "/workspace")))
-	case "/hook":
+	case "/hook", "/hooks":
 		var output strings.Builder
 		args, err := commandArgs(line)
 		if err == nil && t.HookCommand != nil {
@@ -1228,8 +1228,8 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		t.print(output.String())
 	case "/skills":
 		t.skillCommand(context.Background(), strings.TrimSpace(strings.TrimPrefix(line, "/skills")))
-	case "/image":
-		path := strings.TrimSpace(strings.TrimPrefix(line, "/image"))
+	case "/image", "/img":
+		path := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
 		if path == "" {
 			t.print("usage: /image <path>\n")
 			break

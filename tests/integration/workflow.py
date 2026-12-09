@@ -7229,8 +7229,19 @@ for accept in (b"\t", b"\x1b[C", b""):
     assert requests.pop()["messages"][-1]["content"] == ("explain /help" if accept else "explain /he")
 t.close()
 
-# Tab prepares the argument and shows the next choices in the same composer.
+# Aliases stay local when submitted, including image paths with spaces.
 t = Terminal()
+alias_image = repo / "alias image.png"
+alias_image.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="))
+t.send(b"/img alias image.png")
+t.expect(b"attached image: alias image.png")
+t.send(b"/images clear")
+t.expect(b"cleared pending images")
+alias_image.unlink()
+t.send(b"/hooks list --json")
+t.expect(b'"kind":"hook_list"')
+t.expect(b"gx> ")
+# Tab prepares the argument and shows the next choices in the same composer.
 os.write(t.fd, b"/sou\t")
 t.expect(b"gx> /sound ")
 t.expect("❯ on".encode())

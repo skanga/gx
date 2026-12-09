@@ -150,7 +150,7 @@ func firstCommand(text string) string {
 	if i := strings.IndexAny(text, " \t\r\n"); i >= 0 {
 		text = text[:i]
 	}
-	return text
+	return canonicalSlashName(text)
 }
 
 func isSlashCommand(text string) bool {

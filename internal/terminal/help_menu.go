@@ -13,7 +13,7 @@ import (
 var helpGroups = []struct {
 	label, commands string
 }{
-	{"General", "/help /clear /status /feedback /trace /version /quit /exit"},
+	{"General", "/help /clear /status /feedback /trace /version /quit"},
 	{"Session", "/new /reset /launch /agents /close /resume /rename /fork /undo /copy /diff /compact"},
 	{"Account", "/login /logout /provider /usage /credits /stats"},
 	{"Model", "/model /effort /fast /ultrafast"},
@@ -66,8 +66,9 @@ func (p *commandHelp) filter() {
 		if q != "" {
 			entry.rank = modelMatch(entry.name, q)
 			text := strings.ToLower(entry.usage + " " + entry.description + " " + helpGroups[entry.group-1].label)
-			if entry.name == "/credits" {
-				text += " /balance"
+			if alias := slashAliases[entry.name]; alias != "" {
+				entry.rank = max(entry.rank, modelMatch(alias, q))
+				text += " " + alias
 			}
 			if entry.rank == 0 {
 				match := true
@@ -118,7 +119,7 @@ func (p *commandHelp) edit(ev inputEvent) {
 func (p *commandHelp) selection() (name string, stage bool) {
 	query := string(p.query.text)
 	for _, cmd := range p.all {
-		if cmd.name == query || cmd.name == "/credits" && query == "/balance" {
+		if cmd.name == canonicalSlashName(query) {
 			return query, false
 		}
 	}

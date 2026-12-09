@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -192,5 +193,44 @@ func TestServerCompletionRefreshPreservesSelection(t *testing.T) {
 	}
 	if c.refreshServerMenu() {
 		t.Fatal("unchanged menu requested a repaint")
+	}
+}
+
+func TestSlashAliases(t *testing.T) {
+	for primary, alias := range slashAliases {
+		var c composer
+		c.set(alias)
+		c.slash.update(&c)
+		if len(c.slash.items) == 0 || c.slash.items[0].name != alias || !isSlashCommand(alias+" arg") {
+			t.Fatalf("%s failed to resolve or rank first", alias)
+		}
+		if primary != alias && slices.ContainsFunc(c.slash.items, func(row slashCommand) bool { return row.name == primary }) {
+			t.Fatalf("%s duplicated %s", alias, primary)
+		}
+		help := openCommandHelp(false, false)
+		help.query.set(alias)
+		help.filter()
+		if len(help.matches) == 0 || help.matches[0].name != primary {
+			t.Fatalf("help search for %s did not find %s", alias, primary)
+		}
+		if name, stage := help.selection(); name != alias || stage {
+			t.Fatalf("exact help selection %s, %v", name, stage)
+		}
+	}
+	var c composer
+	c.set("/ba")
+	c.slash.update(&c)
+	if len(c.slash.items) != 2 || c.slash.items[0].name != "/balance" || c.slash.items[1].name != "/feedback" {
+		t.Fatal(c.slash.items)
+	}
+	c.set("look at /bal")
+	c.slash.update(&c)
+	if c.slash.suffix != "ance" {
+		t.Fatal(c.slash.suffix)
+	}
+	c.set("/hooks tr")
+	c.slash.update(&c)
+	if !c.slashKey('\t') || string(c.text) != "/hooks trust" {
+		t.Fatal(string(c.text))
 	}
 }

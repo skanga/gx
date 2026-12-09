@@ -20,6 +20,22 @@ type slashCommand struct {
 	rank                               int
 }
 
+var slashAliases = map[string]string{
+	"/credits": "/balance",
+	"/hook":    "/hooks",
+	"/image":   "/img",
+	"/quit":    "/exit",
+}
+
+func canonicalSlashName(name string) string {
+	for command, alias := range slashAliases {
+		if name == alias {
+			return command
+		}
+	}
+	return name
+}
+
 var slashCommands = func() []slashCommand {
 	var commands []slashCommand
 	for _, line := range strings.Split(help, "\n") {
@@ -28,6 +44,9 @@ var slashCommands = func() []slashCommand {
 		}
 		usage, description, _ := strings.Cut(line, "  ")
 		item := slashCommand{name: strings.Fields(usage)[0], usage: usage, description: strings.TrimSpace(description)}
+		if canonicalSlashName(item.name) != item.name || slices.ContainsFunc(commands, func(c slashCommand) bool { return c.name == item.name }) {
+			continue
+		}
 		for _, g := range helpGroups {
 			if slices.Contains(strings.Fields(g.commands), item.name) {
 				item.category = g.label
@@ -63,7 +82,8 @@ func (m *slashMenu) update(c *composer) {
 	m.hasSkills = false
 	m.selected, m.first = 0, 0
 	query := strings.TrimLeft(string(c.text), " \t\r\n")
-	name, arg, hasArg := strings.Cut(query, " ")
+	spelling, arg, hasArg := strings.Cut(query, " ")
+	name := canonicalSlashName(spelling)
 	if name != "/launch" || !hasArg {
 		m.launchRows = nil
 	}
@@ -86,8 +106,13 @@ func (m *slashMenu) update(c *composer) {
 				if item.name == "/mods" && !c.mods {
 					continue
 				}
-				if suffix, ok := strings.CutPrefix(item.name, prefix); ok && suffix != "" {
-					m.suffix = suffix
+				for _, spelling := range []string{item.name, slashAliases[item.name]} {
+					if suffix, ok := strings.CutPrefix(spelling, prefix); ok && suffix != "" {
+						m.suffix = suffix
+						break
+					}
+				}
+				if m.suffix != "" {
 					break
 				}
 			}
@@ -103,7 +128,7 @@ func (m *slashMenu) update(c *composer) {
 		return
 	}
 	if argumentMenu {
-		m.command = name
+		m.command = spelling
 		if name == "/launch" {
 			if c.launchOptions == nil {
 				return
@@ -165,6 +190,11 @@ func (m *slashMenu) update(c *composer) {
 			continue
 		}
 		command.rank = modelMatch(command.name[1:], query[1:])
+		if alias := slashAliases[command.name]; alias != "" {
+			if score := modelMatch(alias[1:], query[1:]); score > command.rank {
+				command.name, command.rank = alias, score
+			}
+		}
 		if command.rank > 0 {
 			m.items = append(m.items, command)
 		}
@@ -209,9 +239,10 @@ var mcpVerbs = []slashCommand{
 }
 
 func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) {
-	if m.command == "/mods" || m.command == "/hook" || m.command == "/shell" || m.command == "/sandbox" {
+	command := canonicalSlashName(m.command)
+	if command == "/mods" || command == "/hook" || command == "/shell" || command == "/sandbox" {
 		verbs := []string{"list", "show", "add", "update", "enable", "disable", "remove"}
-		if m.command == "/hook" {
+		if command == "/hook" {
 			verbs = []string{"list", "show", "enable", "disable", "trust", "untrust", "test", "log"}
 		} else if m.command == "/sandbox" {
 			verbs = []string{"setup"}
@@ -405,7 +436,7 @@ func (c *composer) slashKey(k key) bool {
 			c.updateWorkspaceActions()
 			return true
 		}
-		if command == "/image" || command == "/rename" || command == "/shell" {
+		if canonicalSlashName(command) == "/image" || command == "/rename" || command == "/shell" {
 			c.set(command + " ")
 			return true
 		}
