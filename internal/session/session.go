@@ -123,6 +123,7 @@ type snapshot struct {
 	SuspendedSystem     *string         `json:",omitempty"`
 	ChildTasks          []ChildTask     `json:",omitempty"`
 	ChildReports        []string        `json:",omitempty"`
+	PendingFollowUps    []FollowUp      `json:",omitempty"`
 	PendingPrompts      []model.Message `json:",omitempty"`
 	PendingEditorInputs []string        `json:",omitempty"`
 	DeferredFeedback    []model.Message `json:",omitempty"`
@@ -1138,6 +1139,12 @@ func (s *Session) BeginTurn(m model.Message, system string, interactive bool) er
 	return s.appendMessage(m, &system, interactive, appendRegular, "")
 }
 
+// BeginFollowUp moves the accepted input into history and records its recovery
+// point in the same snapshot, so a restart cannot run it twice.
+func (s *Session) BeginFollowUp(m model.Message, system string, interactive bool) error {
+	return s.appendMessage(m, &system, interactive, appendFollowUp, "")
+}
+
 // BeginQueuedTurn consumes the oldest foreground prompt in the same snapshot
 // that records its submission and makes the turn resumable.
 func (s *Session) BeginQueuedTurn(m model.Message, system string, interactive bool) error {
@@ -1166,6 +1173,7 @@ const (
 	appendRegular appendSource = iota
 	appendProviderReply
 	appendQueuedPrompt
+	appendFollowUp
 )
 
 func (s *Session) appendMessage(m model.Message, system *string, interactive bool, source appendSource, joinedReport string) error {
@@ -1222,6 +1230,13 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 		m.RequestEstimate.Checkpoints = len(s.state.Checkpoints)
 	}
 	next := s.state
+	if source == appendFollowUp {
+		i := slices.IndexFunc(next.PendingFollowUps, func(item FollowUp) bool { return item.ID == m.ClientTurnID })
+		if i < 0 {
+			return errors.New("follow-up is missing")
+		}
+		next.PendingFollowUps = append(slices.Clip(next.PendingFollowUps[:i]), next.PendingFollowUps[i+1:]...)
+	}
 	if source == appendQueuedPrompt {
 		if m.Role != "user" || len(next.PendingPrompts) == 0 || m.SentAtMS != next.PendingPrompts[0].SentAtMS {
 			return errors.New("queued prompt is missing")

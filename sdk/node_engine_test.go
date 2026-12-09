@@ -66,6 +66,17 @@ func TestNodeEngineTurns(t *testing.T) {
 				<-r.Context().Done()
 				return nil, r.Context().Err()
 			}
+			if run == 1 {
+				for i, text := range []string{"live first", "live second", "stored first", "stored second"} {
+					want := 0
+					if requests >= i+2 {
+						want = 1
+					}
+					if got := bytes.Count(body, []byte(text)); got != want {
+						t.Errorf("request %d: %q appears %d times, want %d", requests, text, got, want)
+					}
+				}
+			}
 			if run == 1 && bytes.Count(body, []byte("Read note.txt again and report.")) != 1 {
 				t.Error("resumed request must contain the pending prompt exactly once")
 			}
@@ -102,6 +113,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if err != nil {
 			t.Fatal(err)
+		}
+		if run == 1 && requests != 5 {
+			t.Fatalf("recovery and four follow-ups made %d requests", requests)
 		}
 		got := strings.TrimSpace(stdout.String())
 		if got == "" || (id != "" && id != got) {

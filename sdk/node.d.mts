@@ -37,6 +37,10 @@ export interface GxTurn extends AsyncIterable<GxTurnEvent> {
 export interface GxEngine {
   readonly sessionId: string;
   prompt(input: string | readonly { type: string; [key: string]: unknown }[], options?: { signal?: AbortSignal; turnId?: string }): GxTurn;
+  followUp(input: string | readonly { type: 'text'; text: string }[]): Promise<GxTurn> & {
+    readonly id: string;
+    readonly accepted: Promise<{ id: string }>;
+  };
   resume(options?: { signal?: AbortSignal }): GxTurn | null;
   close(): Promise<void>;
 }

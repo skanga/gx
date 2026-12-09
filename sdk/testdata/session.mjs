@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Socket } from 'node:net';
 import { Duplex } from 'node:stream';
 import { connectEngine } from '../node-engine.mjs';
@@ -24,6 +26,24 @@ try {
   const result = await turn.result;
   assert.equal(result.stopReason, 'end_turn');
   assert.equal(events.filter(e => e.type === 'text_delta').map(e => e.delta).join(''), 'Checked.');
+  if (sessionId && scenario === 'handoff') {
+    await assert.rejects(engine.followUp([{ type: 'image' }]), /text blocks/);
+    await assert.rejects(engine.followUp('é'.repeat(32769)).accepted, /65536 bytes/);
+    const ids = JSON.parse(await readFile(join(workspace, 'follow-ups.json'), 'utf8'));
+    const first = engine.followUp('live first');
+    const second = engine.followUp([{ type: 'text', text: 'live second' }]);
+    for (const entry of [first, second]) {
+      assert.deepEqual(await entry.accepted, { id: entry.id });
+      const turn = await entry;
+      assert.equal(turn.id, entry.id);
+      assert.equal((await turn.result).stopReason, 'end_turn');
+    }
+    for (const id of ids) {
+      const queued = engine.resume();
+      assert.equal(queued.id, id);
+      assert.equal((await queued.result).stopReason, 'end_turn');
+    }
+  }
   assert.equal(engine.resume(), null);
   if (sessionId) assert.equal(approvals, 0);
   if (!sessionId) {
@@ -32,7 +52,14 @@ try {
     const wait = engine.prompt('Read note.txt again and report.', { turnId: 'transfer-1' });
     assert.throws(() => engine.resume(), /active turn/);
     for await (const e of wait) {
-      if (e.type === 'tool_end') { wait.cancel({ reason: 'handoff' }); break; }
+      if (e.type === 'tool_end') {
+        const pending = ['stored first', 'stored second'].map(text => engine.followUp(text));
+        const accepted = await Promise.all(pending.map(entry => entry.accepted));
+        await writeFile(join(workspace, 'follow-ups.json'), JSON.stringify(accepted.map(item => item.id)));
+        wait.cancel({ reason: 'handoff' });
+        for (const entry of pending) await assert.rejects(entry, /handed off/);
+        break;
+      }
     }
     assert.equal((await wait.result).stopReason, 'cancelled');
     assert.throws(() => engine.resume(), /handed off/);

@@ -64,7 +64,7 @@ func (s *server) sessionInfo(saved *session.Session) error {
 	update := object{"sessionUpdate": "session_info_update", "title": title, "updatedAt": updated.UTC().Format(time.RFC3339Nano)}
 	if s.embeddedClient {
 		id, pending := saved.PendingClientTurn()
-		update["_meta"] = object{"fx": object{"resumable": pending, "turnId": id}}
+		update["_meta"] = object{"fx": object{"resumable": pending, "turnId": id, "nextFollowUp": saved.NextFollowUp().ID}}
 	}
 	return s.update(saved.ID(), update)
 }

@@ -275,6 +275,7 @@ func (state *snapshot) trimForkHistory(sourceID string, end int) {
 	state.PendingSteering = nil
 	state.DeferredFeedback = nil
 	state.PendingPrompts = nil
+	state.PendingFollowUps = nil
 	state.RequestRetry = nil
 	state.SuspendedSystem, state.TurnRunning, state.TurnCrashes = nil, false, 0
 	for i, checkpoint := range state.Checkpoints {

@@ -366,6 +366,13 @@ engine before opening its session in the next host. A resumed JavaScript
 turn retains its original ID. A turn started without a host ID returns
 `null` for its ID.
 
+Queue another request with `const next = engine.followUp("Run the tests.")`.
+Await `next.accepted` for confirmation that gx saved the text, and await
+`next` for the streaming turn when it starts. Follow-ups submitted by the
+current host run automatically in submission order. After reopening a
+session, call `resume()` for the unfinished turn and then once per saved
+follow-up. Each call returns `null` when there is no more work.
+
 ## Verify a build
 
 ```sh

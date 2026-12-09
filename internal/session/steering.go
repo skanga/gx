@@ -12,6 +12,51 @@ import (
 	"gx/internal/monitor"
 )
 
+// FollowUp is host input that must run as its own turn.
+type FollowUp struct {
+	ID   string
+	Text string
+}
+
+func (s *Session) QueueFollowUp(input FollowUp) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if input.ID == "" || input.Text == "" || len(input.Text) > 64*1024 {
+		return errors.New("invalid follow-up")
+	}
+	next := s.state
+	for _, item := range next.PendingFollowUps {
+		if item.ID == input.ID {
+			if item.Text == input.Text {
+				return nil
+			}
+			return errors.New("follow-up ID already used")
+		}
+	}
+	next.PendingFollowUps = append(slices.Clip(next.PendingFollowUps), input)
+	return s.save(next)
+}
+
+func (s *Session) FollowUpByID(id string) FollowUp {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range s.state.PendingFollowUps {
+		if item.ID == id {
+			return item
+		}
+	}
+	return FollowUp{}
+}
+
+func (s *Session) NextFollowUp() FollowUp {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.state.PendingFollowUps) == 0 {
+		return FollowUp{}
+	}
+	return s.state.PendingFollowUps[0]
+}
+
 var ErrSteered = errors.New("new user steering")
 
 // QueueSteering stores the input before interrupting an in-flight model request.

@@ -67,6 +67,12 @@ test('createGxEngine cancels a turn and releases the native core', { timeout: 10
     const turn = engine.prompt('Wait', { signal: AbortSignal.abort() });
     assert.equal((await turn.result).stopReason, 'cancelled');
     assert.ok(events.includes('runtime.ready'));
+    const next = engine.followUp('Try the offline provider again.');
+    assert.deepEqual(await next.accepted, { id: next.id });
+    const queued = await next;
+    assert.equal(queued.id, next.id);
+    await assert.rejects(queued.result, /provider connection failed/);
+    assert.equal(engine.resume(), null);
   } finally {
     await engine.close();
   }

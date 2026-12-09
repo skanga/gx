@@ -32,6 +32,8 @@ function turnEvent(update, tools) {
 // Use the same client over a native stream or an editor transport.
 export async function connectEngine(stream, { workspace, sessionId, onEvent, confirm }) {
   const requests = new Map();
+  const following = [];
+  let nextFollowUp;
   let resumable = false, savedTurnId = null, handedOff = false;
   let active, closing, ended = false, seq = 0;
   function emit(type, fields = {}) {
@@ -61,7 +63,11 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
     const optionId = params.options.some(item => item.optionId === selected) ? selected : 'reject_once';
     send({ id, result: { outcome: { outcome: 'selected', optionId } } });
   }
+  function rejectWaiting(error) {
+    for (const entry of following.splice(0)) entry.reject(error);
+  }
   function fail(error) {
+    rejectWaiting(error);
     ended = true;
     for (const pending of requests.values()) pending.reject(error);
     requests.clear();
@@ -83,6 +89,7 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
         if (update.sessionUpdate === 'session_info_update' && typeof state?.resumable === 'boolean') {
           resumable = state.resumable;
           savedTurnId = state.turnId || null;
+          nextFollowUp = state.nextFollowUp;
         }
         if (active) {
           const event = turnEvent(update, active.tools);
@@ -101,6 +108,7 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
   function close() {
     if (!closing) {
       closing = closed;
+      rejectWaiting(new Error('gx engine closed'));
       active?.controller.abort();
       stream.end();
     }
@@ -130,10 +138,50 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
   }
   function resume({ signal } = {}) {
     checkIdle();
-    if (!resumable) return null;
-    return start([], signal, savedTurnId, true);
+    if (resumable) return start([], signal, savedTurnId, true);
+    if (!nextFollowUp) return null;
+    return startFollowUp(nextFollowUp, signal);
   }
-  function start(blocks, signal, turnId, recovery) {
+  function startFollowUp(id, signal) {
+    if (nextFollowUp === id) nextFollowUp = undefined;
+    const turn = start([], signal, id, false, true);
+    if (following[0]?.id === id) following.shift().resolve(turn);
+    return turn;
+  }
+  function advance() {
+    const entry = following[0];
+    if (!entry?.stored || active || closing || ended || handedOff || resumable) return;
+    startFollowUp(entry.id);
+  }
+  function followUp(input) {
+    const id = 'in_' + randomUUID();
+    let resolve, reject;
+    const started = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+    started.catch(() => {});
+    const entry = { id, resolve, reject, stored: false };
+    const accepted = (async () => {
+      if (ended || closing || handedOff) throw new Error('gx engine cannot accept follow-ups');
+      const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
+      if (!Array.isArray(blocks) || blocks.some(b => b?.type !== 'text' || typeof b.text !== 'string')) {
+        throw new TypeError('follow-up requires text blocks');
+      }
+      const text = blocks.map(b => b.text).join('\n');
+      if (!text || Buffer.byteLength(text) > 65536) throw new RangeError('expected 1 to 65536 bytes of follow-up text');
+      following.push(entry);
+      const acknowledgment = await request('libfx/follow_up', { sessionId, id, text });
+      entry.stored = true;
+      advance();
+      return acknowledgment;
+    })();
+    accepted.catch(error => {
+      const index = following.indexOf(entry);
+      if (index !== -1) following.splice(index, 1);
+      reject(error);
+      advance();
+    });
+    return Object.assign(started, { id, accepted });
+  }
+  function start(blocks, signal, turnId, recovery, followUp = false) {
     const events = new Readable({ objectMode: true, read() {} });
     const controller = new AbortController();
     const turn = { events, tools: new Map(), controller };
@@ -142,15 +190,17 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
       if (reason !== undefined && reason !== 'handoff') throw new TypeError('invalid cancellation reason');
       if (active !== turn || controller.signal.aborted || closing || ended) return;
       handedOff = reason === 'handoff';
+      if (handedOff) rejectWaiting(new Error('gx engine handed off its session'));
       controller.abort();
       send({ method: 'session/cancel', params: { sessionId, _meta: { fx: { handoff: handedOff } } } });
     }
-    const result = request('session/prompt', { sessionId, prompt: blocks, _meta: { fx: { turnId, continueRecovery: recovery } } })
+    const result = request('session/prompt', { sessionId, prompt: blocks, _meta: { fx: { turnId, continueRecovery: recovery, followUp } } })
       .finally(() => {
         active = undefined;
         signal?.removeEventListener('abort', cancel);
         controller.abort();
         events.push(null);
+        advance();
       });
     result.catch(() => {});
     signal?.addEventListener('abort', cancel, { once: true });
@@ -163,5 +213,5 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
       },
     };
   }
-  return { sessionId, prompt, resume, close };
+  return { sessionId, prompt, resume, followUp, close };
 }

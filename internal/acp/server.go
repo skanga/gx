@@ -449,6 +449,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return s.list(p.Params)
 	}
 	var a struct {
+		ID, Text                       string
 		Hooks                          json.RawMessage
 		SessionID                      string
 		Cwd                            json.RawMessage
@@ -456,10 +457,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		SystemPrompt, SystemPromptMode json.RawMessage
 		Meta                           struct {
 			FX struct {
-				Hooks, TurnID                        json.RawMessage
-				SystemPrompt                         json.RawMessage
-				ProfileMCPServers, Steer, Handoff    bool
-				Rerun, FreshOutput, ContinueRecovery json.RawMessage
+				Hooks, TurnID                               json.RawMessage
+				SystemPrompt                                json.RawMessage
+				ProfileMCPServers, Steer, Handoff, FollowUp bool
+				Rerun, FreshOutput, ContinueRecovery        json.RawMessage
 			}
 		} `json:"_meta"`
 		ModeID          string
@@ -631,7 +632,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			result["sessionId"] = id
 		}
 		return result, nil
-	case "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
+	case "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
 	default:
 		return nil, &rpcError{-32601, "Method not found"}
 	}
@@ -644,6 +645,15 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	if v.a.Session.ID() != a.SessionID {
 		return nil, &rpcError{-32602, "Session is not active"}
+	}
+	if p.Method == "libfx/follow_up" {
+		if !s.embeddedClient || !observerTurnID.MatchString(a.ID) || a.Text == "" || len(a.Text) > 64*1024 {
+			return nil, &rpcError{-32602, "Invalid follow-up"}
+		}
+		if err := v.a.Session.QueueFollowUp(session.FollowUp{ID: a.ID, Text: a.Text}); err != nil {
+			return nil, &rpcError{-32603, err.Error()}
+		}
+		return object{"id": a.ID}, nil
 	}
 	if p.Method == "session/cancel" {
 		if v.busy() && v.cancel != nil {
@@ -747,6 +757,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	prompt := strings.Join(parts, "\n")
 	recovery := string(a.Meta.FX.ContinueRecovery) == "true"
+	if a.Meta.FX.FollowUp {
+		next := v.a.Session.FollowUpByID(clientTurnID(a.Meta.FX.TurnID))
+		if !s.embeddedClient || recovery || len(a.Prompt) != 0 || next.ID == "" {
+			return nil, &rpcError{-32602, "Missing or invalid follow-up"}
+		}
+		prompt = next.Text
+	}
 	if recovery {
 		if prompt != "" {
 			return nil, &rpcError{-32602, "Recovery continuation cannot include a new prompt"}
@@ -789,6 +806,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		var err error
 		var issue *rpcError
 		if s.embeddedClient {
+			v.a.ClientFollowUp = a.Meta.FX.FollowUp
 			v.a.ClientTurnID = clientTurnID(a.Meta.FX.TurnID)
 		}
 		observer := s.beginObservedTurn(v, a.Meta.FX.TurnID, prompt, recovery)

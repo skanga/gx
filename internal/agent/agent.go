@@ -92,8 +92,9 @@ type TurnObserver interface {
 }
 
 type Agent struct {
-	ClientTurnID string // Host identifier saved with the accepted user message.
-	reviewTraces reviewTraceHistory
+	ClientFollowUp bool
+	ClientTurnID   string // Host identifier saved with the accepted user message.
+	reviewTraces   reviewTraceHistory
 	// EditorUltrafastOverride applies only to this activation of the saved session.
 	EditorUltrafastOverride atomic.Pointer[bool]
 	ContextNotice           func(string)
@@ -838,7 +839,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			err = a.Session.BeginQueuedTurn(m, basePrompt, a.RememberForContinue)
 		} else {
 			m.SkillContext, err = a.Workspace.ExplicitSkillContext(ctx, prompt, catalog, selected, a.Print)
-			if err == nil {
+			if err == nil && a.ClientFollowUp {
+				err = a.Session.BeginFollowUp(m, basePrompt, a.RememberForContinue)
+			} else if err == nil {
 				err = a.Session.BeginTurn(m, basePrompt, a.RememberForContinue)
 			}
 		}
