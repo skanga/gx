@@ -117,7 +117,8 @@ func (w *Workspace) ToolCatalog() (direct, behind []model.Tool) {
 		}
 		if w.Placement.behind(t.Name) {
 			behind = append(behind, t)
-		} else {
+		} else if t.Name != "list_files" && t.Name != "search" {
+			// Older sessions can still invoke these aliases by name.
 			direct = append(direct, t)
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -52,19 +53,32 @@ func TestGatewayHostedSearchTurn(t *testing.T) {
 				requests++
 				var body struct {
 					Prompt []json.RawMessage
-					Tools  []struct{ Type, ID, Name string }
+					Tools  []struct{ Type, ID, Name, Description string }
 				}
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					return nil, err
 				}
 				var name string
+				var names []string
 				for _, tool := range body.Tools {
+					names = append(names, tool.Name)
+					if tool.Name == "web_fetch" && !strings.Contains(tool.Description, "public http(s) URL the user named") {
+						t.Errorf("unexpected fetch instructions %q", tool.Description)
+					}
 					if tool.Type == "provider" && tool.ID == "gateway."+tool.Name {
 						name = tool.Name
 					}
 					if tool.Name == "web_search" {
 						t.Error("advertised local search")
 					}
+				}
+				wantNames := []string{"read_file", "glob_files", "grep_files", "edit_file", "write_file", "shell", "toolbox", "ask_user_question", "web_fetch"}
+				if tc.tool != "" {
+					wantNames = append(wantNames, tc.tool)
+				}
+				wantNames = append(wantNames, "read_tool_result")
+				if !slices.Equal(names, wantNames) {
+					t.Errorf("tools on request %d: got %v, want %v", requests, names, wantNames)
 				}
 				if name != tc.tool {
 					t.Errorf("search tool %q, want %q", name, tc.tool)

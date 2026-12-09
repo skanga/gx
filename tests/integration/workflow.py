@@ -4641,7 +4641,8 @@ t = Terminal(extra_env=job_env)
 t.send(b"Find the matching fixture notes.")
 t.expect(b"Session continued.")
 definitions = {d["function"]["name"]: d["function"]["parameters"] for d in requests[0]["tools"]}
-assert {"glob_files", "grep_files", "list_files", "search"} <= definitions.keys()
+assert {"glob_files", "grep_files"} <= definitions.keys()
+assert {"list_files", "search"}.isdisjoint(definitions)
 assert definitions["grep_files"]["properties"]["head_limit"]["type"] == "integer"
 found = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"]
 assert found == ["[glob] count 1 matches for **/second.m?\n",
@@ -10922,6 +10923,12 @@ def check_search_admission():
     t.expect(b"https://example.com/release")
     t.close(finished=True)
     assert len(hosted_search_requests)==2
+    expected_tools = ["read_file", "glob_files", "grep_files", "edit_file", "write_file", "shell",
+                      "toolbox", "ask_user_question", "web_fetch", "exa_search", "read_tool_result", "vision"]
+    for request in hosted_search_requests:
+        assert [tool["name"] for tool in request["tools"]] == expected_tools
+        assert request["prompt"][1]["role"] == "system"
+        assert request["prompt"][1]["content"].startswith("Use the web search tool for current public information")
     prompt=json.dumps(hosted_search_requests[-1]["prompt"])
     assert "https://example.com/release" in prompt and "PRELIMINARY_ONLY" not in prompt
     hosted_search_requests.clear()

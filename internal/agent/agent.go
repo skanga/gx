@@ -2,6 +2,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,25 @@ import (
 	"gx/internal/session"
 	"gx/internal/workspace"
 )
+
+// Keep the model-facing built-ins in fx registry order. Editor tools follow them
+// in the order supplied by the client.
+var advertisedToolOrder = []string{
+	"read_file", "glob_files", "grep_files", "edit_file", "write_file", "shell",
+	"monitor", "subagent", "toolbox", "ask_user_question", "web_fetch", "web_search",
+	"install_skill", "read_tool_result", "vision",
+}
+
+func toolRank(tool model.Tool) int {
+	name := tool.Name
+	if tool.GatewayID != "" {
+		name = "web_search"
+	}
+	if i := slices.Index(advertisedToolOrder, name); i >= 0 {
+		return i
+	}
+	return len(advertisedToolOrder)
+}
 
 type Provider interface {
 	Turn(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error)
@@ -922,6 +942,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if a.children != nil && turnWorkspace.AllowsAgentTool("subagent") {
 		tools = append(tools, subagentTool)
 	}
+	slices.SortStableFunc(tools, func(a, b model.Tool) int { return cmp.Compare(toolRank(a), toolRank(b)) })
 	textOnlyVision := turnWorkspace.InspectImages != nil
 	contextMessages := a.Session.ContextMessages
 	if textOnlyVision {
@@ -1153,7 +1174,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				}
 				decision := rules.Decision("web_search", "web_search")
 				if decision != "deny" && decision != "ask" && !rules.DenyAll("web_search") {
-					requestTools = append(slices.Clone(requestTools), search)
+					i, _ := slices.BinarySearchFunc(requestTools, toolRank(search), func(tool model.Tool, rank int) int {
+						return cmp.Compare(toolRank(tool), rank)
+					})
+					requestTools = slices.Insert(slices.Clone(requestTools), i, search)
 				}
 			}
 		}
