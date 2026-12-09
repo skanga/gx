@@ -366,6 +366,13 @@ engine before opening its session in the next host. A resumed JavaScript
 turn retains its original ID. A turn started without a host ID returns
 `null` for its ID.
 
+Call `await turn.yield()` to request a pause before the next model request.
+The call acknowledges the request. Await `turn.result` to see whether the
+turn finished or reached the pause and returned `stopReason: "yielded"`.
+Use `engine.resume()` to continue. For a deadline, pass `{ yieldAt }` to
+`prompt()` or `resume()` with a Unix timestamp in milliseconds. Each
+invocation can send its first model request even when the deadline has passed.
+
 To add guidance to the running turn, call
 `const guidance = turn.steer("Use the existing parser.")`. Its `id` is
 available immediately. Await `guidance` for acceptance. The turn emits a

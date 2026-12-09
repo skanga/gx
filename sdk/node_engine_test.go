@@ -32,7 +32,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 3; run++ {
+	for run := 0; run < 5; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -48,6 +48,12 @@ func TestNodeEngineTurns(t *testing.T) {
 				t.Fatal(err)
 			}
 			id = string(data)
+		}
+		if run >= 3 {
+			scenario = "yield"
+		}
+		if run == 3 {
+			id = ""
 		}
 		requests := 0
 		client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
@@ -65,8 +71,21 @@ func TestNodeEngineTurns(t *testing.T) {
 			if run == 0 && requests == 2 && bytes.Count(body, []byte("Guidance to retain.")) != 1 {
 				t.Error("accepted instruction must appear once")
 			}
-			if run == 0 && (requests == 1 || requests == 3) {
-				return response(r, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"read1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}]}`), nil
+			if run == 4 && bytes.Contains(body, []byte("Resuming from unexpected session interruption.")) {
+				t.Error("planned yield reported as a crash")
+			}
+			if run == 4 && !bytes.Contains(body, []byte("content from file")) {
+				t.Error("yield lost the completed tool result")
+			}
+			if run == 4 && bytes.Count(body, []byte("Read note twice.")) != 1 {
+				t.Error("resumed yield duplicated or lost its prompt")
+			}
+			if (run >= 3 && requests == 1) || (run == 0 && (requests == 1 || requests == 3)) {
+				call := `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"read1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}]}`
+				if run == 4 {
+					call = strings.Replace(call, "read1", "read2", 1)
+				}
+				return response(r, call), nil
 			}
 			if run == 0 && requests == 4 {
 				reader, writer := io.Pipe()
@@ -127,6 +146,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if err != nil {
 			t.Fatal(err)
+		}
+		if (run == 3 && requests != 1) || (run == 4 && requests != 2) {
+			t.Fatalf("yield scenario %d: got %d requests", run, requests)
 		}
 		if run == 1 && requests != 5 {
 			t.Fatalf("recovery and four follow-ups made %d requests", requests)

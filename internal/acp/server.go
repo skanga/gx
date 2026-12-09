@@ -88,6 +88,7 @@ func parsePacket(frame []byte) (packet, *rpcError) {
 }
 
 type active struct {
+	yieldRequested  atomic.Bool
 	hooks           atomic.Pointer[observerHooks]
 	contextNotices  sync.Map
 	steering        *editorSteering
@@ -459,6 +460,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			FX struct {
 				Hooks, TurnID                               json.RawMessage
 				SystemPrompt                                json.RawMessage
+				YieldAt                                     int64
 				ProfileMCPServers, Steer, Handoff, FollowUp bool
 				Rerun, FreshOutput, ContinueRecovery        json.RawMessage
 			}
@@ -632,7 +634,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			result["sessionId"] = id
 		}
 		return result, nil
-	case "libfx/steer", "libfx/withdraw", "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
+	case "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
 	default:
 		return nil, &rpcError{-32601, "Method not found"}
 	}
@@ -645,6 +647,15 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	if v.a.Session.ID() != a.SessionID {
 		return nil, &rpcError{-32602, "Session is not active"}
+	}
+	if p.Method == "libfx/yield" {
+		if !s.embeddedClient {
+			return nil, &rpcError{-32601, "Method not found"}
+		}
+		if v.busy() {
+			v.yieldRequested.Store(true)
+		}
+		return object{}, nil
 	}
 	if p.Method == "libfx/steer" || p.Method == "libfx/withdraw" {
 		if !s.embeddedClient || !observerTurnID.MatchString(a.ID) {
@@ -807,6 +818,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 		}
 	}
+	v.yieldRequested.Store(false)
 	v.steering = steering
 	v.a.PlaceSteering = func(partial string) (bool, error) { return steering.place(s, v, partial) }
 	turn, cancel := context.WithCancelCause(ctx)
@@ -836,6 +848,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		var err error
 		var issue *rpcError
 		if s.embeddedClient {
+			v.a.ShouldYield = func() bool {
+				return v.yieldRequested.Load() || a.Meta.FX.YieldAt > 0 && time.Now().UnixMilli() >= a.Meta.FX.YieldAt
+			}
 			v.a.ClientFollowUp = a.Meta.FX.FollowUp
 			v.a.ClientTurnID = clientTurnID(a.Meta.FX.TurnID)
 		}
@@ -855,6 +870,8 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			switch {
 			case turn.Err() != nil:
 				outcome = "cancelled"
+			case errors.Is(err, agent.ErrTurnYielded):
+				outcome = "yielded"
 			case err != nil || issue != nil:
 				outcome = "failed"
 			}
@@ -865,6 +882,8 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		case turn.Err() != nil:
 			issue = nil
 			reason = "cancelled"
+		case errors.Is(err, agent.ErrTurnYielded):
+			reason = "yielded"
 		case errors.Is(err, agent.ErrTurnCrashLoop):
 			issue = crashLoopError
 		case errors.Is(err, agent.ErrPromptBlocked):
@@ -898,7 +917,8 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			s.update(v.a.Session.ID(), object{"sessionUpdate": "usage_update", "used": contextUsed, "size": window.ContextWindow()})
 		}
 		v.a.PlaceSteering = nil
-		absorbed, dropped, dropIssue := steering.finish(errors.Is(context.Cause(turn), agent.ErrSessionClosing))
+		v.a.ShouldYield = nil
+		absorbed, dropped, dropIssue := steering.finish(reason == "yielded" || errors.Is(context.Cause(turn), agent.ErrSessionClosing))
 		close(done)
 		s.reply(p.ID, object{"stopReason": reason, "usage": promptUsage(usage)}, issue)
 		for _, id := range absorbed {

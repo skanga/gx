@@ -1441,6 +1441,16 @@ func (s *Session) CheckpointRequest(progress model.TurnSummary, turn UpdateTurn)
 	return s.save(next)
 }
 
+// YieldRequest records the next step and marks the pause as deliberate.
+func (s *Session) YieldRequest(progress model.TurnSummary, turn UpdateTurn) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	next.PendingProgress, next.UpdateTurn = &progress, &turn
+	next.TurnRunning, next.TurnYielded = false, true
+	return s.save(next)
+}
+
 func (s *Session) SuspendRequest(system string, progress model.TurnSummary) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

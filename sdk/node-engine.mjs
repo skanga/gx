@@ -142,22 +142,22 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
     if (handedOff) throw new Error('gx engine handed off its session; reopen it to continue');
     if (active) throw new Error('gx engine already has an active turn');
   }
-  function prompt(input, { signal, turnId = randomUUID() } = {}) {
+  function prompt(input, { signal, turnId = randomUUID(), yieldAt } = {}) {
     checkIdle();
     if (typeof turnId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(turnId)) throw new TypeError('invalid turnId');
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
     if (!Array.isArray(blocks) || !blocks.length) throw new TypeError('expected prompt text or content blocks');
-    return start(blocks, signal, turnId, false);
+    return start(blocks, signal, turnId, false, false, yieldAt);
   }
-  function resume({ signal } = {}) {
+  function resume({ signal, yieldAt } = {}) {
     checkIdle();
-    if (resumable) return start([], signal, savedTurnId, true);
+    if (resumable) return start([], signal, savedTurnId, true, false, yieldAt);
     if (!nextFollowUp) return null;
-    return startFollowUp(nextFollowUp, signal);
+    return startFollowUp(nextFollowUp, signal, yieldAt);
   }
-  function startFollowUp(id, signal) {
+  function startFollowUp(id, signal, yieldAt) {
+    const turn = start([], signal, id, false, true, yieldAt);
     if (nextFollowUp === id) nextFollowUp = undefined;
-    const turn = start([], signal, id, false, true);
     if (following[0]?.id === id) following.shift().resolve(turn);
     return turn;
   }
@@ -189,7 +189,11 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
     });
     return Object.assign(started, { id, accepted });
   }
-  function start(blocks, signal, turnId, recovery, followUp = false) {
+  function start(blocks, signal, turnId, recovery, followUp = false, yieldAt) {
+    if (yieldAt !== undefined && (!Number.isSafeInteger(yieldAt) || yieldAt <= 0)) {
+      throw new TypeError('yieldAt must be a positive integer in milliseconds since the epoch');
+    }
+    let yieldRequest;
     const events = new Readable({ objectMode: true, read() {} });
     const controller = new AbortController();
     const turn = { events, tools: new Map(), controller };
@@ -202,7 +206,7 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
       controller.abort();
       send({ method: 'session/cancel', params: { sessionId, _meta: { fx: { handoff: handedOff } } } });
     }
-    const result = request('session/prompt', { sessionId, prompt: blocks, _meta: { fx: { turnId, continueRecovery: recovery, followUp } } })
+    const result = request('session/prompt', { sessionId, prompt: blocks, _meta: { fx: { turnId, continueRecovery: recovery, followUp, yieldAt } } })
       .finally(() => {
         active = undefined;
         signal?.removeEventListener('abort', cancel);
@@ -215,6 +219,11 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
     if (signal?.aborted) cancel();
     return {
       id: turnId, cancel, result,
+      yield() {
+        if (active !== turn || controller.signal.aborted) return Promise.resolve();
+        yieldRequest ??= request('libfx/yield', { sessionId }).then(() => undefined);
+        return yieldRequest;
+      },
       steer(input, id = 'in_' + randomUUID()) {
         const accepted = (async () => {
           if (active !== turn || controller.signal.aborted) throw new Error('no prompt is running');

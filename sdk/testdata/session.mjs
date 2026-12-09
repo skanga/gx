@@ -14,6 +14,12 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
   workspace, sessionId, confirm: async ({ toolCall }) => {
     assert.equal(toolCall.title.includes('read_file'), true);
     approvals++;
+    if (scenario === 'yield' && !sessionId) {
+      const a = turn.yield();
+      assert.equal(turn.yield(), a);
+      await a;
+      return true;
+    }
     if (approvals === 1 && !sessionId) {
       const retained = turn.steer([{ type: 'text', text: 'Guidance to retain.' }], 'steer-1');
       const removed = turn.steer('Guidance to withdraw.');
@@ -27,7 +33,22 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
     return true;
   },
 });
-try {
+async function testYield() {
+  assert.throws(() => engine.prompt('invalid', {yieldAt: -1}), /yieldAt/);
+  turn = sessionId ? engine.resume({ yieldAt: 1 }) : engine.prompt('Read note twice.', {turnId: 'yield-turn'});
+  assert.equal(turn.id, 'yield-turn');
+  assert.equal((await turn.result).stopReason, 'yielded');
+  assert.equal(approvals, 1);
+  if (sessionId) {
+    turn = engine.resume({ yieldAt: 1 });
+    assert.equal(turn.id, 'yield-turn');
+    assert.equal((await turn.result).stopReason, 'end_turn');
+    assert.equal(engine.resume(), null);
+    assert.equal(approvals, 1);
+  }
+}
+
+async function testConversation() {
   turn = sessionId ? engine.resume() : engine.prompt('Read note.txt.');
   assert.ok(turn);
   if (sessionId) assert.equal(turn.id, scenario === 'crash' ? null : 'transfer-1');
@@ -78,6 +99,10 @@ try {
     assert.equal((await wait.result).stopReason, 'cancelled');
     assert.throws(() => engine.resume(), /handed off/);
   }
+}
+try {
+  if (scenario === 'yield') await testYield();
+  else await testConversation();
   console.log(engine.sessionId);
 } finally {
   await engine.close();

@@ -41,6 +41,8 @@ var ErrTurnCrashLoop = errors.New("This turn crashed gx three times, so gx stopp
 
 var ErrUserInterrupt = errors.New("user interrupted turn")
 
+var ErrTurnYielded = errors.New("turn yielded")
+
 var ErrSessionClosing = errors.New("session closing")
 
 var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-up prompt if needed.")
@@ -92,6 +94,7 @@ type TurnObserver interface {
 }
 
 type Agent struct {
+	ShouldYield    func() bool
 	ClientFollowUp bool
 	ClientTurnID   string // Host identifier saved with the accepted user message.
 	reviewTraces   reviewTraceHistory
@@ -632,7 +635,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	ownsTurn := resume
 	savedSystem := basePrompt
 	defer func() {
-		if runErr == nil || !ownsTurn || !a.Session.HasPendingTurn() {
+		if runErr == nil || runErr == ErrTurnYielded || !ownsTurn || !a.Session.HasPendingTurn() {
 			return
 		}
 		var failure *ProviderTurnError
@@ -1205,6 +1208,13 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	for step := checkpoint.Step; a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {
 		if err = ctx.Err(); err != nil {
 			return err
+		}
+		if submitted && a.ShouldYield != nil && a.ShouldYield() {
+			held := session.UpdateTurn{Step: step, System: system, StartNote: startNote, TeamNote: teamNote}
+			if err := a.Session.YieldRequest(*progress.summaryAt(time.Now()), held); err != nil {
+				return err
+			}
+			return ErrTurnYielded
 		}
 		if a.Observer != nil {
 			a.Observer.BeginStep(step + 1)

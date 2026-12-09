@@ -31,6 +31,7 @@ export type GxTurnEvent =
 export interface GxTurn extends AsyncIterable<GxTurnEvent> {
   readonly id: string | null;
   result: Promise<{ stopReason: string; usage: Record<string, number> }>;
+  yield(): Promise<void>;
   steer(input: string | readonly { type: 'text'; text: string }[], id?: string): Promise<{ id: string }> & { readonly id: string };
   withdraw(id: string): Promise<'withdrawn' | 'already_placed'>;
   cancel(options?: { reason?: 'handoff' }): void;
@@ -38,12 +39,12 @@ export interface GxTurn extends AsyncIterable<GxTurnEvent> {
 
 export interface GxEngine {
   readonly sessionId: string;
-  prompt(input: string | readonly { type: string; [key: string]: unknown }[], options?: { signal?: AbortSignal; turnId?: string }): GxTurn;
+  prompt(input: string | readonly { type: string; [key: string]: unknown }[], options?: { signal?: AbortSignal; turnId?: string; yieldAt?: number }): GxTurn;
   followUp(input: string | readonly { type: 'text'; text: string }[]): Promise<GxTurn> & {
     readonly id: string;
     readonly accepted: Promise<{ id: string }>;
   };
-  resume(options?: { signal?: AbortSignal }): GxTurn | null;
+  resume(options?: { signal?: AbortSignal; yieldAt?: number }): GxTurn | null;
   close(): Promise<void>;
 }
 
