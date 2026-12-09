@@ -118,6 +118,7 @@ type Message struct {
 	RuntimeUpdate string `json:",omitempty"` // Later instructions applied after this boundary.
 	RuntimeNote   bool   `json:"-"`          // In-conversation system note projected for the provider.
 	// Gateway GPT turns retain their effort decision across retries and resume.
+	ClientTurnID   string `json:",omitempty"`
 	TurnEffort     string `json:",omitempty"`
 	EffortUpdate   string `json:",omitempty"`
 	EffortRevision int    `json:",omitempty"` // One plus the checkpoint count at the decision.

@@ -358,6 +358,13 @@ try {
 ```
 
 Pass the saved `engine.sessionId` as `sessionId` to reopen the conversation.
+After a process exits during a model request, call `engine.resume()` on the
+reopened session. It returns a streaming turn, or `null` when there is no
+unfinished work. To transfer an active turn deliberately, call
+`turn.cancel({ reason: "handoff" })`, await `turn.result`, and close the
+engine before opening its session in the next host. A resumed JavaScript
+turn retains its original ID. A turn started without a host ID returns
+`null` for its ID.
 
 ## Verify a build
 

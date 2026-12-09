@@ -32,6 +32,7 @@ function turnEvent(update, tools) {
 // Use the same client over a native stream or an editor transport.
 export async function connectEngine(stream, { workspace, sessionId, onEvent, confirm }) {
   const requests = new Map();
+  let resumable = false, savedTurnId = null, handedOff = false;
   let active, closing, ended = false, seq = 0;
   function emit(type, fields = {}) {
     onEvent?.({ type, timestamp: performance.now(), ...fields });
@@ -76,9 +77,17 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
       emit('acp.receive', { message: msg });
       if (msg.method === 'session/request_permission') {
         permission(msg, active).catch(err => stream.destroy(err));
-      } else if (msg.method === 'session/update' && active && msg.params.sessionId === sessionId) {
-        const event = turnEvent(msg.params.update, active.tools);
-        if (event) active.events.push(event);
+      } else if (msg.method === 'session/update' && msg.params.sessionId === sessionId) {
+        const update = msg.params.update;
+        const state = update._meta?.fx;
+        if (update.sessionUpdate === 'session_info_update' && typeof state?.resumable === 'boolean') {
+          resumable = state.resumable;
+          savedTurnId = state.turnId || null;
+        }
+        if (active) {
+          const event = turnEvent(update, active.tools);
+          if (event) active.events.push(event);
+        }
       } else if (msg.method && msg.id != null) {
         send({ id: msg.id, error: { code: -32601, message: 'Unsupported client method' } });
       } else if (!msg.method && requests.has(msg.id)) {
@@ -107,21 +116,36 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
     await close().catch(() => {});
     throw err;
   }
-  function prompt(input, { signal, turnId = randomUUID() } = {}) {
+  function checkIdle() {
     if (ended || closing) throw new Error('gx engine closed');
+    if (handedOff) throw new Error('gx engine handed off its session; reopen it to continue');
     if (active) throw new Error('gx engine already has an active turn');
+  }
+  function prompt(input, { signal, turnId = randomUUID() } = {}) {
+    checkIdle();
+    if (typeof turnId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(turnId)) throw new TypeError('invalid turnId');
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
     if (!Array.isArray(blocks) || !blocks.length) throw new TypeError('expected prompt text or content blocks');
+    return start(blocks, signal, turnId, false);
+  }
+  function resume({ signal } = {}) {
+    checkIdle();
+    if (!resumable) return null;
+    return start([], signal, savedTurnId, true);
+  }
+  function start(blocks, signal, turnId, recovery) {
     const events = new Readable({ objectMode: true, read() {} });
     const controller = new AbortController();
     const turn = { events, tools: new Map(), controller };
     active = turn;
-    function cancel() {
+    function cancel({ reason } = {}) {
+      if (reason !== undefined && reason !== 'handoff') throw new TypeError('invalid cancellation reason');
       if (active !== turn || controller.signal.aborted || closing || ended) return;
+      handedOff = reason === 'handoff';
       controller.abort();
-      send({ method: 'session/cancel', params: { sessionId } });
+      send({ method: 'session/cancel', params: { sessionId, _meta: { fx: { handoff: handedOff } } } });
     }
-    const result = request('session/prompt', { sessionId, prompt: blocks, _meta: { fx: { turnId } } })
+    const result = request('session/prompt', { sessionId, prompt: blocks, _meta: { fx: { turnId, continueRecovery: recovery } } })
       .finally(() => {
         active = undefined;
         signal?.removeEventListener('abort', cancel);
@@ -139,5 +163,5 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
       },
     };
   }
-  return { sessionId, prompt, close };
+  return { sessionId, prompt, resume, close };
 }

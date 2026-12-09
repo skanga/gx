@@ -29,14 +29,15 @@ export type GxTurnEvent =
   | { type: 'tool_end'; id: string; name: string; content?: string; isError: boolean };
 
 export interface GxTurn extends AsyncIterable<GxTurnEvent> {
-  readonly id: string;
+  readonly id: string | null;
   result: Promise<{ stopReason: string; usage: Record<string, number> }>;
-  cancel(): void;
+  cancel(options?: { reason?: 'handoff' }): void;
 }
 
 export interface GxEngine {
   readonly sessionId: string;
   prompt(input: string | readonly { type: string; [key: string]: unknown }[], options?: { signal?: AbortSignal; turnId?: string }): GxTurn;
+  resume(options?: { signal?: AbortSignal }): GxTurn | null;
   close(): Promise<void>;
 }
 

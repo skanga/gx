@@ -458,7 +458,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			FX struct {
 				Hooks, TurnID                        json.RawMessage
 				SystemPrompt                         json.RawMessage
-				ProfileMCPServers, Steer             bool
+				ProfileMCPServers, Steer, Handoff    bool
 				Rerun, FreshOutput, ContinueRecovery json.RawMessage
 			}
 		} `json:"_meta"`
@@ -647,7 +647,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	if p.Method == "session/cancel" {
 		if v.busy() && v.cancel != nil {
-			v.cancel(agent.ErrEditorPromptCancelled)
+			if s.embeddedClient && a.Meta.FX.Handoff {
+				v.cancel(agent.ErrSessionClosing)
+			} else {
+				v.cancel(agent.ErrEditorPromptCancelled)
+			}
 		}
 		return json.RawMessage("null"), nil
 	}
@@ -784,6 +788,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		var err error
 		var issue *rpcError
+		if s.embeddedClient {
+			v.a.ClientTurnID = clientTurnID(a.Meta.FX.TurnID)
+		}
 		observer := s.beginObservedTurn(v, a.Meta.FX.TurnID, prompt, recovery)
 		if observer != nil {
 			v.a.Observer = observer
@@ -836,7 +843,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				issue = &rpcError{-32603, err.Error()}
 			}
 		}
-		if issue == nil && reason != "cancelled" {
+		if s.embeddedClient || (issue == nil && reason != "cancelled") {
 			s.sessionInfo(v.a.Session)
 		}
 		if window, ok := v.a.Provider.(interface{ ContextWindow() uint32 }); ok && contextUsed > 0 && window.ContextWindow() > 0 {

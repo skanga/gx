@@ -92,6 +92,7 @@ type TurnObserver interface {
 }
 
 type Agent struct {
+	ClientTurnID string // Host identifier saved with the accepted user message.
 	reviewTraces reviewTraceHistory
 	// EditorUltrafastOverride applies only to this activation of the saved session.
 	EditorUltrafastOverride atomic.Pointer[bool]
@@ -830,7 +831,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			displaced = a.Session.InterruptedTurn()
 		}
 		fresh := a.Session.CanGenerateTitle()
-		m := model.Message{Role: "user", TurnEffort: gatewayEffort, ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, ContextNote: promptContext}
+		m := model.Message{Role: "user", ClientTurnID: a.ClientTurnID, TurnEffort: gatewayEffort, ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, ContextNote: promptContext}
 		if a.children != nil && a.children.nextPrompt != nil {
 			accepted := a.children.nextPrompt
 			m.SkillContext, m.SentAtMS = accepted.SkillContext, accepted.SentAtMS

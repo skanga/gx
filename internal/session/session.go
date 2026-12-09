@@ -1294,6 +1294,22 @@ func (s *Session) HasPendingTurn() bool {
 	return s.state.SuspendedSystem != nil
 }
 
+// PendingClientTurn returns the host identifier of the unfinished turn. Older
+// sessions and turns started from the CLI can have an empty identifier.
+func (s *Session) PendingClientTurn() (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.SuspendedSystem == nil {
+		return "", false
+	}
+	for i := len(s.state.Messages) - 1; i >= 0; i-- {
+		if m := &s.state.Messages[i]; m.Role == "user" {
+			return m.ClientTurnID, true
+		}
+	}
+	return "", true
+}
+
 func (snap *snapshot) stoppedBeforeFinish() bool {
 	return snap.SuspendedSystem != nil && snap.UpdateTurn == nil && !snap.TurnYielded
 }

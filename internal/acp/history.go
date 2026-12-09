@@ -61,7 +61,12 @@ func (s *server) update(id string, data object) error {
 
 func (s *server) sessionInfo(saved *session.Session) error {
 	title, updated := saved.DisplayMetadata()
-	return s.update(saved.ID(), object{"sessionUpdate": "session_info_update", "title": title, "updatedAt": updated.UTC().Format(time.RFC3339Nano)})
+	update := object{"sessionUpdate": "session_info_update", "title": title, "updatedAt": updated.UTC().Format(time.RFC3339Nano)}
+	if s.embeddedClient {
+		id, pending := saved.PendingClientTurn()
+		update["_meta"] = object{"fx": object{"resumable": pending, "turnId": id}}
+	}
+	return s.update(saved.ID(), update)
 }
 
 func (s *server) replay(saved *session.Session) error {

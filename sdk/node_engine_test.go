@@ -5,6 +5,7 @@ package sdk_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -31,7 +32,23 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 2; run++ {
+	for run := 0; run < 3; run++ {
+		scenario := "handoff"
+		if run == 2 {
+			scenario = "crash"
+			helper := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInterruptedSDKProcess$")
+			helper.Env = append(os.Environ(), "GX_TEST_CRASH_WORKSPACE="+root, "GX_TEST_CRASH_PROFILE="+state)
+			out, err := helper.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 42 {
+				t.Fatalf("expected interrupted provider request: %v %s", err, out)
+			}
+			data, err := os.ReadFile(filepath.Join(root, "crash-session"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			id = string(data)
+		}
 		requests := 0
 		client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Path == "/v1/models" {
@@ -45,7 +62,17 @@ func TestNodeEngineTurns(t *testing.T) {
 			if run == 0 && (requests == 1 || requests == 3) {
 				return response(r, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"read1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}]}`), nil
 			}
-			if !bytes.Contains(body, []byte("content from file")) {
+			if run == 0 && requests == 4 {
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			if run == 1 && bytes.Count(body, []byte("Read note.txt again and report.")) != 1 {
+				t.Error("resumed request must contain the pending prompt exactly once")
+			}
+			if run == 2 && bytes.Count(body, []byte("Recover after exit.")) != 1 {
+				t.Error("crashed prompt must appear exactly once")
+			}
+			if run != 2 && !bytes.Contains(body, []byte("content from file")) {
 				t.Error("tool result missing from conversation")
 			}
 			return response(r, `{"choices":[{"delta":{"content":"Checked."},"finish_reason":"stop"}]}`), nil
@@ -58,7 +85,7 @@ func TestNodeEngineTurns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(ctx, node, "testdata/session.mjs", root, id)
+		cmd := exec.CommandContext(ctx, node, "testdata/session.mjs", root, id, scenario)
 		cmd.ExtraFiles = []*os.File{childRead, childWrite}
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -82,4 +109,29 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		id = got
 	}
+}
+
+// The helper exits from inside the provider request, while the session writer
+// and active turn are still open. The parent reopens the profile from Node.
+func TestInterruptedSDKProcess(t *testing.T) {
+	root := os.Getenv("GX_TEST_CRASH_WORKSPACE")
+	if root == "" {
+		t.Skip("subprocess helper")
+	}
+	client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			os.Exit(42)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture"}]}`))}, nil
+	})}
+	engine, err := sdk.Open(sdk.Options{Workspace: root, StateDir: os.Getenv("GX_TEST_CRASH_PROFILE"), Model: "fixture", APIKey: "fixture", HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	if err := os.WriteFile(filepath.Join(root, "crash-session"), []byte(engine.ID()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = engine.Prompt(context.Background(), "Recover after exit.")
+	t.Fatalf("expected provider request: %v", err)
 }

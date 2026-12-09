@@ -46,11 +46,16 @@ type observedTurn struct {
 
 var observerTurnID = regexp.MustCompile("^[a-zA-Z0-9._-]{1,128}$")
 
-func (s *server) beginObservedTurn(v *active, rawID json.RawMessage, prompt string, resumed bool) *observedTurn {
+func clientTurnID(rawID json.RawMessage) string {
 	var turnID string
 	if json.Unmarshal(rawID, &turnID) != nil || !observerTurnID.MatchString(turnID) {
 		turnID = ""
 	}
+	return turnID
+}
+
+func (s *server) beginObservedTurn(v *active, rawID json.RawMessage, prompt string, resumed bool) *observedTurn {
+	turnID := clientTurnID(rawID)
 	id := v.a.Session.ID()
 	return s.startObservedTurn(v.hooks.Load(), id, id, nil, nil, turnID, prompt, resumed)
 }
