@@ -231,3 +231,54 @@ func TestVisionRetriesUnexpectedProviderToolCall(t *testing.T) {
 		t.Fatalf("attempts=%d result=%+v error=%v", attempts, result, err)
 	}
 }
+
+func TestNativeImageTurnOmitsFallbackVisionBatch(t *testing.T) {
+	native := true
+	c := Client{Model: "eyes", Connection: &profile.ModProvider{Name: "local", Protocol: "openai-chat-completions", BaseURL: "http://localhost/v1", Models: []profile.ConnectionModel{{ID: "eyes", Vision: &native}}}}
+	var body string
+	c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		body = string(data)
+		io.WriteString(w, events(chatStop, "[DONE]"))
+	}))
+	rejection := c.UnavailableVisionResult(context.Background())
+	if !strings.Contains(rejection, "Continue using the model's native image input without Vision.") {
+		t.Fatalf("wrong recovery guidance: %s", rejection)
+	}
+	history := []model.Message{
+		{Role: "user", Content: "inspect", Images: []model.Image{{ID: 1, MediaType: "image/png", Base64: pngFrame(1, 1, 65)}}},
+		{Role: "assistant", Content: "checking both", Calls: []model.Call{{ID: "a", Name: "vision", Arguments: "{}"}, {ID: "b", Name: "read_file", Arguments: "{}"}}},
+		{Role: "tool", ToolCallID: "b", Content: "file evidence"},
+		{Role: "tool", ToolCallID: "a", Content: "obsolete fallback answer"},
+		{Role: "user", Content: "continue", OpensPromptTurn: true},
+		{Role: "assistant", Calls: []model.Call{{ID: "a", Name: "vision", Arguments: "{}"}}},
+		{Role: "tool", ToolCallID: "a", Content: rejection},
+	}
+	if _, err := c.Turn(context.Background(), history, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"data:image/png", "checking both", "read_file", "file evidence", "Vision is unavailable for this request."} {
+		if !strings.Contains(body, s) {
+			t.Errorf("request missing %q", s)
+		}
+	}
+	if strings.Contains(body, "obsolete fallback answer") || strings.Count(body, `"name":"vision"`) != 1 || len(history[1].Calls) != 2 {
+		t.Fatal("incorrect vision call projection", body)
+	}
+}
+
+func TestNativeVisionKeepsGatewayCallSignatureWithItsSibling(t *testing.T) {
+	parts := []json.RawMessage{
+		json.RawMessage(`{"type":"gx-local-call","index":0,"providerOptions":{"signature":"old"}}`),
+		json.RawMessage(`{"type":"gx-local-call","index":1,"providerOptions":{"signature":"keep"}}`),
+	}
+	m := model.Message{Role: "assistant", Gateway: &model.GatewayReplay{Parts: parts}, Calls: []model.Call{{ID: "a", Name: "vision", Arguments: "{}"}, {ID: "b", Name: "read_file", Arguments: "{}"}}}
+	projected := projectNativeVision([]model.Message{m}, 0)
+	encoded, err := json.Marshal(gatewayMessageParts("native", projected[0]))
+	if err != nil || !strings.Contains(string(encoded), `"signature":"keep"`) || strings.Contains(string(encoded), `"signature":"old"`) || !strings.Contains(string(encoded), `"toolCallId":"b"`) || len(m.Gateway.Parts) != 2 {
+		t.Fatalf("gateway replay: %s, %v", encoded, err)
+	}
+}

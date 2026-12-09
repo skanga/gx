@@ -26,6 +26,19 @@ func (c *Client) VisionRoute(ctx context.Context) (string, bool) {
 	return c.Connection.VisionModel, c.textOnlyModel(c.Model)
 }
 
+// UnavailableVisionResult explains an out-of-route tool call to the model.
+func (c *Client) UnavailableVisionResult(ctx context.Context) string {
+	caps, _ := c.modelCapabilities(ctx, c.Model)
+	suggestion := "Continue without Vision."
+	if caps.ImageInput != nil && *caps.ImageInput || caps.ImageInput == nil && c.Protocol != "gateway" {
+		suggestion = "Continue using the model's native image input without Vision."
+	}
+	data, _ := json.Marshal(object{"error": object{"type": "tool_execution_failed", "tool_name": "vision", "message": nativeVisionUnavailable, "suggestion": suggestion}})
+	return string(data)
+}
+
+const nativeVisionUnavailable = "Vision is unavailable for this request."
+
 func visionSchema(n int) object {
 	text := object{"type": "string"}
 	list := object{"type": "array", "items": text}
@@ -321,6 +334,9 @@ func hasPromptImages(history []model.Message) bool {
 // request. Retain their original turn and explain each omission in place.
 func projectEarlierImages(history []model.Message, current int, supported *bool) []model.Message {
 	if supported != nil && *supported {
+		if hasPromptImages(history) {
+			return projectNativeVision(history, current)
+		}
 		return history
 	}
 	reason := "gx could not confirm image input support for this model (the model is not listed in the model catalog, or the catalog is unavailable). It stays in this session and can be sent again once support is confirmed; until then, ask the user to describe it if you need it."
@@ -344,6 +360,103 @@ func projectEarlierImages(history []model.Message, current int, supported *bool)
 	}
 	if out == nil {
 		return history
+	}
+	return out
+}
+
+// projectNativeVision removes fallback evidence from the outgoing request.
+// Tool IDs belong to their assistant batch and may recur after a model switch.
+func projectNativeVision(history []model.Message, current int) []model.Message {
+	var out []model.Message
+	for i := 0; i < len(history); i++ {
+		m := history[i]
+		if m.Role != "assistant" || !slices.ContainsFunc(m.Calls, func(c model.Call) bool { return c.Name == "vision" }) {
+			if out != nil {
+				out = append(out, m)
+			}
+			continue
+		}
+		end := i + 1
+		rejections := make(map[string]bool)
+		for end < len(history) && history[end].Role == "tool" {
+			if i >= current && isNativeVisionRejection(history[end].Content) {
+				rejections[history[end].ToolCallID] = true
+			}
+			end++
+		}
+		removed := make(map[string]bool)
+		indices := make([]int, len(m.Calls))
+		var kept []model.Call
+		for idx, call := range m.Calls {
+			if call.Name == "vision" && !rejections[call.ID] {
+				removed[call.ID] = true
+				indices[idx] = -1
+				continue
+			}
+			indices[idx] = len(kept)
+			kept = append(kept, call)
+		}
+		if len(removed) == 0 {
+			if out != nil {
+				out = append(out, m)
+			}
+			continue
+		}
+		if out == nil {
+			out = make([]model.Message, 0, len(history))
+			out = append(out, history[:i]...)
+		}
+		if len(kept) > 0 || m.Content != "" {
+			m.Calls = kept
+			m.Chat = nil // Chat reasoning is bound to the exact ordered call list.
+			if m.Gateway != nil {
+				replay := *m.Gateway
+				replay.Parts = projectGatewayLocalCalls(replay.Parts, indices)
+				m.Gateway = &replay
+			}
+			out = append(out, m)
+		}
+		for _, result := range history[i+1 : end] {
+			if !removed[result.ToolCallID] {
+				out = append(out, result)
+			}
+		}
+		i = end - 1
+	}
+	if out == nil {
+		return history
+	}
+	return out
+}
+
+func isNativeVisionRejection(content string) bool {
+	var result struct {
+		Error struct {
+			Type, Message string
+			Tool          string `json:"tool_name"`
+		}
+	}
+	return json.Unmarshal([]byte(content), &result) == nil && result.Error.Type == "tool_execution_failed" && result.Error.Tool == "vision" && result.Error.Message == nativeVisionUnavailable
+}
+
+func projectGatewayLocalCalls(parts []json.RawMessage, indices []int) []json.RawMessage {
+	out := make([]json.RawMessage, 0, len(parts))
+	for _, raw := range parts {
+		var ref struct {
+			Type            string          `json:"type"`
+			Index           int             `json:"index"`
+			ProviderOptions json.RawMessage `json:"providerOptions,omitempty"`
+		}
+		if json.Unmarshal(raw, &ref) == nil && ref.Type == "gx-local-call" {
+			if ref.Index < 0 || ref.Index >= len(indices) || indices[ref.Index] < 0 {
+				continue
+			}
+			if newIndex := indices[ref.Index]; newIndex != ref.Index {
+				ref.Index = newIndex
+				raw, _ = json.Marshal(ref)
+			}
+		}
+		out = append(out, raw)
 	}
 	return out
 }

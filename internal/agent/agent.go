@@ -1489,6 +1489,14 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		lifecycle := toolHooks{agent: a, capture: progress.capture}
 		effectiveCalls := slices.Clone(reply.Calls)
 		for i, call := range effectiveCalls {
+			if call.Name == "vision" && turnWorkspace.InspectImages == nil {
+				if p, ok := a.Provider.(interface{ UnavailableVisionResult(context.Context) string }); ok {
+					if err := a.recordSkipped(call, "error", p.UnavailableVisionResult(ctx)); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			if visionRequired && call.ArgumentError == "" {
 				req, parseErr := workspace.ParseVisionRequest(call.Arguments)
 				if call.Name != "vision" || parseErr != nil || len(req.IDs) == 0 {
