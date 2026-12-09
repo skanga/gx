@@ -14,10 +14,12 @@ export interface GxCoreOptions {
   permissionMode?: 'ask' | 'auto' | 'full-access';
 }
 
+export interface GxCheckpointMeta { libfxVersion: string; toolSchemaHash: string; model: string }
+
 export interface GxEngineOptions extends GxCoreOptions {
   sessionId?: string;
   checkpoint?: ArrayBuffer | ArrayBufferView;
-  onEvent?(event: { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown }): void;
+  onEvent?(event: { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown } | { type: 'checkpoint.mismatch'; timestamp: number; sessionId: string; changed: (keyof GxCheckpointMeta)[]; saved: GxCheckpointMeta; current: GxCheckpointMeta }): void;
   confirm?(params: {
     sessionId: string;
     toolCall: { toolCallId: string; title: string; [key: string]: unknown };

@@ -48,13 +48,18 @@ type checkpointTurn struct {
 	Replay    json.RawMessage      `json:"provider_replay,omitempty"`
 }
 type engineHistory struct {
-	operations  []Operation
-	checkpoints []Checkpoint
-	History     []checkpointTurn `json:"history"`
-	Usage       *model.Usage     `json:"usage"`
+	restoredMeta CheckpointMeta
+	Meta         json.RawMessage `json:"meta,omitempty"`
+	operations   []Operation
+	checkpoints  []Checkpoint
+	History      []checkpointTurn `json:"history"`
+	Usage        *model.Usage     `json:"usage"`
 }
 
 func (s *Session) EngineCheckpoint() ([]byte, error) {
+	return s.EngineCheckpointWithMeta(CheckpointMeta{})
+}
+func (s *Session) EngineCheckpointWithMeta(meta CheckpointMeta) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	msgs := s.state.Messages
@@ -63,6 +68,12 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 	}
 
 	h := engineHistory{History: []checkpointTurn{}, Usage: new(model.Usage)}
+	if !meta.valid() {
+		return nil, errCheckpointMeta
+	}
+	if meta != (CheckpointMeta{}) {
+		h.Meta, _ = json.Marshal(meta)
+	}
 	h.Usage.Add(s.state.ImportedUsage)
 	for _, m := range msgs {
 		h.Usage.Add(m.Usage)
@@ -331,6 +342,11 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 	if json.Unmarshal(historyJSON, &h) != nil || h.History == nil || h.Usage == nil || len(h.History) > 1024 {
 		return h, nil, invalidCheckpoint
 	}
+	meta, err := ParseCheckpointMeta(h.Meta)
+	if err != nil {
+		return h, nil, invalidCheckpoint
+	}
+	h.restoredMeta = meta
 	used := 0
 	var msgs []model.Message
 	calls := map[string]model.Call{}
@@ -505,6 +521,10 @@ func (s *Session) RestoreEngineCheckpointWithImages(data []byte, readImage func(
 		return errors.New("checkpoint requires an empty session")
 	}
 	next.Interrupted = len(h.History) > 0 && h.History[len(h.History)-1].Kind == "interrupted"
+	next.ImportedCheckpointMeta = nil
+	if h.restoredMeta != (CheckpointMeta{}) {
+		next.ImportedCheckpointMeta = &h.restoredMeta
+	}
 	next.Checkpoints = h.checkpoints
 	next.Messages, next.ImportedUsage, next.Operations = msgs, h.Usage, h.operations
 	return s.save(next)

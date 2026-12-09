@@ -144,8 +144,17 @@ func openAgent(opts Options) (*agent.Agent, error) {
 // ID identifies the session for a later Open with the same workspace and profile.
 func (e *Engine) ID() string { return e.a.Session.ID() }
 
+// CheckpointMeta identifies the runtime, tool set, and model that saved a checkpoint.
+type CheckpointMeta = session.CheckpointMeta
+
+// RestoredCheckpointMeta returns the metadata from the imported checkpoint.
+func (e *Engine) RestoredCheckpointMeta() CheckpointMeta { return e.a.Session.RestoredCheckpointMeta() }
+
 // Checkpoint exports completed and interrupted turns from an idle engine.
-func (e *Engine) Checkpoint() ([]byte, error) {
+func (e *Engine) Checkpoint() ([]byte, error) { return e.CheckpointWithMeta(CheckpointMeta{}) }
+
+// CheckpointWithMeta attaches host-supplied metadata to the exported history.
+func (e *Engine) CheckpointWithMeta(meta CheckpointMeta) ([]byte, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -154,7 +163,7 @@ func (e *Engine) Checkpoint() ([]byte, error) {
 	if e.cancel != nil {
 		return nil, ErrBusy
 	}
-	return e.a.Session.EngineCheckpoint()
+	return e.a.Session.EngineCheckpointWithMeta(meta)
 }
 
 // Prompt runs a turn, including tool calls, and returns its assistant text.

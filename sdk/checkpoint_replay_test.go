@@ -495,3 +495,51 @@ func TestSDKTransfersCancelledTurn(t *testing.T) {
 		t.Fatalf("fresh session: seen=%t error=%v", seen, err)
 	}
 }
+
+func TestSDKCheckpointMetadata(t *testing.T) {
+	data, err := os.ReadFile("../internal/session/testdata/engine-v2-metadata.fxcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := sdk.Options{Workspace: t.TempDir(), StateDir: t.TempDir(), Checkpoint: data, Model: "fixture", APIKey: "fixture"}
+	e, err := sdk.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sdk.CheckpointMeta{LibFXVersion: "2", ToolSchemaHash: "schema-A", Model: "fixture-A"}
+	if got := e.RestoredCheckpointMeta(); got != want {
+		t.Fatalf("restored metadata = %+v", got)
+	}
+	opts.SessionID = e.ID()
+	opts.Checkpoint = nil
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e, err = sdk.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if got := e.RestoredCheckpointMeta(); got != want {
+		t.Fatalf("reopened metadata = %+v", got)
+	}
+	current := sdk.CheckpointMeta{LibFXVersion: "gx-test", ToolSchemaHash: "schema-B", Model: "fixture-B"}
+	data, err = e.CheckpointWithMeta(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.SessionID = ""
+	opts.Checkpoint = data
+	other, err := sdk.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if got := other.RestoredCheckpointMeta(); got != current {
+		t.Fatalf("export metadata = %+v", got)
+	}
+	current.Model = strings.Repeat("€", 342)
+	if _, err = e.CheckpointWithMeta(current); err == nil {
+		t.Fatal("accepted model over byte limit")
+	}
+}

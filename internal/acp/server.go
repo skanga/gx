@@ -452,6 +452,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	var a struct {
 		Checkpoint                     []byte
+		CheckpointMeta                 json.RawMessage
 		ID, Text                       string
 		Hooks                          json.RawMessage
 		SessionID                      string
@@ -661,9 +662,17 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			if err := v.a.Session.RestoreEngineCheckpointWithImages(a.Checkpoint, s.opts.ReadCheckpointImage); err != nil {
 				return nil, &rpcError{-32602, err.Error()}
 			}
-			return object{}, nil
+			result := object{}
+			if meta := v.a.Session.RestoredCheckpointMeta(); meta != (session.CheckpointMeta{}) {
+				result["checkpointMeta"] = meta
+			}
+			return result, nil
 		}
-		data, err := v.a.Session.EngineCheckpoint()
+		meta, err := session.ParseCheckpointMeta(a.CheckpointMeta)
+		if err != nil {
+			return nil, &rpcError{-32602, "Invalid libfx checkpoint meta"}
+		}
+		data, err := v.a.Session.EngineCheckpointWithMeta(meta)
 		if err != nil {
 			return nil, &rpcError{-32603, err.Error()}
 		}

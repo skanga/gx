@@ -289,3 +289,16 @@ func TestCheckpointInterruptedToolBatch(t *testing.T) {
 		t.Fatalf("wrong interrupted batch: %+v", turn)
 	}
 }
+
+func TestCheckpointMetaValidation(t *testing.T) {
+	for _, raw := range []string{`null`, `[]`, `{"libfxVersion":null}`, `{"model":15}`, `{"toolSchemaHash":[]}`} {
+		if _, err := ParseCheckpointMeta(json.RawMessage(raw)); err == nil {
+			t.Fatalf("accepted metadata %s", raw)
+		}
+	}
+	meta, err := ParseCheckpointMeta(json.RawMessage(`{"unknown":[1],"model":"fixture"}`))
+	requireOK(t, err)
+	if meta != (CheckpointMeta{Model: "fixture"}) {
+		t.Fatal(meta)
+	}
+}

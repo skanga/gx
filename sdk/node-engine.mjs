@@ -43,7 +43,10 @@ function steeringText(input) {
 }
 
 // Use the same client over a native stream or an editor transport.
-export async function connectEngine(stream, { workspace, sessionId, onEvent, confirm, checkpoint: initial }) {
+export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, checkpoint: initial }) {
+  // fx uses the FNV-1a digest of the JSON host tool descriptors. gx
+  // currently exposes built-in tools and has an empty host descriptor list.
+  const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '741638a5', model: model ?? '' };
   const requests = new Map();
   const following = [];
   let nextFollowUp;
@@ -138,10 +141,17 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
       bytes = Buffer.from(bytes).toString('base64');
     }
     emit('runtime.start');
-    await request('initialize', { protocolVersion: 1, clientCapabilities: {}, _meta: { fx: { terminal: false } } });
+    const info = await request('initialize', { protocolVersion: 1, clientCapabilities: {}, _meta: { fx: { terminal: false } } });
+    if (info.agentInfo?.version) checkpointMeta.libfxVersion = 'gx/' + info.agentInfo.version;
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId });
     if (!sessionId) sessionId = session.sessionId;
-    if (bytes !== undefined) await request('libfx/restore', { sessionId, checkpoint: bytes });
+    if (bytes !== undefined) {
+      const { checkpointMeta: saved } = await request('libfx/restore', { sessionId, checkpoint: bytes });
+      if (saved) {
+        const changed = Object.keys(checkpointMeta).filter(key => saved[key] && saved[key] !== checkpointMeta[key]);
+        if (changed.length) emit('checkpoint.mismatch', { sessionId, changed, saved, current: { ...checkpointMeta } });
+      }
+    }
     emit('runtime.ready');
   } catch (err) {
     await close().catch(() => {});
@@ -254,7 +264,7 @@ export async function connectEngine(stream, { workspace, sessionId, onEvent, con
   }
   async function checkpoint() {
     checkIdle();
-    const result = await request('libfx/checkpoint', { sessionId });
+    const result = await request('libfx/checkpoint', { sessionId, checkpointMeta });
     return new Uint8Array(Buffer.from(result.checkpoint, 'base64'));
   }
   return { sessionId, prompt, resume, followUp, checkpoint, close };

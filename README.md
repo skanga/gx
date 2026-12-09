@@ -325,6 +325,8 @@ If an fx version 3 or 4 checkpoint names an image in your store, supply
 `ReadCheckpointImage func(string) ([]byte, error)`. The callback receives
 the lowercase SHA-256 digest and returns the original image bytes. gx checks
 their size, digest, and media type before restoring the history.
+Use `CheckpointWithMeta` to record the runtime version, host tool schema hash,
+and model. `RestoredCheckpointMeta` returns the values from the imported checkpoint.
 
 ### Embed the ACP server in Node.js on Linux
 
@@ -390,7 +392,7 @@ context notes. Otherwise it writes version 3 for dropped images and version 2
 for self-contained history. To restore an fx checkpoint
 that references images in your store, pass `readCheckpointImage: digest =>
 store.get(digest)` to `createGxEngine`. Return the original image bytes as an
-`ArrayBuffer` or typed view, synchronously or asynchronously. An interrupted turn retains its partial reply and records the in-flight tool as aborted. Captured command logs stay with the original session. A checkpoint transfers the compaction summary and retained turns. Reopen the original session by ID to search its archived turns and tool results.
+`ArrayBuffer` or typed view, synchronously or asynchronously. The Node engine emits `checkpoint.mismatch` when a saved runtime version, host tool schema hash, or model differs from the current one. Its event includes the changed fields and both sets of values. An interrupted turn retains its partial reply and records the in-flight tool as aborted. Captured command logs stay with the original session. A checkpoint transfers the compaction summary and retained turns. Reopen the original session by ID to search its archived turns and tool results.
 
 To add guidance to the running turn, call
 `const guidance = turn.steer("Use the existing parser.")`. Its `id` is

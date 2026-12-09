@@ -164,3 +164,31 @@ test('Node checkpoint transfer retains interrupted calls and their partial repli
     }
   }
 });
+
+test('Node reports changed checkpoint metadata and stamps the current runtime', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gx-checkpoint-meta-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fixture = new URL('../../internal/session/testdata/engine-v2-metadata.fxcp', import.meta.url);
+  const changes = [];
+  const options = {
+    nativeAddon: process.env.GX_NATIVE_ADDON, workspace: dir, stateDir: join(dir, 'state'),
+    model: 'fixture-B', apiKey: 'fixture', onEvent(event) {
+      if (event.type === 'checkpoint.mismatch') changes.push(event);
+    },
+  };
+  const engine = await createGxEngine({ ...options, checkpoint: await readFile(fixture) });
+  let checkpoint;
+  try {
+    assert.equal(changes.length, 1);
+    assert.deepEqual(changes[0].changed, ['libfxVersion', 'toolSchemaHash', 'model']);
+    assert.equal(changes[0].sessionId, engine.sessionId);
+    assert.deepEqual(changes[0].saved, { libfxVersion: '2', toolSchemaHash: 'schema-A', model: 'fixture-A' });
+    assert.equal(changes[0].current.model, 'fixture-B');
+    checkpoint = await engine.checkpoint();
+  } finally {
+    await engine.close();
+  }
+  const restored = await createGxEngine({ ...options, checkpoint });
+  await restored.close();
+  assert.equal(changes.length, 1);
+});
