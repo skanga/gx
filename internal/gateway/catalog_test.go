@@ -117,3 +117,47 @@ func TestCatalogAfterExpiredLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogRequiresTeamForSavedLogin(t *testing.T) {
+	t.Setenv("GX_HOME", t.TempDir())
+	t.Setenv("GX_TEST_OAUTH_ISSUER_URL", "")
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	t.Setenv("AI_GATEWAY_API_KEY", "")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	path, err := loginPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := deviceSession{ID: strings.Repeat("1", 32), Issuer: vercelIssuer, Client: "fixture", Access: "fixture", Expires: 1 << 40}
+	if err := writeLogin(path, login); err != nil {
+		t.Fatal(err)
+	}
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	var calls int
+	http.DefaultTransport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		wantAuth := ""
+		if login.TeamID != "" {
+			wantAuth = "Bearer fixture"
+		}
+		if req.Header.Get("Authorization") != wantAuth || req.URL.Query().Get("teamId") != login.TeamID {
+			t.Fatal("unexpected catalog request scope")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[]}`))}, nil
+	})
+	ctx := context.Background()
+	if _, err := FetchPrivateCatalog(ctx); !errors.Is(err, CatalogError("AuthenticationRejected")) || calls != 0 {
+		t.Fatalf("private catalog without team: %v, calls %d", err, calls)
+	}
+	if cat, err := FetchCatalog(ctx); err != nil || cat.PublicNotice != "Choose a Vercel team to load its private models." || calls != 1 {
+		t.Fatalf("public catalog: %+v, %v", cat, err)
+	}
+	login.TeamID = "team_selected"
+	if err := writeLogin(path, login); err != nil {
+		t.Fatal(err)
+	}
+	if cat, err := FetchPrivateCatalog(ctx); err != nil || cat.PublicNotice != "" || calls != 2 {
+		t.Fatalf("selected team catalog: %+v, %v", cat, err)
+	}
+}
