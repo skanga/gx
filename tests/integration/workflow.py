@@ -36,6 +36,11 @@ if sys.platform == "darwin":
     faulthandler.dump_traceback_later(420, exit=True)
 
 root, tmp = (Path(arg).resolve() for arg in sys.argv[1:])
+# Keep Go's build and module caches when isolating user skills and credentials.
+go_caches = json.loads(subprocess.check_output(["go", "env", "-json", "GOCACHE", "GOMODCACHE"], cwd=root))
+fixture_home = tmp / "home"
+fixture_home.mkdir()
+os.environ.update(go_caches, HOME=str(fixture_home))
 binary = tmp / "gx"
 steps = [
     ("shell", {"action": "run", "command": "go test ./...", "timeout_ms": 60000}),
@@ -11354,7 +11359,7 @@ t.close(finished=True)
 result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
 assert result["recovery"] == {"state": "recovered", "attempt": 2, "cause": "unreadable"}
 assert result["served_model"] == r"other\x1b[2J" and not result["tool_calls"]
-assert any("requested model" in notice for notice in result["notices"])
+assert any("requested model" in notice["text"] for notice in result["notices"])
 assert len(requests) == 2 and requests[0] == requests[1] and not (repo / "wrong-generation.txt").exists()
 sid = result["session_id"]
 def recorded_calls(session_id):
@@ -11385,7 +11390,7 @@ for prompt in ("Report the served model.", "Report the snapshot."):
     t = Terminal(flags=("ask", "--json", "--auto", "--resume", sid, prompt), first_output=b'"final_output":"Identity checked."')
     t.close(finished=True)
     result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
-    assert not any("requested model" in notice for notice in result["notices"])
+    assert not any("requested model" in notice["text"] for notice in result["notices"])
     assert result.get("served_model") == (r"other\x1b[2J" if prompt == "Report the served model." else None)
 
 assert [len(records) for records in recorded_calls(sid)] == [2, 1, 1]

@@ -222,20 +222,42 @@ type askCall struct {
 	Status   string               `json:"status"`
 }
 type askResult struct {
-	ServedModel string             `json:"served_model,omitempty"`
-	Recovery    *model.RetryStatus `json:"recovery,omitempty"`
-	Output      string             `json:"output"`
-	Final       string             `json:"final_output"`
-	Exit        int                `json:"exit_code"`
-	Model       string             `json:"model"`
-	Resolved    *string            `json:"resolved_provider"`
-	Session     string             `json:"session_id"`
-	Steps       int                `json:"steps"`
-	Calls       []askCall          `json:"tool_calls"`
-	Usage       model.Usage        `json:"usage"`
-	Error       string             `json:"error,omitempty"`
-	Partial     bool               `json:"partial,omitempty"`
-	Notices     []any              `json:"notices"`
+	ServedModel    string             `json:"served_model,omitempty"`
+	Recovery       *model.RetryStatus `json:"recovery,omitempty"`
+	Output         string             `json:"output"`
+	Final          string             `json:"final_output"`
+	Exit           int                `json:"exit_code"`
+	Model          string             `json:"model"`
+	Resolved       *string            `json:"resolved_provider"`
+	Session        string             `json:"session_id"`
+	Steps          int                `json:"steps"`
+	Calls          []askCall          `json:"tool_calls"`
+	Usage          model.Usage        `json:"usage"`
+	Error          string             `json:"error,omitempty"`
+	Partial        bool               `json:"partial,omitempty"`
+	Notices        []askNotice        `json:"notices"`
+	NoticesDropped int                `json:"notices_dropped,omitempty"`
+}
+
+type askNotice struct {
+	Topic string `json:"topic"`
+	Tone  string `json:"tone"`
+	Text  string `json:"text"`
+}
+
+func (r *askResult) recordNotice(topic, tone, text string) {
+	if len(r.Notices) >= 100 {
+		r.NoticesDropped++
+		return
+	}
+	if len(text) > 2000 {
+		end := 2000
+		for end > 0 && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		text = strings.Clone(text[:end])
+	}
+	r.Notices = append(r.Notices, askNotice{topic, tone, text})
 }
 
 func askContext() (context.Context, func()) {
@@ -289,7 +311,7 @@ func (o askOptions) inputFailure(code int, label, message string) error {
 			fmt.Fprintln(os.Stderr, "usage: gx ask [options] [--] <prompt>")
 		}
 	}
-	err := o.writeResult(askResult{Exit: code, Error: label, Calls: []askCall{}, Notices: []any{}})
+	err := o.writeResult(askResult{Exit: code, Error: label, Calls: []askCall{}, Notices: []askNotice{}})
 	if err != nil {
 		return err
 	}
@@ -297,7 +319,12 @@ func (o askOptions) inputFailure(code int, label, message string) error {
 }
 
 func (o askOptions) run(args []string, storage string, client *provider.Client, names []string, newClient func(string) *provider.Client, mode, effort string, fast, ultra *bool) error {
-	result := askResult{Calls: []askCall{}, Notices: []any{}}
+	result := askResult{Calls: []askCall{}, Notices: []askNotice{}}
+	recordNotice := func(topic, tone, text string) {
+		if o.json || o.events {
+			result.recordNotice(topic, tone, text)
+		}
+	}
 	fail := func(code int, label string, err error) error {
 		result.Exit, result.Error = code, label
 		result.Partial = result.Output != "" && result.Final == ""
@@ -540,9 +567,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		result.Recovery = &status
 		if status.Message != "" && status.State != "failed" && !o.quiet {
-			if o.json || o.events {
-				result.Notices = append(result.Notices, status.Message)
-			}
+			recordNotice("system", "neutral", status.Message)
 			if display != nil {
 				display.finishLine()
 			}
@@ -559,8 +584,15 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 	}
 	a.Notice = func(message string) {
-		result.Notices = append(result.Notices, message)
+		recordNotice("system", "neutral", message)
 		a.OperationalNotice(message)
+	}
+	contextNotices := make(map[string]bool)
+	a.ContextNotice = func(message string) {
+		if !contextNotices[message] {
+			contextNotices[message] = true
+			a.Notice(message)
+		}
 	}
 	a.HookNotice = func(level, text string) {
 		text = gateway.SafeLine(text)
@@ -568,7 +600,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		if level == "warning" {
 			tone = "warning"
 		}
-		result.Notices = append(result.Notices, map[string]string{"topic": "hooks", "tone": tone, "text": text})
+		recordNotice("hooks", tone, text)
 		if !o.quiet {
 			if display != nil {
 				display.finishLine()
@@ -702,7 +734,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		return errors.Join(errReported, &askFailure{1, err})
 	}
 	if errors.Is(err, agent.ErrStepLimit) {
-		result.Notices = append(result.Notices, err.Error())
+		recordNotice("system", "neutral", err.Error())
 		return fail(1, "StepLimit", err)
 	}
 	if errors.Is(err, agent.ErrApprovalUnavailable) {

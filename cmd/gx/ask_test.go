@@ -283,6 +283,10 @@ func TestAskCLI(t *testing.T) {
 	}
 	t.Setenv("GX_TEST_CONTEXT", "off")
 	check(invoke("inspect file", 0, "--context-limit", "project_instruction_file_bytes=0", "--no-save", "--json"))
+	if len(result.Notices) != 1 || result.Notices[0].Topic != "system" || result.Notices[0].Tone != "neutral" || !strings.Contains(result.Notices[0].Text, "AGENTS.md") || !strings.Contains(result.Notices[0].Text, "effective=0 bytes") {
+		t.Fatal(result.Notices)
+	}
+
 	t.Setenv("GX_TEST_CONTEXT", "")
 	lines := strings.Split(strings.TrimSpace(invoke("", 0, "--stream-events", "--full-access", "inspect", "file")), "\n")
 	want := []string{"turn_start", "tool_start", "tool_end", "result"}
@@ -514,5 +518,20 @@ func TestResumeLegacyConversationAcrossProcesses(t *testing.T) {
 	page, err := session.SavedPage(storage, repo, true, 100, "")
 	if err != nil || page.Count != 1 || page.Sessions[0].Turns != 4 {
 		t.Fatalf("catalog after resume: %+v, %v", page, err)
+	}
+}
+
+func TestAskNoticeLogLimits(t *testing.T) {
+	var result askResult
+	prefix := strings.Repeat("a", 1999)
+	result.recordNotice("hooks", "warning", prefix+"é")
+	for i := 0; i < 101; i++ {
+		result.recordNotice("system", "neutral", "again")
+	}
+	if len(result.Notices) != 100 || result.NoticesDropped != 2 {
+		t.Fatalf("retained %d notices, dropped %d", len(result.Notices), result.NoticesDropped)
+	}
+	if result.Notices[0] != (askNotice{"hooks", "warning", prefix}) || result.Notices[99] != (askNotice{"system", "neutral", "again"}) {
+		t.Fatal("notice order, metadata, or UTF-8 truncation changed")
 	}
 }

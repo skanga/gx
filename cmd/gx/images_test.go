@@ -12,8 +12,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"gx/internal/model"
 )
 
 // Verify both the live request and a resumed request after deleting its files.
@@ -304,7 +307,15 @@ func (f *damagedImageGateway) RoundTrip(r *http.Request) (*http.Response, error)
 			frame = `{"type":"tool-call","toolName":"vision","toolCallId":"inspect","input":{"image_ids":[1,2],"focus":"compare"}}`
 			finish = "tool-calls"
 		case 2:
-			allMissing := os.Getenv("GX_DAMAGED_IMAGE_GATEWAY") == "missing"
+			mode := os.Getenv("GX_DAMAGED_IMAGE_GATEWAY")
+			if mode == "outage" {
+				if f.inspections == 0 || !strings.Contains(raw, "vision_unavailable") || !strings.Contains(raw, model.VisionOutageNotice) || strings.Contains(raw, gifPixel) {
+					return nil, fmt.Errorf("missing outage evidence or leaked image")
+				}
+				frame = `{"type":"text-delta","delta":"finished"}`
+				break
+			}
+			allMissing := mode == "missing"
 			if !strings.Contains(raw, "image_unavailable") || strings.Contains(raw, "data:image") || (f.inspections == 0) != allMissing || strings.Contains(raw, "healthy sibling") == allMissing {
 				return nil, fmt.Errorf("incorrect vision results: %s", raw)
 			}
@@ -314,6 +325,12 @@ func (f *damagedImageGateway) RoundTrip(r *http.Request) (*http.Response, error)
 		}
 	case "google/gemini-2.5-flash":
 		f.inspections++
+		if os.Getenv("GX_DAMAGED_IMAGE_GATEWAY") == "outage" {
+			if !strings.Contains(raw, gifPixel) || !strings.Contains(raw, pngPixel) {
+				return nil, fmt.Errorf("expected both intact images")
+			}
+			return &http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader("unavailable"))}, nil
+		}
 		if f.inspections != 1 || strings.Contains(raw, "image_id=1") || !strings.Contains(raw, "image_id=2") || !strings.Contains(raw, gifPixel) || strings.Contains(raw, pngPixel) {
 			return nil, fmt.Errorf("incorrect vision input: %s", raw)
 		}
@@ -326,15 +343,17 @@ func (f *damagedImageGateway) RoundTrip(r *http.Request) (*http.Response, error)
 }
 
 func TestAskResumeDamagedImageBatch(t *testing.T) {
-	for _, damage := range []string{"corrupt", "missing"} {
+	for _, damage := range []string{"corrupt", "missing", "outage"} {
 		t.Run(damage, func(t *testing.T) {
 			repo, storage, id, dir := legacyImageSession(t)
 			if damage == "missing" {
 				if err := os.RemoveAll(filepath.Join(dir, "images")); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := os.WriteFile(filepath.Join(dir, "images", "image-1.bin"), []byte("changed"), 0600); err != nil {
-				t.Fatal(err)
+			} else if damage == "corrupt" {
+				if err := os.WriteFile(filepath.Join(dir, "images", "image-1.bin"), []byte("changed"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--provider", "gateway", "--full-access", "--json", "inspect again")
 			cmd.Dir = repo
@@ -344,10 +363,17 @@ func TestAskResumeDamagedImageBatch(t *testing.T) {
 			out, err := cmd.Output()
 			var result askResult
 			wantStatus := "success"
-			if damage == "missing" {
+			if damage != "corrupt" {
 				wantStatus = "error"
 			}
-			if err != nil || json.Unmarshal(out, &result) != nil || result.Final != "finished" || len(result.Calls) != 1 || result.Calls[0].Status != wantStatus || diag.String() != "Inspecting images\n" {
+			wantDiagnostic := "Inspecting images\n"
+			var notices []askNotice
+			if damage == "outage" {
+				const tip = "Tip: This model doesn’t support OCR, and Vision is unavailable right now. Try switching to a vision-capable model."
+				notices = []askNotice{{"system", "neutral", tip}}
+				wantDiagnostic += "[notice] " + tip + "\n"
+			}
+			if err != nil || json.Unmarshal(out, &result) != nil || result.Final != "finished" || len(result.Calls) != 1 || result.Calls[0].Status != wantStatus || diag.String() != wantDiagnostic || !slices.Equal(result.Notices, notices) {
 				t.Fatalf("err=%v stdout=%s stderr=%q", err, out, diag.String())
 			}
 		})

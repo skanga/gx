@@ -9,6 +9,26 @@ import (
 	"testing"
 )
 
+// CLI fixtures discover skills and credentials under the user's home directory.
+// A child running the CLI inherits its parent's fixture home or an explicit override.
+func TestMain(m *testing.M) {
+	if os.Getenv("GX_ASK_CHILD") == "1" {
+		os.Exit(m.Run())
+	}
+	home, err := os.MkdirTemp("", "gx-cli-home-")
+	if err != nil {
+		panic(err)
+	}
+	for _, key := range []string{"HOME", "USERPROFILE"} {
+		if err := os.Setenv(key, home); err != nil {
+			panic(err)
+		}
+	}
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
+
 func TestRepositoryRoot(t *testing.T) {
 	root := t.TempDir()
 	sub := filepath.Join(root, "nested", "package")
