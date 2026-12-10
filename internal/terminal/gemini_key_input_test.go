@@ -8,7 +8,7 @@ import (
 )
 
 func TestGeminiKeyPasteBoundary(t *testing.T) {
-	k := newGeminiKeyInput()
+	k := newHiddenKeyInput()
 	k.input(inputEvent{key: 'a'})
 	if k.input(inputEvent{pasted: true, line: strings.Repeat("x", gateway.MaxKeyBytes)}) || string(k.draft) != "a" {
 		t.Fatal("oversized paste changed the previous key")
@@ -27,7 +27,7 @@ func TestGeminiKeyPasteBoundary(t *testing.T) {
 
 func TestGeminiKeyCancelClearsBytes(t *testing.T) {
 	for _, submitted := range []bool{false, true} {
-		k := newGeminiKeyInput()
+		k := newHiddenKeyInput()
 		k.input(inputEvent{pasted: true, line: "fixture"})
 		storage := k.draft
 		if submitted {

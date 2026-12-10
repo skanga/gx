@@ -138,11 +138,31 @@ func (m *slashMenu) update(c *composer) {
 				m.command += " google"
 				current = ""
 				filter = strings.TrimSpace(rest)
+			} else if rest, method := strings.CutPrefix(strings.TrimLeft(arg, " "), "gateway "); method && c.gatewayMethods {
+				names = []string{"oauth", "api-key"}
+				m.command += " gateway"
+				current = ""
+				filter = strings.TrimSpace(rest)
+				if keys, ok := strings.CutPrefix(strings.TrimLeft(rest, " "), "api-key "); ok {
+					names = c.gatewayKeys
+					m.command += " api-key"
+					filter = strings.TrimSpace(keys)
+				}
 			}
 			for _, provider := range names {
 				score := menuMatch(filter, 1, provider)
 				if score > 0 {
 					row := slashCommand{name: provider, rank: score}
+					if strings.HasSuffix(m.command, " gateway api-key") {
+						switch provider {
+						case "env":
+							row.description = "AI_GATEWAY_API_KEY"
+						case "saved":
+							row.description = "saved by gx"
+						case "new":
+							row.description = "paste a key"
+						}
+					}
 					if provider == current {
 						row.description = "current"
 					}
@@ -417,21 +437,29 @@ func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata boo
 	return rows
 }
 
-func (c *composer) atGoogleKeyMethod() bool {
-	if c.cursor != len(c.text) || (c.slash.command != "/provider google" && c.slash.command != "/login google") {
+func (c *composer) atKeyMethod() bool {
+	if c.cursor != len(c.text) {
 		return false
 	}
 	fields := strings.Fields(string(c.text))
-	return len(fields) == 3 && strings.EqualFold(fields[2], "api-key")
+	switch c.slash.command {
+	case "/provider google", "/login google", "/provider gateway", "/login gateway":
+		return len(fields) == 3 && strings.EqualFold(fields[2], "api-key")
+	case "/provider gateway api-key", "/login gateway api-key":
+		return len(fields) == 4 && fields[3] == "new"
+	}
+	return false
 }
 
 func (c *composer) slashKey(k key) bool {
 	m := &c.slash
-	if k == 27 && (m.command == "/provider google" || m.command == "/login google") {
-		c.set(strings.TrimSuffix(m.command, "google"))
+	if k == 27 && (strings.HasPrefix(m.command, "/provider ") || strings.HasPrefix(m.command, "/login ")) {
+		pos := strings.LastIndexByte(m.command, ' ')
+		parent, selected := m.command[:pos+1], m.command[pos+1:]
+		c.set(parent)
 		c.slash.update(c)
 		for i, row := range c.slash.items {
-			if row.name == "google" {
+			if row.name == selected {
 				c.slash.selected = i
 				break
 			}

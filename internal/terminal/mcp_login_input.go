@@ -9,7 +9,7 @@ import (
 // The callback carries an authorization code. Keep it outside the conversation
 // composer so history, completions, clipboard attachments and redraws never see it.
 type loginInput struct {
-	key      *geminiKeyInput
+	key      *hiddenKeyInput
 	lines    chan string
 	commands chan string
 	pasted   bool

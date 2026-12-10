@@ -237,7 +237,7 @@ func TestGoogleProviderMethods(t *testing.T) {
 		}
 		c.slashKey(down)
 		c.slashKey('\t')
-		if string(c.text) != command+" google api-key" || !c.atGoogleKeyMethod() {
+		if string(c.text) != command+" google api-key" || !c.atKeyMethod() {
 			t.Fatal(string(c.text))
 		}
 		c.slashKey(27)
@@ -247,7 +247,7 @@ func TestGoogleProviderMethods(t *testing.T) {
 		c.googleMethods = false // A configured connection can also be named google.
 		c.set(command + " google api")
 		c.slash.update(&c)
-		if len(c.slash.items) != 0 || c.atGoogleKeyMethod() {
+		if len(c.slash.items) != 0 || c.atKeyMethod() {
 			t.Fatal("configured connection offered Google sign-in", c.slash.items)
 		}
 	}

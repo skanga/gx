@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -244,11 +245,34 @@ func GeminiCredential(ctx context.Context, envKey string) (key, source string, e
 
 // GeminiKeyStatus checks Keychain metadata without asking to unlock the secret.
 func GeminiKeyStatus(ctx context.Context) (string, error) {
-	if !useKeychain(GeminiKeyFile) {
-		_, source, err := readProfileKey(ctx, GeminiKeyFile)
+	return storedKeyStatus(ctx, GeminiKeyFile)
+}
+
+// GatewayKeyOptions lists the available origins without prompting for a Keychain secret.
+func GatewayKeyOptions(ctx context.Context) ([]string, error) {
+	var names []string
+	if os.Getenv("AI_GATEWAY_API_KEY") != "" {
+		names = append(names, "env")
+	}
+	if storedDisabled() {
+		return names, nil
+	}
+	status, err := storedKeyStatus(ctx, KeyFile)
+	if err != nil {
+		return names, err
+	}
+	if status == "stored API key" {
+		names = append(names, "saved")
+	}
+	return append(names, "new"), nil
+}
+
+func storedKeyStatus(ctx context.Context, filename string) (string, error) {
+	if !useKeychain(filename) {
+		_, source, err := readProfileKey(ctx, filename)
 		return source, err
 	}
-	path, err := ProfileKeyPath(GeminiKeyFile)
+	path, err := ProfileKeyPath(filename)
 	if err != nil {
 		return "unavailable", err
 	}
@@ -260,7 +284,7 @@ func GeminiKeyStatus(ctx context.Context) (string, error) {
 		return "missing", nil
 	}
 	if err != nil {
-		return "unavailable", errors.New("could not check the stored Gemini API key")
+		return "unavailable", fmt.Errorf("could not check the stored %s API key", keyProvider(filename))
 	}
 	return "stored API key", nil
 }
@@ -389,14 +413,46 @@ func SaveGeminiKey(ctx context.Context, key []byte) error {
 	if !validProfileKey(GeminiKeyFile, key) {
 		return errors.New("invalid Gemini API key")
 	}
-	path, err := ProfileKeyPath(GeminiKeyFile)
+	return saveInputKey(ctx, GeminiKeyFile, key)
+}
+
+// SaveGatewayKey checks the new credential before replacing a previously saved key.
+func SaveGatewayKey(ctx context.Context, key []byte) error {
+	if storedDisabled() {
+		return errors.New("stored API keys are disabled by GX_DISABLE_KEYCHAIN")
+	}
+	if !validKey(key) {
+		return errors.New("invalid Gateway API key")
+	}
+	origin, err := Origin()
+	if err != nil {
+		return err
+	}
+	resp, err := catalogResponse(ctx, origin, string(key), "")
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return CatalogError("AuthenticationRejected")
+	default:
+		return CatalogError("GatewayUnavailable")
+	}
+	return saveInputKey(ctx, KeyFile, key)
+}
+
+func saveInputKey(ctx context.Context, filename string, key []byte) error {
+	path, err := ProfileKeyPath(filename)
 	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !useKeychain(GeminiKeyFile) {
+	if !useKeychain(filename) {
 		return WritePrivateFile(path, key)
 	}
 
@@ -427,7 +483,7 @@ function run(args) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("could not save the Gemini API key to macOS Keychain")
+		return fmt.Errorf("could not save the %s API key to macOS Keychain", keyProvider(filename))
 	}
 	return nil
 }

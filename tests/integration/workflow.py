@@ -12161,6 +12161,54 @@ if sys.platform.startswith("linux"):
     assert b"native-fixture" not in login.output
     assert (Path(gateway_env["GX_HOME"]) / "api-key").stat().st_mode & 0o777 == 0o600
     gateway_env.update(GX_OAUTH_CLIENT_ID="gx-fixture", GX_TEST_OAUTH_ISSUER_URL=gateway_env["GX_GATEWAY_BASE_URL"])
+    keys_home = tmp / "gateway-key-methods"
+    keys_env = dict(gateway_env, GX_HOME=str(keys_home), AI_GATEWAY_API_KEY="native-fixture", GX_DISABLE_KEYCHAIN="")
+    empty = Terminal(extra_env=dict(keys_env, AI_GATEWAY_API_KEY=""))
+    empty.send(b"/provider gateway api-key")
+    empty.expect(b"Gateway API key (hidden)> ")
+    os.write(empty.fd, b"cancel-me\x1b")
+    empty.expect(b"gx> ")
+    assert b"cancel-me" not in empty.output and not (keys_home / "api-key").exists()
+    empty.close(terminate=True)
+    keys = Terminal(extra_env=keys_env)
+    keys.send(b"/provider gateway")
+    keys.expect(b"gx> /provider gateway ")
+    os.write(keys.fd, b"api\t ")
+    keys.expect(b"gx> /provider gateway api-key ")
+    keys.expect(b"AI_GATEWAY_API_KEY")
+    os.write(keys.fd, b"\x1b")
+    keys.expect(b"gx> /provider gateway ")
+    os.write(keys.fd, b"\r")
+    keys.expect(b"gx> /provider gateway api-key ")
+    os.write(keys.fd, b"env\r")
+    keys.expect(b"Provider: gateway")
+    keys.expect(b"gx> ")
+    def selected_key():
+        return json.loads((keys_home / "settings.json").read_text())["credential_source"]
+    assert selected_key() == "ai_gateway_api_key"
+    keys.send(b"/login gateway api-key new")
+    keys.expect(b"Gateway API key (hidden)> ")
+    keys.send(b"other-fixture")
+    keys.expect(b"Gateway API key saved.")
+    keys.expect(b"Provider: gateway")
+    keys.expect(b"gx> ")
+    key_file = keys_home / "api-key"
+    assert key_file.read_bytes() == b"other-fixture" and selected_key() == "stored_key"
+    keys.send(b"/provider gateway api-key new")
+    keys.expect(b"Gateway API key (hidden)> ")
+    keys.send(b"public-picker-fixture")
+    keys.expect(b"AuthenticationRejected")
+    keys.expect(b"gx> ")
+    assert key_file.read_bytes() == b"other-fixture" and selected_key() == "stored_key"
+    keys.send(b"/provider gateway api-key env")
+    keys.expect(b"Provider: gateway")
+    keys.expect(b"gx> ")
+    keys.send(b"/provider gateway api-key saved")
+    keys.expect(b"Provider: gateway")
+    keys.expect(b"gx> ")
+    assert selected_key() == "stored_key"
+    assert b"other-fixture" not in keys.output and b"public-picker-fixture" not in keys.output
+    keys.close(terminate=True)
     inline_home = tmp / "gateway-inline-login"
     inline_env = dict(gateway_env, GX_HOME=str(inline_home), AI_GATEWAY_API_KEY="public-picker-fixture")
     inline = Terminal(extra_env=inline_env)
@@ -12206,19 +12254,24 @@ if sys.platform.startswith("linux"):
     choose.close(finished=True)
     assert json.loads(state.read_text())["team_id"] == "team_one"
 t = Terminal(extra_env=gateway_env, flags=("--full-access",))
-t.send(b"/provider gateway")
+if sys.platform.startswith("linux"):
+    t.send(b"/provider gateway oauth")
+    t.expect(b"Team [1/3]> ")
+    t.send(b"first")
+else:
+    t.send(b"/provider gateway api-key env")
 t.expect(b"Provider: gateway")
 t.expect(b"gx> ")
 if sys.platform.startswith("linux"):
     team_step_up = True
-    t.send(b"/login gateway")
+    t.send(b"/login gateway oauth")
     t.expect(b"needs SSO sign-in")
     t.expect(b"no access")
     t.expect(b"Team [1/3]> ")
     os.write(t.fd,b"\x1b")
     t.expect(b"gx> ")
     assert json.loads(state.read_text())["team_id"] == "team_one"
-    t.send(b"/login gateway")
+    t.send(b"/login gateway oauth")
     t.expect(b"Team [1/3]> ")
     t.send(b"denied")
     t.expect(b"denied: no access")
@@ -12227,7 +12280,7 @@ if sys.platform.startswith("linux"):
     t.expect(b"gx> ")
     revoke_status = 503
     team_grant_limited = True
-    t.send(b"/login gateway")
+    t.send(b"/login gateway oauth")
     t.expect(b"Team [1/3]> ")
     t.send(b"second")
     t.expect(b"verify?team_id=team_two and verify code ABCD-EFGH.")
@@ -12248,7 +12301,7 @@ if sys.platform.startswith("linux"):
     restarted.close(terminate=True)
     assert json.loads(state.read_text()) == prior_login
     team_grant_limited = False
-    t.send(b"/login gateway")
+    t.send(b"/login gateway oauth")
     t.expect(b"Team [1/3]> ")
     t.send(b"second")
     t.expect(b"verify?team_id=team_two and verify code ABCD-EFGH.")

@@ -153,6 +153,31 @@ func fetchCatalog(ctx context.Context, publicFallback bool) (Catalog, error) {
 	catalog.PublicNotice = notice
 	return catalog, err
 }
+func catalogResponse(ctx context.Context, origin, key, team string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/coding-agent/v1/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+		if team != "" {
+			req.URL.RawQuery = "teamId=" + team
+		}
+	}
+	resp, err := gatewayHTTPClient().Do(req)
+	if ctx.Err() != nil {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return nil, CatalogError("Cancelled")
+	}
+	if err != nil {
+		return nil, CatalogError("TransportFailure")
+	}
+	return resp, nil
+}
+
 func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Catalog, error) {
 	origin, err := Origin()
 	if err != nil {
@@ -166,29 +191,12 @@ func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Cat
 		}
 		catalog.PublicNotice = "Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."
 	}
-	client := gatewayHTTPClient()
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/coding-agent/v1/models", nil)
+		resp, err := catalogResponse(ctx, origin, key, auth.Team)
 		if err != nil {
 			return catalog, err
 		}
-		req.Header.Set("Accept", "application/json")
-		if key != "" {
-			req.Header.Set("Authorization", "Bearer "+key)
-			if auth.Team != "" {
-				req.URL.RawQuery = "teamId=" + auth.Team
-			}
-		}
-		resp, err := client.Do(req)
-		if ctx.Err() != nil {
-			if resp != nil {
-				resp.Body.Close()
-			}
-			return catalog, CatalogError("Cancelled")
-		}
-		if err != nil {
-			return catalog, CatalogError("TransportFailure")
-		}
+
 		if resp.StatusCode != http.StatusOK {
 			// Reuse the connection across team probes with small error responses.
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))

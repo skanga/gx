@@ -9,18 +9,18 @@ import (
 
 // The event loop owns the fixed-size draft until submission. The writer then
 // owns those bytes and clears them after the credential store returns.
-type geminiKeyInput struct {
+type hiddenKeyInput struct {
 	draft     []byte
 	ready     chan []byte
 	submitted bool
 }
 
-func newGeminiKeyInput() *geminiKeyInput {
-	return &geminiKeyInput{draft: make([]byte, 0, gateway.MaxKeyBytes), ready: make(chan []byte, 1)}
+func newHiddenKeyInput() *hiddenKeyInput {
+	return &hiddenKeyInput{draft: make([]byte, 0, gateway.MaxKeyBytes), ready: make(chan []byte, 1)}
 }
 
 // input rejects an oversized paste as a whole, preserving the previous draft.
-func (k *geminiKeyInput) input(ev inputEvent) bool {
+func (k *hiddenKeyInput) input(ev inputEvent) bool {
 	if k.submitted {
 		return true
 	}
@@ -60,17 +60,17 @@ func (k *geminiKeyInput) input(ev inputEvent) bool {
 	return true
 }
 
-func (k *geminiKeyInput) save(ctx context.Context) error {
+func (k *hiddenKeyInput) save(ctx context.Context, store func(context.Context, []byte) error) error {
 	select {
 	case key := <-k.ready:
 		defer clear(key)
-		return gateway.SaveGeminiKey(ctx, key)
+		return store(ctx, key)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (k *geminiKeyInput) clear() {
+func (k *hiddenKeyInput) clear() {
 	clear(k.draft)
 	select {
 	case key := <-k.ready:

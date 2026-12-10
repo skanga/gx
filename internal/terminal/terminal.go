@@ -1931,6 +1931,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	client, _ := t.Agent.Provider.(*provider.Client)
 	if t.NewProvider != nil && client != nil {
 		input.providerOptions = func() ([]string, string) { return t.providerNames(), client.Protocol }
+		if slices.Contains(t.providerNames(), "gateway") {
+			input.gatewayMethods = t.NewProvider("gateway").Connection == nil
+		}
 		if slices.Contains(t.providerNames(), "google") {
 			input.googleMethods = t.NewProvider("google").Connection == nil
 		}
@@ -2076,7 +2079,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	acceptLoginInput := func(ev inputEvent) {
 		if k := loginPaste.key; k != nil {
 			if !k.input(ev) {
-				t.print("Gemini API key exceeds the 8192-byte limit.\n")
+				t.print("API key exceeds the 8192-byte limit.\n")
 			} else if ev.pasted && len(k.draft) > 0 {
 				t.print("Key pasted. Press Enter to save.\n")
 			}
@@ -2288,8 +2291,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.print("Connecting to " + protocol + "…\n")
 		var ui googleauth.LoginUI
 		var grokInput *loginInput
-		var keyInput *geminiKeyInput
-		if login && source == profile.GeminiAPIKey {
+		var keyInput *hiddenKeyInput
+		keyLabel := "Gemini API key"
+		storeKey := gateway.SaveGeminiKey
+		if protocol == "gateway" {
+			keyLabel, storeKey = "Gateway API key", gateway.SaveGatewayKey
+		}
+		if login && (source == profile.GeminiAPIKey || source == "stored_key") {
 			if !t.raw && inputOK && term.IsTerminal(inputFile.Fd()) {
 				var err error
 				restoreEcho, err = hideInputEcho(inputFile)
@@ -2298,10 +2306,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					return
 				}
 			}
-			keyInput = newGeminiKeyInput()
+			keyInput = newHiddenKeyInput()
 			loginPaste = &loginInput{key: keyInput}
 			wireClipboard.abandon()
-			prefix = "Gemini API key (hidden)> "
+			prefix = keyLabel + " (hidden)> "
 			t.draw(prefix, &input)
 		} else if login && target.Protocol == "grok" && target.Connection == nil {
 			grokInput = &loginInput{lines: make(chan string, 4)}
@@ -2338,12 +2346,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					result <- err
 					return
 				}
-				id, err := target.PrepareGatewaySource(ctx, t.Storage, source)
-				if err == nil {
-					target.SelectModel(id)
-				}
-				result <- err
-				return
 			}
 			if grokInput != nil {
 				err := gateway.GrokLogin(ctx, func(link string) {
@@ -2356,11 +2358,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 			}
 			if keyInput != nil {
-				if err := keyInput.save(ctx); err != nil {
+				if err := keyInput.save(ctx, storeKey); err != nil {
 					result <- err
 					return
 				}
-				t.print("Gemini API key saved.\n")
+				t.print(keyLabel + " saved.\n")
+			}
+			if protocol == "gateway" && source != "" {
+				id, err := target.PrepareGatewaySource(ctx, t.Storage, source)
+				if err == nil {
+					target.SelectModel(id)
+				}
+				result <- err
+				return
 			}
 			if ui.Present != nil {
 				email, err := googleauth.Login(ctx, ui)
@@ -2415,6 +2425,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}(done)
 	}
 	chooseProvider := func(target string, login, showMethods bool) {
+		if showMethods && target == "gateway" && input.gatewayMethods {
+			command := "/provider"
+			if login {
+				command = "/login"
+			}
+			input.set(command + " gateway ")
+			input.slash.update(&input)
+			t.draw(prefix, &input)
+			return
+		}
 		if showMethods && target == "google" {
 			candidate := t.NewProvider(target)
 			if candidate.Connection == nil {
@@ -4963,7 +4983,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if ev.submit && line == "" && len(input.text) > 0 {
 				line = input.expandedDraft()
 			}
-			if t.raw && done == nil && waiting == nil && !ev.pasted && !ev.submit && ev.key == ' ' && input.atGoogleKeyMethod() {
+			if t.raw && done == nil && waiting == nil && !ev.pasted && !ev.submit && ev.key == ' ' && input.atKeyMethod() {
 				line, ev.submit = string(input.text), true
 			}
 			if !ev.submit {
@@ -5451,9 +5471,38 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					picker.login = fields[0] == "/login"
 					prefix = picker.prefix()
 					t.drawPicker(picker, prefix)
+				case len(fields) == 3 && fields[1] == "gateway" && fields[2] == "api-key" && input.gatewayMethods:
+					keys, err := gateway.GatewayKeyOptions(turns)
+					switch {
+					case err != nil:
+						t.print("Could not check the saved Gateway key: " + err.Error() + "\n")
+						t.draw(prefix, &input)
+					case len(keys) == 0:
+						t.print("Set AI_GATEWAY_API_KEY or enable stored API keys.\n")
+						t.draw(prefix, &input)
+					case len(keys) == 1 && keys[0] == "new":
+						startSwitch("gateway", true, "stored_key")
+					default:
+						input.gatewayKeys = keys
+						input.set(fields[0] + " gateway api-key ")
+						input.slash.update(&input)
+						t.draw(prefix, &input)
+					}
+				case len(fields) == 4 && fields[1] == "gateway" && fields[2] == "api-key" && input.gatewayMethods:
+					switch fields[3] {
+					case "env":
+						startSwitch("gateway", false, "ai_gateway_api_key")
+					case "saved":
+						startSwitch("gateway", false, "stored_key")
+					case "new":
+						startSwitch("gateway", true, "stored_key")
+					default:
+						t.print("Choose env, saved or new.\n")
+						t.draw(prefix, &input)
+					}
 				case len(fields) == 3 && fields[1] == "gateway" && fields[2] == "oauth" && t.NewProvider("gateway").Connection == nil:
 					startTeams("", true)
-				case len(fields) == 2 && fields[0] == "/login" && (fields[1] == "gateway" || fields[1] == "vercel"):
+				case len(fields) == 2 && fields[0] == "/login" && (fields[1] == "vercel" || fields[1] == "gateway" && (!t.raw || directLine)):
 					startTeams("", false)
 				case len(fields) == 2 && fields[1] == "google" && input.googleMethods && t.raw && !directLine:
 					input.set(fields[0] + " google ")
