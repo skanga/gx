@@ -808,12 +808,14 @@ func run() error {
 		return err
 	}
 	repo := repositoryRoot(cwd)
-	launchDefaults := terminal.LaunchDefaults{Profile: agentName, Model: *modelName, ModelOverride: modelFlag || explicitProvider != "" || *modelName != "", Effort: effort, Connection: client.ConnectionID()}
+	launchDefaults := terminal.LaunchDefaults{Profile: agentName, Model: *modelName, ModelOverride: modelFlag || *modelName != "", Effort: effort, Connection: client.ConnectionID()}
 	if explicitProvider != "" && launchDefaults.Model == "" {
 		launchDefaults.Model, err = profile.Model(storage, launchDefaults.Connection)
 		if err != nil {
 			return err
 		}
+		// Native chat endpoints can take their model from the named agent profile.
+		launchDefaults.ModelOverride = client.Protocol != "chat" || modelFlag || launchDefaults.Model != ""
 		if missing := client.MissingModel(storage, launchDefaults.Model); missing != nil {
 			return missing
 		}
