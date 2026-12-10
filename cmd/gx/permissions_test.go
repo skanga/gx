@@ -201,3 +201,32 @@ func TestPermissionInspectionUsesWorkspaceSettings(t *testing.T) {
 	}
 
 }
+
+func TestPermissionInspectionArguments(t *testing.T) {
+	for _, tc := range []struct {
+		args           []string
+		exit           int
+		stdout, stderr string
+	}{
+		{[]string{"permissions", "--json", "--json", "--"}, 0, `"kind":"permissions"`, ""},
+		{[]string{"permissions", "extra", "--help"}, 0, "/allowlist", ""},
+		{[]string{"permissions", "--", "--json"}, 2, "", "usage: gx permissions"},
+		{[]string{"--ask", "permissions", "--json"}, 2, "", "agent-run flags such as --permission-mode"},
+		{[]string{"--fast", "--no-fast", "permissions"}, 2, "", "agent-run flags such as --no-fast"},
+		{[]string{"permissions", "invalid", "--json"}, 2, `"code":"InvalidLocalSurfaceArgs"`, ""},
+		{[]string{"status", "invalid", "--jsno", "--json"}, 2, `unknown flag --jsno (did you mean --json?)`, ""},
+		{[]string{"doctor", "--json=1", "--json"}, 2, "--json doesn't take a value", ""},
+	} {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, tc.args...)...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir())
+		var diag strings.Builder
+		cmd.Stderr = &diag
+		out, err := cmd.Output()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.exit {
+			t.Fatalf("%v: %v %q %q", tc.args, err, out, diag.String())
+		}
+		if tc.stdout == "" && len(out) != 0 || !strings.Contains(string(out), tc.stdout) || tc.stderr == "" && diag.Len() != 0 || !strings.Contains(diag.String(), tc.stderr) {
+			t.Errorf("%v: stdout %q, stderr %q", tc.args, out, diag.String())
+		}
+	}
+}

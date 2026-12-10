@@ -407,14 +407,19 @@ func run() error {
 		fmt.Println(doctorUsage + "\nCheck local configuration, sessions, tools and MCP connections. Add --deep to verify saved transcripts and --fix to remove old orphaned session folders.")
 		return nil
 	}
-	if verb == "status" || verb == "doctor" {
-		if err := validateDiagnosticArgs(verb, command[1:]); err != nil {
+	if verb == "permissions" {
+		if err := permissionLaunchFlags(cli, fast, ultra, route.Strict); err != nil {
 			return err
 		}
 	}
-	if verb == "help" && subcommand == "permissions" || verb == "permissions" && len(command) == 2 && (subcommand == "-h" || subcommand == "--help") {
-		fmt.Fprintln(os.Stdout, "gx permissions [--json]\nShow the configured permission mode, rules and grants. Change the saved mode with /permissions in gx.")
+	if verb == "help" && subcommand == "permissions" || verb == "permissions" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(permissionsHelp)
 		return nil
+	}
+	if verb == "status" || verb == "doctor" || verb == "permissions" {
+		if err := validateDiagnosticArgs(verb, command[1:]); err != nil {
+			return err
+		}
 	}
 	if (verb == "provider" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h")) || (verb == "help" && subcommand == "provider") {
 		fmt.Println("gx provider <name>\nChoose the default provider and its model for future launches.")
@@ -587,9 +592,6 @@ func run() error {
 			modeFlag = true
 		}
 	})
-	if verb == "permissions" && modeFlag {
-		return fmt.Errorf("permission mode flags apply to an agent run; use gx permissions to inspect the configured mode")
-	}
 	modeOverride := *mode != ""
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
@@ -612,7 +614,7 @@ func run() error {
 		return fmt.Errorf("unknown permission mode %q", *mode)
 	}
 	if verb == "permissions" {
-		return showPermissions(command[1:], *mode, storage, os.Stdout)
+		return showPermissions(slices.Contains(command, "--json"), *mode, storage, os.Stdout)
 	}
 	var connections []profile.ModProvider
 	if storage != "" {
@@ -726,7 +728,7 @@ func run() error {
 		return doctor(ctx, storage, *mode, client, configErr, command[1:], os.Stdout)
 	}
 	if verb == "status" {
-		return showStatus(storage, *mode, effort, ultra, client, newClient, modelFlag, subcommand == "--json", os.Stdout)
+		return showStatus(storage, *mode, effort, ultra, client, newClient, modelFlag, slices.Contains(command, "--json"), os.Stdout)
 	}
 	if verb == "provider" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

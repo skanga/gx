@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -21,28 +20,21 @@ const statusUsage = "gx status [--json]"
 
 func validateDiagnosticArgs(verb string, args []string) error {
 	usage := statusUsage
-	if verb == "doctor" {
+	flags := []string{"--json"}
+	switch verb {
+	case "doctor":
 		usage = doctorUsage
+		flags = append(flags, "--fix", "--deep")
+	case "permissions":
+		usage = permissionsUsage
 	}
-	for _, arg := range args {
-		if arg == "--json" || verb == "doctor" && (arg == "--deep" || arg == "--fix") {
-			continue
-		}
-		reason := errors.New("invalid arguments")
-		if strings.HasPrefix(arg, "-") {
-			reason = unknownFlag(arg, strings.Fields(completionFlags[verb]))
-		}
-		if slices.Contains(args, "--json") {
-			return sessionUsageFailure(os.Stdout, true, verb, "InvalidLocalSurfaceArgs", usage, reason)
-		}
-		message := "usage: " + usage
-		if strings.HasPrefix(arg, "-") {
-			message = "gx " + verb + ": " + reason.Error() + "\n" + message
-		}
-		if _, err := fmt.Fprintln(os.Stderr, message); err != nil {
-			return err
-		}
-		return errors.Join(errReported, &usageError{message})
+	options, err := parseCommandArgs(args, flags)
+	if err == nil && len(options.words) != 0 {
+		err = errors.New("invalid arguments")
+	}
+	if err != nil {
+		_, asJSON := options.values["--json"]
+		return sessionUsageFailure(os.Stdout, asJSON, verb, "InvalidLocalSurfaceArgs", usage, err)
 	}
 	return nil
 }
