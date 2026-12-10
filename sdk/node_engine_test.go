@@ -34,7 +34,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 12; run++ {
+	for run := 0; run < 14; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -67,6 +67,12 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 7 {
 			scenario = "pressure"
+		}
+		if run == 12 {
+			scenario = "store"
+		}
+		if run == 13 {
+			scenario = "storedRestore"
 		}
 		if run == 11 {
 			scenario = "resize"
@@ -110,6 +116,9 @@ func TestNodeEngineTurns(t *testing.T) {
 			requests++
 			if scenario == "ambiguous" && bytes.Count(body, []byte("may have partly run")) != 1 {
 				t.Error("model did not receive exactly one uncertainty receipt")
+			}
+			if (scenario == "store" || scenario == "storedRestore") && bytes.Count(body, []byte("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB")) != 2 {
+				t.Error("expected both stored images in model history")
 			}
 			if scenario == "resize" {
 				for _, encoded := range []string{"CAQAAAC1HAwCAAAA", "CAAAAAA6fptVAAAA"} {
@@ -237,7 +246,18 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		childRead.Close()
 		childWrite.Close()
-		err = sdk.ServeACP(ctx, input, output, sdk.Options{Workspace: root, StateDir: state, Model: "fixture", APIKey: "fixture", HTTPClient: client})
+		opts := sdk.Options{Workspace: root, StateDir: state, Model: "fixture", APIKey: "fixture", HTTPClient: client}
+		reads := 0
+		if scenario == "storedRestore" {
+			opts.ReadCheckpointImage = func(name string) ([]byte, error) {
+				reads++
+				return os.ReadFile(filepath.Join(root, name))
+			}
+		}
+		err = sdk.ServeACP(ctx, input, output, opts)
+		if scenario == "storedRestore" && reads != 1 {
+			t.Errorf("duplicate images required %d reads", reads)
+		}
 		input.Close()
 		output.Close()
 		if childErr := cmd.Wait(); childErr != nil {

@@ -60,6 +60,16 @@ func (s *Session) EngineCheckpoint() ([]byte, error) {
 	return s.EngineCheckpointWithMeta(CheckpointMeta{})
 }
 func (s *Session) EngineCheckpointWithMeta(meta CheckpointMeta) ([]byte, error) {
+	return s.engineCheckpoint(meta, false)
+}
+
+// EngineCheckpointWithImageRefs references verified host-stored prompt images
+// by digest and embeds images from earlier turns that have no host copy.
+func (s *Session) EngineCheckpointWithImageRefs(meta CheckpointMeta) ([]byte, error) {
+	return s.engineCheckpoint(meta, true)
+}
+
+func (s *Session) engineCheckpoint(meta CheckpointMeta, namedImages bool) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	msgs := s.state.Messages
@@ -257,19 +267,33 @@ func (s *Session) EngineCheckpointWithMeta(meta CheckpointMeta) ([]byte, error) 
 				user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Source: savedImageRef(im.SourceRef)})
 				continue
 			}
-			size += 4 + base64.StdEncoding.DecodedLen(len(im.Base64))
-			if size > maxEngineCheckpoint+2 {
-				return nil, errors.New("engine checkpoint is too large")
+			named := namedImages && im.StoredDigest != ""
+			if !named {
+				size += 4 + base64.StdEncoding.DecodedLen(len(im.Base64))
+				if size > maxEngineCheckpoint+2 {
+					return nil, errors.New("engine checkpoint is too large")
+				}
 			}
 			raw, err := base64.StdEncoding.DecodeString(im.Base64)
 			if err != nil || len(raw) == 0 {
 				return nil, unsupportedHistory
 			}
-			idx := len(blobs)
-			blobs = append(blobs, raw)
 			sum := sha256.Sum256(raw)
 			digest := hex.EncodeToString(sum[:])
-			user.Images = append(user.Images, checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: &digest, Blob: &idx, Source: savedImageRef(im.SourceRef)})
+			entry := checkpointImage{ID: im.ID, Path: im.Name, Type: im.MediaType, Digest: &digest, Source: savedImageRef(im.SourceRef)}
+			if named {
+				if digest != im.StoredDigest {
+					return nil, invalidCheckpoint
+				}
+				n := len(raw)
+				entry.Ref, entry.Size = digest, &n
+				version = max(version, 3)
+			} else {
+				idx := len(blobs)
+				entry.Blob = &idx
+				blobs = append(blobs, raw)
+			}
+			user.Images = append(user.Images, entry)
 		}
 		if execution.Version >= 11 {
 			version = 4
@@ -418,6 +442,7 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 					return h, nil, err
 				}
 				img.ID, img.SourceRef, img.Name = im.ID, string(im.Source), im.Path
+				img.StoredDigest = im.Ref
 				u.Images = append(u.Images, img)
 				continue
 			}

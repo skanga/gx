@@ -154,6 +154,17 @@ test('Node restores fx host images once by digest', { timeout: 10000 }, async t 
   } finally {
     await engine.close();
   }
+  const named = await createGxEngine({ ...options, readCheckpointImage: () => pixels,
+    writeCheckpointImage() { throw new Error('restored image already stored'); },
+  });
+  try {
+    const exported = Buffer.from(await named.checkpoint());
+    assert.equal(exported.readUInt16LE(4), 3);
+    assert.ok(exported.includes(Buffer.from(digest)));
+    assert.ok(!exported.includes(pixels));
+  } finally {
+    await named.close();
+  }
   await assert.rejects(createGxEngine({ ...options, readCheckpointImage: () => null }), /no image/);
   await assert.rejects(createGxEngine({ ...options, readCheckpointImage: () => Buffer.alloc(pixels.length) }), /invalid engine checkpoint/);
   await assert.rejects(createGxEngine({ ...options, readCheckpointImage: async () => { throw new Error('store offline'); } }), /store offline/);

@@ -104,7 +104,7 @@ function steeringText(input) {
 }
 
 // Use the same client over a native stream or an editor transport.
-export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, resizeImage, checkpoint: initial }) {
+export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, resizeImage, writeCheckpointImage, checkpoint: initial }) {
   // fx uses the FNV-1a digest of the JSON host tool descriptors. gx
   // currently exposes built-in tools and has an empty host descriptor list.
   const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '741638a5', model: model ?? '' };
@@ -212,6 +212,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
   }
   try {
     if (resizeImage !== undefined && typeof resizeImage !== 'function') throw new TypeError('resizeImage must be a function');
+    if (writeCheckpointImage !== undefined && typeof writeCheckpointImage !== 'function') throw new TypeError('writeCheckpointImage must be a function');
     let bytes;
     if (initial !== undefined) {
       if (sessionId) throw new TypeError('checkpoint requires a fresh session');
@@ -370,10 +371,10 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
         });
       }
       let reply;
-      if (blocks.some(b => b.type === 'image' && b.data !== undefined && (resizeImage || b.data instanceof Blob))) {
+      if (blocks.some(b => b.type === 'image' && b.data !== undefined && (resizeImage || writeCheckpointImage || b.data instanceof Blob))) {
         let markReady;
         promptReady = new Promise(resolve => { markReady = resolve; });
-        reply = Promise.resolve().then(() => preparePromptImages(blocks, controller.signal, resizeImage)).then(prepared => {
+        reply = Promise.resolve().then(() => preparePromptImages(blocks, controller.signal, resizeImage, writeCheckpointImage)).then(prepared => {
           if (!prepared || controller.signal.aborted) return { stopReason: 'cancelled' };
           const response = submit(prepared);
           markReady(submitted);
@@ -479,7 +480,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
   }
   async function checkpoint() {
     checkIdle();
-    const result = await request('libfx/checkpoint', { sessionId, checkpointMeta });
+    const result = await request('libfx/checkpoint', { sessionId, checkpointMeta, ...(writeCheckpointImage && { namedImages: true }) });
     return new Uint8Array(Buffer.from(result.checkpoint, 'base64'));
   }
   return { sessionId, prompt, resume, followUp, checkpoint, close };

@@ -415,8 +415,12 @@ Pass the returned bytes as `checkpoint` when creating the next engine.
 Checkpoints have a 4 MiB limit. They can carry completed local tool calls,
 tool images, Gateway provider-executed results, and provider-bound reasoning.
 gx writes FXCP version 4 when history contains frozen runtime instructions or
-context notes. Otherwise it writes version 3 for dropped images and version 2
-for self-contained history. To restore an fx checkpoint
+context notes. Otherwise it writes version 3 for host-stored or dropped images and version 2
+for self-contained history.
+
+To keep prompt pixels in a host store, supply `writeCheckpointImage(digest, bytes)` when opening the engine. gx waits for the write before sending the prompt. The digest is the lowercase SHA-256 of the final image bytes, after any resize. Store them under that name and return once they are durable. With the writer configured, checkpoints reference stored prompt images by digest. Earlier inline images keep their original representation.
+
+To restore an fx or gx checkpoint
 that references images in your store, pass `readCheckpointImage: digest =>
 store.get(digest)` to `createGxEngine`. Return the original image bytes as an
 `ArrayBuffer` or typed view, synchronously or asynchronously. The Node engine emits `checkpoint.mismatch` when a saved runtime version, host tool schema hash, or model differs from the current one. Its event includes the changed fields and both sets of values. An interrupted turn retains its partial reply and records the in-flight tool as aborted. Captured command logs stay with the original session. A checkpoint transfers the compaction summary and retained turns. Reopen the original session by ID to search its archived turns and tool results.

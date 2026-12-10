@@ -1,7 +1,9 @@
 package acp
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 
@@ -88,15 +90,24 @@ func (b promptBlock) image(embedded bool) (model.Image, *rpcError) {
 	if len(data) > attachment.MaxImageBytes {
 		return img, tooLarge
 	}
+	var name string
 	if b.Stored != nil {
-		var name string
 		if json.Unmarshal(b.Stored, &name) != nil || len(name) != 64 || strings.Trim(name, "0123456789abcdef") != "" {
 			return img, invalid
+		}
+		if embedded {
+			sum := sha256.Sum256(data)
+			if name != hex.EncodeToString(sum[:]) {
+				return img, invalid
+			}
 		}
 	}
 	img, err = attachment.ImageFromBytes("", data)
 	if err != nil || img.MediaType != media {
 		return model.Image{}, invalid
+	}
+	if embedded {
+		img.StoredDigest = name
 	}
 	img.SourceRef = ref
 	return img, nil

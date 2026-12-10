@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // Account for base64 expansion and the reserved ACP envelope before encoding pixels.
 const frameLimit = 8 * 1024 * 1024;
 const imageLimit = 5 * 1024 * 1024 * 3 / 4;
@@ -114,7 +116,7 @@ function byteView(value) {
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
 }
 
-export async function preparePromptImages(blocks, signal, resizeImage) {
+export async function preparePromptImages(blocks, signal, resizeImage, writeCheckpointImage) {
   let stop;
   const stopped = new Promise(resolve => { stop = () => resolve(null); });
   signal.addEventListener('abort', stop, { once: true });
@@ -167,7 +169,19 @@ export async function preparePromptImages(blocks, signal, resizeImage) {
         if (imageBytes > frameLimit * 3 / 4) throw new RangeError('prompt images exceed the 6 MiB limit');
       }
     }
-    return promptBlocks(prepared);
+    const prompt = promptBlocks(prepared);
+    if (writeCheckpointImage) {
+      for (const block of prompt) {
+        if (block.type !== 'image' || block.data === undefined) continue;
+        if (signal.aborted) return null;
+        const bytes = Buffer.from(block.data, 'base64');
+        const digest = createHash('sha256').update(bytes).digest('hex');
+        await Promise.race([writeCheckpointImage(digest, byteView(bytes)), stopped]);
+        if (signal.aborted) return null;
+        block._meta = { fx: { stored: digest } };
+      }
+    }
+    return prompt;
   } finally {
     signal.removeEventListener('abort', stop);
   }

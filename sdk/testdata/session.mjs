@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Socket } from 'node:net';
@@ -11,8 +12,9 @@ const writable = new Socket({ fd: 4, readable: false, writable: true });
 writable.once('finish', () => writable.destroy());
 let approvals = 0, turn, abortOnSend, pressure;
 const sent = [];
-let runningCalls, resize;
+let runningCalls, resize, storeImage;
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
+  writeCheckpointImage: ['store', 'storedRestore'].includes(scenario) ? (...args) => storeImage(...args) : undefined,
   resizeImage: scenario === 'resize' ? image => resize(image) : undefined,
   onEvent(event) {
     if (event.type === 'acp.receive') {
@@ -25,7 +27,7 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
       if (event.message.method === 'session/prompt') abortOnSend?.abort();
     }
   },
-  workspace, sessionId, checkpoint: scenario === 'restore' ? await readFile(join(workspace, 'saved.fxcp')) : undefined, confirm: async ({ toolCall }) => {
+  workspace, sessionId, checkpoint: scenario === 'storedRestore' ? await readFile(join(workspace, 'named.fxcp')) : scenario === 'restore' ? await readFile(join(workspace, 'saved.fxcp')) : undefined, confirm: async ({ toolCall }) => {
     assert.equal(toolCall.title.includes(['pressure', 'rerun'].includes(scenario) ? 'write_file' : 'read_file'), true);
     approvals++;
     if (scenario === 'yield' && !sessionId) {
@@ -203,6 +205,36 @@ try {
     assert.ok(saved instanceof Uint8Array);
     assert.equal(Buffer.from(saved.subarray(0, 4)).toString(), 'FXCP');
     if (scenario === 'checkpoint') await writeFile(join(workspace, 'saved.fxcp'), saved);
+  } else if (scenario === 'store') {
+    const pixels = Buffer.alloc(2200000, 51);
+    Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=', 'base64').copy(pixels);
+    const digest = createHash('sha256').update(pixels).digest('hex');
+    const image = { type: 'image', mimeType: 'image/png', data: pixels };
+    const before = sent.length;
+    storeImage = () => { throw new Error('store offline'); };
+    await assert.rejects(engine.prompt([image]).result, /store offline/);
+    const writing = Promise.withResolvers();
+    storeImage = () => { writing.resolve(); return new Promise(() => {}); };
+    const stop = engine.prompt([image]);
+    await writing.promise;
+    stop.cancel();
+    assert.equal((await stop.result).stopReason, 'cancelled');
+    assert.equal(sent.length, before);
+    storeImage = async (name, bytes) => {
+      assert.equal(name, digest);
+      assert.deepEqual(Buffer.from(bytes), pixels);
+      await writeFile(join(workspace, name), bytes);
+    };
+    const turn = engine.prompt([{ type: 'text', text: 'Remember both images.' }, image, image]);
+    assert.equal((await turn.result).stopReason, 'end_turn');
+    const checkpoint = Buffer.from(await engine.checkpoint());
+    assert.ok(checkpoint.length < 32768);
+    assert.ok(checkpoint.includes(Buffer.from(digest)));
+    await writeFile(join(workspace, 'named.fxcp'), checkpoint);
+  } else if (scenario === 'storedRestore') {
+    const saved = await readFile(join(workspace, 'named.fxcp'));
+    assert.deepEqual(Buffer.from(await engine.checkpoint()), saved);
+    assert.equal((await engine.prompt('Recall both images.').result).stopReason, 'end_turn');
   } else if (scenario === 'resize') {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=', 'base64');
     const gray = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNkAAAAAgAB4iG8MwAAAABJRU5ErkJggg==', 'base64');

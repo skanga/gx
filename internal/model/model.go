@@ -24,6 +24,7 @@ type Usage struct {
 type Image struct {
 	Name, MediaType, Base64 string
 	LocalPath               string `json:",omitempty"` // A user-selected file whose folder supplies project rules.
+	StoredDigest            string `json:",omitempty"` // Verified image bytes written to an embedding host's store.
 	DroppedDigest           string `json:",omitempty"` // SHA-256 of an image fx removed from its retained window.
 	SourceRef               string `json:",omitempty"` // Opaque editor reference for retrieving the original image.
 	SavedPath               string `json:"-"`          // Absolute location on the outbound request copy.

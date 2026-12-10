@@ -469,6 +469,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return s.list(p.Params)
 	}
 	var a struct {
+		NamedImages                    bool
 		Checkpoint                     []byte
 		CheckpointMeta                 json.RawMessage
 		ID, Text                       string
@@ -716,7 +717,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if err != nil {
 			return nil, &rpcError{-32602, "Invalid libfx checkpoint meta"}
 		}
-		data, err := v.a.Session.EngineCheckpointWithMeta(meta)
+		encode := v.a.Session.EngineCheckpointWithMeta
+		if a.NamedImages {
+			encode = v.a.Session.EngineCheckpointWithImageRefs
+		}
+		data, err := encode(meta)
 		if err != nil {
 			return nil, &rpcError{-32603, err.Error()}
 		}
