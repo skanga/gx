@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import { createMemoryPersistence, FxFencedError, FxJournalVersionError } from './node.mjs';
+import { encodeRestoreRecords } from './journal.mjs';
+
+test('retries return the original cursor and concurrent writers are fenced', async () => {
+  const store = createMemoryPersistence();
+  const input = Buffer.from([1, 2, 3]).subarray(1);
+  const append = (key, expected) => store.append({ expected, idempotencyKey: key, data: input, barrier: true });
+  const [writer, contender] = await Promise.allSettled([append('first', null), append('other', null)]);
+  assert.deepEqual(writer, { status: 'fulfilled', value: { cursor: '1' } });
+  assert.equal(contender.status, 'rejected');
+  assert.ok(contender.reason instanceof FxFencedError);
+  assert.equal(contender.reason.code, 'FX_FENCED');
+  await append('second', '1');
+  assert.deepEqual(await append('first', null), { cursor: '1' });
+  await store.saveCheckpoint({ through: '1', data: input });
+  input.fill(0);
+  const loaded = await store.load();
+  assert.deepEqual(loaded.journal.map(r => r.cursor), ['2']);
+  assert.deepEqual([...loaded.journal[0].data], [2, 3]);
+  assert.deepEqual([...loaded.checkpoint.data], [2, 3]);
+  loaded.checkpoint.data.fill(4);
+  loaded.journal[0].data.fill(5);
+  assert.deepEqual([...store.checkpoint.data], [2, 3]);
+  assert.deepEqual([...store.records[1].data], [2, 3]);
+});
+
+const record = events => Buffer.from(JSON.stringify({ format: 'libfx-journal-v1', events }));
+const fixture = name => readFile(new URL('../internal/session/testdata/' + name, import.meta.url));
+
+test('a paginated store can return a record spanning the snapshot boundary', async () => {
+  const events = JSON.parse(await fixture('journal-lookup.json'));
+  const snapshot = await fixture('journal-closed-one.fxsn');
+  async function* pages() {
+    yield { cursor: 'first', data: record(events.slice(0, 6)) };
+    yield { cursor: 'second', data: record(events.slice(6)) };
+  }
+  const [encoded] = await encodeRestoreRecords(pages(), snapshot);
+  const tail = JSON.parse(Buffer.from(encoded, 'base64')).events;
+  assert.deepEqual(tail.map(event => event.seq), [5, 6, 7, 8, 9, 10]);
+  assert.equal(tail[3].data, null);
+  assert.deepEqual(tail[4], events[8]);
+  await assert.rejects(encodeRestoreRecords([{ cursor: '', data: record([]) }]), /cursor/);
+  await assert.rejects(encodeRestoreRecords([Buffer.from('{"format":"libfx-journal-v6"}')]), FxJournalVersionError);
+});
+
+test('superseded progress does not count against the restore budget', async () => {
+  const progress = { v: 1, type: 'turn_progress', turn: 1, seq: 1, data: { text: 'x'.repeat(4 * 1024 * 1024) } };
+  const replacement = { ...progress, seq: 2, data: { text: 'current' } };
+  const [encoded] = await encodeRestoreRecords([record([progress]), record([replacement])]);
+  assert.deepEqual(JSON.parse(Buffer.from(encoded, 'base64')).events, [{ ...progress, data: null }, replacement]);
+  await assert.rejects(encodeRestoreRecords([record([progress])]), { code: 'FX_JOURNAL_TOO_LARGE' });
+});

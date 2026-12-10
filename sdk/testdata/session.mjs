@@ -32,7 +32,14 @@ async function journalOptions() {
   if (scenario !== 'journalSnapshot') {
     const events = JSON.parse(await fixture('journal-lookup.json'));
     const range = { journalIntent: [4, 7], journalResult: [4, 8], journalFull: [0, 10] }[scenario];
-    opts.journalRecords = events.slice(...range).map(event => Buffer.from(JSON.stringify({format: 'libfx-journal-v1', events: [event]})));
+    async function* journalPages() {
+      // A store can include part of the snapshot prefix in its first page.
+      const start = scenario === 'journalResult' ? 0 : range[0];
+      for (const event of events.slice(start, range[1])) {
+        yield {cursor: String(event.seq), data: Buffer.from(JSON.stringify({format: 'libfx-journal-v1', events: [event]}))};
+      }
+    }
+    opts.journalRecords = journalPages();
   }
   return opts;
 }

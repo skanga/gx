@@ -2,6 +2,19 @@ import type { Duplex } from 'node:stream';
 
 export class FxJournalVersionError extends Error { readonly code: 'FX_JOURNAL_VERSION' }
 
+export class FxFencedError extends Error { readonly code: 'FX_FENCED' }
+
+export interface JournalRecord { cursor: string; data: Uint8Array }
+export interface MemoryPersistence {
+  readonly records: (JournalRecord & { idempotencyKey: string })[];
+  readonly checkpoint: { through: string; data: Uint8Array } | null;
+  load(): Promise<{ checkpoint?: { through: string; data: Uint8Array }; journal: JournalRecord[] }>;
+  append(input: { expected: string | null; idempotencyKey: string; data: Uint8Array; barrier: boolean }): Promise<{ cursor: string }>;
+  saveCheckpoint(input: { through: string; data: Uint8Array }): Promise<void>;
+}
+export function createMemoryPersistence(): MemoryPersistence;
+
+type JournalInput = ArrayBuffer | ArrayBufferView | { cursor: string; data: ArrayBuffer | ArrayBufferView };
 export interface GxListModelsOptions {
   apiKey: string;
   fetch?: typeof globalThis.fetch;
@@ -46,7 +59,7 @@ export interface GxEngineOptions extends GxCoreOptions {
   resizeImage?(image: { bytes: Uint8Array; mimeType: string }): GxResizedImage | Promise<GxResizedImage>;
   sessionId?: string;
   checkpoint?: ArrayBuffer | ArrayBufferView;
-  journalRecords?: readonly (ArrayBuffer | ArrayBufferView)[];
+  journalRecords?: Iterable<JournalInput> | AsyncIterable<JournalInput>;
   journalSnapshot?: ArrayBuffer | ArrayBufferView;
   onEvent?(event: { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown } | { type: 'output.backpressure'; timestamp: number; bufferedBytes: number; bufferedEvents: number } | { type: 'output.discarded'; timestamp: number; reason: 'cancelled'; bytes: number } | { type: 'checkpoint.mismatch'; timestamp: number; sessionId: string; changed: (keyof GxCheckpointMeta)[]; saved: GxCheckpointMeta; current: GxCheckpointMeta }): void;
   confirm?(params: {

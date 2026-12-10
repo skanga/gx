@@ -1,3 +1,5 @@
+import { encodeRestoreRecords, FxJournalVersionError } from './journal.mjs';
+export { FxJournalVersionError };
 import { promptBlocks, preparePromptImages } from './prompt-input.mjs';
 import { hostTools, hostResult } from './host-tools.mjs';
 import { randomUUID } from 'node:crypto';
@@ -107,11 +109,6 @@ function steeringText(input) {
   if (!text) throw new TypeError('steering text cannot be empty');
   if (Buffer.byteLength(text) > 65536) throw new RangeError('steering text exceeds 65536 bytes');
   return text;
-}
-
-export class FxJournalVersionError extends Error {
-  name = 'FxJournalVersionError';
-  code = 'FX_JOURNAL_VERSION';
 }
 
 // Use the same client over a native stream or an editor transport.
@@ -261,15 +258,8 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     if (initialCheckpoint !== undefined && journalSnapshot !== undefined) throw new TypeError('specify either checkpoint or journalSnapshot');
     let records;
     if (journalRecords !== undefined) {
-      if (sessionId || initialCheckpoint !== undefined || !Array.isArray(journalRecords)) throw new TypeError('journalRecords requires an array and a fresh session');
-      let size = 0;
-      records = journalRecords.map(record => {
-        if (!(record instanceof ArrayBuffer || ArrayBuffer.isView(record))) throw new TypeError('expected journal record bytes');
-        const bytes = record instanceof ArrayBuffer ? Buffer.from(record) : Buffer.from(record.buffer, record.byteOffset, record.byteLength);
-        size += bytes.length;
-        if (size > 4 * 1024 * 1024) throw new RangeError('journal records are too large');
-        return bytes.toString('base64');
-      });
+      if (sessionId || initialCheckpoint !== undefined) throw new TypeError('journalRecords requires a fresh session');
+      records = await encodeRestoreRecords(journalRecords, journalSnapshot);
     }
     const initial = journalSnapshot === undefined ? initialCheckpoint : journalSnapshot;
     let bytes;

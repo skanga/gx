@@ -7,7 +7,7 @@ import { Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export { FxJournalVersionError } from './node-engine.mjs';
+export { createMemoryPersistence, FxFencedError, FxJournalVersionError } from './journal.mjs';
 export { listModels } from './models.mjs';
 
 const require = createRequire(import.meta.url);
