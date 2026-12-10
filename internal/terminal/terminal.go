@@ -1242,7 +1242,7 @@ func (t *Terminal) speedCommand(command string, client *provider.Client, catalog
 
 func (t *Terminal) showEffort(choice string) {
 	if choice != "" {
-		if err := t.changeEffort(choice, false); err != nil {
+		if err := t.changeEffort(choice, true); err != nil {
 			t.print(err.Error() + "\n")
 		}
 		return
@@ -1254,7 +1254,7 @@ func (t *Terminal) showEffort(choice string) {
 	t.print("Reasoning effort: " + level + "\n")
 }
 
-func (t *Terminal) changeEffort(choice string, save bool) error {
+func (t *Terminal) changeEffort(choice string, announce bool) error {
 	level, err := model.ParseEffort(choice)
 	if err != nil {
 		return err
@@ -1267,13 +1267,12 @@ func (t *Terminal) changeEffort(choice string, save bool) error {
 		if err := t.Agent.Session.SetEffort(level); err != nil {
 			return err
 		}
-		if save {
-			_, err := profile.SetEffort(t.Storage, level)
-			return err
+		_, err := profile.SetEffort(t.Storage, level)
+		if announce {
+			t.showEffort("")
+			t.playSound("click")
 		}
-		t.showEffort("")
-		t.playSound("click")
-		return nil
+		return err
 	})
 }
 

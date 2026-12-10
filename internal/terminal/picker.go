@@ -607,7 +607,7 @@ func (t *Terminal) commitModel(client *provider.Client, id, effort string, fast 
 		t.publishSpeedDefaults()
 	}
 	t.refreshContextLabel()
-	if err := profile.SaveModel(t.Storage, client.ConnectionID(), id); err != nil {
+	if err := profile.SaveModelWithEffort(t.Storage, client.ConnectionID(), id, effort); err != nil {
 		t.print("Could not save the default model: " + err.Error() + "\n")
 	} else {
 		t.profileModel = id

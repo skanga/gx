@@ -142,11 +142,28 @@ func Model(root, connection string) (string, error) {
 }
 
 func SaveModel(root, connection, id string) error {
-	return saveModelChoice(root, connection, id, "", "")
+	return SaveModelWithEffort(root, connection, id, "")
+}
+
+// SaveModelWithEffort commits a picker selection in one settings write.
+// An empty effort leaves the existing preference in place.
+func SaveModelWithEffort(root, connection, id, effort string) error {
+	if effort != "" {
+		var err error
+		effort, err = model.ParseEffort(effort)
+		if err != nil {
+			return err
+		}
+	}
+	return saveModelChoice(root, connection, id, modelChoiceOptions{effort: effort})
+}
+
+type modelChoiceOptions struct {
+	protocol, source, effort string
 }
 
 func SelectProvider(root, protocol, connection, id string) error {
-	return saveModelChoice(root, connection, id, protocol, "")
+	return saveModelChoice(root, connection, id, modelChoiceOptions{protocol: protocol})
 }
 
 // SelectGatewaySource commits the provider, model and credential choice together.
@@ -154,7 +171,7 @@ func SelectGatewaySource(root, connection, id, source string) error {
 	if !IsGatewayCredentialSource(source) {
 		return errors.New("unrecognized Gateway credential source")
 	}
-	return saveModelChoice(root, connection, id, "gateway", source)
+	return saveModelChoice(root, connection, id, modelChoiceOptions{protocol: "gateway", source: source})
 }
 
 func SelectedProvider(root string) (string, error) {
@@ -169,9 +186,9 @@ func SelectedProvider(root string) (string, error) {
 	return ids["provider"], err
 }
 
-func saveModelChoice(root, connection, id, protocol, source string) error {
+func saveModelChoice(root, connection, id string, opts modelChoiceOptions) error {
 	name, _, _ := strings.Cut(connection, ":")
-	if !ValidProviderName(name) || !model.ValidModelID(id) || protocol != "" && protocol != name {
+	if !ValidProviderName(name) || !model.ValidModelID(id) || opts.protocol != "" && opts.protocol != name {
 		return errors.New("invalid provider or model selection")
 	}
 	_, err := editSettings(root, nil, true, func(doc map[string]any) (bool, error) {
@@ -185,12 +202,16 @@ func saveModelChoice(root, connection, id, protocol, source string) error {
 		}
 		changed := models[name] != id
 		models[name] = id
-		if protocol != "" && doc["provider"] != protocol {
-			doc["provider"] = protocol
+		if opts.protocol != "" && doc["provider"] != opts.protocol {
+			doc["provider"] = opts.protocol
 			changed = true
 		}
-		if source != "" && doc[CredentialSource] != source {
-			doc[CredentialSource] = source
+		if opts.source != "" && doc[CredentialSource] != opts.source {
+			doc[CredentialSource] = opts.source
+			changed = true
+		}
+		if opts.effort != "" && doc["effort"] != opts.effort {
+			doc["effort"] = opts.effort
 			changed = true
 		}
 		if key := legacyModelKey(name); key != "" {

@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,4 +50,35 @@ func TestModelSettingsMigration(t *testing.T) {
 	if err := SaveModel(root, "grok:one", "new"); err == nil {
 		t.Fatal("overwrote malformed model settings")
 	}
+}
+
+func TestModelAndEffortChoice(t *testing.T) {
+	root := t.TempDir()
+	if err := SaveModelWithEffort(root, "codex", "one", "high"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantModel, wantEffort string) {
+		t.Helper()
+		got, err := Model(root, "codex")
+		if err != nil || got != wantModel {
+			t.Fatal(got, err)
+		}
+		raw, err := SettingsJSON(root)
+		var doc struct{ Effort string }
+		if err != nil || json.Unmarshal(raw, &doc) != nil || doc.Effort != wantEffort {
+			t.Fatal(string(raw), err)
+		}
+	}
+	if err := SaveModelWithEffort(root, "codex", "two", "invalid level"); err == nil {
+		t.Fatal("invalid picker choice accepted")
+	}
+	check("one", "high")
+	if err := SaveModel(root, "codex", "two"); err != nil {
+		t.Fatal(err)
+	}
+	check("two", "high")
+	if err := SaveModelWithEffort(root, "codex", "two", "default"); err != nil {
+		t.Fatal(err)
+	}
+	check("two", "auto")
 }

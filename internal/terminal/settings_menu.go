@@ -171,7 +171,7 @@ func (t *Terminal) changeAgentSetting(p *settingsPanel, change settingChange) er
 		levels := t.effortLevels(p.catalog)
 		current := model.EffectiveEffort(levels, t.Agent.Session.ReasoningEffort())
 		next := levels[(slices.Index(levels, current)+len(levels)+change.delta)%len(levels)]
-		return t.changeEffort(next, true)
+		return t.changeEffort(next, false)
 	case "ultrafast":
 		enabled := !t.ultrafastMode()
 		if enabled && !slices.ContainsFunc(p.catalog, func(m provider.CatalogModel) bool { return m.ID == t.Model && m.Capabilities != nil && m.Ultrafast }) {

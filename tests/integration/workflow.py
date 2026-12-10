@@ -3182,8 +3182,9 @@ editor_durable_recovery(1, reject_prompt="reload")
 steps = original_steps
 
 def check_inline_effort():
-    t = Terminal(extra_env={"GX_PROVIDER": "codex", "GX_API_KEY": "effort-catalog-fixture",
-                            "GX_HOME": str(repo.parent / "effort-completion-home")})
+    env = {"GX_PROVIDER": "codex", "GX_API_KEY": "effort-catalog-fixture",
+           "GX_HOME": str(repo.parent / "effort-completion-home")}
+    t = Terminal(extra_env=env)
     try:
         os.write(t.fd, b"/effort ")
         assert effort_catalog_started.wait(10)
@@ -3214,6 +3215,22 @@ def check_inline_effort():
     finally:
         release_effort_turn.set()
         release_effort_catalog.set()
+        t.close(terminate=True)
+
+    t = Terminal(extra_env=env)
+    try:
+        t.send(b"Report the resumed reasoning effort.")
+        t.expect(b"Received effort low")
+        t.expect(b"7501;state=done")
+        t.send(b"/model fixture high")
+        t.expect(b"Model: fixture")
+    finally:
+        t.close(terminate=True)
+    t = Terminal(extra_env=env)
+    try:
+        t.send(b"Report the resumed reasoning effort.")
+        t.expect(b"Received effort high")
+    finally:
         t.close(terminate=True)
 
 
