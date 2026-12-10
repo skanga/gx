@@ -33,7 +33,7 @@ from urllib.request import urlopen
 
 if sys.platform == "darwin":
     # Preserve the Python stack before the Go test deadline kills the harness.
-    faulthandler.dump_traceback_later(420, exit=True)
+    faulthandler.dump_traceback_later(420)
 
 root, tmp = (Path(arg).resolve() for arg in sys.argv[1:])
 # Keep Go's build and module caches when isolating user skills and credentials.
@@ -598,18 +598,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if mode == "direct-url":
                 params = {"mode": "url", "url": "https://example.test/authorize", "message": "Authorize", "elicitationId": "private-http-id"}
             question = json.dumps({"jsonrpc": "2.0", "id": 9001, "method": "elicitation/create", "params": params}).encode()
+            question_event = b"data: " + question + b"\n\n"
+            result_event = b"data: " + body + b"\n\n"
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Content-Length", str(len(question_event) + len(result_event)))
             self.end_headers()
-            def send_event(data):
-                chunk = b"data: " + data + b"\n\n"
-                self.wfile.write(("%x\r\n" % len(chunk)).encode() + chunk + b"\r\n")
-                self.wfile.flush()
-            send_event(question)
+            self.wfile.write(question_event)
+            self.wfile.flush()
             assert mcp_direct_reply.wait(10), "server never received its answer"
-            send_event(body)
-            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.write(result_event)
         elif mode == "progress" and method == "tools/call":
             token = request["params"]["_meta"]["progressToken"]
             def note(token, value, **extra):

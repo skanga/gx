@@ -89,7 +89,7 @@ check() {
     local expected="$1"
     shift
     COMP_WORDS=(gx "$@")
-    COMP_CWORD=$(("${#COMP_WORDS[@]}"-1))
+    COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
     _gx_complete
     [[ "${COMPREPLY[*]-}" == "$expected" ]] || { echo "got '${COMPREPLY[*]-}' for $*, expected '$expected'"; exit 1; }
 }

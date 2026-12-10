@@ -18,7 +18,7 @@ func Open(path string, directory bool) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	parts := strings.Split(strings.TrimPrefix(SystemPath(path), "/"), "/")
 	for i, part := range parts {
 		if part == "" {
 			continue
