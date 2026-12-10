@@ -23,6 +23,23 @@ var errInvalid = errors.New("invalid provider stream")
 const maxStream = 64 << 20
 const maxToolIDBytes = 256
 
+const (
+	maxResponsesToolCalls     = 128
+	maxResponsesIdentityBytes = 1024
+	maxResponsesArgumentBytes = 4 << 20
+)
+
+func responsesLimitError(protocol, code string) StreamDecodeError {
+	switch protocol {
+	case "codex":
+		return StreamDecodeError("OpenAICodex" + code)
+	case "grok":
+		return StreamDecodeError("XaiGrok" + code)
+	default:
+		return StreamDecodeError(code)
+	}
+}
+
 type callParts struct {
 	id, name, itemID string
 	arguments        strings.Builder
@@ -37,6 +54,7 @@ type textPart struct {
 	done     bool
 }
 type stream struct {
+	protocol       string
 	visionCapture  *visionCapture
 	progress       streamProgress
 	parts          map[textKey]*textPart
@@ -136,7 +154,7 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 }
 
 func readModelStream(body io.Reader, protocol, requestedModel string, emit func(string), report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
-	s := stream{visionCapture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
+	s := stream{protocol: protocol, visionCapture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
 	reader := newEventReader(body, protocol)
 	responses := protocol == "codex" || protocol == "grok" || protocol == "openai-responses"
 	jsonBytes := 0
@@ -160,14 +178,7 @@ func readModelStream(body io.Reader, protocol, requestedModel string, emit func(
 				return model.Message{}, incompleteStream()
 			}
 			if count >= 100000 || protocol == "codex" && len(data) > maxStream-jsonBytes {
-				switch protocol {
-				case "codex":
-					return model.Message{}, StreamDecodeError("OpenAICodexResourceLimitExceeded")
-				case "grok":
-					return model.Message{}, StreamDecodeError("XaiGrokResourceLimitExceeded")
-				default:
-					return model.Message{}, StreamDecodeError("ResourceLimitExceeded")
-				}
+				return model.Message{}, responsesLimitError(protocol, "ResourceLimitExceeded")
 			}
 			if protocol == "codex" {
 				jsonBytes += len(data)
@@ -268,12 +279,13 @@ func assignReplyCallIDs(calls []model.Call, prior *gatewayCallIDs) {
 type contentPart struct{ Type, Text, Refusal string }
 
 type responseItem struct {
-	Raw                               json.RawMessage `json:"-"`
-	Phase                             string
-	Encrypted                         *string `json:"encrypted_content"`
-	Type, ID, Name, Arguments, Status string
-	CallID                            string `json:"call_id"`
-	Content                           []contentPart
+	Raw                    json.RawMessage `json:"-"`
+	Phase                  string
+	Encrypted              *string `json:"encrypted_content"`
+	Type, ID, Name, Status string
+	Arguments              json.RawMessage
+	CallID                 string `json:"call_id"`
+	Content                []contentPart
 }
 
 // Keep the complete encrypted item, including fields added by the provider.
@@ -380,6 +392,28 @@ func (s *stream) finishPart(key textKey, part contentPart) error {
 	}
 }
 
+func (s *stream) setCallArguments(c *callParts, arguments string, final bool) error {
+	if len(arguments) > maxResponsesArgumentBytes {
+		return responsesLimitError(s.protocol, "ToolArgumentsTooLarge")
+	}
+	previous := c.arguments.String()
+	if c.complete {
+		if previous == arguments || gatewayArgumentsEqual(previous, arguments) {
+			return nil
+		}
+		return StreamDecodeError("ResponsesToolCallConflict")
+	}
+	if suffix, ok := strings.CutPrefix(arguments, previous); ok {
+		c.arguments.WriteString(suffix)
+		s.progress.add(&s.progress.arguments, suffix)
+	} else {
+		c.arguments.Reset()
+		c.arguments.WriteString(arguments)
+	}
+	c.complete = final
+	return nil
+}
+
 func (s *stream) item(i int, item responseItem, final bool) error {
 	if err := s.identify(i, item.Type, item.ID); err != nil {
 		return err
@@ -401,6 +435,10 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 		}
 		s.reasoning[i] = item.Raw
 	case "function_call":
+		if len(item.Name) > maxResponsesIdentityBytes || len(item.ID) > maxResponsesIdentityBytes || s.calls[i] == nil && len(s.calls) >= maxResponsesToolCalls {
+			return responsesLimitError(s.protocol, "ToolCallLimitExceeded")
+		}
+		existing := s.calls[i] != nil
 		if item.Name != "" {
 			s.progress.started()
 		}
@@ -408,7 +446,7 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 			item.CallID = ""
 		}
 		c := s.call(i)
-		if c.itemID != "" && item.ID != "" && c.itemID != item.ID || c.id != "" && item.CallID != "" && c.id != item.CallID || c.name != "" && c.name != item.Name {
+		if c.itemID != "" && item.ID != "" && c.itemID != item.ID || c.id != "" && item.CallID != "" && c.id != item.CallID || c.name != "" && item.Name != "" && c.name != item.Name {
 			return errInvalid
 		}
 		if item.ID != "" {
@@ -417,19 +455,25 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 		if item.CallID != "" {
 			c.id = item.CallID
 		}
-		c.name = item.Name
+		if item.Name != "" {
+			c.name = item.Name
+		}
 		if final && item.Status != "" && item.Status != "completed" {
 			return errIncomplete
 		}
-		if c.complete && c.arguments.String() != item.Arguments {
+		if existing && !final {
+			return nil
+		}
+		if item.Arguments == nil {
+			// The snapshot may contain only identity and status.
+			c.complete = c.complete || final
+			return nil
+		}
+		var arguments string
+		if item.Arguments[0] != '"' || json.Unmarshal(item.Arguments, &arguments) != nil {
 			return errInvalid
 		}
-		if rest, ok := strings.CutPrefix(item.Arguments, c.arguments.String()); ok {
-			s.progress.add(&s.progress.arguments, rest)
-		}
-		c.arguments.Reset()
-		c.arguments.WriteString(item.Arguments)
-		c.complete = final
+		return s.setCallArguments(c, arguments, final)
 	case "message":
 		span := s.spans[i]
 		if item.Phase == "commentary" || item.Phase == "final_answer" {
@@ -544,27 +588,30 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		if err := s.identify(e.Index, "function_call", e.ItemID); err != nil {
 			return false, err
 		}
-		c := s.call(e.Index)
+		c := s.calls[e.Index]
+		if c == nil {
+			if e.Type == "response.function_call_arguments.delta" {
+				return false, nil
+			}
+			return false, StreamDecodeError("ResponsesToolCallConflict")
+		}
+		if len(e.ItemID) > maxResponsesIdentityBytes {
+			return false, responsesLimitError(s.protocol, "ToolCallLimitExceeded")
+		}
 		if c.itemID != "" && e.ItemID != "" && c.itemID != e.ItemID {
 			return false, errInvalid
 		}
 		if e.Type == "response.function_call_arguments.done" {
-			if c.complete && c.arguments.String() != e.Arguments {
-				return false, errInvalid
-			}
-			if rest, ok := strings.CutPrefix(e.Arguments, c.arguments.String()); ok {
-				s.progress.add(&s.progress.arguments, rest)
-			}
-			c.arguments.Reset()
-			c.arguments.WriteString(e.Arguments)
-			c.complete = true
-		} else {
-			if c.complete {
-				return false, errInvalid
-			}
-			c.arguments.WriteString(e.Delta)
-			s.progress.add(&s.progress.arguments, e.Delta)
+			return false, s.setCallArguments(c, e.Arguments, true)
 		}
+		if c.complete && e.Delta != "" {
+			return false, StreamDecodeError("ResponsesToolCallConflict")
+		}
+		if len(e.Delta) > maxResponsesArgumentBytes-c.arguments.Len() {
+			return false, responsesLimitError(s.protocol, "ToolArgumentsTooLarge")
+		}
+		c.arguments.WriteString(e.Delta)
+		s.progress.add(&s.progress.arguments, e.Delta)
 	case "response.completed":
 		if err := s.usage.observe(chatUsage{Input: e.Response.Usage.Input, Output: e.Response.Usage.Output}, true); err != nil {
 			return false, err

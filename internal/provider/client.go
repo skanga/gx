@@ -112,6 +112,9 @@ func (c *Client) requestBody(name, endpointHash string, history []model.Message,
 			case "user":
 				items = append(items, object{"role": "user", "content": userContent(m, true)})
 			case "assistant":
+				if len(m.Calls) > maxResponsesToolCalls {
+					return nil, responsesLimitError(c.Protocol, "ToolCallLimitExceeded")
+				}
 				replay := m.Codex
 				if replay != nil && (replay.Model != name || replay.EndpointHash != endpointHash) {
 					replay = nil
@@ -122,6 +125,12 @@ func (c *Client) requestBody(name, endpointHash string, history []model.Message,
 				}
 				items = append(items, assistant...)
 				for _, call := range m.Calls {
+					if call.ID == "" || len(call.ID) > maxResponsesIdentityBytes || call.Name == "" || len(call.Name) > maxResponsesIdentityBytes {
+						return nil, responsesLimitError(c.Protocol, "ToolCallLimitExceeded")
+					}
+					if len(call.Arguments) > maxResponsesArgumentBytes {
+						return nil, responsesLimitError(c.Protocol, "ToolArgumentsTooLarge")
+					}
 					items = append(items, object{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": call.Arguments})
 				}
 			}

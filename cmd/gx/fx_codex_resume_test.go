@@ -47,6 +47,15 @@ func (codexResumeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	expect := os.Getenv("GX_TEST_CODEX_REPLAY")
+	if expect == "over-limit" {
+		var wire strings.Builder
+		for n := 0; n < 129; n++ {
+			fmt.Fprintf(&wire, "data: "+`{"type":"response.output_item.added","output_index":%d,"item":{"type":"function_call","call_id":"id%d","name":"write_file","arguments":"{\"path\":\"unexpected.txt\",\"content\":\"x\"}"}}`+"\n\n", n, n)
+			fmt.Fprintf(&wire, "data: "+`{"type":"response.function_call_arguments.done","output_index":%d,"arguments":"{\"path\":\"unexpected.txt\",\"content\":\"x\"}"}`+"\n\n", n)
+		}
+		wire.WriteString("data: " + `{"type":"response.completed","response":{"status":"completed"}}` + "\n\n")
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(wire.String()))}, nil
+	}
 	const imported = "commentary,archive 9007199254740993,final_answer"
 	want := map[string]string{"import": imported, "reopen": imported + ",commentary,native 9007199254740995,final_answer", "switch": "", "endpoint": ""}[expect]
 	if strings.Join(ordered, ",") != want || !bytes.Contains(raw, []byte("résumé")) {
@@ -109,5 +118,21 @@ func TestResumeFXCodexReplayCLI(t *testing.T) {
 		if err != nil || !bytes.Contains(out, []byte("Resumed.")) {
 			t.Fatalf("%s: %s (%v)", tc.mode, out, err)
 		}
+	}
+}
+
+func TestCodexTurnRejectsOversizedToolBatch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--provider", "codex", "--model", "fixture", "--auto", "--no-save", "--json", "hello")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir(), "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture.invalid", "GX_TEST_CODEX_REPLAY=over-limit")
+	out, err := cmd.Output()
+	var r askResult
+	if err == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal(out, &r) != nil || r.Error != "OpenAICodexToolCallLimitExceeded" || len(r.Calls) != 0 || r.Recovery != nil {
+		t.Fatal(err, string(out))
+	}
+	if _, err := os.Stat(filepath.Join(cmd.Dir, "unexpected.txt")); !os.IsNotExist(err) {
+		t.Fatal("workspace edit from rejected batch", err)
 	}
 }

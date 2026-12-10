@@ -598,3 +598,73 @@ func TestReasoningUsageFromProviderStreams(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesToolLimits(t *testing.T) {
+	large := "{" + strings.Repeat(" ", maxResponsesArgumentBytes-2) + "}"
+	client := Client{Protocol: "codex"}
+	call := model.Call{ID: "id", Name: "read", Arguments: large}
+	replay := func(calls []model.Call) error {
+		_, err := client.requestBody("fixture", "", []model.Message{{Role: "assistant", Calls: calls}}, nil)
+		return err
+	}
+	batch := make([]model.Call, maxResponsesToolCalls)
+	for i := range batch {
+		batch[i] = model.Call{ID: fmt.Sprint(i), Name: "read", Arguments: "{}"}
+	}
+	if err := replay(batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := replay(append(batch, call)); err != StreamDecodeError("OpenAICodexToolCallLimitExceeded") {
+		t.Fatal(err)
+	}
+	call.ID, call.Name = strings.Repeat("i", maxResponsesIdentityBytes), strings.Repeat("n", maxResponsesIdentityBytes)
+	if err := replay([]model.Call{call}); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"id", "name", "arguments"} {
+		c := call
+		want := StreamDecodeError("OpenAICodexToolCallLimitExceeded")
+		switch field {
+		case "id":
+			c.ID += "i"
+		case "name":
+			c.Name += "n"
+		case "arguments":
+			c.Arguments += " "
+			want = "OpenAICodexToolArgumentsTooLarge"
+		}
+		if err := replay([]model.Call{c}); err != want {
+			t.Fatal(field, err)
+		}
+	}
+	for _, excess := range []bool{false, true} {
+		args := large
+		if excess {
+			args += " "
+		}
+		final := fmt.Sprintf(`{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","call_id":"one","name":"read","arguments":%q}]}}`, args)
+		msg, err := readStream(strings.NewReader(events(responseStart, final)), true, nil)
+		if excess {
+			if len(msg.Calls) != 0 || err != StreamDecodeError("OpenAICodexToolArgumentsTooLarge") {
+				t.Fatal(len(msg.Calls), err)
+			}
+		} else if err != nil || len(msg.Calls) != 1 || msg.Calls[0].Arguments != large {
+			t.Fatal(len(msg.Calls), err)
+		}
+	}
+	// No individual delta is near the Grok frame limit. Together they exceed the call budget.
+	piece := strings.Repeat(" ", (1<<20)-200)
+	wire := events(responseStart) + strings.Repeat(events(fmt.Sprintf(`{"type":"response.function_call_arguments.delta","output_index":0,"delta":%q}`, piece)), 5)
+	msg, err := readModelStream(strings.NewReader(wire), "grok", "", nil, nil, nil, nil)
+	if len(msg.Calls) != 0 || err != StreamDecodeError("XaiGrokToolArgumentsTooLarge") {
+		t.Fatal(len(msg.Calls), err)
+	}
+}
+
+func TestResponsesRepeatedToolSnapshots(t *testing.T) {
+	final := `{"type":"response.function_call_arguments.done","output_index":0,"arguments":"{ \"path\" : \"ok\" }"}`
+	msg, err := readStream(strings.NewReader(events(responseStart, final, responseDone, `{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc"}}`, responseEnd)), true, nil)
+	if err != nil || len(msg.Calls) != 1 || msg.Calls[0].Arguments != `{ "path" : "ok" }` {
+		t.Fatal(msg.Calls, err)
+	}
+}
