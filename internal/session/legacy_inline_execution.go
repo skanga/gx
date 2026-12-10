@@ -11,7 +11,18 @@ type inlineExecution struct {
 	Version  *int                  `json:"schema_version"`
 	Steps    []inlineExecutionStep `json:"tool_steps"`
 	Steering []json.RawMessage
-	Files    []FileEvidence
+	Files    json.RawMessage
+}
+
+func (x *inlineExecution) fileEvidence() ([]FileEvidence, error) {
+	if x.Files == nil {
+		return []FileEvidence{}, nil
+	}
+	var rows []json.RawMessage
+	if json.Unmarshal(x.Files, &rows) != nil || rows == nil {
+		return nil, ErrInvalidSessionFormat
+	}
+	return decodeFileEvidence(rows, false)
 }
 
 type inlineExecutionStep struct {

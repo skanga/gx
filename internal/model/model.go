@@ -146,6 +146,17 @@ type ToolboxNoted struct {
 	CompactionCount uint64 `json:"compaction_count"`
 }
 
+type FileEvidence struct {
+	Path         string  `json:"path"`
+	NewPath      *string `json:"new_path"`
+	CallID       string  `json:"tool_call_id"`
+	Tool         string  `json:"tool_name"`
+	Action       string  `json:"action"`
+	Status       string  `json:"status"`
+	FullFileView bool    `json:"model_view_covers_full_file"`
+	Stale        bool    `json:"stale"`
+}
+
 type Message struct {
 	// Byte offsets ending stable instruction blocks in an outbound system message.
 	CacheBreaks          [2]int         `json:"-"`
@@ -173,6 +184,7 @@ type Message struct {
 	ChildMail            bool              `json:",omitempty"` // Child-authored steering retains its untrusted message frame.
 	TurnSummary          *TurnSummary      `json:",omitempty"`
 	SentAtMS             int64             `json:",omitempty"` // Local transcript metadata for user and steering messages.
+	FileEvidence         []FileEvidence    `json:",omitempty"`
 	WorkspaceCaptures    []json.RawMessage `json:",omitempty"`
 	ModelCalls           []CallRecord      `json:",omitempty"`
 	GenerationID         string            `json:",omitempty"`
@@ -298,6 +310,13 @@ func (m Message) Clone() Message {
 	if m.TurnSummary != nil {
 		summary := *m.TurnSummary
 		m.TurnSummary = &summary
+	}
+	m.FileEvidence = slices.Clone(m.FileEvidence)
+	for i, file := range m.FileEvidence {
+		if file.NewPath != nil {
+			newPath := *file.NewPath
+			m.FileEvidence[i].NewPath = &newPath
+		}
 	}
 	m.WorkspaceCaptures = slices.Clone(m.WorkspaceCaptures)
 	for i := range m.WorkspaceCaptures {

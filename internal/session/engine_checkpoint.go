@@ -163,6 +163,7 @@ func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedIm
 			return nil, unsupportedHistory
 		}
 		execution := checkpointExecution{Version: 10, Steering: []json.RawMessage{}, Steps: []checkpointStep{}, Files: []json.RawMessage{}}
+		files := u.FileEvidence
 		if u.RuntimeBase != "" {
 			execution.Version = 12
 			execution.Notes = &[]checkpointNote{}
@@ -201,6 +202,14 @@ func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedIm
 				continue
 			}
 			req := &msgs[i]
+			// Older gx snapshots attached the turn's saved file records to an operation.
+			if len(u.FileEvidence) == 0 {
+				for _, call := range req.Calls {
+					if op := ops[call.ID]; op.Legacy != nil {
+						files = append(files, op.Legacy.Files...)
+					}
+				}
+			}
 			if len(req.Calls) == 1 && interruptedCheckpointCall(msgs, i, ops[req.Calls[0].ID]) {
 				c := req.Calls[0]
 				pending = &checkpointCall{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
@@ -261,6 +270,13 @@ func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedIm
 				}
 			}
 			i = end
+		}
+		for _, file := range files {
+			raw, err := json.Marshal(file)
+			if err != nil {
+				return nil, err
+			}
+			execution.Files = append(execution.Files, raw)
 		}
 		turn := checkpointTurn{Kind: "assistant", Execution: &execution}
 		if i == len(msgs) || msgs[i].Role == "user" {
@@ -513,10 +529,17 @@ func (h *engineHistory) decodeTurns(version uint32, images *checkpointImageResol
 			return nil, invalidCheckpoint
 		}
 		execution := t.Execution
-		if execution.Version < 1 || execution.Version > 14 || (execution.Version >= 11 && version < 4) || execution.Steps == nil || execution.Files == nil || len(execution.Files) > 0 {
+		if execution.Version < 1 || execution.Version > 14 || (execution.Version >= 11 && version < 4) || execution.Steps == nil || execution.Files == nil {
 			return nil, unsupportedHistory
 		}
 		u := model.Message{Role: "user", Content: *t.User.Text}
+		if len(execution.Files) > 0 {
+			files, err := decodeFileEvidence(execution.Files, true)
+			if err != nil {
+				return nil, invalidCheckpoint
+			}
+			u.FileEvidence = files
+		}
 		if execution.Version >= 11 && execution.Notes == nil || execution.Version < 11 && execution.Notes != nil || execution.Version < 12 && execution.Runtime != nil {
 			return nil, invalidCheckpoint
 		}

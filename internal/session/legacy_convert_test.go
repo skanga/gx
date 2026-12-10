@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +17,49 @@ func legacyFixtureHeader(id, repo string) legacyHeader {
 	return legacyHeader{
 		Version: 4, ID: id, Origin: repo, Workspace: repo, Created: 1, Updated: 2,
 		Provider: "gateway", Model: "fixture", Effort: "auto", Fast: new(bool), Language: "en", Title: "Session",
+	}
+}
+
+func TestConvertStandaloneFileEvidence(t *testing.T) {
+	for _, version := range []int{1, 2} {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
+			root, repo := t.TempDir(), t.TempDir()
+			const id = "LegacyFiles1"
+			dir := filepath.Join(root, "sessions", id)
+			requireOK(t, os.MkdirAll(dir, 0700))
+			dest := "renamed.go"
+			files := []FileEvidence{
+				{Path: "old.go", CallID: "read", Tool: "read_file", Action: "read", Status: "success", FullFileView: true, Stale: true},
+				{Path: "old.go", NewPath: &dest, CallID: "move", Tool: "rename_file", Action: "rename", Status: "success"},
+			}
+			type obj = map[string]any
+			execution := obj{"schema_version": 1, "files": files, "tool_steps": []any{}}
+			turn := obj{"kind": "assistant", "user": obj{"text": "move it"}, "assistant": "done", "execution": execution}
+			data, err := json.Marshal(obj{"schema_version": version, "id": id, "created_at_ms": 1, "updated_at_ms": 2, "workspace_root": repo, "conversation_language": "en", "history_len": 1, "history": []obj{turn}})
+			requireOK(t, err)
+			requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), data, 0600))
+			report, err := ConvertLegacySessions(root)
+			requireOK(t, err)
+			if report.Converted != 1 || report.Unreadable != 0 {
+				t.Fatal(report)
+			}
+			detail, err := Inspect(root, repo, id, 0)
+			requireOK(t, err)
+			if len(detail.History) != 1 || detail.History[0].Execution == nil || !reflect.DeepEqual(detail.History[0].Execution.Files, files) {
+				t.Fatal(detail)
+			}
+			s, err := OpenStoredID(root, repo, id)
+			requireOK(t, err)
+			defer s.Close()
+			data, err = s.EngineCheckpoint()
+			requireOK(t, err)
+			other := NewEphemeral(repo)
+			requireOK(t, other.RestoreEngineCheckpoint(data))
+			messages := other.Messages()
+			if len(messages) != 2 || !reflect.DeepEqual(messages[0].FileEvidence, files) || len(other.Operations()) != 0 {
+				t.Fatalf("restored messages = %+v, operations = %+v", messages, other.Operations())
+			}
+		})
 	}
 }
 

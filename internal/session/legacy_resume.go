@@ -814,19 +814,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				partial = ""
 				step = InspectStep{}
 			}
-			if len(end.Files) > 0 {
-				if turnOps == len(state.Operations) {
-					return ErrInvalidSessionFormat
-				}
-				op := turnOps
-				for op < len(state.Operations) && state.Operations[op].Legacy == nil {
-					op++
-				}
-				if op == len(state.Operations) {
-					return ErrInvalidSessionFormat
-				}
-				state.Operations[op].Legacy.Files = append(state.Operations[op].Legacy.Files, end.Files...)
-			}
+			prompt.FileEvidence = end.Files
 			if stopped {
 				messages = appendFXRunningMessages(state, messages, running, seenCalls)
 			}

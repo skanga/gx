@@ -84,16 +84,7 @@ type InspectStep struct {
 	Calls     []InspectCall   `json:"tool_calls"`
 	Results   []InspectResult `json:"tool_results"`
 }
-type FileEvidence struct {
-	Path         string  `json:"path"`
-	NewPath      *string `json:"new_path"`
-	CallID       string  `json:"tool_call_id"`
-	Tool         string  `json:"tool_name"`
-	Action       string  `json:"action"`
-	Status       string  `json:"status"`
-	FullFileView bool    `json:"model_view_covers_full_file"`
-	Stale        bool    `json:"stale"`
-}
+type FileEvidence = model.FileEvidence
 
 type InspectSteering struct {
 	Text   string  `json:"text"`
@@ -411,6 +402,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 		}
 	}
 	var turn *InspectTurn
+	var hasSavedFiles bool
 	for i, m := range s.Messages {
 		switch m.Role {
 		case "user":
@@ -419,6 +411,8 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				result.History = append(result.History, *turn)
 			}
 			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, workID: m.ChildWorkID, Images: []TurnImage{}}, Execution: &TurnExecution{SchemaVersion: 3, ModelCalls: m.ModelCalls, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
+			hasSavedFiles = len(m.FileEvidence) > 0
+			turn.Execution.Files = append(turn.Execution.Files, m.FileEvidence...)
 			if m.ImportedInterruption {
 				turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
 				if d := m.InterruptionDetails; d != nil {
@@ -488,7 +482,9 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 						step.Results = append(step.Results, op.Legacy.InspectResult)
 						continue
 					}
-					turn.Execution.recordFile(op)
+					if !hasSavedFiles {
+						turn.Execution.recordFile(op)
+					}
 					r := InspectResult{ID: call.ID, Name: call.Name, Status: op.Status, Output: op.Result, OutputBytes: len(op.Result), StoredBytes: len(op.Result)}
 					if notes := feedback[call.ID]; len(notes) > 0 {
 						r.ResultMetadata = &ResultMetadata{Feedback: notes}

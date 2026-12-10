@@ -465,8 +465,10 @@ func (m legacyHeader) readInlineTurns(importing bool, emit legacyEventSink) erro
 				if err := execution.replay(emit); err != nil {
 					return err
 				}
-				if execution.Files != nil {
-					files = execution.Files
+				var err error
+				files, err = execution.fileEvidence()
+				if err != nil {
+					return err
 				}
 			}
 		}

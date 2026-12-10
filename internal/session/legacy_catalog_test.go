@@ -269,7 +269,7 @@ func TestInlineExecutionAcrossResume(t *testing.T) {
 				calls = append(calls, obj{"id": "native", "name": "lookup", "arguments_json": "[1]"})
 				results = []obj{second, result}
 			}
-			execution := obj{"schema_version": version, "tool_steps": []any{obj{"assistant": "checking", "tool_calls": calls, "tool_results": results}}, "files": []obj{{"path": "main.go", "tool_call_id": "call_read", "tool_name": "read_file", "action": "read", "status": "success"}}, "steering": steering}
+			execution := obj{"schema_version": version, "tool_steps": []any{obj{"assistant": "checking", "tool_calls": calls, "tool_results": results}}, "files": []obj{{"path": "main.go", "tool_call_id": "call_read", "tool_name": "read_file", "action": "read", "status": "success", "stale": false, "model_view_covers_full_file": false}}, "steering": steering}
 			turn := obj{"kind": "assistant", "user": obj{"text": "inspect", "images": []any{}}, "assistant": "done", "execution": execution}
 			if version == 3 {
 				turn["kind"] = "interrupted"
