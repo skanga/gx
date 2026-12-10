@@ -38,12 +38,13 @@ func ServeACP(ctx context.Context, in io.Reader, out io.Writer, opts Options) er
 			client := &provider.Client{Protocol: protocol, APIKey: opts.APIKey, AuthPath: filepath.Join(opts.StateDir, "codex-auth.json")}
 			return client.CheckSelectionAuth(ctx)
 		},
-		Open: func(_ context.Context, cwd, id string) (*agent.Agent, error) {
+		Open: func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
 			if filepath.Clean(cwd) != root {
 				return nil, errors.New("session workspace differs from the host workspace")
 			}
-			opts.SessionID = id
-			return openAgent(opts)
+			sessionOptions := opts
+			sessionOptions.SessionID = id
+			return openAgent(ctx, sessionOptions)
 		},
 	})
 }

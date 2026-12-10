@@ -227,3 +227,41 @@ func TestCustomChatProviderRequest(t *testing.T) {
 		t.Fatalf("reply %q: %v", out, err)
 	}
 }
+
+func TestCodexModelValidation(t *testing.T) {
+	for _, tc := range []struct {
+		effort           string
+		outage, rejected bool
+	}{
+		{"high", false, false}, {"max", false, true}, {"max", true, false}, {"default", false, false},
+	} {
+		calls := 0
+		opts := sdk.Options{Workspace: t.TempDir(), StateDir: t.TempDir(), Provider: "codex", Model: "fixture", Effort: tc.effort, APIKey: "test"}
+		opts.HTTPClient = &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if !strings.HasSuffix(r.URL.Path, "/models") {
+				t.Fatalf("unexpected URL %s", r.URL.Path)
+			}
+			if tc.outage {
+				return nil, errors.New("catalog offline")
+			}
+			const catalog = `{"models":[{"slug":"fixture","visibility":"list","supported_in_api":true,"supported_reasoning_levels":[{"effort":"high"}]},{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}]}`
+			return &http.Response{Request: r, StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(catalog))}, nil
+		})}
+		e, err := sdk.Open(opts)
+		if e != nil {
+			e.Close()
+		}
+		var unsupported *sdk.ModelOptionError
+		if tc.rejected {
+			if !errors.As(err, &unsupported) || unsupported.Model != "fixture" || unsupported.Capability != "effort" {
+				t.Fatalf("%+v: %v", tc, err)
+			}
+		} else if err != nil {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		if (calls == 0) != (tc.effort == "default") {
+			t.Fatalf("%+v: catalog requests = %d", tc, calls)
+		}
+	}
+}

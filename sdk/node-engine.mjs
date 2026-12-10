@@ -280,8 +280,15 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
       } else if (!msg.method && requests.has(msg.id)) {
         const pending = requests.get(msg.id);
         requests.delete(msg.id);
-        if (msg.error) pending.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
-        else pending.resolve(msg.result);
+        if (msg.error) {
+          const { data } = msg.error;
+          const error = Object.assign(new Error(msg.error.message), { code: msg.error.code });
+          if (typeof data?.model === 'string' && ['fast', 'effort', 'ultrafast'].includes(data.capability) &&
+              data.code === 'LIBFX_MODEL_UNSUPPORTED_' + data.capability.toUpperCase()) {
+            Object.assign(error, { code: data.code, model: data.model, capability: data.capability });
+          }
+          pending.reject(error);
+        } else pending.resolve(msg.result);
       }
     }
     fail(new Error('gx core closed its output'));

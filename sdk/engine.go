@@ -21,6 +21,9 @@ import (
 // ErrBusy indicates that a prompt is already running on this engine.
 var ErrBusy = errors.New("gx session already has an active turn")
 
+// ModelOptionError reports an unavailable model capability during Open.
+type ModelOptionError = provider.ModelOptionError
+
 // Options configures one local workspace session. StateDir is the gx profile
 // directory containing saved sessions and, for Codex, codex-auth.json.
 type Options struct {
@@ -61,7 +64,7 @@ func Open(opts Options) (*Engine, error) {
 	if opts.Checkpoint != nil && opts.SessionID != "" {
 		return nil, errors.New("checkpoint requires a fresh session")
 	}
-	a, err := openAgent(opts)
+	a, err := openAgent(context.Background(), opts)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +78,7 @@ func Open(opts Options) (*Engine, error) {
 	return e, nil
 }
 
-func openAgent(opts Options) (*agent.Agent, error) {
+func openAgent(ctx context.Context, opts Options) (*agent.Agent, error) {
 	if opts.Workspace == "" || opts.StateDir == "" {
 		return nil, errors.New("workspace and state directory are required")
 	}
@@ -128,6 +131,14 @@ func openAgent(opts Options) (*agent.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
+	validateOptions := func() error {
+		return client.ValidateSDKOptions(ctx, opts.Effort, opts.Fast != nil && *opts.Fast, opts.Ultrafast != nil && *opts.Ultrafast)
+	}
+	if client.Model != "" {
+		if err := validateOptions(); err != nil {
+			return nil, err
+		}
+	}
 	var s *session.Session
 	if opts.SessionID == "" {
 		s, err = session.Open(state, w.Root, false)
@@ -139,6 +150,12 @@ func openAgent(opts Options) (*agent.Agent, error) {
 	}
 	if client.Model == "" {
 		client.Model = client.SavedModel(s)
+		if client.Model != "" {
+			if err := validateOptions(); err != nil {
+				_ = s.Close()
+				return nil, err
+			}
+		}
 	}
 	if client.Model == "" {
 		_ = s.Close()

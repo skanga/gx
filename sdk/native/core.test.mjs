@@ -648,3 +648,22 @@ test('native engine opens a custom provider and applies its model definition', a
   await assert.rejects(createGxEngine({...options, provider:{...provider, baseUrl:'https://bad_host.invalid/v1'}}), /base_url/);
   await assert.rejects(createGxEngine({...options, provider:{...provider, models:{local:{request:{messages:[]}}}}}), /messages/);
 });
+
+test('unsupported model options reject session creation with the capability and model', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-sdk-capability-'));
+  t.after(() => rm(workspace, {recursive: true, force: true}));
+  const provider = { name: 'local', baseUrl: 'https://models.invalid/v1',
+    modelDefaults: {reasoningEfforts: {low: {}, high: {}}} };
+  const options = {nativeAddon: process.env.GX_NATIVE_ADDON, workspace, stateDir: join(workspace, 'profile'), provider};
+  for (const [capability, value] of [['effort', 'max'], ['fast', true], ['ultrafast', true]]) {
+    await assert.rejects(createGxEngine({...options, model: {id: 'fixture', [capability]: value}}), error => {
+      assert.equal(error.code, 'LIBFX_MODEL_UNSUPPORTED_' + capability.toUpperCase());
+      assert.equal(error.capability, capability);
+      assert.equal(error.model, 'fixture');
+      if (capability === 'effort') assert.match(error.message, /low, high/);
+      return true;
+    });
+  }
+  const engine = await createGxEngine({...options, model: {id: 'fixture-fast', effort: 'default', fast: true, ultrafast: false}});
+  await engine.close();
+});

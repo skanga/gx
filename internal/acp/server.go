@@ -310,7 +310,9 @@ func (s *server) withdrawOutbound(key string, id uint64) bool {
 
 func (s *server) reply(id json.RawMessage, result any, e *rpcError) error {
 	v := object{"id": id}
-	if e == crashLoopError {
+	if detail, ok := result.(*provider.ModelOptionError); e != nil && ok {
+		v["error"] = object{"code": e.Code, "message": e.Message, "data": detail}
+	} else if e == crashLoopError {
 		v["error"] = object{"code": e.Code, "message": e.Message, "data": object{"code": "crash_loop"}}
 	} else if e != nil {
 		v["error"] = e
@@ -650,6 +652,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		} else {
 			run, err := s.opts.Open(ctx, cwd, id)
 			if err != nil {
+				var detail *provider.ModelOptionError
+				if errors.As(err, &detail) {
+					return detail, &rpcError{-32602, detail.Error()}
+				}
 				if errors.Is(err, provider.ErrConnectionChanged) || errors.Is(err, provider.ErrConnectionRemoved) {
 					return nil, &rpcError{-32600, err.Error()}
 				}

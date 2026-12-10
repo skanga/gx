@@ -394,3 +394,53 @@ func (c *Client) ContextWindowFor(id string) uint32 {
 	}
 	return catalog.models[id].ContextWindow
 }
+
+// ModelOptionError identifies an explicit SDK option that the selected model cannot serve.
+type ModelOptionError struct {
+	Code       string `json:"code"`
+	Model      string `json:"model"`
+	Capability string `json:"capability"`
+	message    string
+}
+
+func (e *ModelOptionError) Error() string { return e.message }
+
+func (c *Client) ValidateSDKOptions(ctx context.Context, effort string, fast, ultra bool) error {
+	reject := func(capability, message string) error {
+		return &ModelOptionError{"LIBFX_MODEL_UNSUPPORTED_" + strings.ToUpper(capability), c.Model, capability, message}
+	}
+	namedEffort := effort != "" && effort != "auto"
+	// Plain chat endpoints have no standard capability catalog. Custom
+	// connections carry their model declarations in the host configuration.
+	if (namedEffort || fast) && (c.Connection != nil || c.Protocol == "codex") {
+		var caps Capabilities
+		known := true
+		if c.Connection != nil {
+			caps = connectionCapabilities(c.Connection.ModelMetadata(c.Model))
+		} else {
+			_, err := c.Models(ctx)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			catalog := c.currentCatalog()
+			known = err == nil && catalog != nil
+			if known {
+				caps = catalog.models[c.Model]
+			}
+		}
+		if known && namedEffort && !slices.Contains(caps.Efforts, effort) {
+			message := "Reasoning effort is unavailable for the active model"
+			if len(caps.Efforts) != 0 {
+				message = fmt.Sprintf("Reasoning effort %q is not available for model %q (available: %s)", effort, c.Model, strings.Join(caps.Efforts, ", "))
+			}
+			return reject("effort", message)
+		}
+		if known && fast && !caps.Fast && !strings.HasSuffix(c.Model, "-fast") {
+			return reject("fast", fmt.Sprintf("Fast mode is not available for model %q", c.Model))
+		}
+	}
+	if ultra && c.Protocol != "gateway" {
+		return reject("ultrafast", "Ultrafast mode is unavailable for the selected provider")
+	}
+	return nil
+}
