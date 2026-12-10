@@ -114,12 +114,16 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
         assert.equal(value, 7);
         assert.equal(options.signal.aborted, false);
         assert.equal(options.context.marker, 42);
-        return { type: 'libfx.tool-result', text: 'Host saw ' + value, images: [{
-          type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=',
-        }] };
+        const image = { type: 'image', mimeType: 'image/png',
+          data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=' };
+        const images = [image];
+        if (scenario === 'autoYield') {
+          images.push(image, {...image, data: Buffer.concat([Buffer.from(image.data, 'base64'), Buffer.from('inline')])});
+        }
+        return { type: 'libfx.tool-result', text: 'Host saw ' + value, images };
       } } }, toolContext: { marker: 42 },
   }),
-  writeCheckpointImage: ['store', 'storedRestore', 'storedJournal', 'autoYield', 'window', 'restoreWindow'].includes(scenario) ? (...args) => storeImage(...args) : undefined,
+  writeCheckpointImage: ['hostTools', 'store', 'storedRestore', 'storedJournal', 'autoYield', 'window', 'restoreWindow'].includes(scenario) ? (...args) => storeImage(...args) : undefined,
   [Symbol.for('libfx.imageWindow')]: scenario === 'window' ? { images: 1 } : undefined,
   resizeImage: scenario === 'resize' ? image => resize(image) : undefined,
   onEvent(event) {
@@ -533,7 +537,12 @@ try {
     assert.equal((await engine.prompt('duplicate', {turnId:'host-write'}).result).stopReason, 'end_turn');
     assert.equal(engine.resume(), null);
   } else if (scenario === 'autoYield') {
-    storeImage = (digest, bytes) => writeFile(join(workspace, digest), bytes);
+    const attempted = [];
+    storeImage = (digest, bytes) => {
+      attempted.push(digest);
+      if (Buffer.from(bytes).subarray(-6).toString() === 'inline') throw new Error('store is full');
+      return writeFile(join(workspace, digest), bytes);
+    };
     turn = engine.prompt('Pause after the saved tools.', {turnId:'save-yield'});
     for await (const _ of turn) {}
     assert.equal((await turn.result).stopReason, 'yielded');
@@ -542,7 +551,13 @@ try {
     const result = journalEvents().find(event => event.type === 'tool_result' && event.data.images?.length);
     assert.equal(result.v, 3);
     assert.equal(typeof result.data.images[0].inline_ref,'string');
-    assert.equal(result.data.images[0].data, undefined);
+    const [first, duplicate, inline] = result.data.images;
+    assert.equal(first.data, undefined);
+    assert.equal(duplicate.inline_ref, first.inline_ref);
+    assert.equal(duplicate.data, undefined);
+    assert.equal(inline.inline_ref, undefined);
+    assert.equal(Buffer.from(inline.data, 'base64').subarray(-6).toString(), 'inline');
+    assert.deepEqual(attempted, [first.inline_ref, createHash('sha256').update(Buffer.from(inline.data, 'base64')).digest('hex')]);
     await writeFile(join(workspace,'yielded.fxsn'), memory.checkpoint.data);
   } else if (scenario === 'restoreAutoYield') {
     const resumed = engine.resume({onAmbiguous() {assert.fail('completed tool reported as running');}});
@@ -563,6 +578,8 @@ try {
     assert.equal(engine.resume(), null);
     assert.equal((await engine.prompt('continue').result).stopReason, 'end_turn');
   } else if (scenario === 'hostTools') {
+    let refused = 0;
+    storeImage = () => { refused++; throw new Error('image store is full'); };
     const turn = engine.prompt('Call the host function.', {turnId:'host-write'});
     const events = [];
     for await (const event of turn) events.push(event);
@@ -577,6 +594,10 @@ try {
     assert.ok(batches.some(batch => batch.barrier && batch.types.includes('tool_intent')));
     assert.ok(batches.at(-1).types.includes('turn_committed') && batches.at(-1).types.length > 1);
     assert.equal(batches.at(-1).barrier, true);
+    assert.equal(refused, 1);
+    const shot = records.find(e => e.type === 'tool_result' && e.data.id === 'from-host');
+    assert.ok(shot.data.images[0].data.startsWith('iVBOR'));
+    assert.equal(shot.data.images[0].inline_ref, undefined);
     assert.equal(records[0].turnId, 'host-write');
     assert.equal(records.at(-1).type, 'turn_committed');
     assert.equal(records.filter(e => e.type === 'tool_result').length, 5);

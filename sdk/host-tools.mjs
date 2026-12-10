@@ -37,6 +37,6 @@ export function hostTools(value) {
 export async function hostResult(value, signal, writeImage) {
   if (value?.type !== 'libfx.tool-result') return { text: typeof value === 'string' ? value : JSON.stringify(value) ?? 'null' };
   if (typeof value.text !== 'string' || !Array.isArray(value.images) || value.images.some(image => image?.type !== 'image')) throw new TypeError('invalid typed tool result');
-  const images = value.images.length ? await preparePromptImages(promptBlocks(value.images), signal, undefined, writeImage) : [];
+  const images = value.images.length ? await preparePromptImages(promptBlocks(value.images), signal, undefined, writeImage, {toolResult: true}) : [];
   return { text: value.text, images, isError: value.isError === true };
 }

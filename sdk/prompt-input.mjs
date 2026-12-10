@@ -116,7 +116,7 @@ function byteView(value) {
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
 }
 
-export async function preparePromptImages(blocks, signal, resizeImage, writeCheckpointImage) {
+export async function preparePromptImages(blocks, signal, resizeImage, writeCheckpointImage, { toolResult = false } = {}) {
   let stop;
   const stopped = new Promise(resolve => { stop = () => resolve(null); });
   signal.addEventListener('abort', stop, { once: true });
@@ -171,14 +171,30 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
     }
     const prompt = promptBlocks(prepared);
     if (writeCheckpointImage) {
+      // A tool has already run. Keep its pixels inline if the store refuses
+      // them, and name every occurrence of pixels it did accept.
+      const storedToolImages = toolResult ? new Map() : null;
       for (const block of prompt) {
         if (block.type !== 'image' || block.data === undefined) continue;
         if (signal.aborted) return null;
+        if (storedToolImages?.has(block.data)) continue;
         const bytes = Buffer.from(block.data, 'base64');
         const digest = createHash('sha256').update(bytes).digest('hex');
-        await Promise.race([writeCheckpointImage(digest, byteView(bytes)), stopped]);
+        try {
+          await Promise.race([writeCheckpointImage(digest, byteView(bytes)), stopped]);
+        } catch (error) {
+          if (!toolResult) throw error;
+          continue;
+        }
         if (signal.aborted) return null;
-        block._meta = { fx: { stored: digest } };
+        if (storedToolImages) storedToolImages.set(block.data, digest);
+        else block._meta = { fx: { stored: digest } };
+      }
+      if (storedToolImages?.size) {
+        for (const block of prompt) {
+          const digest = storedToolImages.get(block.data);
+          if (digest) block._meta = { fx: { stored: digest } };
+        }
       }
     }
     return prompt;

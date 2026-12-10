@@ -267,6 +267,11 @@ func TestNodeEngineTurns(t *testing.T) {
 				if strings.Join(ids, ",") != "r0,r1,w,r3,from-host" {
 					t.Errorf("provider got tool result IDs %v", ids)
 				}
+				if scenario == "autoYield" || scenario == "restoreAutoYield" {
+					if got := bytes.Count(body, []byte("data:image/png;base64,iVBOR")); got != 3 {
+						t.Errorf("expected both stored occurrences and the inline image, got %d", got)
+					}
+				}
 				if !sawResult || !bytes.Contains(body, []byte("data:image/png;base64,iVBOR")) {
 					t.Error("provider request missing host text or image")
 				}
