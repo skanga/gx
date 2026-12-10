@@ -7,12 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gx/internal/profile"
-
 	"gx/internal/filelock"
+	"gx/internal/profile"
 )
 
 var ErrNoVercelLogin = errors.New("run gx login vercel first")
+
+var ErrTeamListUnavailable = errors.New("Could not reach Vercel to list teams. The current team is unchanged.")
+var ErrNoVercelTeams = errors.New("No Vercel teams are available for this account.")
 
 type TeamSwitch struct {
 	LoginTeam
@@ -38,10 +40,13 @@ func LoadTeams(ctx context.Context) (*TeamSelection, error) {
 	}
 	rows, err := loginTeams(ctx, s.Issuer, s.Access)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, ErrTeamListUnavailable
 	}
 	if len(rows) == 0 {
-		return nil, errors.New("no Vercel teams available")
+		return nil, ErrNoVercelTeams
 	}
 	p := &TeamSelection{Teams: rows, loginID: s.ID, originalTeam: s.TeamID}
 	for i, t := range rows {

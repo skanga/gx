@@ -257,6 +257,7 @@ usage_queries = []
 usage_week_started = threading.Event()
 usage_week_release = threading.Event()
 team_step_up = False
+team_list_status = 200
 team_grant_limited = False
 credits_queries = []
 credits_release = threading.Event()
@@ -378,6 +379,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                                                 token_endpoint=origin+"/token", revocation_endpoint=origin+"/revoke")).encode())
             return
         if self.path in ("/v2/teams", "/v2/teams?until=99"):
+            if team_list_status != 200:
+                self.mcp_reply(team_list_status, b"{}")
+                return
             assert self.headers["Authorization"] in ("Bearer device-native","Bearer team-grant","Bearer denied-team-grant")
             result = (dict(teams=[dict(id="team_one", slug="first")], pagination=dict(next=99))
                       if self.path == "/v2/teams" else dict(teams=[
@@ -12215,6 +12219,18 @@ if sys.platform.startswith("linux"):
     assert selected_key() == "stored_key"
     assert b"other-fixture" not in keys.output and b"public-picker-fixture" not in keys.output
     keys.close(terminate=True)
+    oidc_home = tmp / "gateway-inline-oidc"
+    oidc_env = dict(gateway_env, GX_HOME=str(oidc_home), VERCEL_OIDC_TOKEN="other-fixture",
+                    AI_GATEWAY_API_KEY="public-picker-fixture")
+    oidc = Terminal(extra_env=oidc_env)
+    oidc.send(b"/login gateway oauth")
+    oidc.expect(b"Provider: gateway")
+    oidc.expect(b"gx> ")
+    assert b"verify code" not in oidc.output and not (oidc_home / "vercel-auth.json").exists()
+    assert json.loads((oidc_home / "settings.json").read_text())["credential_source"] == "vercel_oidc_token"
+    oidc.send(b"/login gateway oauth")
+    oidc.expect(b"verify code ABCD-EFGH.")
+    oidc.close(terminate=True)
     inline_home = tmp / "gateway-inline-login"
     inline_env = dict(gateway_env, GX_HOME=str(inline_home), AI_GATEWAY_API_KEY="public-picker-fixture")
     inline = Terminal(extra_env=inline_env)
@@ -12227,6 +12243,15 @@ if sys.platform.startswith("linux"):
     inline.expect(b"gx> ")
     assert json.loads((inline_home / "settings.json").read_text())["credential_source"] == "fx_login"
     assert json.loads((inline_home / "vercel-auth.json").read_text())["team_id"] == "team_two"
+    team_list_status = 503
+    try:
+        inline.send(b"/login gateway oauth")
+        inline.expect(b"Could not reach Vercel to list teams.")
+        inline.expect(b"Provider: gateway")
+        inline.expect(b"gx> ")
+        assert json.loads((inline_home / "vercel-auth.json").read_text())["team_id"] == "team_two"
+    finally:
+        team_list_status = 200
     inline.close(terminate=True)
     settings = Path(gateway_env["GX_HOME"]) / "settings.json"
     previous = settings.read_bytes() if settings.exists() else None

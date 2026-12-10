@@ -2341,7 +2341,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 
 		}
 		go func(result chan error) {
-			if protocol == "gateway" && source == "fx_login" {
+			if login && protocol == "gateway" && source == "fx_login" {
 				if err := t.vercelDeviceLogin(ctx); err != nil {
 					result <- err
 					return
@@ -3744,11 +3744,27 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				helpMenu = nil
 				browser = nil
 			}
-			if (teamAction == "list" || teamAction == "oauth") && errors.Is(err, gateway.ErrNoVercelLogin) {
-				signIn := teamAction == "oauth" || gateway.Credential() == ""
-				teamAction = ""
-				prefix = "gx> "
-				if signIn {
+			if teamAction == "oauth" && (errors.Is(err, gateway.ErrTeamListUnavailable) || errors.Is(err, gateway.ErrNoVercelTeams)) {
+				t.print(err.Error() + "\n")
+				teamAction, prefix = "", "gx> "
+				startSwitch("gateway", false, "fx_login")
+				continue
+			}
+			needsVercelLogin := errors.Is(err, gateway.ErrNoVercelLogin) || gateway.SignInRequired(err)
+			if teamAction == "oauth" && err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && os.Getenv("VERCEL_OIDC_TOKEN") != "" {
+				if client.Protocol != "gateway" || client.Connection != nil || gateway.LocalRequestAuth().Source != "Vercel OIDC" {
+					if !needsVercelLogin {
+						t.print(err.Error() + "\n")
+					}
+					teamAction, prefix = "", "gx> "
+					startSwitch("gateway", false, "vercel_oidc_token")
+					continue
+				}
+			}
+			if (teamAction == "list" || teamAction == "oauth") && needsVercelLogin {
+				exact := teamAction == "oauth"
+				teamAction, prefix = "", "gx> "
+				if exact || gateway.Credential() == "" {
 					startSwitch("gateway", true, "fx_login")
 				} else {
 					startSwitch("gateway", false, "")
