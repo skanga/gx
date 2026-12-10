@@ -90,3 +90,20 @@ func TestStatusCLI(t *testing.T) {
 	}
 
 }
+
+func TestStatusProviderModelDefaults(t *testing.T) {
+	for _, tc := range []struct{ name, override, id, source string }{{"gateway", "", "google/gemini-4-neon", ""}, {"google", "", "gemini-4-neon", "Google"}, {"codex", "example", "example", "Codex subscription"}, {"grok", "example", "example", "Grok subscription"}} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "status", "--json")
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_MODEL="+tc.override, "GX_PROVIDER="+tc.name, "GX_HOME="+t.TempDir())
+		raw, err := cmd.CombinedOutput()
+		var data map[string]any
+		if err != nil || json.Unmarshal(raw, &data) != nil {
+			t.Fatalf("%s: %v %s", tc.name, err, raw)
+		}
+		source, _ := data["model_source"].(string)
+		if data["model"] != tc.id || source != tc.source || data["provider_endpoint"] != nil || tc.override == "" && data["model_origin"] != "default" {
+			t.Fatalf("%s: %s", tc.name, raw)
+		}
+	}
+}

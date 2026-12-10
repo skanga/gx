@@ -1634,6 +1634,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		c.SelectModel(t.Model)
 	}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
+		if missing := c.MissingModel(t.Storage, t.Model); missing != nil {
+			return missing
+		}
 		if t.Model == "" && c.Protocol == "google" && c.Connection == nil {
 			t.Model = provider.GoogleDefaultModel
 			c.SelectModel(t.Model)

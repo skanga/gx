@@ -102,7 +102,7 @@ func TestModelsCLI(t *testing.T) {
 		t.Run(protocol, func(t *testing.T) {
 			profile := filepath.Join(t.TempDir(), "gx")
 			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "models", "ls", "--json")
-			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_PROVIDER="+protocol, "GX_MODEL=", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture/v1", "GX_HOME="+profile)
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_PROVIDER="+protocol, "GX_MODEL=test-model", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture/v1", "GX_HOME="+profile)
 			raw, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatal(err, string(raw))
@@ -312,7 +312,7 @@ func TestModelsListsInactiveConnections(t *testing.T) {
 	}
 	run := func(args ...string) string {
 		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "models", "ls"}, args...)...)
-		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_PROVIDER=local", "GX_TEST_NO_HTTP=1")
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_PROVIDER=local", "GX_MODEL=first", "GX_TEST_NO_HTTP=1")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
@@ -402,4 +402,35 @@ func TestAskWorkspaceModelOnLaunchAndResume(t *testing.T) {
 	ask("override", "--model", "override", "--resume", "last")
 	ask("workspace", "--resume", "last")
 	ask("changed", "--no-save")
+}
+
+func TestMissingModelBeforeProviderRequest(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{{"codex", "CodexModelNotSelected"}, {"grok", "GrokModelNotSelected"}, {"local", "ConfiguredModelNotSelected"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, repo := t.TempDir(), t.TempDir()
+			config := `{"providers":{"local":{"protocol":"openai-chat-completions","base_url":"https://unused.invalid","auth":{"type":"none"},"model_metadata":{"declared":{}}}}}`
+			if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			run := func(args ...string) (string, error) {
+				t.Helper()
+				cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+				cmd.Dir = repo
+				cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_HOME="+home, "GX_PROVIDER="+tc.name, "GX_MODEL=")
+				raw, err := cmd.CombinedOutput()
+				return string(raw), err
+			}
+			for _, args := range [][]string{{"status", "--json"}, {"models", "--json"}, {"models", "ls", "--json"}, {"ask", "hello"}} {
+				got, err := run(args...)
+				if err == nil || !strings.Contains(got, "--model or GX_MODEL") {
+					t.Fatalf("%v: %v %s", args, err, got)
+				}
+			}
+			raw, err := run("ask", "--json", "hello")
+			var result askResult
+			if err == nil || json.Unmarshal([]byte(raw), &result) != nil || result.Error != tc.code || result.Session != "" || result.Steps != 0 {
+				t.Fatalf("ask: %v %s", err, raw)
+			}
+		})
+	}
 }

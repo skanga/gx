@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -94,17 +95,7 @@ func parseACPFlags(cli *flag.FlagSet, args []string, launch *editorLaunch) error
 }
 
 func editorOptions(storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, launch editorLaunch) acp.Options {
-	opts := acp.Options{LogFile: launch.logFile, Storage: storage, Version: buildVersion(), ProviderNames: names, NewProvider: newClient, Authenticate: newClient(initial).CheckSelectionAuth}
-	opts.StartingMode = func(hostMode, cwd string) (string, error) {
-		if modeOverride {
-			return mode, nil
-		}
-		if hostMode != "" {
-			return hostMode, nil
-		}
-		return profile.WorkspacePermissionMode(storage, cwd)
-	}
-	opts.Open = func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
+	workspaceClient := func(cwd string) (*provider.Client, error) {
 		protocol := initial
 		if explicit == "" {
 			saved, err := profile.WorkspaceProvider(storage, cwd)
@@ -118,7 +109,37 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 				return nil, fmt.Errorf("unknown provider %q", protocol)
 			}
 		}
-		client := newClient(protocol)
+		return newClient(protocol), nil
+	}
+	opts := acp.Options{LogFile: launch.logFile, Storage: storage, Version: buildVersion(), ProviderNames: names, NewProvider: newClient}
+	opts.Authenticate = func(ctx context.Context) error {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		c, err := workspaceClient(cwd)
+		if err != nil {
+			return err
+		}
+		if err := c.CheckStartupModel(storage); err != nil {
+			return err
+		}
+		return c.CheckSelectionAuth(ctx)
+	}
+	opts.StartingMode = func(hostMode, cwd string) (string, error) {
+		if modeOverride {
+			return mode, nil
+		}
+		if hostMode != "" {
+			return hostMode, nil
+		}
+		return profile.WorkspacePermissionMode(storage, cwd)
+	}
+	opts.Open = func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
+		client, err := workspaceClient(cwd)
+		if err != nil {
+			return nil, err
+		}
 		w, err := workspace.OpenConfigured(cwd, client.AuthPath, storage, cwd, launch.directories)
 		if err != nil {
 			return nil, err
@@ -152,6 +173,12 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		}
 		if client.Model == "" {
 			client.Model, err = profile.WorkspaceModel(storage, cwd, client.ConnectionID())
+		}
+		if err == nil {
+			if missing := client.MissingModel(storage, client.Model); missing != nil {
+				s.Close()
+				return nil, missing
+			}
 		}
 		if client.Model == "" && client.Protocol == "google" && client.Connection == nil {
 			client.Model = provider.GoogleDefaultModel

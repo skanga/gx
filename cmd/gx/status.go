@@ -74,13 +74,15 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 			return err
 		}
 	}
+	if err := client.MissingModel(storage, model); err != nil {
+		return err
+	}
 	data := map[string]any{"kind": "status"}
 	var text strings.Builder
 	field := func(key string, value any) {
 		data[key] = value
 		fmt.Fprintf(&text, "[status] %s=%s\n", key, statusText(fmt.Sprint(value)))
 	}
-	field("model", model)
 	origin := "default"
 	switch {
 	case modelFlag && client.Model != "":
@@ -90,6 +92,15 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	case model != "":
 		origin = "settings"
 	}
+	if model == "" && client.Connection == nil {
+		switch client.Protocol {
+		case "gateway":
+			model = provider.GatewayDefaultModel
+		case "google":
+			model = provider.GoogleDefaultModel
+		}
+	}
+	field("model", model)
 	field("model_origin", origin)
 	if effort == "" {
 		effort = w.DefaultEffort
@@ -98,9 +109,26 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 		effort = "auto"
 	}
 	field("effort", effort)
-	field("model_source", client.Protocol)
-	if endpoint := client.EndpointOrigin(); endpoint != "" {
-		field("provider_endpoint", endpoint)
+	source := client.Protocol
+	if client.Connection == nil {
+		switch client.Protocol {
+		case "codex":
+			source = "Codex subscription"
+		case "grok":
+			source = "Grok subscription"
+		case "google":
+			source = "Google"
+		case "gateway":
+			source = ""
+		}
+	}
+	if source != "" {
+		field("model_source", source)
+	}
+	if client.Connection != nil || client.Protocol == "chat" {
+		if endpoint := client.EndpointOrigin(); endpoint != "" {
+			field("provider_endpoint", endpoint)
+		}
 	}
 	build := currentBuild()
 	channel, err := profile.SavedUpdateChannel(storage)

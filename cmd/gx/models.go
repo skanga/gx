@@ -32,6 +32,9 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 			return fmt.Errorf("unexpected models argument %q", arg)
 		}
 	}
+	if err := client.CheckStartupModel(storage); err != nil {
+		return err
+	}
 	warnSettings("gx:", storage)
 	var ids []string
 	var details any

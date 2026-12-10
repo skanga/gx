@@ -18,7 +18,7 @@ func selectProvider(ctx context.Context, storage string, client *provider.Client
 			id = c.Models[0].ID
 		}
 		if id == "" {
-			return fmt.Errorf("no model is selected for this connection; save one under %q in settings.json", "models")
+			return client.MissingModel(storage, id)
 		}
 		if err := profile.SelectProvider(storage, client.Protocol, client.ConnectionID(), id); err != nil {
 			return err

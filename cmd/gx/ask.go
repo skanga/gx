@@ -520,6 +520,16 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if err != nil {
 		return fail(1, "WorkspaceError", err)
 	}
+	var freshModel string
+	if o.resume == "" && client.Model == "" {
+		freshModel, err = profile.Model(storage, client.ConnectionID())
+		if err != nil {
+			return fail(1, "ConfigError", err)
+		}
+		if missing := client.MissingModel(storage, freshModel); missing != nil {
+			return o.inputFailure(1, missing.Code, missing.Error())
+		}
+	}
 	repo := repositoryRoot(cwd)
 	w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, o.directories)
 	if err != nil {
@@ -597,12 +607,18 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if client.Model == "" {
 		client.Model = client.SavedModel(s)
 		if client.Model == "" {
-			client.Model, err = profile.Model(storage, client.ConnectionID())
-			if err != nil {
-				return fail(1, "ConfigError", err)
+			client.Model = freshModel
+			if o.resume != "" {
+				client.Model, err = profile.Model(storage, client.ConnectionID())
+				if err != nil {
+					return fail(1, "ConfigError", err)
+				}
 			}
 			persistModel = true
 		}
+	}
+	if missing := client.MissingModel(storage, client.Model); missing != nil {
+		return o.inputFailure(1, missing.Code, missing.Error())
 	}
 	if client.Model == "" && client.Protocol == "google" && client.Connection == nil {
 		client.Model = provider.GoogleDefaultModel
