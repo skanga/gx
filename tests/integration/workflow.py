@@ -6700,10 +6700,9 @@ if sys.platform.startswith("linux") or sys.platform == "darwin":
         t.expect(b"gx> draft")
         os.write(t.fd, b"\x15")
         t.send(b"/help")
-        t.expect(b"esc close")
-        os.write(t.fd, b"\x1b[114;9u")
-        os.write(t.fd, b"\x1b")
-        t.expect(b"enter open")
+        t.expect(b"tab category   enter open   esc close")
+        os.write(t.fd, b"\x1b[114;9u\t")
+        t.expect(b"[General]")
         os.write(t.fd, b"\x1b")
         t.expect(b"gx> ")
         os.write(t.fd, b"\x1b[27;9;114~")
@@ -9759,9 +9758,11 @@ def check_shortcut_routes():
         t.expect(b"gx> keypad-1+9=0")
         os.write(t.fd, b"\x1bOD\x1b[57409;2u\x1bOC\x1b[57414;5u")
         t.expect(b"Fixture speed reply.")
+        t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
         assert "keypad-1+9=.0" in json.dumps(ultrafast_requests[-1]["prompt"][-1])
         os.write(t.fd, b"ss3-enter\x1bOM")
         t.expect(b"Fixture speed reply.")
+        t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
         assert "ss3-enter" in json.dumps(ultrafast_requests[-1]["prompt"][-1])
 
         # A 32-row terminal gives the draft 15 rows per page. Move up
@@ -9772,6 +9773,7 @@ def check_shortcut_routes():
         t.expect(b"line-31")
         os.write(t.fd, b"\x1b[5~\x1b[57422;2u!\r")
         t.expect(b"Fixture speed reply.")
+        t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
         expected = "\n".join(lines[:17]) + "!"
         submitted = ultrafast_requests[-1]["prompt"][-1]["content"][-1]["text"]
         assert submitted == expected, submitted
@@ -9782,6 +9784,7 @@ def check_shortcut_routes():
         t.expect(b"line-31")
         os.write(t.fd, b"\x1b[57421u\x1b[6;2~?\r")
         t.expect(b"Fixture speed reply.")
+        t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
         submitted = ultrafast_requests[-1]["prompt"][-1]["content"][-1]["text"]
         assert submitted == "\n".join(lines[:27]) + "?", submitted
 
@@ -9802,12 +9805,12 @@ def check_shortcut_routes():
         os.write(t.fd, b"\x15")
         t.send(b"older entry")
         t.expect(b"Fixture speed reply.")
-        t.expect(b"gx> ")
+        t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
         os.write(t.fd, b"\x1b[200~newer top\nnewer bottom\x1b[201~")
         t.expect(b"newer bottom")
         os.write(t.fd, b"\r")
         t.expect(b"Fixture speed reply.")
-        t.expect(b"gx> ")
+        t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
         os.write(t.fd, b"\x1b[200~draft\ntail\x1b[201~")
         t.expect(b"tail")
         os.write(t.fd, b"\x1b[A" * 3)
@@ -9820,6 +9823,7 @@ def check_shortcut_routes():
         t.expect(b"tail")
         os.write(t.fd, b"!\r")
         t.expect(b"Fixture speed reply.")
+        t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
         assert ultrafast_requests[-1]["prompt"][-1]["content"][-1]["text"] == "draft\ntail!"
 
         # Enter after a backslash in the middle of the draft replaces just
@@ -9831,6 +9835,7 @@ def check_shortcut_routes():
         t.expect(b"fiveend")
         os.write(t.fd, b"\x1b[13;5u")
         t.expect(b"Fixture speed reply.")
+        t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
         submitted = ultrafast_requests[-1]["prompt"][-1]["content"][-1]["text"]
         assert submitted == "one\ntwo\nthree\nfour\nfiveend", submitted
 
@@ -9838,6 +9843,7 @@ def check_shortcut_routes():
         # preceding one; typing replaces it. modifyOtherKeys Ctrl+E ends the line.
         os.write(t.fd, b"abc\x1b[98;5uQ\x1b[98;6uX\x1b[27;5;101~!\r")
         t.expect(b"Fixture speed reply.")
+        t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
         submitted = ultrafast_requests[-1]["prompt"][-1]["content"][-1]["text"]
         assert submitted == "abXc!", submitted
 
