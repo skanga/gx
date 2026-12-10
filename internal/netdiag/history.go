@@ -45,7 +45,17 @@ type NetworkTotals struct {
 	TotalMS int64  `json:"total_ms"`
 }
 
+type OSError struct {
+	At    time.Time `json:"at"`
+	AtMS  int64     `json:"at_ms"`
+	Call  string    `json:"call"`
+	Errno int       `json:"errno,omitempty"`
+	Name  string    `json:"errno_name,omitempty"`
+}
+
 type History struct {
+	osErrors       []OSError
+	osErrorCount   uint64
 	mu             sync.Mutex
 	recent, failed []NetworkCall
 	totals         NetworkTotals
@@ -54,6 +64,18 @@ type History struct {
 }
 
 var Process History
+
+func (h *History) RecordOSError(note OSError) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.osErrorCount++
+	const capacity = 16
+	if len(h.osErrors) == capacity {
+		copy(h.osErrors, h.osErrors[1:])
+		h.osErrors = h.osErrors[:capacity-1]
+	}
+	h.osErrors = append(h.osErrors, note)
+}
 
 func keepCall(rows []NetworkCall, c NetworkCall) []NetworkCall {
 	const capacity = 32
@@ -137,6 +159,8 @@ func (h *History) Record(call NetworkCall) {
 }
 
 type Snapshot struct {
+	OSErrors       []OSError
+	OSErrorCount   uint64
 	Totals         NetworkTotals
 	Recent, Failed []NetworkCall
 	Turns          []Turn
@@ -146,5 +170,5 @@ type Snapshot struct {
 func (h *History) Snapshot() Snapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return Snapshot{Totals: h.totals, Recent: slices.Clone(h.recent), Failed: slices.Clone(h.failed), Turns: slices.Clone(h.turns), Evicted: h.evicted}
+	return Snapshot{OSErrors: slices.Clone(h.osErrors), OSErrorCount: h.osErrorCount, Totals: h.totals, Recent: slices.Clone(h.recent), Failed: slices.Clone(h.failed), Turns: slices.Clone(h.turns), Evicted: h.evicted}
 }

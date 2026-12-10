@@ -107,6 +107,7 @@ func (t *modelTrace) finish(msg model.Message, err error) {
 	}
 	var retry *model.RetryFailure
 	var httpErr httpFailure
+	var transport TransportError
 	switch {
 	case err == nil || errors.Is(err, model.ErrOutputLimit):
 	case errors.Is(err, context.Canceled):
@@ -115,6 +116,8 @@ func (t *modelTrace) finish(msg model.Message, err error) {
 		c.Error = "Timeout"
 	case errors.As(err, &httpErr):
 		c.Error = httpErr.FailureKind()
+	case errors.As(err, &transport):
+		c.Error = transport.Code
 	case errors.As(err, &retry):
 		c.Error = retry.Cause
 	case errors.Is(err, model.ErrContextOverflow):

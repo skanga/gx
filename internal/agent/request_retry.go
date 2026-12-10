@@ -527,6 +527,14 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 		}
 		r.Cause = failure.Cause
 
+		if errors.Is(err, provider.ErrUnexpectedSocket) {
+			r.UnexpectedErrors++
+		}
+		if r.UnexpectedErrors >= 3 {
+			route.Trace(ctx, a.Profile, r.Attempt, false)
+			show("failed", fmt.Sprintf("⚠ Network interrupted · OS error, see /trace · stopped after %d attempts", r.Attempt))
+			return reply, err
+		}
 		if r.Cause == "server" {
 			r.ServerStreak++
 			if r.ServerStreak >= 3 && failure.Fast {

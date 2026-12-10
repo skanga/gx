@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -69,6 +70,9 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 	}
 	if r.Method != "POST" || r.URL.Path != "/v4/ai/language-model" || r.Header.Get("ai-language-model-id") != want || r.Header.Get("ai-language-model-streaming") != "true" || r.Header.Get("ai-language-model-specification-version") != "4" {
 		return nil, errors.New("incorrect gateway stream request")
+	}
+	if os.Getenv("GX_TEST_GATEWAY_SOCKET_ERROR") != "" {
+		return nil, os.NewSyscallError("socket", syscall.EPERM)
 	}
 	if denial := os.Getenv("GX_TEST_GATEWAY_FORBIDDEN"); denial != "" {
 		return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(denial))}, nil
@@ -265,6 +269,21 @@ func TestGatewayStartModelAndResume(t *testing.T) {
 			}
 			run(id, standard, false)
 		})
+	}
+}
+
+func TestGatewayUnexpectedSocketStopsAfterThreeAttempts(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--provider", "gateway", "--model", "fixture", "--no-save", "--json", "hello")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_CREDITS={}", "GX_TEST_GATEWAY_SOCKET_ERROR=1")
+	raw, err := cmd.Output()
+	var result askResult
+	if err == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal(raw, &result) != nil || result.Error != "Unexpected" || result.Recovery == nil {
+		t.Fatalf("exit %v, result %s", err, raw)
+	}
+	recovery := result.Recovery
+	if recovery.Attempt != 3 || recovery.State != "failed" || recovery.Cause != "dropped" || !strings.Contains(recovery.Message, "stopped after 3 attempts") || len(result.Notices) != 5 || result.Notices[4].Text != recovery.Message {
+		t.Fatalf("recovery %+v, notices %+v", recovery, result.Notices)
 	}
 }
 

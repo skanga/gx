@@ -766,7 +766,8 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return
 		}
 		result.Recovery = &status
-		if status.Message != "" && status.State != "failed" && !o.quiet {
+		terminalWarning := status.State == "failed" && strings.HasPrefix(status.Message, "⚠ ")
+		if terminalWarning || status.Message != "" && status.State != "failed" && !o.quiet {
 			recordNotice("system", "neutral", status.Message)
 			if display != nil {
 				display.finishLine()
@@ -956,6 +957,14 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			fmt.Fprintln(os.Stderr, "gx ask:", imageErr.Error())
 		}
 		return errors.Join(errReported, &askFailure{1, err})
+	}
+	var transport provider.TransportError
+	if errors.As(err, &transport) {
+		failure := fail(1, transport.Code, transport)
+		if o.json || o.events {
+			return errors.Join(errReported, failure)
+		}
+		return failure
 	}
 	if err != nil {
 		return fail(1, "RequestFailed", err)
