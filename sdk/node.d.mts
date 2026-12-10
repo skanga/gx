@@ -1,3 +1,5 @@
+export { memory, wakeHandler } from './durable.mjs';
+export type { Durability } from './durable.mjs';
 export { encodeXtermKeyEvent, xtermAdapter } from './xterm.mjs';
 export type { GxKeyEventLike, GxTerminalAdapter, GxXtermLike } from './xterm.mjs';
 

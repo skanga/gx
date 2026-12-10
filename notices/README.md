@@ -1,4 +1,4 @@
-gx is a Go port of the fx terminal coding agent. The fx reference for this port is vercel-labs/fx revision f920bc0ea. Its copyright attribution and Apache License are included in fx-LICENSE.
+gx is a Go port of the fx terminal coding agent. The fx reference for this port is vercel-labs/fx revision f920bc0ea. The JavaScript session coordinator in sdk/durable.mjs and terminal adapter in sdk/xterm.mjs are adapted from the fx SDK. Its copyright attribution and Apache License are included in fx-LICENSE.
 
 The executable includes the Go runtime and standard library. The anchored diff implementation in internal/session/diff is adapted from Go's internal/diff. Its source retains the original copyright notice. The pure-Go decoder in internal/webfetch/zstd is copied from Go 1.26.1's internal/zstd. Both use the license in Go-LICENSE.
 
