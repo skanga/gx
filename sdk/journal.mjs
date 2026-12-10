@@ -173,7 +173,7 @@ function incrementalProgress(progress, current, previous) {
 
 // Load the host's cursor independently of the engine's event sequence. Host
 // cursors can name non-journal entries and need not be numbers.
-export async function openJournal(store) {
+export async function openJournal(store, onAppend) {
   if (store?.saveCheckpoint !== undefined && typeof store.saveCheckpoint !== 'function') throw new TypeError('saveCheckpoint must be a function');
   if (typeof store?.load !== 'function' || typeof store?.append !== 'function') throw new TypeError('persistence requires load and append');
   const saved = await store.load();
@@ -211,12 +211,102 @@ export async function openJournal(store) {
   const wantsMarks = store.marks === true || store[Symbol.for('libfx.journalMarks')] === true;
   let chain = Promise.resolve();
   let boundary, lastClosedId, journalModel, previousProgress;
+  let pending = [], failed = false;
+  function prepare({type, data, extra, turnId}) {
+    // The old open turn and the new summary cover some of the same tool
+    // calls. Replace both in one host write so every durable cursor is resumable.
+    const events = [];
+    if (type === 'compacted_progress') {
+      events.push({ v: eventVersion('history_replaced', data.history), seq: seq + 1, turn, type: 'history_replaced', data: data.history });
+      type = 'turn_progress';
+      data = data.progress;
+    }
+    const event = { v: eventVersion(type, data), seq: seq + events.length + 1, turn, type, ...extra };
+    if (data != null) event.data = data;
+    let current;
+    if (type === 'turn_progress') {
+      current = progressBase(data);
+      const delta = events.length === 0 && incrementalProgress(data, current, previousProgress);
+      if (delta) {
+        event.data = delta;
+        event.v = Math.max(2, turnVersion(delta));
+        event.base = previousProgress.seq;
+        event.steps = data.execution.tool_steps.length;
+      }
+      const model = data.route_model ?? data.authority?.model;
+      if (model) event.model = model;
+    }
+    events.push(event);
+    const marks = [];
+    if (event.turnId) marks.push({ start: event.turnId });
+    for (const id of event.inputs ?? []) marks.push({ placed: id });
+    if (type === 'turn_progress') marks.push({ step: data.execution.tool_steps.length + ':' + data.tool_state });
+    if (type === 'turn_committed' || type === 'turn_progress_cleared') marks.push({ end: true });
+    if (type === 'turn_yielded') marks.push({ yield: true });
+    if (type === 'input_accepted') marks.push({ accepted: data.id });
+    if (type === 'input_withdrawn') marks.push({ withdrawn: data.id });
+    seq = event.seq;
+    if (type === 'turn_progress') {
+      previousProgress = current && {...current, seq};
+      journalModel = event.model;
+    }
+    if (type === 'turn_committed' || type === 'turn_progress_cleared' || type === 'history_replaced') previousProgress = undefined;
+    if (type === 'turn_committed' || type === 'turn_progress_cleared') lastClosedId = turnId ?? '';
+    if (type === 'turn_committed') turn++;
+    boundary = ['turn_committed', 'turn_progress_cleared', 'turn_yielded'].includes(type) ? type : undefined;
+    return {events, marks};
+  }
+
+  async function storeRecord(encoded, marks, firstSeq, count, barrier) {
+    const payload = Buffer.from(recordPrefix + encoded.join(',') + ']}');
+    onAppend?.({events:count, barrier});
+    let result;
+    try {
+      result = await store.append({expected:head, idempotencyKey:writer + ':' + firstSeq, data:payload, barrier, ...(wantsMarks && {marks})});
+    } catch (cause) {
+      if (cause?.code === 'FX_FENCED') throw cause;
+      throw Object.assign(new Error('journal append failed', {cause}), {code:'FX_JOURNAL_APPEND_FAILED'});
+    }
+    if (!validCursor(result?.cursor)) throw new TypeError('invalid persistence append cursor');
+    head = result.cursor;
+    tailBytes += payload.byteLength;
+  }
+
+  // While a store write is outstanding, collect later events in order.
+  // Keep an active compaction's two events together across size splits.
+  const recordPrefix = '{"format":"' + format + '","events":[';
+  const overhead = Buffer.byteLength(recordPrefix) + 2;
+  async function flush(batch) {
+    let encoded = [], marks = [], size = overhead, count = 0, barrier = false, firstSeq;
+    for (const entry of batch) {
+      const part = prepare(entry);
+      const json = part.events.map(event => JSON.stringify(event)).join(',');
+      const bytes = Buffer.byteLength(json);
+      if (overhead + bytes > 4 * 1024 * 1024) throw tooLarge();
+      if (encoded.length && size + 1 + bytes > 4 * 1024 * 1024) {
+        await storeRecord(encoded, marks, firstSeq, count, barrier);
+        encoded = [];
+        marks = [];
+        size = overhead;
+        count = 0;
+        barrier = false;
+      }
+      if (!encoded.length) firstSeq = part.events[0].seq;
+      size += bytes + Number(encoded.length > 0);
+      encoded.push(json);
+      count += part.events.length;
+      marks.push(...part.marks);
+      barrier ||= entry.barrier;
+    }
+    await storeRecord(encoded, marks, firstSeq, count, barrier);
+  }
   return {
     snapshot, records,
     settled: () => chain,
     async checkpoint(threshold, capture) {
-      await chain;
-      if (!boundary || !store.saveCheckpoint || !tailBytes || tailBytes < threshold) return;
+      const settled = chain;
+      await settled;
+      if (chain !== settled || !boundary || !store.saveCheckpoint || !tailBytes || tailBytes < threshold) return;
       const covered = tailBytes;
       const through = head;
       // A resumed reader starts from the snapshot without the folded progress.
@@ -227,62 +317,20 @@ export async function openJournal(store) {
       tailBytes -= covered;
       return { through, bytes: data.byteLength };
     },
-    append(type, data, extra = {}, turnId) {
-      chain = chain.then(async () => {
-        // The old open turn and the new summary cover some of the same tool
-        // calls. Replace both in one host write so every durable cursor is resumable.
-        const events = [];
-        if (type === 'compacted_progress') {
-          events.push({ v: eventVersion('history_replaced', data.history), seq: seq + 1, turn, type: 'history_replaced', data: data.history });
-          type = 'turn_progress';
-          data = data.progress;
-        }
-        const event = { v: eventVersion(type, data), seq: seq + events.length + 1, turn, type, ...extra };
-        if (data != null) event.data = data;
-        let current;
-        if (type === 'turn_progress') {
-          current = progressBase(data);
-          const delta = events.length === 0 && incrementalProgress(data, current, previousProgress);
-          if (delta) {
-            event.data = delta;
-            event.v = Math.max(2, turnVersion(delta));
-            event.base = previousProgress.seq;
-            event.steps = data.execution.tool_steps.length;
-          }
-          const model = data.route_model ?? data.authority?.model;
-          if (model) event.model = model;
-        }
-        events.push(event);
-        const marks = [];
-        if (event.turnId) marks.push({ start: event.turnId });
-        for (const id of event.inputs ?? []) marks.push({ placed: id });
-        if (type === 'turn_progress') marks.push({ step: data.execution.tool_steps.length + ':' + data.tool_state });
-        if (type === 'turn_committed' || type === 'turn_progress_cleared') marks.push({ end: true });
-        if (type === 'turn_yielded') marks.push({ yield: true });
-        if (type === 'input_accepted') marks.push({ accepted: data.id });
-        if (type === 'input_withdrawn') marks.push({ withdrawn: data.id });
-        const payload = Buffer.from(JSON.stringify({ format, events }));
-        if (payload.length > 4 * 1024 * 1024) throw tooLarge();
-        let result;
-        try {
-          result = await store.append({ expected: head, idempotencyKey: writer + ':' + event.seq, data: payload, barrier: true, ...(wantsMarks && { marks }) });
-        } catch (cause) {
-          if (cause?.code === 'FX_FENCED') throw cause;
-          throw Object.assign(new Error('journal append failed', { cause }), { code: 'FX_JOURNAL_APPEND_FAILED' });
-        }
-        if (!validCursor(result?.cursor)) throw new TypeError('invalid persistence append cursor');
-        head = result.cursor;
-        seq = event.seq;
-        if (type === 'turn_progress') {
-          previousProgress = current && {...current, seq};
-          journalModel = event.model;
-        }
-        if (type === 'turn_committed' || type === 'turn_progress_cleared' || type === 'history_replaced') previousProgress = undefined;
-        if (type === 'turn_committed' || type === 'turn_progress_cleared') lastClosedId = turnId ?? '';
-        if (type === 'turn_committed') turn++;
-        tailBytes += payload.byteLength;
-        boundary = ['turn_committed', 'turn_progress_cleared', 'turn_yielded'].includes(type) ? type : undefined;
-      });
+    append(type, data, extra = {}, turnId, barrier = true) {
+      if (failed) return chain;
+      pending.push({type, data, extra, turnId, barrier});
+      if (pending.length === 1) {
+        chain = chain.then(async () => {
+          const batch = pending;
+          pending = [];
+          await flush(batch);
+        }).catch(error => {
+          failed = true;
+          pending = [];
+          throw error;
+        });
+      }
       return chain;
     },
   };

@@ -156,3 +156,21 @@ test('progress extends the last stored execution only while its prefix matches',
     assert.deepEqual(events[i].data.user, user);
   }
 });
+
+test('queued records split at the byte limit and retain ordered cursors and barriers', async () => {
+  const store = createMemoryPersistence();
+  const writes = [];
+  const journal = await openJournal({...store, append(input) {
+    writes.push(input);
+    return store.append(input);
+  }});
+  const data = {id:'first', output:'x'.repeat(2300000)};
+  await Promise.all([
+    journal.append('tool_result', data, {}, undefined, false),
+    journal.append('tool_result', {...data, id:'second'}, {}, undefined, false),
+    journal.append('turn_yielded'),
+  ]);
+  assert.deepEqual(writes.map(w => [w.expected,w.barrier]), [[null,false],['1',true]]);
+  assert.deepEqual(writes.map(w => JSON.parse(w.data).events.map(e => e.seq)), [[1],[2,3]]);
+  assert.ok(writes[0].idempotencyKey.endsWith(':1') && writes[1].idempotencyKey.endsWith(':2'));
+});

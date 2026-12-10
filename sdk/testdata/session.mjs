@@ -15,6 +15,8 @@ let approvals = 0, turn, abortOnSend, pressure;
 const sent = [];
 let runningCalls, resize, storeImage;
 const secondRead = Promise.withResolvers();
+const releaseStore = Promise.withResolvers();
+const batches = [];
 const hostTrace = [];
 async function journalOptions() {
   if (!scenario.startsWith('journal')) return {};
@@ -68,6 +70,15 @@ const persistence = {
   saveCheckpoint: input => memory.saveCheckpoint(input),
   append: async input => {
     const events = JSON.parse(Buffer.from(input.data)).events;
+    batches.push({types:events.map(e => e.type), barrier:input.barrier});
+    if (scenario === 'hostTools' && events.some(e => e.type === 'tool_result')) {
+      await releaseStore.promise;
+    }
+    if (scenario === 'fencedProgress' && events.some(e => e.type === 'turn_progress' && e.base)) {
+      assert.equal(input.barrier, false);
+      await releaseStore.promise;
+      throw new FxFencedError('background writer lost its lease');
+    }
     if (['fencedWrite', 'fencedFile'].includes(scenario) && events.some(e => e.type === 'tool_intent')) throw new FxFencedError('writer lost its lease');
     return memory.append(input);
   },
@@ -76,7 +87,7 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
   ...await journalOptions(),
   ...(scenario === 'storedJournal' && {journalRecords: [await readFile(join(workspace,'named-journal.json'))]}),
   ...(['hostTools','autoYield'].includes(scenario) && { checkpointAfterBytes: 0 }),
-  ...(['store','compactHistory','reopenHistory','fencedFile'].includes(scenario) && { persistence }),
+  ...(['store','compactHistory','reopenHistory','fencedFile','fencedProgress'].includes(scenario) && { persistence }),
   ...(['hostTools','fencedWrite','reopenWrites','resumeWrites','resumeDelta','autoYield','restoreAutoYield'].includes(scenario) && { persistence,
     tools: {
       read: { description: 'Concurrent reads', inputSchema: { type: 'object' }, idempotent: true,
@@ -113,6 +124,11 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
   resizeImage: scenario === 'resize' ? image => resize(image) : undefined,
   onEvent(event) {
     if (event.type === 'acp.receive') {
+      if (event.message.method === 'libgx/journal_append') {
+        const type = event.message.params.type;
+        if ((scenario === 'hostTools' && type === 'turn_committed') ||
+            (scenario === 'fencedProgress' && type === 'tool_intent')) releaseStore.resolve();
+      }
       const calls = event.message.params?.update?._meta?.fx?.runningCalls;
       if (calls) runningCalls = calls;
     }
@@ -497,13 +513,13 @@ try {
     assert.equal((await resumed.result).stopReason, 'end_turn');
     assert.equal(text, 'Resumed on gx.');
     assert.equal(engine.resume(), null);
-  } else if (scenario === 'fencedWrite' || scenario === 'fencedFile') {
+  } else if (['fencedWrite','fencedFile','fencedProgress'].includes(scenario)) {
     const turn = engine.prompt('Reject this tool before it executes.');
     await assert.rejects(turn.result, {code: 'FX_FENCED'});
     assert.deepEqual(hostTrace, []);
     assert.equal(approvals, 0);
     await assert.rejects(readFile(join(workspace, 'fenced.txt')), {code:'ENOENT'});
-    assert.deepEqual(journalEvents().map(e => e.type), ['turn_progress', 'turn_progress']);
+    assert.deepEqual(journalEvents().map(e => e.type), scenario === 'fencedProgress' ? ['turn_progress'] : ['turn_progress', 'turn_progress']);
   } else if (['resumeWrites','resumeDelta'].includes(scenario)) {
     const resumed = engine.resume({onAmbiguous() { assert.fail('all tool results were recorded'); }});
     assert.equal(resumed.id,'host-write');
@@ -555,6 +571,11 @@ try {
     assert.deepEqual(tool.map(event => event.type), ['tool_start', 'tool_end']);
     assert.equal(tool[1].content, 'Host saw 7');
     const records = journalEvents();
+    assert.deepEqual(batches[0], {types:['turn_progress'], barrier:true});
+    assert.ok(batches.some(batch => !batch.barrier && batch.types.includes('tool_result')));
+    assert.ok(batches.some(batch => batch.barrier && batch.types.includes('tool_intent')));
+    assert.ok(batches.at(-1).types.includes('turn_committed') && batches.at(-1).types.length > 1);
+    assert.equal(batches.at(-1).barrier, true);
     assert.equal(records[0].turnId, 'host-write');
     assert.equal(records.at(-1).type, 'turn_committed');
     assert.equal(records.filter(e => e.type === 'tool_result').length, 5);

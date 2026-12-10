@@ -35,7 +35,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 34; run++ {
+	for run := 0; run < 35; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -80,6 +80,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 30 || run == 31 {
 			scenario = []string{"compactHistory", "reopenHistory"}[run-30]
+		}
+		if run == 34 {
+			scenario = "fencedProgress"
 		}
 		if run == 33 {
 			scenario = "resumeDelta"
@@ -223,7 +226,7 @@ func TestNodeEngineTurns(t *testing.T) {
 				}
 				return response(r, `{"choices":[{"delta":{"content":"Resumed on gx."},"finish_reason":"stop"}]}`), nil
 			}
-			if scenario == "fencedFile" {
+			if scenario == "fencedFile" || scenario == "fencedProgress" {
 				return response(r, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"write","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"fenced.txt\",\"content\":\"unexpected\"}"}}]},"finish_reason":"tool_calls"}]}`), nil
 			}
 			if scenario == "hostTools" || scenario == "fencedWrite" || scenario == "resumeWrites" || scenario == "resumeDelta" || scenario == "autoYield" || scenario == "restoreAutoYield" {
