@@ -1982,11 +1982,26 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	if t.NewProvider != nil && client != nil {
 		input.providerOptions = func() ([]string, string) { return t.providerNames(), client.Protocol }
-		if slices.Contains(t.providerNames(), "gateway") {
-			input.gatewayMethods = t.NewProvider("gateway").Connection == nil
-		}
-		if slices.Contains(t.providerNames(), "google") {
-			input.googleMethods = t.NewProvider("google").Connection == nil
+		input.providerSources = make(map[string]string)
+		for _, name := range t.providerNames() {
+			target := t.NewProvider(name)
+			if target == nil {
+				continue
+			}
+			if connection := target.Connection; connection != nil {
+				source := "settings"
+				if connection.ModName != "" {
+					source = "mod " + gateway.SafeLine(connection.ModName)
+				}
+				input.providerSources[name] = source
+			} else {
+				switch name {
+				case "gateway":
+					input.gatewayMethods = true
+				case "google":
+					input.googleMethods = true
+				}
+			}
 		}
 	}
 	var done chan error
@@ -5586,7 +5601,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				switch {
 				case len(fields) == 1:
-					picker = t.providerPicker(client.Protocol)
+					picker = t.providerPicker(client.Protocol, input.providerSources)
 					picker.login = fields[0] == "/login"
 					prefix = picker.prefix()
 					t.drawPicker(picker, prefix)

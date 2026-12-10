@@ -825,10 +825,13 @@ func (t *Terminal) providerNames() []string {
 	return t.ProviderNames
 }
 
-func (t *Terminal) providerPicker(current string) *sessionPicker {
+func (t *Terminal) providerPicker(current string, sources map[string]string) *sessionPicker {
 	p := &sessionPicker{label: "Provider"}
 	for i, id := range t.providerNames() {
 		text := id
+		if source := sources[id]; source != "" {
+			text += " · " + source
+		}
 		if id == current {
 			text += " (current)"
 			p.selected = i

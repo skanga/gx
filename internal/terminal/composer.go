@@ -91,6 +91,7 @@ type composer struct {
 	effortOptions     func() ([]string, string)
 	modelOptions      func() ([]provider.CatalogModel, string, string)
 	providerOptions   func() ([]string, string)
+	providerSources   map[string]string
 	googleMethods     bool
 	gatewayMethods    bool
 	gatewayKeys       []string

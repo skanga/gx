@@ -281,8 +281,8 @@ func (m *slashMenu) update(c *composer) {
 						if hasVercelConnection {
 							row.description = "Vercel AI Gateway"
 						}
-					} else if provider == "vercel" && hasVercelConnection && m.command == spelling {
-						row.description = "configured connection"
+					} else if m.command == spelling {
+						row.description = c.providerSources[provider]
 					}
 					if strings.HasSuffix(m.command, " api-key") {
 						switch provider {

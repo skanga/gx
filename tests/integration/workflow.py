@@ -12378,19 +12378,39 @@ if sys.platform.startswith("linux"):
     # Both the built-in Gateway and a configured endpoint may be named vercel.
     collision_home = tmp / "provider-name-collision"
     collision_home.mkdir()
-    (collision_home / "settings.json").write_text(json.dumps({"providers": {
-        "vercel": {"protocol": "openai-chat-completions", "base_url": "http://127.0.0.1:80/v1",
-                   "auth": {"type": "none"}, "model_metadata": {"fixture": {}}}}}))
-    collision = Terminal(extra_env={"GX_HOME": str(collision_home), "GX_FIXTURE_CONFIGURED_HTTP": "1"})
+    endpoint = {"protocol": "openai-chat-completions", "base_url": "http://127.0.0.1:80/v1",
+                "auth": {"type": "none"}, "model_metadata": {"fixture": {}}}
+    (collision_home / "settings.json").write_text(json.dumps({
+        "experimental": {"mods": True}, "providers": {"vercel": endpoint}}))
+    collision_env = {"GX_HOME": str(collision_home), "GX_FIXTURE_CONFIGURED_HTTP": "1"}
+    mod_dir = tmp / "provider-picker-pack"
+    mod_dir.mkdir()
+    (mod_dir / "mod.json").write_text(json.dumps({"name": "picker-pack", "version": "1.0.0",
+                                                 "providers": {"lab-model": endpoint}}))
+    subprocess.run([str(binary), "mod", "add", str(mod_dir), "--yes"], cwd=repo,
+                   env=dict(os.environ, **collision_env), capture_output=True, check=True)
+    collision = Terminal(extra_env=collision_env)
     os.write(collision.fd, b"/provider vercel")
     collision.expect(b"gx> /provider vercel")
-    collision.expect(b"configured connection")
+    collision.expect(b"settings")
     os.write(collision.fd, b"\x1b[C")
     collision.expect(b"gx> /provider gateway ")
     os.write(collision.fd, b"\x1b[D")
     collision.expect(b"gx> /provider ")
     os.write(collision.fd, b"vercel\x1b[B\t\r")
     collision.expect(b"Provider: vercel")
+    collision.expect(b"gx> ")
+    os.write(collision.fd, b"/login vercel")
+    collision.expect("settings · current".encode())
+    os.write(collision.fd, b"\x15/provider lab-model")
+    collision.expect(b"mod picker-pack")
+    os.write(collision.fd, b"\r")
+    collision.expect(b"Provider: lab-model")
+    collision.expect(b"gx> ")
+    os.write(collision.fd, b"/login lab-model")
+    collision.expect("mod picker-pack · current".encode())
+    os.write(collision.fd, b"\x15/provider\r")
+    collision.expect("lab-model · mod picker-pack (current)".encode())
     collision.close(terminate=True)
     gemini_home = tmp / "gemini-key-profile"
     gemini_env = {"GX_HOME": str(gemini_home), "GX_DISABLE_KEYCHAIN": "1", "GEMINI_API_KEY": ""}
