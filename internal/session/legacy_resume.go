@@ -323,67 +323,37 @@ func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, 
 			if err != nil {
 				return err
 			}
-			var frame struct {
-				Version *int `json:"schema_version"`
-				Seq     *uint64
-				Stamp   *int64 `json:"timestamp_ms"`
-				Event   map[string]json.RawMessage
+			frame, err := decodeLegacyFrame(line, seq, true)
+			if err != nil {
+				return err
 			}
-			version := 3 // fx defaults an omitted schema_version to the current journal schema.
-			frame.Version = &version
-			if err := json.Unmarshal(line, &frame); err != nil {
-				var syntax *json.SyntaxError
-				if errors.As(err, &syntax) {
-					return legacyFormatError(fmt.Sprintf("events.jsonl line %d is not valid JSON", seq))
+			kind, data := frame.kind, frame.data
+			lastStamp = frame.stamp
+			switch kind {
+			case "user":
+				open = true
+				firstCut = len(state.Checkpoints)
+				var user struct {
+					Work string `json:"work_id"`
 				}
-				return legacyFormatError(fmt.Sprintf("events.jsonl line %d is not a valid event", seq))
-			}
-			if frame.Version == nil || version < 1 || version > 3 || frame.Stamp == nil || *frame.Stamp < 0 || frame.Seq == nil || *frame.Seq == 0 || len(frame.Event) != 1 {
-				return legacyFormatError(fmt.Sprintf("events.jsonl line %d is not a valid event", seq))
-			}
-			if data, ok := frame.Event["assistant"]; ok && version == 1 {
-				var reply struct {
-					Text   string
-					Replay json.RawMessage `json:"provider_replay"`
-				}
-				if json.Unmarshal(data, &reply) != nil || reply.Text == "" || (len(reply.Replay) > 0 && string(reply.Replay) != "null") {
-					return legacyFormatError(fmt.Sprintf("events.jsonl line %d is not a valid event", seq))
-				}
-			}
-			if *frame.Seq != uint64(seq) {
-				return legacyFormatError(fmt.Sprintf("events.jsonl line %d is out of order", seq))
-			}
-			for kind, data := range frame.Event {
-				lastStamp = *frame.Stamp
-				switch kind {
-				case "user":
-					open = true
-					firstCut = len(state.Checkpoints)
-					var user struct {
-						Work string `json:"work_id"`
-					}
-					if err := json.Unmarshal(data, &user); err != nil {
-						return err
-					}
-					workID = user.Work
-				case "turn_completed", "interrupted":
-					open = false
-				case "context_checkpoint":
-					if err := coverage.checkpoint(state, data); err != nil {
-						return err
-					}
-				case "assistant", "tool_call", "tool_result", "steering":
-				default:
-					return fmt.Errorf("unsupported v1 conversation event %q: %w", kind, ErrInvalidSessionFormat)
-				}
-				if err := emit(*frame.Stamp, kind, data); err != nil {
+				if err := json.Unmarshal(data, &user); err != nil {
 					return err
 				}
-				coverage.observe(kind, data)
-				offset += int64(len(line))
-				if boundary != nil && (!open || kind == "context_checkpoint") {
-					*boundary = offset
+				workID = user.Work
+			case "turn_completed", "interrupted":
+				open = false
+			case "context_checkpoint":
+				if err := coverage.checkpoint(state, data); err != nil {
+					return err
 				}
+			}
+			if err := emit(frame.stamp, kind, data); err != nil {
+				return err
+			}
+			coverage.observe(kind, data)
+			offset += int64(len(line))
+			if boundary != nil && (!open || kind == "context_checkpoint") {
+				*boundary = offset
 			}
 		}
 	})

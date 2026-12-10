@@ -428,3 +428,39 @@ func TestInlineSummaryOnlySession(t *testing.T) {
 		t.Fatal(m)
 	}
 }
+
+func TestInspectAndListLegacyFrames(t *testing.T) {
+	const id = "IerT7Kltrcr8"
+	for _, tc := range []struct {
+		name, from, to, title, issue string
+	}{
+		{"default schema", `"schema_version":3,`, "", "CONV_FIRST", ""},
+		{"missing timestamp", `"timestamp_ms"`, `"other"`, "Untitled session", "line 2 is not a valid event"},
+		{"out of order", `"seq":2`, `"seq":5`, "CONV_FIRST", "line 2 is out of order"},
+		{"unknown event", `"assistant":`, `"other":`, "Untitled session", "line 2 is not a valid event"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo := t.TempDir(), testutil.Workspace(t)
+			requireOK(t, os.CopyFS(root, os.DirFS("../../testdata/legacy-session")))
+			path := filepath.Join(root, "sessions", id, "events.jsonl")
+			data, err := os.ReadFile(path)
+			requireOK(t, err)
+			lines := strings.Split(string(data), "\n")
+			lines[1] = strings.Replace(lines[1], tc.from, tc.to, 1)
+			requireOK(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0600))
+			page, err := SavedPage(root, repo, true, 10, "")
+			requireOK(t, err)
+			if len(page.Sessions) != 1 || page.Sessions[0].Title != tc.title {
+				t.Fatal(page)
+			}
+			detail, err := Inspect(root, repo, id, 0)
+			if tc.issue != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.issue) {
+					t.Fatalf("inspect returned %v, want %s", err, tc.issue)
+				}
+			} else if err != nil || len(detail.History) != 2 {
+				t.Fatalf("inspect returned %d turns, %v", len(detail.History), err)
+			}
+		})
+	}
+}

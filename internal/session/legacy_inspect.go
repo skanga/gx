@@ -579,11 +579,6 @@ func inspectLegacyMember(dir, id string, tail int, child bool) (Detail, error) {
 	lines := bufio.NewReader(f)
 	apply := fxDetailEvents(&result, "events.jsonl")
 	for seq := 1; ; seq++ {
-		var record struct {
-			Version int `json:"schema_version"`
-			Seq     int
-			Event   map[string]json.RawMessage
-		}
 		line, err := lines.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
 			break
@@ -591,19 +586,12 @@ func inspectLegacyMember(dir, id string, tail int, child bool) (Detail, error) {
 		if err != nil {
 			return Detail{}, err
 		}
-		if !json.Valid(line) {
-			return Detail{}, fmt.Errorf("session %s can't be read: events.jsonl line %d is not valid JSON; run `gx doctor`", id, seq)
+		frame, err := decodeLegacyFrame(line, seq, true)
+		if err != nil {
+			return Detail{}, fmt.Errorf("session %s can't be read: %v; run `gx doctor`", id, err)
 		}
-		if json.Unmarshal(line, &record) != nil || record.Version < 1 || record.Version > 3 || len(record.Event) != 1 {
-			return Detail{}, fmt.Errorf("session %s can't be read: events.jsonl line %d is not a valid event; run `gx doctor`", id, seq)
-		}
-		if record.Seq != seq {
-			return Detail{}, fmt.Errorf("session %s can't be read: events.jsonl line %d is out of order; run `gx doctor`", id, seq)
-		}
-		for name, data := range record.Event {
-			if err := apply(seq, name, data); err != nil {
-				return Detail{}, err
-			}
+		if err := apply(seq, frame.kind, frame.data); err != nil {
+			return Detail{}, err
 		}
 	}
 	result.trimHistory(tail)
@@ -835,7 +823,7 @@ func legacyCatalogSummary(dir, id string) (Summary, error) {
 		return s, err
 	}
 	lines := bufio.NewReader(io.LimitReader(f, info.Size()))
-	for {
+	for seq := 1; ; seq++ {
 		line, err := lines.ReadBytes('\n')
 		if err == io.EOF {
 			return s, nil
@@ -843,24 +831,16 @@ func legacyCatalogSummary(dir, id string) (Summary, error) {
 		if err != nil {
 			return s, err
 		}
-		var frame struct {
-			Version int `json:"schema_version"`
-			Event   map[string]json.RawMessage
+		frame, err := decodeLegacyFrame(line, seq, false)
+		if err != nil {
+			return s, err
 		}
-		if json.Unmarshal(line, &frame) != nil || frame.Version < 1 || frame.Version > 3 || len(frame.Event) != 1 {
-			return s, ErrInvalidSessionFormat
-		}
-		for kind := range frame.Event {
-			switch kind {
-			case "turn_completed", "interrupted":
-				s.Turns++
-				fallthrough
-			case "context_checkpoint":
-				s.Updated = max(s.Updated, info.ModTime().UnixMilli())
-			case "user", "assistant", "tool_call", "tool_result", "steering":
-			default:
-				return s, ErrInvalidSessionFormat
-			}
+		switch frame.kind {
+		case "turn_completed", "interrupted":
+			s.Turns++
+			fallthrough
+		case "context_checkpoint":
+			s.Updated = max(s.Updated, info.ModTime().UnixMilli())
 		}
 	}
 }
