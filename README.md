@@ -408,6 +408,8 @@ For an xterm.js frontend connected to a gx process through a pseudoterminal, imp
 
 To discover AI Gateway language model IDs before opening an engine, import `listModels` from `sdk/browser.mjs` or `sdk/node.mjs` and call `await listModels({ apiKey })`. It returns the IDs in sorted order and accepts an optional `fetch` implementation. The browser module also exports in-memory persistence and the xterm adapter. Go hosts targeting `GOOS=js GOARCH=wasm` can run the Go SDK with `sdk.Options{InMemory: true}` and a host-provided workspace filesystem. Export the engine checkpoint and pass it to `sdk.Open` to continue the conversation in a new instance.
 
+To serve ACP over JavaScript Web Streams, build the core with `GOOS=js GOARCH=wasm go build -o gx-acp.wasm ./sdk/wasm`. Load the matching Go distribution’s `wasm_exec.js` and supply a Go-compatible JavaScript filesystem with the workspace directory. Import `serveACP` from `sdk/browser.mjs` and call `serveACP({ wasm, workspace, stateDir, model, apiKey }, input, output)`. The host supplies the compiled WebAssembly module or its bytes and streams newline-delimited UTF-8 ACP messages. Closing input ends the session and closes output. An optional `signal` interrupts the connection.
+
 A Node prompt accepts text, resources, and up to eight PNG, JPEG, GIF, or WebP images.
 For example, pass `[{ type: "text", text: "Explain this screenshot." }, { type: "image", data: pngBuffer, mimeType: "image/png" }]`.
 Image data can be canonical base64, an ArrayBuffer, a view such as Buffer, or a Blob with its MIME type.
