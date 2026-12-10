@@ -1,4 +1,4 @@
-//go:build gxnode && linux && cgo
+//go:build gxnode && (darwin || linux) && cgo
 
 #include <node_api.h>
 #include <stdlib.h>

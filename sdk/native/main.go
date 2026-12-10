@@ -1,8 +1,9 @@
-//go:build gxnode && linux && cgo
+//go:build gxnode && (darwin || linux) && cgo
 
 package main
 
 /*
+#cgo darwin LDFLAGS: -Wl,-undefined,dynamic_lookup
 #include <stdlib.h>
 */
 import "C"
@@ -34,8 +35,8 @@ func gxStartCore(raw *C.char, descriptors *C.int) C.int {
 	if err := json.Unmarshal([]byte(C.GoString(raw)), &config); err != nil || config.Workspace == "" || config.StateDir == "" {
 		return -1
 	}
-	// Each direction uses a nonblocking pipe. Node owns one end and Go
-	// owns the other. Additional pipes carry host image reads when enabled.
+	// Node and Go own opposite ends of each nonblocking channel.
+	// Two additional channels carry checkpoint image queries and replies.
 	count := 2
 	if config.CheckpointImageReader {
 		count = 4
@@ -43,8 +44,8 @@ func gxStartCore(raw *C.char, descriptors *C.int) C.int {
 	var files []*os.File
 	fds := unsafe.Slice(descriptors, count)
 	for i := 0; i < count; i++ {
-		var pair [2]int
-		if err := unix.Pipe2(pair[:], unix.O_CLOEXEC|unix.O_NONBLOCK); err != nil {
+		pair, err := openCoreChannel()
+		if err != nil {
 			for j, f := range files {
 				f.Close()
 				unix.Close(int(fds[j]))

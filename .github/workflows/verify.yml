@@ -35,17 +35,6 @@ jobs:
         run: npm exec --yes --package=typescript@5.9.3 -- tsc --noEmit --strict --module nodenext --target es2022 --exactOptionalPropertyTypes --noUncheckedIndexedAccess sdk/adapters.test.mts sdk/durable/*.d.mts
       - if: runner.os == 'Linux'
         run: node sdk/adapters.test.mts
-      - name: Test the embedded Node.js engine
-        if: runner.os == 'Linux'
-        run: |
-          node_include="$(dirname "$(command -v node)")/../include/node"
-          CGO_CFLAGS="-I$node_include" go build -buildmode=c-shared -tags gxnode -o dist/libgx.node ./sdk/native
-          node --test sdk/native/core.test.mjs
-      - name: Recover a durable turn across native Node processes
-        if: runner.os == 'Linux'
-        run: |
-          npm ci --prefix sdk/durable --no-audit --no-fund
-          node --test sdk/native/durable-process.test.mjs
       - run: go env GOOS GOARCH
       - run: go vet ./...
       - name: Exercise concurrent sandbox consent creation on macOS
@@ -58,6 +47,33 @@ jobs:
         run: go test -count=1 -v ./...
       - if: runner.os == 'Windows'
         run: python tests/platform/windows_console.py
+
+  native-sdk:
+    name: Node SDK / ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test the embedded Node.js engine
+        run: |
+          node_include="$(dirname "$(command -v node)")/../include/node"
+          CGO_CFLAGS="-I$node_include" go build -buildmode=c-shared -tags gxnode -o dist/libgx.node ./sdk/native
+          node --test sdk/native/core.test.mjs
+      - name: Recover a durable turn across native Node processes
+        run: |
+          npm ci --prefix sdk/durable --no-audit --no-fund
+          node --test sdk/native/durable-process.test.mjs
 
   race:
     name: Race tests / linux-amd64

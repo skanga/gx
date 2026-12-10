@@ -336,13 +336,14 @@ their size, digest, and media type before restoring the history.
 Use `CheckpointWithMeta` to record the runtime version, host tool schema hash,
 and model. `RestoredCheckpointMeta` returns the values from the imported checkpoint.
 
-### Embed the ACP server in Node.js on Linux
+### Embed the ACP server in Node.js on Linux or macOS
 
 Build the optional native addon with Go, a C compiler and the Node-API headers.
 Adjust the include path if Node is installed elsewhere.
 
 ```sh
-CGO_CFLAGS=-I/usr/include/node go build -tags gxnode -buildmode=c-shared -o dist/libgx.node ./sdk/native
+node_include="$(dirname "$(command -v node)")/../include/node"
+CGO_CFLAGS="-I$node_include" go build -tags gxnode -buildmode=c-shared -o dist/libgx.node ./sdk/native
 node --test sdk/native/core.test.mjs
 ```
 
