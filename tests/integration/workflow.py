@@ -8924,7 +8924,7 @@ assert configure("unset", "shortcuts.ctrl+f")["changed"]
 def check_shortcut_routes():
     state = tmp / "shortcut-routes"
     state.mkdir()
-    keys = {"f5": "/stats", "f6": "/sound off", "f7": "/ultrafast always", "ctrl+j": "/stats"}
+    keys = {"f5": "/stats", "f6": "/sound off", "f7": "/ultrafast always", "ctrl+j": "/stats", "f8": "/help", "f9": "/status", "f10": "/usage"}
     (state / "settings.json").write_text(json.dumps({"shortcuts": keys}))
     t = Terminal(extra_env={"GX_HOME": str(state)})
     os.write(t.fd, b"kept draft\x1b[15~")
@@ -8940,6 +8940,40 @@ def check_shortcut_routes():
     os.write(t.fd, b"\x15\x1b[106;5u")
     t.expect(b"* stats: ansi_bytes=")
     t.expect(b"gx> ")
+    t.close(terminate=True)
+
+    stream_interrupted.clear()
+    t = Terminal(extra_env={"GX_HOME": str(state), "GX_PROVIDER": "chat"})
+    try:
+        t.send(b"Stream until interrupted.")
+        t.expect(b"Streaming now")
+        os.write(t.fd, b"pending draft\x1b[19~")
+        t.expect(b"Show commands and keys")
+        os.write(t.fd, b"\x1b")
+        t.expect(b"gx> pending draft")
+        for chord, panel in [(b"\x1b[20~", b"Status\r\n"), (b"\x1b[21~", b"tab period")]:
+            os.write(t.fd, chord)
+            t.expect(panel)
+            os.write(t.fd, b"\x1b")
+            t.expect(b"gx> pending draft")
+        os.write(t.fd, b"\x1b[17~")
+        t.expect(b"Clear the draft")
+        t.expect(b"gx> pending draft")
+        os.write(t.fd, b"\x15\x1b[17~")
+        t.expect(b"gx> /sound off")
+        os.write(t.fd, b"\x15\x03")
+        t.expect(b"Interrupted.")
+    finally:
+        stream_interrupted.set()
+        t.close(terminate=True)
+    t = Terminal(resume=True, extra_env={"GX_HOME": str(state), "GX_PROVIDER": "chat"})
+    assert b"Stream until interrupted." in t.output
+    saved, = state.glob("sessions/*/*.json")
+    session = json.loads(saved.read_text())
+    assert session["Interrupted"]
+    assert [m["Content"] for m in session["Messages"] if m.get("Role") == "user"] == ["Stream until interrupted."]
+    os.write(t.fd, b"\x1b[15~")
+    t.expect(b"* stats: ansi_bytes=")
     t.close(terminate=True)
 
 check_shortcut_routes()

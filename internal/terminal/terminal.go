@@ -4001,7 +4001,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			action := shortcuts[ev.chord]
 			composerFocused := waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 && !usage.open &&
 				input.files == nil && input.inline == nil && len(input.slash.items) == 0 && len(input.workspaceActions) == 0
-			canDispatch := client != nil && clipboard.result == nil && wireClipboard.timer == nil && (done == nil || workingTurn && (action == "/version" || action == "/stats"))
+			command, _ := action.(string)
+			turnShortcut := profile.ShortcutCommandRoute(command) == profile.ShortcutPreview || slices.Contains([]string{"/help", "/status", "/stats", "/usage", "/version"}, command)
+			canDispatch := client != nil && clipboard.result == nil && wireClipboard.timer == nil && (done == nil || workingTurn && turnShortcut)
 			if action != nil && composerFocused && canDispatch {
 				disarmExit()
 				disarmEscape()
@@ -4826,7 +4828,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			switchWhileDelegating := workingTurn && len(fieldsForSwitch) > 0 &&
 				(fieldsForSwitch[0] == "/fork" || fieldsForSwitch[0] == "/resume") &&
 				!t.Agent.Session.HasPendingTurn() && t.Agent.Session.HasPendingForegroundWork()
-			if done != nil && waiting == nil && !freshSession && !switchWhileDelegating {
+			helpShortcut := shortcutCommand && line == "/help"
+			if done != nil && waiting == nil && !freshSession && !switchWhileDelegating && !helpShortcut {
 				fields := fieldsForSwitch
 				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images" || fields[0] == "/diff") {
 					t.hide()
