@@ -91,3 +91,40 @@ func TestCheckpointRejectsMalformedShellMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckpointTerminalActions(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-terminal-actions.fxcp")
+	requireOK(t, err)
+	want := []string{"Exited 3", "Terminated by signal 15", "Started", "Condition met", "Wait limit reached", "Cancelled", "Failed · terminal session was lost"}
+	for round := 0; round < 2; round++ {
+		s := NewEphemeral(t.TempDir())
+		requireOK(t, s.RestoreEngineCheckpoint(data))
+		ops := s.Operations()
+		if len(ops) != len(want) {
+			t.Fatalf("restored %d operations, want %d", len(ops), len(want))
+		}
+		for i, op := range ops {
+			if got := op.TerminalActionLabel(); got != want[i] {
+				t.Errorf("operation %d label = %q, want %q", i, got, want[i])
+			}
+		}
+		data, err = s.EngineCheckpoint()
+		requireOK(t, err)
+	}
+}
+
+func TestCheckpointRejectsMalformedTerminalActions(t *testing.T) {
+	for _, raw := range []string{
+		`{"kind":"failed","code":"unknown"}`,
+		`{"kind":"returned","outcome":null}`,
+		`{"kind":"returned","outcome":{"kind":"started"}}`,
+		`{"kind":"returned","outcome":{"kind":"cancelled","value":1}}`,
+		`{"kind":"returned","outcome":{"kind":"exited","value":2147483648}}`,
+		`{"kind":"returned","outcome":{"kind":"signal","value":-1}}`,
+	} {
+		var action checkpointTerminalAction
+		if json.Unmarshal([]byte(raw), &action) == nil {
+			t.Errorf("accepted terminal action %s", raw)
+		}
+	}
+}

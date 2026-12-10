@@ -11,6 +11,7 @@ import (
 
 // A checkpoint carries the replay descriptor. The framed output belongs to its original session.
 type checkpointCommandDetails struct {
+	Terminal                 *checkpointTerminalAction `json:",omitempty"`
 	Replay                   *checkpointOutputReplay
 	Process                  *checkpointProcess
 	Preview                  *string

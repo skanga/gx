@@ -280,3 +280,23 @@ func TestRestoredCommandOutputInFullTranscript(t *testing.T) {
 	}
 	t.Fatalf("missing saved test output and exit code in %+v", entries)
 }
+
+func TestRestoredTerminalActionsInFullTranscript(t *testing.T) {
+	data, err := os.ReadFile("../session/testdata/engine-terminal-actions.fxcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := session.NewEphemeral(t.TempDir())
+	if err := s.RestoreEngineCheckpoint(data); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"Exited 3", "Terminated by signal 15", "Started", "Condition met", "Wait limit reached", "Cancelled", "Failed · terminal session was lost"}
+	for _, entry := range transcriptEntries(s.Messages(), s.Operations()) {
+		if len(want) > 0 && entry.text == want[0] {
+			want = want[1:]
+		}
+	}
+	if len(want) > 0 {
+		t.Fatalf("missing terminal transcript entries %q", want)
+	}
+}
