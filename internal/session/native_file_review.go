@@ -94,34 +94,26 @@ func (c *reviewCapture) change(kind, text string, line int) bool {
 	return true
 }
 
-func (c *reviewCapture) context(lines []string, oldStart, newStart int, preceding, following, computed bool) bool {
-	if len(lines) == 0 {
-		return true
-	}
+func (c *reviewCapture) context(run diff.ContextRun, oldStart, newStart int, preceding, following, computed bool) bool {
 	if preceding && following {
 		c.multipleHunks = true
 	}
-	head, tail := 0, len(lines)
-	if preceding {
-		head = min(5, tail)
-	}
-	if following {
-		tail = max(head, tail-5)
-	}
-	for i, text := range lines {
-		if i >= head && i < tail {
-			if i == head {
-				c.save(savedReviewLine{Kind: "elision", Text: fmt.Sprintf("%d unchanged lines ⋯", tail-head)})
-			}
-			continue
-		}
+	for i, text := range run.Head {
 		row := reviewLine("context", text, oldStart+i, newStart+i)
 		c.save(row)
-		if computed && !preceding && i == len(lines)-1 {
-			c.before = &row
-		}
 		if computed && !following && i == 0 {
 			c.after = &row
+		}
+	}
+	if run.Omitted > 0 {
+		c.save(savedReviewLine{Kind: "elision", Text: fmt.Sprintf("%d unchanged lines ⋯", run.Omitted)})
+	}
+	offset := len(run.Head) + run.Omitted
+	for i, text := range run.Tail {
+		row := reviewLine("context", text, oldStart+offset+i, newStart+offset+i)
+		c.save(row)
+		if computed && !preceding && i == len(run.Tail)-1 {
+			c.before = &row
 		}
 	}
 	return true

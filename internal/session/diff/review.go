@@ -53,30 +53,60 @@ func computedReviewRows(ctx context.Context, old, next []string) []reviewRow {
 	return rows
 }
 
+// ContextRun keeps the five lines nearest each adjacent change. Omitted
+// counts the unchanged lines between Head and Tail.
+type ContextRun struct {
+	Head, Tail []string
+	Omitted    int
+}
+
+func boundedContext(lines []string, preceding, following bool) ContextRun {
+	head, tail := 0, len(lines)
+	if preceding {
+		head = min(5, tail)
+	}
+	if following {
+		tail = max(head, tail-5)
+	}
+	return ContextRun{lines[:head], lines[tail:], tail - head}
+}
+
+func lineCount(text string) int {
+	n := strings.Count(text, "\n")
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		n++
+	}
+	return n
+}
+
+// popLast leaves the previous line's terminator in rest so a blank first
+// line is distinguishable from the beginning of the file.
+func popLast(text string) (line, rest string) {
+	text = strings.TrimSuffix(text, "\n")
+	i := strings.LastIndexByte(text, '\n') + 1
+	return text[i:], text[:i]
+}
+
 // WalkReview visits changed lines and contiguous runs of context. For a context
 // run it supplies both starting line numbers, whether changes precede and follow
 // the run, and whether the bounded LCS calculation fit. All line numbers start at one.
-func WalkReview(ctx context.Context, before, after string, change func(kind, text string, line int) bool, sameLines func(lines []string, oldStart, newStart int, preceding, following, computed bool) bool) bool {
+func WalkReview(ctx context.Context, before, after string, change func(kind, text string, line int) bool, sameLines func(lines ContextRun, oldStart, newStart int, preceding, following, computed bool) bool) bool {
 	if ctx.Err() != nil {
 		return false
 	}
 	if before == after {
 		return change("notice", "No content changes", 0)
 	}
-	old := editLines(before)
-	if ctx.Err() != nil {
-		return false
-	}
-	next := editLines(after)
+	oldLines, newLines := lineCount(before), lineCount(after)
 	var beforeMarker, afterMarker string
-	if len(old) > 0 && len(next) > 0 && strings.HasSuffix(before, "\n") != strings.HasSuffix(after, "\n") {
+	if oldLines > 0 && newLines > 0 && strings.HasSuffix(before, "\n") != strings.HasSuffix(after, "\n") {
 		if strings.HasSuffix(before, "\n") {
 			beforeMarker = "(trailing newline removed)"
 		} else {
 			afterMarker = "(trailing newline added)"
 		}
 	}
-	oldCount, newCount := len(old), len(next)
+	oldCount, newCount := oldLines, newLines
 	if beforeMarker != "" {
 		oldCount++
 	}
@@ -84,6 +114,7 @@ func WalkReview(ctx context.Context, before, after string, change func(kind, tex
 		newCount++
 	}
 	if oldCount+newCount <= 16384 && (oldCount+1)*(newCount+1) <= 1000000 {
+		old, next := editLines(before), editLines(after)
 		if beforeMarker != "" {
 			old = append(old, beforeMarker)
 		}
@@ -115,54 +146,80 @@ func WalkReview(ctx context.Context, before, after string, change func(kind, tex
 				continue
 			}
 			start := i
-			var same []string
 			for i < len(rows) && rows[i].kind == "context" {
-				same = append(same, rows[i].text)
 				i++
 			}
-			if !sameLines(same, oldLine+1, newLine+1, start > 0, i < len(rows), true) {
+			preceding, following := start > 0, i < len(rows)
+			n := i - start
+			if !sameLines(boundedContext(old[oldLine:oldLine+n], preceding, following), oldLine+1, newLine+1, preceding, following, true) {
 				return false
 			}
-			oldLine += len(same)
-			newLine += len(same)
+			oldLine += n
+			newLine += n
 		}
 	} else {
-		// fx's large-file fallback retains the common ends and shows all
-		// deletions and additions between them.
-		prefix := 0
-		for prefix < min(len(old), len(next)) && old[prefix] == next[prefix] {
+		// Find common ends directly in the input. A file can contain millions
+		// of short lines even within the mutation size limit.
+		old, next := before, after
+		prefix, suffix := 0, 0
+		for old != "" && next != "" {
 			if ctx.Err() != nil {
 				return false
 			}
+			a, restOld, _ := strings.Cut(old, "\n")
+			b, restNew, _ := strings.Cut(next, "\n")
+			if a != b {
+				break
+			}
+			old, next = restOld, restNew
 			prefix++
 		}
-		suffix := 0
-		for suffix < min(len(old), len(next))-prefix && old[len(old)-1-suffix] == next[len(next)-1-suffix] {
+		prefixText := before[:len(before)-len(old)]
+		prefixTail := make([]string, min(5, prefix))
+		for i := len(prefixTail) - 1; i >= 0; i-- {
+			prefixTail[i], prefixText = popLast(prefixText)
+		}
+		if !sameLines(ContextRun{Tail: prefixTail, Omitted: prefix - len(prefixTail)}, 1, 1, false, true, false) {
+			return false
+		}
+		newEnd := next
+		for old != "" && next != "" {
 			if ctx.Err() != nil {
 				return false
 			}
+			a, restOld := popLast(old)
+			b, restNew := popLast(next)
+			if a != b {
+				break
+			}
+			old, next = restOld, restNew
 			suffix++
 		}
-		if !sameLines(old[:prefix], 1, 1, false, true, false) {
-			return false
-		}
-		for i, s := range old[prefix : len(old)-suffix] {
-			if ctx.Err() != nil || !change("deletion", s, prefix+i+1) {
-				return false
+		suffixText := newEnd[len(next):]
+		for _, middle := range []struct{ kind, text string }{{"deletion", old}, {"addition", next}} {
+			text := middle.text
+			for line := prefix + 1; text != ""; line++ {
+				if ctx.Err() != nil {
+					return false
+				}
+				row, rest, _ := strings.Cut(text, "\n")
+				if !change(middle.kind, row, line) {
+					return false
+				}
+				text = rest
 			}
 		}
-		for i, s := range next[prefix : len(next)-suffix] {
-			if ctx.Err() != nil || !change("addition", s, prefix+i+1) {
-				return false
-			}
-		}
-		if beforeMarker != "" && !change("deletion", beforeMarker, len(old)+1) {
+		if beforeMarker != "" && !change("deletion", beforeMarker, oldLines+1) {
 			return false
 		}
-		if afterMarker != "" && !change("addition", afterMarker, len(next)+1) {
+		if afterMarker != "" && !change("addition", afterMarker, newLines+1) {
 			return false
 		}
-		if !sameLines(next[len(next)-suffix:], len(old)-suffix+1, len(next)-suffix+1, true, false, false) {
+		suffixHead := make([]string, min(5, suffix))
+		for i := range suffixHead {
+			suffixHead[i], suffixText, _ = strings.Cut(suffixText, "\n")
+		}
+		if !sameLines(ContextRun{Head: suffixHead, Omitted: suffix - len(suffixHead)}, oldLines-suffix+1, newLines-suffix+1, true, false, false) {
 			return false
 		}
 	}

@@ -65,23 +65,16 @@ func (e *editEvidence) add(kind, value string) bool {
 	return true
 }
 
-func (e *editEvidence) context(lines []string, _, _ int, beforeChange, afterChange, _ bool) bool {
-	head, tail := 0, len(lines)
-	if beforeChange {
-		head = min(5, tail)
-	}
-	if afterChange {
-		tail = max(head, tail-5)
-	}
-	for _, s := range lines[:head] {
+func (e *editEvidence) context(run diff.ContextRun, _, _ int, _, _, _ bool) bool {
+	for _, s := range run.Head {
 		if !e.add("context", s) {
 			return false
 		}
 	}
-	if tail > head && !e.add("elision", "") {
+	if run.Omitted > 0 && !e.add("elision", "") {
 		return false
 	}
-	for _, s := range lines[tail:] {
+	for _, s := range run.Tail {
 		if !e.add("context", s) {
 			return false
 		}
