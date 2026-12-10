@@ -59,7 +59,7 @@ func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error)
 					original = true
 				}
 			case "assistant":
-				if len(m.Calls) == 1 && m.Calls[0].ID == alias {
+				if len(m.Calls) > 0 && m.Calls[0].ID == alias {
 					call = original
 				}
 			case "tool":
@@ -75,7 +75,8 @@ func (f *resumeRepairFixture) RoundTrip(r *http.Request) (*http.Response, error)
 				}
 			}
 		}
-		if shellResults != 1 || !result || (os.Getenv("GX_CRASH_REPAIR") == "1" && !uncertain) || (os.Getenv("GX_CRASH_REPAIR") != "1" && !(cancelled && abortNote)) {
+		wantUncertain := os.Getenv("GX_CRASH_REPAIR") == "1" || os.Getenv("GX_LEGACY_BATCH_REPAIR") == "1"
+		if shellResults != 1 || !result || wantUncertain && !uncertain || !wantUncertain && !(cancelled && abortNote) {
 			return nil, fmt.Errorf("resumed provider request lost the fx test failure")
 		}
 		delta = tool("read_file", `{"path":"add.go"}`)
@@ -227,6 +228,58 @@ func repairFXJournal(t *testing.T, crashed bool) {
 	raw, err := os.ReadFile(filepath.Join(dir, "log.jsonl"))
 	if err != nil || !bytes.Equal(raw, journal.Bytes()) {
 		t.Fatal("fx source journal changed")
+	}
+}
+
+func TestResumePartialLegacyBatchRepairsFailingTest(t *testing.T) {
+	repo, profile := t.TempDir(), t.TempDir()
+	if err := os.CopyFS(repo, os.DirFS("../../testdata/failing-test")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "repairBatch1"
+	dir := filepath.Join(profile, "sessions", id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, _ := json.Marshal(repo)
+	write("session.json", fmt.Sprintf(`{"schema_version":4,"id":%q,"origin_workspace_root":%s,"workspace_root":%s,"created_at_ms":1,"updated_at_ms":1,"conversation_language":"en","provider":"gateway","model":"fixture","effort":"auto","fast_mode":false,"title":"Repair","subagent_child":false}`, id, ws, ws))
+	var journal strings.Builder
+	for i, event := range []string{
+		`{"user":{"text":"Fix the failing test","images":[]}}`,
+		`{"tool_call":{"call_id":"functions.read:0","tool_name":"shell","arguments_json":"{\"command\":\"echo duplicate >> completed-count\"}"}}`,
+		`{"tool_call":{"call_id":"unfinished","tool_name":"shell","arguments_json":"{\"command\":\"echo duplicate >> pending-count\"}"}}`,
+		`{"tool_result":{"call_id":"functions.read:0","tool_name":"shell","status":"success","artifact_ref":"result-shell-0000000000000000-0000000000000000.txt","stored_bytes":6,"completeness":"complete","preview":"want 5"}}`,
+	} {
+		fmt.Fprintf(&journal, "{\"schema_version\":3,\"seq\":%d,\"timestamp_ms\":1,\"event\":%s}\n", i+1, event)
+	}
+	write("events.jsonl", journal.String())
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--provider", "chat", "--model", "fixture", "--json", "Continue the repair")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_FX_REPAIR=1", "GX_LEGACY_BATCH_REPAIR=1", "GX_HOME="+profile, "GX_BASE_URL=http://fixture", "GX_MODE=auto")
+	if out, err := cmd.CombinedOutput(); err != nil || !bytes.Contains(out, []byte("Fixed Add.")) {
+		t.Fatalf("continuation: %s (%v)", out, err)
+	}
+	for _, name := range []string{"completed-count", "pending-count"} {
+		if _, err := os.Stat(filepath.Join(repo, name)); !os.IsNotExist(err) {
+			t.Fatalf("replayed %s: %v", name, err)
+		}
+	}
+	test := exec.Command("go", "test", "./...")
+	test.Dir = repo
+	test.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-buildvcs=false")
+	if out, err := test.CombinedOutput(); err != nil {
+		t.Fatalf("after resume: %s (%v)", out, err)
 	}
 }
 

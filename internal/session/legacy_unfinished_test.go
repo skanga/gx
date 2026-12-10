@@ -27,7 +27,8 @@ func TestResumeUnfinishedLegacyFrames(t *testing.T) {
 		{"standalone", []string{reply}, 1, false, false},
 		{"pending call", []string{reply, call}, 0, true, false},
 		{"answered call", []string{reply, call, result}, 1, false, false},
-		{"incomplete batch", []string{call, other, result}, 0, false, true},
+		{"incomplete batch", []string{reply, call, other, result}, 1, false, false},
+		{"open batch without results", []string{reply, call, other}, 1, false, false},
 		{"v2 event in legacy log", []string{`{"fx_resume_closed":0}`}, 0, false, true},
 		{"damaged complete frame", []string{"{"}, 0, false, true},
 	} {
@@ -61,6 +62,16 @@ func TestResumeUnfinishedLegacyFrames(t *testing.T) {
 			for i := 0; i < 2; i++ {
 				if s.HasPendingTurn() || len(s.state.TurnSeals) != 1 || !s.state.TurnSeals[0].Interrupted {
 					t.Fatalf("unexpected recovery: %+v", s.state)
+				}
+				if tc.name == "incomplete batch" || tc.name == "open batch without results" {
+					msgs := s.Messages()
+					if len(msgs) != 4 || len(msgs[1].Calls) != 2 || msgs[2].ToolCallID != "c1" || msgs[3].ToolCallID != "c2" || !msgs[3].ToolFailed || msgs[3].Content != fxUnfinishedToolResult {
+						t.Fatal(msgs)
+					}
+					completed := tc.name == "incomplete batch"
+					if msgs[2].ToolFailed == completed || completed && msgs[2].Content != "done" {
+						t.Fatal(msgs)
+					}
 				}
 				if tc.pending {
 					msgs := s.Messages()

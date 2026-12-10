@@ -24,12 +24,20 @@ func TestRecoverLegacyJournal(t *testing.T) {
 `
 	const last = second + `{"schema_version":3,"seq":6,"timestamp_ms":105,"event":{"turn_completed":{"files":[]}}}
 `
+	const batch = first + second + `{"seq":6,"timestamp_ms":106,"event":{"tool_call":{"call_id":"a","tool_name":"shell","arguments_json":"{}"}}}
+{"seq":7,"timestamp_ms":107,"event":{"tool_call":{"call_id":"b","tool_name":"shell","arguments_json":"{}"}}}
+`
+	const partialBatch = batch + `{"seq":8,"timestamp_ms":108,"event":{"tool_result":{"call_id":"b","tool_name":"shell","status":"success","artifact_ref":"result-shell-0000000000000000-0000000000000000.txt","stored_bytes":4,"preview":"done","completeness":"complete"}}}
+`
 	for _, tc := range []struct {
 		name, journal string
 		rules, busy   bool
 		turns         int
 		want          error
 	}{
+		{"open parallel batch", batch, false, false, 0, ErrRecoveryNotNeeded},
+		{"open parallel batch with result", partialBatch, false, false, 0, ErrRecoveryNotNeeded},
+		{"explicitly closed partial batch", partialBatch + `{"seq":9,"timestamp_ms":109,"event":{"interrupted":{"reason":"failed"}}}` + "\n", false, false, 1, nil},
 		{"healthy", first + last, false, false, 0, ErrRecoveryNotNeeded},
 		{"uncommitted tail", first + last + "{", false, false, 0, ErrRecoveryNotNeeded},
 		{"busy", first, false, true, 0, filelock.ErrBusy},

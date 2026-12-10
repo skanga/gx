@@ -307,7 +307,7 @@ func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, 
 					return recovery.replay(lastStamp, workID, emit)
 				}
 				if open {
-					return emit(lastStamp, "interrupted", json.RawMessage(`{"reason":"failed"}`))
+					return emit(lastStamp, "legacy_end_of_log", json.RawMessage(`{"reason":"failed"}`))
 				}
 				return nil
 			}
@@ -368,10 +368,21 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 		messages = append(messages, *reply)
 		reply = nil
 	}
+	appendBatchCalls := func() {
+		if reply == nil {
+			reply = &model.Message{Role: "assistant"}
+		}
+		for _, c := range step.Calls {
+			reply.Calls = append(reply.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
+		}
+		messages = append(messages, *reply)
+		reply = nil
+	}
 	err := read(func(stamp int64, kind string, data json.RawMessage) error {
 		stopped := kind == "fx_interrupted"
 		fxPieceEnd := kind == "fx_interruption_piece"
-		if stopped || fxPieceEnd {
+		openBatch := kind == "legacy_end_of_log" && len(step.Calls) > 1
+		if stopped || fxPieceEnd || kind == "legacy_end_of_log" {
 			kind = "interrupted"
 		}
 		state.ActiveAt = max(state.ActiveAt, time.UnixMilli(stamp).UnixNano())
@@ -380,7 +391,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 		switch kind {
 		case "assistant", "tool_result", "legacy_recovery_result", "legacy_archived_result", "context_checkpoint", "turn_completed", "fx_resume_turn", "fx_resume_closed", "fx_resume_yielded", "steering", "interrupted":
 			if pendingReplay != nil {
-				if kind != "interrupted" || len(step.Calls) == 0 {
+				if kind != "interrupted" || len(step.Calls) == 0 || openBatch {
 					if err := pendingReplay.restore(reply, step.Calls, replyRevision); err != nil {
 						return err
 					}
@@ -719,14 +730,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			}
 			state.Operations = append(state.Operations, op)
 			if len(step.Results) == 1 {
-				if reply == nil {
-					reply = &model.Message{Role: "assistant"}
-				}
-				for _, c := range step.Calls {
-					reply.Calls = append(reply.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
-				}
-				messages = append(messages, *reply)
-				reply = nil
+				appendBatchCalls()
 			}
 			messages = append(messages, msg)
 			if len(step.Calls) == len(step.Results) {
@@ -767,7 +771,27 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			if (end.Replay == nil) != (end.ReplayBytes == nil) || end.Replay != nil && *end.Replay == "" {
 				return ErrInvalidSessionFormat
 			}
-			if len(step.Calls) > 0 {
+			if openBatch {
+				if len(step.Results) == 0 {
+					appendBatchCalls()
+				}
+				completed := make(map[string]bool, len(step.Results))
+				for _, r := range step.Results {
+					completed[r.ID] = true
+				}
+				order := len(step.Results)
+				for _, c := range step.Calls {
+					if !completed[c.ID] {
+						messages = appendFXUncertainResult(state, messages, c, true)
+						state.Operations[len(state.Operations)-1].Legacy.Order = order
+						order++
+					}
+				}
+				for _, r := range step.Results {
+					messages = appendResultFeedback(messages, r.ID, r.Feedback, r.Created)
+				}
+				step = InspectStep{}
+			} else if len(step.Calls) > 0 {
 				if kind != "interrupted" || len(step.Calls) != 1 || len(step.Results) != 0 {
 					return ErrInvalidSessionFormat
 				}
