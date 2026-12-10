@@ -133,7 +133,7 @@ func (w *Workspace) ToolCatalog() (direct, behind []model.Tool) {
 // Keep the provider's toolbox call in history. All execution and permission
 // checks use the carried operation, with the same provider call ID.
 func CarriedTool(call model.Call) model.Call {
-	if call.Name != "toolbox" {
+	if call.Name != "toolbox" || call.ArgumentError != "" {
 		return call
 	}
 	var fields map[string]json.RawMessage

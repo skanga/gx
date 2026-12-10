@@ -19,6 +19,7 @@ type turnRecap struct {
 }
 
 func (r *turnRecap) observe(op session.Operation) {
+	op.Call = workspace.CarriedTool(op.Call)
 	if op.Status != "completed" && !op.HasShellResult() {
 		return
 	}

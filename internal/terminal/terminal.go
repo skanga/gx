@@ -749,6 +749,7 @@ func (t *Terminal) transcript() {
 	byID := map[string]session.Operation{}
 	questions := map[string]session.Operation{}
 	for _, op := range ops {
+		op.Call = workspace.CarriedTool(op.Call)
 		byID[op.Call.ID] = op
 		if op.Call.Name == "ask_user_question" && op.Status == "completed" {
 			questions[op.Call.ID] = op
@@ -774,7 +775,7 @@ func (t *Terminal) transcript() {
 		if m.Role == "tool" && op.InterruptedBeforeResult() {
 			pendingWarning = true
 			if op.Legacy == nil || op.Legacy.RunningAtInterruption {
-				call := workspace.CarriedTool(op.Call)
+				call := op.Call
 				if call.Name == "ask_user_question" {
 					t.flushGroup()
 					t.print("● Couldn't ask you · gx stopped\n")
@@ -840,7 +841,7 @@ func (t *Terminal) transcript() {
 				continue
 			}
 			if _, ok := byID[call.ID]; !ok {
-				byID[call.ID] = session.Operation{Call: call}
+				byID[call.ID] = session.Operation{Call: workspace.CarriedTool(call)}
 			}
 			if _, question := questions[call.ID]; !question && !t.groupsTool(byID[call.ID].Call) {
 				t.print(fmt.Sprintf("[%s] %s\n", call.Name, call.Arguments))

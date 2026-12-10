@@ -14,6 +14,7 @@ import (
 	"gx/internal/monitor"
 	"gx/internal/session"
 	"gx/internal/syntax"
+	"gx/internal/workspace"
 )
 
 func callDuration(ms int64) string {
@@ -280,6 +281,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 	assistant := func(text string) { entries = append(entries, transcriptEntry{text: text, assistant: true}) }
 	ops := make(map[string]session.Operation, len(operations))
 	for _, op := range operations {
+		op.Call = workspace.CarriedTool(op.Call)
 		ops[op.Call.ID] = op
 	}
 	var records []model.CallRecord
