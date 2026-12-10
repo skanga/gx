@@ -9261,6 +9261,13 @@ def check_shortcut_routes():
         submitted = ultrafast_requests[-1]["prompt"][-1]["content"][-1]["text"]
         assert submitted == "one\ntwo\nthree\nfour\nfiveend", submitted
 
+        # CSI-u Ctrl+B moves one character. Ctrl+Shift+B selects the
+        # preceding one; typing replaces it. modifyOtherKeys Ctrl+E ends the line.
+        os.write(t.fd, b"abc\x1b[98;5uQ\x1b[98;6uX\x1b[27;5;101~!\r")
+        t.expect(b"Fixture speed reply.")
+        submitted = ultrafast_requests[-1]["prompt"][-1]["content"][-1]["text"]
+        assert submitted == "abXc!", submitted
+
     finally:
         t.close(terminate=True)
 

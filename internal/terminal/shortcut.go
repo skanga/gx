@@ -36,8 +36,8 @@ func shortcutReport(seq string) (string, key) {
 		final := seq[len(seq)-1]
 		params := strings.Split(seq[2:len(seq)-1], ";")
 		if len(params) > 1 {
-			mod, event, _ := strings.Cut(params[1], ":")
-			if event != "" && event != "1" && event != "2" {
+			mod, event, hasEvent := strings.Cut(params[1], ":")
+			if hasEvent && event != "1" && event != "2" {
 				return "", 0
 			}
 			n, err := strconv.Atoi(mod)
@@ -96,19 +96,7 @@ func shortcutReport(seq string) (string, key) {
 		fallback = deleteWordLeft
 	case bits&6 != 0 && name == "delete":
 		fallback = deleteWordRight
-	case bits&4 != 0 && bits&3 == 0:
-		switch name {
-		case "f":
-			fallback = 6
-		case "u":
-			fallback = 21
-		case "j":
-			fallback = 10
-		case "k":
-			fallback = 11
-		case "w":
-			fallback = 23
-		}
+
 	}
 	var chord strings.Builder
 	for _, m := range []struct {

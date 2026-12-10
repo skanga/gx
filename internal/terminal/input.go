@@ -305,10 +305,20 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 	if len(sequence) == 2 && sequence[1] >= 32 && sequence[1] < 127 {
 		return inputEvent{ignoredKey: true}, true
 	}
-	if !strings.HasPrefix(sequence, "\x1b[") || !strings.HasSuffix(sequence, "u") {
+	if len(sequence) < 3 || !strings.HasPrefix(sequence, "\x1b[") {
 		return inputEvent{}, false
 	}
 	code, fields, _ := strings.Cut(sequence[2:len(sequence)-1], ";")
+	switch sequence[len(sequence)-1] {
+	case '~':
+		if code != "27" {
+			return inputEvent{}, false
+		}
+		fields, code, _ = strings.Cut(fields, ";")
+	case 'u':
+	default:
+		return inputEvent{}, false
+	}
 	mods, event, qualified := strings.Cut(fields, ":")
 	if qualified && event != "1" && event != "2" {
 		return inputEvent{}, false
@@ -333,6 +343,9 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 		}
 	}
 	bits := (modifier - 1) & 63
+	if fallback := reportedTextKey(n, bits); fallback != 0 {
+		return inputEvent{key: fallback}, true
+	}
 	if bits <= 15 {
 		if name := kittyNavigation[n]; name != "" {
 			return inputEvent{key: navigationKey(name, int(bits))}, true
@@ -382,6 +395,68 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 		}
 	}
 	return inputEvent{ignoredKey: true}, true
+}
+
+// Kitty and modifyOtherKeys encode modified letters explicitly. Decode the
+// built-in action independently from the optional personal shortcut chord.
+func reportedTextKey(code, mods uint64) key {
+	if code == ' ' && mods == 1 {
+		return ' '
+	}
+	if code == '_' && mods&4 != 0 {
+		return 31
+	}
+	letter := code
+	if letter >= 'A' && letter <= 'Z' {
+		letter += 'a' - 'A'
+	}
+	if letter < 'a' || letter > 'z' {
+		return 0
+	}
+	if mods&8 != 0 {
+		switch letter {
+		case 'a':
+			return selectAll
+		case 'z':
+			if mods&1 != 0 {
+				return redoEdit
+			}
+			return 31
+		case 'c', 'x', 'r':
+			return 0
+		}
+	}
+	if mods&5 == 5 {
+		switch letter {
+		case 'a':
+			return selectHome
+		case 'b':
+			return selectLeft
+		case 'e':
+			return selectEnd
+		case 'f':
+			return selectRight
+		}
+	}
+	if mods&2 != 0 {
+		switch code {
+		case 'b', 'f':
+			move := wordLeft
+			if code == 'f' {
+				move = wordRight
+			}
+			if mods&1 != 0 {
+				return kittySelection[move]
+			}
+			return move
+		case 'd', 'D':
+			return deleteWordRight
+		}
+	}
+	if mods&4 != 0 && (letter != 'o' || mods == 4) {
+		return key(letter - 'a' + 1)
+	}
+	return 0
 }
 
 var kittyNavigation = map[uint64]string{
