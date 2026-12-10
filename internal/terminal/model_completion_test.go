@@ -82,6 +82,11 @@ func TestInlineModelColumns(t *testing.T) {
 func TestInlineModelWithSpaces(t *testing.T) {
 	catalog := []provider.CatalogModel{{ID: "local"}, {ID: "local  thinker", Capabilities: &provider.Capabilities{Efforts: []string{"high"}}}}
 	c := composer{modelOptions: func() ([]provider.CatalogModel, string, string) { return catalog, "local", "auto" }}
+	c.set("/model local  th")
+	c.slash.update(&c)
+	if len(c.slash.items) != 1 || c.slash.items[0].name != "local  thinker" {
+		t.Fatalf("partial multi-word ID returned %v", c.slash.items)
+	}
 	c.set("/model thinker")
 	c.slash.update(&c)
 	if !c.slashKey('\r') || string(c.text) != "/model local  thinker " {

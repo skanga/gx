@@ -17,7 +17,11 @@ import (
 
 func monitorAction(t *testing.T, w *Workspace, command string) *Action {
 	t.Helper()
-	raw, err := json.Marshal(map[string]any{"command": command, "profile": "clean", "yield_time_ms": 0})
+	args := map[string]any{"command": command, "yield_time_ms": 0}
+	if supportsShellProfiles {
+		args["profile"] = "clean"
+	}
+	raw, err := json.Marshal(args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,21 +32,29 @@ func monitorAction(t *testing.T, w *Workspace, command string) *Action {
 	return a
 }
 
-func TestMonitorManagedShell(t *testing.T) {
+func monitorFixtureCommands(t *testing.T, w *Workspace) (watch, idle, fail string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("POSIX shell fixture")
+		put(t, w, "watch.cmd", "@echo off\r\necho ready\r\n:wait\r\nif exist finish goto done\r\n>nul ping -n 2 127.0.0.1\r\ngoto wait\r\n:done\r\necho all done\r\nexit /b 7\r\n")
+		return "watch.cmd", "ping -n 31 127.0.0.1 >nul", "echo broken 1>&2 & exit /b 42"
 	}
+	return "echo ready; while [ ! -f finish ]; do sleep 0.05; done; echo all done; exit 7",
+		"exec sleep 30", "printf 'broken\\n' >&2; exit 42"
+}
+
+func TestMonitorManagedShell(t *testing.T) {
 	w := testWorkspace(t)
 	defer w.TerminateShellJobs()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	process, err := monitorAction(t, w, "printf 'ready\\n'; while [ ! -f finish ]; do sleep 0.05; done; printf 'all done\\n'; exit 7").StartMonitor(ctx)
+	watch, _, _ := monitorFixtureCommands(t, w)
+	process, err := monitorAction(t, w, watch).StartMonitor(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cancel() // The monitor now belongs to the session.
 	delta, end := process.Poll()
-	if delta != "ready\n" || end != nil {
+	if strings.ReplaceAll(delta, "\r\n", "\n") != "ready\n" || end != nil {
 		t.Fatalf("startup output %q, end %v", delta, end)
 	}
 	var events monitor.Events
@@ -73,16 +85,14 @@ func TestMonitorManagedShell(t *testing.T) {
 }
 
 func TestMonitorStartupFailureAndCancellation(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX shell fixture")
-	}
 	w := testWorkspace(t)
 	defer w.TerminateShellJobs()
-	_, err := monitorAction(t, w, "printf 'broken\\n' >&2; exit 42").StartMonitor(context.Background())
+	_, idle, fail := monitorFixtureCommands(t, w)
+	_, err := monitorAction(t, w, fail).StartMonitor(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "it exited with code 42. Its output:\nbroken") || w.RunningShellJobs() {
 		t.Fatal(err)
 	}
-	a := monitorAction(t, w, "exec sleep 30")
+	a := monitorAction(t, w, idle)
 	ctx, cancel := context.WithCancel(context.Background())
 	timer := time.AfterFunc(100*time.Millisecond, cancel)
 	defer timer.Stop()
@@ -93,13 +103,11 @@ func TestMonitorStartupFailureAndCancellation(t *testing.T) {
 }
 
 func TestMonitorExplicitStop(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX shell fixture")
-	}
 	w := testWorkspace(t)
 	defer w.TerminateShellJobs()
 	ctx := context.Background()
-	m, err := monitorAction(t, w, "exec sleep 30").StartMonitor(ctx)
+	_, idle, _ := monitorFixtureCommands(t, w)
+	m, err := monitorAction(t, w, idle).StartMonitor(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

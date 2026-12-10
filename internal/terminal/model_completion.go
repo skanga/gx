@@ -107,7 +107,18 @@ func inlineSpeeds(entry *provider.CatalogModel) []string {
 // input still searches the catalog, for example “anthropic opus”.
 func (m *slashMenu) updateModelCompletions(c *composer, arg string) {
 	catalog, current, wish := c.modelOptions()
-	entry, tail := modelCommandPrefix(catalog, strings.TrimLeft(arg, " "))
+	query := strings.TrimLeft(arg, " ")
+	entry, tail := modelCommandPrefix(catalog, query)
+	// A shorter ID may also be the first word of a longer one. Keep
+	// completing the longer ID until the user enters an option column.
+	if entry != nil && !m.modelFlow && strings.TrimSpace(tail) != "" {
+		prefix := menuFold(query)
+		if slices.ContainsFunc(catalog, func(row provider.CatalogModel) bool {
+			return len(row.ID) > len(query) && strings.HasPrefix(menuFold(row.ID), prefix)
+		}) {
+			entry = nil
+		}
+	}
 	m.modelPrefix, m.modelStage = "/model ", ""
 	if entry == nil || tail == "" {
 		m.items, m.selected = modelCompletions(catalog, current, arg, m.modelAnchor)

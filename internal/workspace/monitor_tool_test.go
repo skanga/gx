@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,9 +15,6 @@ import (
 )
 
 func TestMonitorToolLifecycle(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX shell fixture")
-	}
 	ctx := context.Background()
 	w := testWorkspace(t)
 	defer w.TerminateShellJobs()
@@ -45,7 +41,7 @@ func TestMonitorToolLifecycle(t *testing.T) {
 	if text := run(list); text != "No monitors are running." {
 		t.Fatal(text)
 	}
-	command := "printf ready; while [ ! -f finish ]; do sleep 0.05; done; exit 7"
+	command, idle, _ := monitorFixtureCommands(t, w)
 	start := prepare(map[string]string{"action": "start", "command": command, "label": "  ci\t job "})
 	if start.PermissionTool() != "shell" || start.ShellCommand() != command {
 		t.Fatal("start lost its shell permission identity")
@@ -87,7 +83,7 @@ func TestMonitorToolLifecycle(t *testing.T) {
 	if !strings.Contains(frame, "ready") || !strings.Contains(frame, "exited with code 7") || !strings.Contains(frame, id) || run(list) != "No monitors are running." {
 		t.Fatal(frame)
 	}
-	run(prepare(map[string]string{"action": "start", "command": "exec sleep 30"}))
+	run(prepare(map[string]string{"action": "start", "command": idle}))
 	id, _, _ = strings.Cut(run(list), "\t")
 	if got := run(prepare(map[string]string{"action": "stop", "id": id})); got != "Monitor "+id+" stopped." {
 		t.Fatal(got)

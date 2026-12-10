@@ -471,6 +471,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             credits_release.wait(10)
             self.mcp_reply(403, b'{"error":{"code":"credit_card_required","message":"Buy credits to use AI Gateway."}}')
             return
+        if self.path == "/v1/models" and self.headers.get("Authorization") == "Bearer spaced-model-fixture":
+            self.mcp_reply(200, b'{"data":[{"id":"local"},{"id":"local  thinker"}]}')
+            return
         if self.path == "/v1/models" and self.headers.get("Authorization") == "Bearer offline-model-catalog":
             self.mcp_reply(503, b"{}")
             return
@@ -3234,6 +3237,15 @@ def check_inline_model():
         assert len(model_completion_requests) == 1, model_completion_requests
     finally:
         release_model_completion.set()
+        t.close(terminate=True)
+    t = Terminal(model="local", extra_env=dict(env, GX_PROVIDER="chat", GX_API_KEY="spaced-model-fixture"))
+    try:
+        os.write(t.fd, b"/model local  th")
+        t.expect("❯ local  thinker".encode())
+        os.write(t.fd, b"\t\r")
+        t.expect(b"Model: local  thinker")
+        assert json.loads(settings.read_text())["models"]["chat"] == "local  thinker"
+    finally:
         t.close(terminate=True)
 
 
