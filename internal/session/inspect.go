@@ -121,8 +121,8 @@ type CompactedSummary struct {
 type InspectTurn struct {
 	*CompactedSummary
 	*InterruptedTools
-	TerminalReason     string         `json:"terminal_reason,omitempty"`
-	CancellationOrigin string         `json:"cancellation_origin,omitempty"`
+	TerminalReason     string         `json:"-"`
+	CancellationOrigin string         `json:"-"`
 	Kind               string         `json:"kind"`
 	User               TurnUser       `json:"user"`
 	Assistant          *string        `json:"assistant"`
@@ -135,6 +135,15 @@ func (t InspectTurn) MarshalJSON() ([]byte, error) {
 			Kind string `json:"kind"`
 			*CompactedSummary
 		}{t.Kind, t.CompactedSummary})
+	}
+	if t.InterruptedTools != nil && t.Call != nil && len(t.Call.ProviderResult) != 0 {
+		// The public transcript shows the pending call's inputs. Resume
+		// retains the provider's receipt on the original call.
+		tools := *t.InterruptedTools
+		call := *tools.Call
+		call.ProviderResult = nil
+		tools.Call = &call
+		t.InterruptedTools = &tools
 	}
 	type plain InspectTurn
 	return json.Marshal(plain(t))

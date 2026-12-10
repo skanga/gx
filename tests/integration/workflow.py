@@ -13165,7 +13165,10 @@ finally:
 cancelled_id = t.status(2, True)
 t.close()
 history = json.loads(subprocess.check_output([binary, "session", cancelled_id, "--json"], cwd=repo, env=env))["history"]
-assert history[-1]["kind"] == "interrupted" and history[-1]["cancellation_origin"] == "compaction"
+assert history[-1]["kind"] == "interrupted" and "cancellation_origin" not in history[-1]
+snapshot, = Path(env["GX_HOME"]).glob(f"sessions/*/{cancelled_id}.json")
+assert any(m.get("TurnSummary", {}).get("CancellationOrigin") == "compaction"
+           for m in json.loads(snapshot.read_text())["Messages"])
 t = Terminal(flags=("--resume", cancelled_id))
 assert b"Compaction cancelled." not in t.output
 t.close()

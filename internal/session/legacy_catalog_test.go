@@ -215,6 +215,13 @@ func TestInlineInterruptionDetails(t *testing.T) {
 		if len(d.History) != 3 {
 			t.Fatal(d.History)
 		}
+		transcript, err := json.Marshal(d)
+		requireOK(t, err)
+		for _, field := range []string{`"terminal_reason"`, `"cancellation_origin"`, `"provider_result"`} {
+			if strings.Contains(string(transcript), field) {
+				t.Fatalf("unexpected %s in interrupted session detail: %s", field, transcript)
+			}
+		}
 		first := d.History[0]
 		if first.Kind != "interrupted" || first.TerminalReason != "cancelled" || first.CancellationOrigin != "compaction" || first.Assistant == nil || *first.Assistant != "partial" || first.Call == nil || string(first.Call.ProviderResult) != `"saved tool context"` || first.Call.ID != "waiting" || first.Call.Arguments != `{"path":"a"}` || !slices.Equal(first.Completed, []string{"list_files", "list_files"}) {
 			t.Fatalf("incorrect interrupted turn: %+v", first)
@@ -381,6 +388,27 @@ func TestLegacyInterruptedToolArgumentRepair(t *testing.T) {
 	for i, turn := range d.History {
 		if turn.InterruptedTools == nil || turn.Call == nil || turn.Call.Arguments != cases[i].want {
 			t.Errorf("turn %d interrupted call = %+v, want arguments %q", i, turn.InterruptedTools, cases[i].want)
+		}
+	}
+}
+
+func TestLegacyInterruptedNullFields(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		valid bool
+	}{
+		{`"completed_tool_names":null`, true},
+		{`"completed_tool_names":[null]`, false},
+		{`"terminal_reason":null`, false},
+		{`"cancellation_origin":null`, false},
+	} {
+		turn := json.RawMessage(`{"kind":"interrupted","user":{"text":"check"},` + tc.field + `}`)
+		for _, version := range []int{1, 2} {
+			header := legacyHeader{Version: version, History: []json.RawMessage{turn}}
+			err := header.readInlineTurns(false, func(int64, string, json.RawMessage) error { return nil })
+			if tc.valid && err != nil || !tc.valid && !errors.Is(err, ErrInvalidSessionFormat) {
+				t.Errorf("schema %d, %s: %v", version, tc.field, err)
+			}
 		}
 	}
 }

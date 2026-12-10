@@ -298,9 +298,9 @@ type legacyInlineTurn struct {
 	}
 	Assistant json.RawMessage
 	Call      json.RawMessage `json:"tool_call"`
-	Completed []string        `json:"completed_tool_names"`
-	Reason    *string         `json:"terminal_reason"`
-	Origin    *string         `json:"cancellation_origin"`
+	Completed []*string       `json:"completed_tool_names"`
+	Reason    json.RawMessage `json:"terminal_reason"`
+	Origin    json.RawMessage `json:"cancellation_origin"`
 }
 
 // fx converts a saved background command into an assistant message on load.
@@ -393,7 +393,7 @@ func (m legacyHeader) readInlineTurns(importing bool, emit legacyEventSink) erro
 				turn.Call = json.RawMessage("null")
 			}
 			if turn.Completed == nil {
-				turn.Completed = []string{}
+				turn.Completed = []*string{}
 			}
 		}
 		if turn.Kind == "background_command" {
@@ -487,6 +487,11 @@ func (m legacyHeader) readInlineTurns(importing bool, emit legacyEventSink) erro
 			if turn.Call == nil || turn.Completed == nil {
 				return ErrInvalidSessionFormat
 			}
+			for _, name := range turn.Completed {
+				if name == nil {
+					return ErrInvalidSessionFormat
+				}
+			}
 			if string(turn.Call) != "null" {
 				var call struct {
 					ID             string
@@ -515,19 +520,22 @@ func (m legacyHeader) readInlineTurns(importing bool, emit legacyEventSink) erro
 					return err
 				}
 			}
-			reason := "cancelled"
-			if turn.Reason != nil {
-				reason = *turn.Reason
+			var reason string
+			if turn.Reason == nil {
+				reason = "cancelled"
+			} else if json.Unmarshal(turn.Reason, &reason) != nil {
+				return ErrInvalidSessionFormat
 			}
 			if reason != "cancelled" && reason != "failed" {
 				return ErrInvalidSessionFormat
 			}
 			end := map[string]any{"files": files, "turn_summary": summary, "terminal_reason": reason, "completed_tool_names": turn.Completed, "partial_text": partial}
 			if turn.Origin != nil {
-				if *turn.Origin != "compaction" && *turn.Origin != "turn" {
+				var origin string
+				if json.Unmarshal(turn.Origin, &origin) != nil || origin != "compaction" && origin != "turn" {
 					return ErrInvalidSessionFormat
 				}
-				end["cancellation_origin"] = *turn.Origin
+				end["cancellation_origin"] = origin
 			}
 			data, _ := json.Marshal(end)
 			if err := emit(0, "interrupted", data); err != nil {
