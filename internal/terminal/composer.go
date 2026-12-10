@@ -86,6 +86,7 @@ type composer struct {
 	loadSkills        func() []workspace.Skill
 	launchOptions     func() []slashCommand
 	themeOptions      func() []slashCommand
+	providerOptions   func() ([]string, string)
 	copyReplies       func() []string
 	loadServers       func() []mcp.ServerCompletion
 	bound             []boundSkill

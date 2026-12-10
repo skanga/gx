@@ -10357,6 +10357,10 @@ protocol = "chat"
 
 t = Terminal()
 exchange(t, "First turn on chat.")
+os.write(t.fd, b"/login co\t")
+t.expect(b"gx> /login codex")
+assert b"Connecting to codex" not in t.output
+os.write(t.fd, b"\x15")
 t.send(b"/login")
 t.expect(b"  4  google")
 t.expect(b"  5  grok")
@@ -10380,7 +10384,9 @@ assert configure("get", "provider")["entries"][0]["value"] == "codex"
 exchange(t, "Still on Codex.")
 assert "input" in requests[-1]
 chat_catalog.append({"id": "local-chat"})
-t.send(b"/provider chat")
+os.write(t.fd, b"/provider ch\t")
+t.expect(b"gx> /provider chat")
+t.send(b"")
 t.expect(b"Provider: chat")
 t.expect(b"gx> ")
 exchange(t, "Back on chat.")

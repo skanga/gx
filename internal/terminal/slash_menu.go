@@ -119,7 +119,8 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	argumentMenu := hasArg && (name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
+	providerMenu := (name == "/provider" || name == "/login") && c.providerOptions != nil
+	argumentMenu := hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
 		return
@@ -129,7 +130,30 @@ func (m *slashMenu) update(c *composer) {
 	}
 	if argumentMenu {
 		m.command = spelling
-		if name == "/launch" {
+		if providerMenu {
+			filter := strings.TrimSpace(arg)
+			names, current := c.providerOptions()
+			for _, provider := range names {
+				score := menuMatch(filter, 1, provider)
+				if score > 0 {
+					row := slashCommand{name: provider, rank: score}
+					if provider == current {
+						row.description = "current"
+					}
+					m.items = append(m.items, row)
+				}
+			}
+			// fx keeps fuzzy matches only when there is no direct text match.
+			if slices.ContainsFunc(m.items, func(item slashCommand) bool { return item.rank >= 3 }) {
+				m.items = slices.DeleteFunc(m.items, func(item slashCommand) bool { return item.rank < 3 })
+			}
+			for i, item := range m.items {
+				if strings.EqualFold(item.name, filter) || filter == "" && item.name == current {
+					m.selected = i
+					break
+				}
+			}
+		} else if name == "/launch" {
 			if c.launchOptions == nil {
 				return
 			}

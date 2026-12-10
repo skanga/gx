@@ -196,6 +196,36 @@ func TestServerCompletionRefreshPreservesSelection(t *testing.T) {
 	}
 }
 
+func TestProviderArgumentCompletion(t *testing.T) {
+	c := composer{providerOptions: func() ([]string, string) {
+		return []string{"chat", "codex", "company-api", "code-proxy"}, "codex"
+	}}
+	for _, command := range []string{"/provider", "/login"} {
+		c.set(command + " ")
+		c.slash.update(&c)
+		if item := c.slash.items[c.slash.selected]; item.name != "codex" || item.description != "current" {
+			t.Fatal(item)
+		}
+		c.set(command + " cod")
+		c.slash.update(&c)
+		if len(c.slash.items) != 2 || c.slash.items[0].name != "codex" || c.slash.items[1].name != "code-proxy" {
+			t.Fatal(c.slash.items)
+		}
+		c.slashKey(down)
+		if !c.slashKey('\t') || string(c.text) != command+" code-proxy" {
+			t.Fatal(string(c.text))
+		}
+		if c.slashKey('\r') || string(c.text) != command+" code-proxy" {
+			t.Fatal("Enter failed to dispatch the selected connection")
+		}
+		c.set(command + " missing")
+		c.slash.update(&c)
+		if c.slashKey('\r') || string(c.text) != command+" missing" {
+			t.Fatal("unknown provider must reach the command handler")
+		}
+	}
+}
+
 func TestSlashAliases(t *testing.T) {
 	for primary, alias := range slashAliases {
 		var c composer

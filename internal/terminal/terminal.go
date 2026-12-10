@@ -1922,6 +1922,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var catalogResult *[]provider.CatalogModel
 	var preset map[string]any
 	client, _ := t.Agent.Provider.(*provider.Client)
+	if t.NewProvider != nil && client != nil {
+		input.providerOptions = func() ([]string, string) { return t.providerNames(), client.Protocol }
+	}
 	var done chan error
 	var feedbackExpiry <-chan time.Time
 	var creditsReply <-chan string
@@ -2379,6 +2382,22 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			result <- err
 		}(done)
+	}
+	chooseProvider := func(target string, login, showMethods bool) {
+		if showMethods && !login && target == "google" {
+			candidate := t.NewProvider(target)
+			if candidate.Connection == nil {
+				picker = t.googleCredentialPicker(candidate, client)
+				prefix = picker.prefix()
+				t.drawPicker(picker, prefix)
+				return
+			}
+		}
+		if login && target == "gateway" {
+			startTeams("")
+		} else {
+			startSwitch(target, login, "")
+		}
 	}
 	// A catalog lookup from a shortcut has its own lifetime. The foreground
 	// request keeps its cancellation handle while the user changes model settings.
@@ -4837,20 +4856,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					target := picker.items[picker.selected].id
 					picker = nil
 					prefix = "gx> "
-					if !login && target == "google" {
-						candidate := t.NewProvider(target)
-						if candidate.Connection == nil {
-							picker = t.googleCredentialPicker(candidate, client)
-							prefix = picker.prefix()
-							t.drawPicker(picker, prefix)
-							continue
-						}
-					}
-					if login && target == "gateway" {
-						startTeams("")
-					} else {
-						startSwitch(target, login, "")
-					}
+					chooseProvider(target, login, true)
 					continue
 				}
 				if picker.label == "Effort" {
@@ -5409,7 +5415,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				case len(fields) == 2 && fields[0] == "/login" && (fields[1] == "gateway" || fields[1] == "vercel"):
 					startTeams("")
 				case len(fields) == 2 && slices.Contains(t.providerNames(), fields[1]):
-					startSwitch(fields[1], fields[0] == "/login", "")
+					chooseProvider(fields[1], fields[0] == "/login", t.raw && !directLine)
 				default:
 					t.print("usage: " + fields[0] + " [" + strings.Join(t.providerNames(), "|") + "]\n")
 					t.draw(prefix, &input)
