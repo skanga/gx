@@ -78,6 +78,9 @@ func readHostImage(query io.Writer, reply io.Reader, digest string) ([]byte, err
 		return nil, err
 	}
 	n := int32(binary.LittleEndian.Uint32(header[:]))
+	if n == -4097 { // Present, empty byte array.
+		return []byte{}, nil
+	}
 	if n < 0 {
 		if n < -4096 {
 			return nil, errors.New("invalid host image error")
@@ -89,7 +92,7 @@ func readHostImage(query io.Writer, reply io.Reader, digest string) ([]byte, err
 		return nil, errors.New(string(message))
 	}
 	if n == 0 {
-		return nil, errors.New("host has no image for this digest")
+		return nil, nil
 	}
 	if n > attachment.MaxImageBytes {
 		return nil, errors.New("host image exceeds size limit")

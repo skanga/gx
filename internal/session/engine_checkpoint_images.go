@@ -9,6 +9,20 @@ import (
 	"gx/internal/model"
 )
 
+// CheckpointImageError identifies a named image whose stored bytes cannot
+// satisfy the checkpoint. A host read failure is returned separately.
+type CheckpointImageError struct {
+	Digest   string
+	Mismatch bool
+}
+
+func (e *CheckpointImageError) Error() string {
+	if e.Mismatch {
+		return invalidCheckpoint.Error()
+	}
+	return "checkpoint has no image for digest " + e.Digest
+}
+
 type checkpointImageDescriptor struct {
 	size  int
 	media string
@@ -68,18 +82,21 @@ func (r *checkpointImageResolver) load(history []model.Message) error {
 func (r *checkpointImageResolver) read(name string, size int, media string) (model.Image, error) {
 	var empty model.Image
 	if r.readImage == nil {
-		return empty, fmt.Errorf("checkpoint requires image %s", name)
+		return empty, &CheckpointImageError{Digest: name}
 	}
 	raw, err := r.readImage(name)
 	if err != nil {
 		return empty, fmt.Errorf("read checkpoint image %s: %w", name, err)
 	}
+	if raw == nil {
+		return empty, &CheckpointImageError{Digest: name}
+	}
 	if len(raw) != size {
-		return empty, invalidCheckpoint
+		return empty, &CheckpointImageError{Digest: name, Mismatch: true}
 	}
 	sum := sha256.Sum256(raw)
 	if hex.EncodeToString(sum[:]) != name {
-		return empty, invalidCheckpoint
+		return empty, &CheckpointImageError{Digest: name, Mismatch: true}
 	}
 	img, err := attachment.ImageFromBytes("", raw)
 	if err != nil || img.MediaType != media {

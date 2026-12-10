@@ -769,6 +769,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				}
 			}
 			if err := restore(a.Checkpoint, s.opts.ReadCheckpointImage); err != nil {
+				var image *session.CheckpointImageError
+				if p.Method == "libfx/restore_snapshot" && errors.As(err, &image) {
+					if image.Mismatch {
+						return nil, &rpcError{-32012, image.Digest}
+					}
+					return nil, &rpcError{-32011, image.Digest}
+				}
 				if errors.Is(err, session.ErrNewerEngineFormat) {
 					return nil, &rpcError{-32010, err.Error()}
 				}

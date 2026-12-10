@@ -434,7 +434,7 @@ Pass a host store as `persistence` to `createGxEngine` to record a live turn. gx
 
 Each turn starts with a full progress record. Later records reference the previous progress sequence and store newly added tool steps, files, and steering inputs. If earlier entries change, gx writes the turn in full again.
 
-Live journals reference host-stored prompt and tool images by digest. When reopening a journal, supply the corresponding image reader. gx also accepts the image store attached to an fx persistence object through `Symbol.for("libfx.persistenceImages")`, using its `put` and `get` methods.
+Live journals reference host-stored prompt and tool images by digest. When reopening a journal, supply the corresponding image reader. gx also accepts the image store attached to an fx persistence object through `Symbol.for("libfx.persistenceImages")`, using its `put` and `get` methods. If an image is missing or its bytes do not match, opening the journal fails with `FX_JOURNAL_IMAGE_MISSING`. The error’s `image` property identifies the SHA-256 digest. If the store throws during a read, the caller receives the original error.
 
 A store can also implement `saveCheckpoint({ through, data })`. By default gx saves a snapshot after at least 1 MiB of journal records, when a turn ends or yields with no input waiting. Set `checkpointAfterBytes: 0` to save at every eligible turn boundary. `through` is the last journal cursor covered by the snapshot. Return the snapshot and any records after that cursor from `load()`. A failed checkpoint save emits `checkpoint.error` and gx retries at a later boundary.
 

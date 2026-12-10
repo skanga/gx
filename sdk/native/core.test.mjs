@@ -216,6 +216,37 @@ test('a stale engine and its event iterator report the same fenced append', asyn
   } finally { await engine.close(); }
 });
 
+test('reopening a journal identifies missing images and preserves storage failures', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-missing-image-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const snapshot = await readFile(new URL('../../internal/session/testdata/journal-open-image.fxsn', import.meta.url));
+  const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=', 'base64');
+  const name = createHash('sha256').update(pixels).digest('hex');
+  const store = createMemoryPersistence();
+  await store.saveCheckpoint({ through: 'saved', data: snapshot });
+  const open = () => createGxEngine({ workspace, stateDir: join(workspace, 'state'), nativeAddon: process.env.GX_NATIVE_ADDON,
+    model: 'fixture', apiKey: 'fixture', baseURL: 'offline://fixture/v1', persistence: store });
+  const missing = error => error.code === 'FX_JOURNAL_IMAGE_MISSING' && error.image === name && error.message.includes(name);
+  await assert.rejects(open(), missing);
+  const images = { get() { return null; }, put() { assert.fail('restore wrote an image'); } };
+  store[Symbol.for('libfx.persistenceImages')] = images;
+  await assert.rejects(open(), missing);
+  for (const bytes of [Buffer.alloc(0), Buffer.alloc(1), Buffer.alloc(pixels.length)]) {
+    images.get = () => bytes;
+    await assert.rejects(open(), {code: 'FX_JOURNAL_IMAGE_MISSING', image: name, message: 'libfx image does not match its name'});
+  }
+  images.get = () => 'invalid bytes';
+  await assert.rejects(open(), TypeError);
+  const offline = Object.assign(new Error('unavailable'), {code: 'STORE_OFFLINE'});
+  images.get = async () => { throw offline; };
+  await assert.rejects(open(), error => error === offline);
+  let reads = 0;
+  images.get = digest => { assert.equal(digest, name); reads++; return pixels; };
+  await (await open()).close();
+  assert.equal(reads, 1);
+  assert.equal(store.records.length, 0);
+});
+
 test('Node restores fx host images once by digest', { timeout: 10000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'gx-node-image-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

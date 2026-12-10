@@ -71,7 +71,9 @@ async function serveImageReads(input, output, readImage) {
     }
     if (output.destroyed) return;
     const header = Buffer.alloc(4);
-    header.writeUInt32LE(bytes?.byteLength ?? 0);
+    // Zero means absent. An empty byte array is present but cannot match
+    // an image digest. Negative error lengths occupy -1 through -4096.
+    header.writeInt32LE(bytes?.byteLength === 0 ? -4097 : bytes?.byteLength ?? 0);
     output.write(header);
     if (bytes?.byteLength) output.write(bytes);
   }
@@ -93,13 +95,30 @@ export async function createGxEngine(options) {
   if (imageStore != null && (typeof imageStore.get !== 'function' || typeof imageStore.put !== 'function')) {
     throw new TypeError('the persistence image store requires get and put');
   }
+  let readFailure;
   if (coreOptions.readCheckpointImage === undefined && imageStore != null) {
-    coreOptions.readCheckpointImage = digest => imageStore.get(digest);
+    coreOptions.readCheckpointImage = async digest => {
+      try {
+        const value = await imageStore.get(digest);
+        if (value != null && !(value instanceof ArrayBuffer) && !ArrayBuffer.isView(value)) {
+          throw new TypeError('an image the image store returns must be bytes');
+        }
+        return value;
+      } catch (error) {
+        readFailure = { error };
+        throw error;
+      }
+    };
   }
   const writeImage = writeCheckpointImage === undefined && imageStore != null
     ? (digest, bytes) => imageStore.put(digest, bytes) : writeCheckpointImage;
   if (instructions !== undefined || coreOptions.systemPrompt === undefined) {
     coreOptions.hostInstructions = normalizeInstructions(instructions);
   }
-  return connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage: writeImage, tools, toolContext });
+  try {
+    return await connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage: writeImage, tools, toolContext });
+  } catch (error) {
+    if (readFailure) throw readFailure.error;
+    throw error;
+  }
 }

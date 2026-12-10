@@ -359,7 +359,13 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     if (bytes !== undefined || records?.length) {
       const journalRestore = journalSnapshot !== undefined || records !== undefined;
       const { checkpointMeta: saved } = await request(journalRestore ? 'libfx/restore_snapshot' : 'libfx/restore', { sessionId, checkpoint: bytes, journalRecords: records }).catch(error => {
-        if (!journalRestore || error.code !== -32602) throw error;
+        if (!journalRestore) throw error;
+        if (error.code === -32011 || error.code === -32012) {
+          const image = error.message;
+          const message = error.code === -32011 ? `libfx journal names an image the store does not hold: ${image}` : 'libfx image does not match its name';
+          throw Object.assign(new Error(message, {cause: error}), {code: 'FX_JOURNAL_IMAGE_MISSING', image});
+        }
+        if (error.code !== -32602) throw error;
         switch (error.message) {
           case 'libfx journal is too large':
           case 'libfx journal holds more than 1024 turns':
