@@ -51,6 +51,13 @@ func (a *Agent) Compact(ctx context.Context, notice string) (bool, error) {
 
 func (a *Agent) compact(ctx context.Context, keep int, notice, trigger string, sent *compactionRequest) (compacted bool, compactErr error) {
 	defer func() {
+		if compacted && compactErr == nil && a.Journal != nil {
+			history, err := a.Session.JournalHistory()
+			if err == nil {
+				err = a.Journal("history_replaced", history)
+			}
+			compactErr = err
+		}
 		if errors.Is(compactErr, context.Canceled) {
 			compactErr = ErrCompactionCancelled
 		}

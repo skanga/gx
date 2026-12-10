@@ -1207,18 +1207,6 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			observe(m)
 		}
 	}
-	compact := func(ctx context.Context, keep int, sent *compactionRequest) (bool, error) {
-		start := time.Now()
-		defer func() { progress.compaction += time.Since(start) }()
-		changed, err := a.compact(ctx, keep, "", "auto", sent)
-		if changed {
-			delivery.prior, delivery.current = a.Session.ScopedRuleStamps()
-		}
-		if keep > 0 && errors.Is(err, ErrCompactHookBlocked) {
-			return false, nil
-		}
-		return changed, err
-	}
 	firstChoicePending := checkpoint.Step == 0 && a.Workspace.FirstToolChoice == "none"
 	var submitted, visionRequired bool
 	journalProgress := func(step uint64) error {
@@ -1236,6 +1224,19 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return a.Journal("turn_progress", data)
 	}
 	journalStep := checkpoint.Step
+	compact := func(ctx context.Context, keep int, sent *compactionRequest) (bool, error) {
+		start := time.Now()
+		defer func() { progress.compaction += time.Since(start) }()
+		changed, err := a.compact(ctx, keep, "", "auto", sent)
+		if changed && err == nil {
+			err = journalProgress(journalStep)
+			delivery.prior, delivery.current = a.Session.ScopedRuleStamps()
+		}
+		if keep > 0 && errors.Is(err, ErrCompactHookBlocked) {
+			return false, nil
+		}
+		return changed, err
+	}
 	request := func(ctx context.Context, afterOverflow bool) (answer model.Message, requestErr error) {
 		rebuilt := afterOverflow
 		submitted = false

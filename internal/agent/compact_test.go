@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,17 @@ func TestCompactCancelRetryAndFork(t *testing.T) {
 			}
 		}
 	}
+	var journal []json.RawMessage
+	a.Journal = func(kind string, data any) error {
+		if kind != "history_replaced" {
+			t.Fatalf("unexpected event %s", kind)
+		}
+		raw, err := json.Marshal(map[string]any{"format": "libfx-journal-v1", "events": []any{map[string]any{
+			"v": 1, "seq": len(journal) + 1, "turn": 1, "type": kind, "data": data,
+		}}})
+		journal = append(journal, raw)
+		return err
+	}
 	original := a.Session.Messages()
 	originalContext := a.Session.ContextMessages()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -47,6 +59,24 @@ func TestCompactCancelRetryAndFork(t *testing.T) {
 		if _, err := a.Compact(context.Background(), ""); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if len(journal) != 2 {
+		t.Fatalf("expected two completed compactions, got %d", len(journal))
+	}
+	restored := session.NewEphemeral(t.TempDir())
+	if err := restored.RestoreJournal(nil, [][]byte{journal[0], journal[1]}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := restored.EngineCheckpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := a.Session.EngineCheckpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatal("journal replay changed the compacted checkpoint")
 	}
 	if !reflect.DeepEqual(original, a.Session.Messages()) {
 		t.Fatal("compaction changed transcript")
@@ -534,10 +564,35 @@ func testActiveGatewayCheckpoint(t *testing.T, batches int) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
+	var replaced, progressed bool
+	a.Journal = func(kind string, data any) error {
+		raw, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		if kind == "history_replaced" {
+			replaced = true
+			var history []struct{ Kind string }
+			if err := json.Unmarshal(raw, &history); err != nil || len(history) != 1 || history[0].Kind != "compacted_summary" {
+				t.Fatalf("unexpected active compaction history %s", raw)
+			}
+		}
+		if replaced && kind == "turn_progress" {
+			progressed = true
+			if strings.Contains(string(raw), "read-one") {
+				t.Fatal("progress repeated archived tool call")
+			}
+		}
+		return nil
+	}
 	a.Provider = &provider.Client{Protocol: "gateway", Model: name}
 	if err := a.Run(context.Background(), prompt); err != nil {
 		t.Fatal(err)
 	}
+	if !replaced || !progressed {
+		t.Fatal("missing journal replacement or subsequent progress")
+	}
+	a.Journal = nil
 	if calls := a.Session.CompactedTurnCalls(); len(calls) != batches || calls[0].ID != "read-one" || batches == 2 && calls[1].ID != "read-two" {
 		t.Fatalf("archived calls: %v", calls)
 	}

@@ -8,6 +8,22 @@ import (
 	"gx/internal/model"
 )
 
+func lastUserIndex(messages []model.Message) int {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "user" {
+			return i
+		}
+	}
+	return -1
+}
+
+// JournalHistory serializes the closed turns after a compaction.
+func (s *Session) JournalHistory() (json.RawMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.encodeEngineTurns(s.state, CheckpointMeta{}, false, journalClosedHistory)
+}
+
 // JournalTurn serializes the current turn using the same history codec as
 // engine checkpoints. At a request boundary an open turn has no final reply.
 func (s *Session) JournalTurn(progress bool, modelName string, step uint64) (json.RawMessage, error) {
@@ -17,14 +33,20 @@ func (s *Session) JournalTurn(progress bool, modelName string, step uint64) (jso
 }
 
 func (s *Session) journalTurn(progress bool, modelName string, step uint64, namedImages bool) (json.RawMessage, error) {
-	start := len(s.state.Messages) - 1
-	for start >= 0 && s.state.Messages[start].Role != "user" {
-		start--
+	messages := s.state.Messages
+	start := lastUserIndex(messages)
+	if n := len(s.state.Checkpoints); n > 0 && start >= 0 && s.state.Checkpoints[n-1].End > start && s.state.Checkpoints[n-1].WithinTurn {
+		_, retained, err := portableCompaction(s.state)
+		if err != nil {
+			return nil, err
+		}
+		messages = retained
+		start = lastUserIndex(messages)
 	}
 	if start < 0 {
 		return nil, unsupportedHistory
 	}
-	msgs := slices.DeleteFunc(slices.Clone(s.state.Messages[start:]), func(m model.Message) bool { return m.Role == model.HookContextRole && m.Content == resumeNotice })
+	msgs := slices.DeleteFunc(slices.Clone(messages[start:]), func(m model.Message) bool { return m.Role == model.HookContextRole && m.Content == resumeNotice })
 	var partial string
 	state := "none"
 	if progress {
@@ -39,7 +61,7 @@ func (s *Session) journalTurn(progress bool, modelName string, step uint64, name
 	}
 	view := s.state
 	view.Messages = msgs
-	raw, err := s.encodeEngineTurns(view, CheckpointMeta{}, namedImages, true)
+	raw, err := s.encodeEngineTurns(view, CheckpointMeta{}, namedImages, journalSingleTurn)
 	if err != nil || !progress {
 		return raw, err
 	}
@@ -151,7 +173,7 @@ func (s *Session) JournalSnapshot(seq, turn uint64, lastID string, yielded bool,
 		n := len(view.TurnSeals)
 		view.Interrupted = n > 0 && view.TurnSeals[n-1].End == start && view.TurnSeals[n-1].Interrupted
 	}
-	history, err := s.encodeEngineTurns(view, meta, namedImages, false)
+	history, err := s.encodeEngineTurns(view, meta, namedImages, binaryHistory)
 	if err != nil {
 		return nil, err
 	}

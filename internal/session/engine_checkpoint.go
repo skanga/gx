@@ -77,11 +77,19 @@ func (s *Session) engineCheckpoint(meta CheckpointMeta, namedImages bool) ([]byt
 		return nil, unsupportedHistory
 	}
 
-	return s.encodeEngineTurns(s.state, meta, namedImages, false)
+	return s.encodeEngineTurns(s.state, meta, namedImages, binaryHistory)
 }
 
+type historyEncoding int
+
+const (
+	binaryHistory historyEncoding = iota
+	journalSingleTurn
+	journalClosedHistory
+)
+
 // encodeEngineTurns is called with the session lock held. A journal record carries its images inline.
-func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedImages, journal bool) ([]byte, error) {
+func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedImages bool, encoding historyEncoding) ([]byte, error) {
 	msgs := state.Messages
 	h := engineHistory{History: []checkpointTurn{}, Usage: new(model.Usage)}
 	if !meta.valid() {
@@ -94,7 +102,7 @@ func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedIm
 	for _, m := range msgs {
 		h.Usage.Add(m.Usage)
 	}
-	if !journal && len(state.Checkpoints) > 0 {
+	if encoding != journalSingleTurn && len(state.Checkpoints) > 0 {
 		summary, retained, err := portableCompaction(state)
 		if err != nil {
 			return nil, err
@@ -102,7 +110,17 @@ func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedIm
 		h.History = append(h.History, checkpointTurn{Kind: "compacted_summary", CompactedSummary: summary})
 		msgs = retained
 	}
-	if namedImages && !journal {
+	if encoding == journalClosedHistory && state.SuspendedSystem != nil {
+		start := lastUserIndex(msgs)
+		if start < 0 {
+			return nil, unsupportedHistory
+		}
+		msgs = msgs[:start]
+		end := lastUserIndex(state.Messages)
+		n := len(state.TurnSeals)
+		state.Interrupted = n > 0 && state.TurnSeals[n-1].End == end && state.TurnSeals[n-1].Interrupted
+	}
+	if namedImages && encoding == binaryHistory {
 		window := s.imageWindow
 		if window.Images == 0 {
 			window = DefaultImageWindow()
@@ -312,7 +330,7 @@ func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedIm
 				entry.Ref, entry.Size = digest, &n
 				version = max(version, 3)
 			} else {
-				if journal {
+				if encoding != binaryHistory {
 					entry.Inline, err = json.Marshal(jsonwire.DurableText(raw))
 					if err != nil {
 						return nil, err
@@ -332,7 +350,10 @@ func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedIm
 		turn.User = &user
 		h.History = append(h.History, turn)
 	}
-	if journal {
+	if encoding == journalClosedHistory {
+		return json.Marshal(h.History)
+	}
+	if encoding == journalSingleTurn {
 		if len(h.History) != 1 {
 			return nil, unsupportedHistory
 		}

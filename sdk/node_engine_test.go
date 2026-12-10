@@ -35,7 +35,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 30; run++ {
+	for run := 0; run < 32; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -77,6 +77,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 28 {
 			scenario = "autoYield"
+		}
+		if run >= 30 {
+			scenario = []string{"compactHistory", "reopenHistory"}[run-30]
 		}
 		if run == 29 {
 			scenario = "restoreAutoYield"
@@ -157,6 +160,35 @@ func TestNodeEngineTurns(t *testing.T) {
 				return nil, err
 			}
 			requests++
+			if run >= 30 {
+				if run == 31 {
+					var request struct {
+						Messages []struct {
+							Role    string
+							Content json.RawMessage
+						}
+					}
+					if err := json.Unmarshal(body, &request); err != nil {
+						return nil, err
+					}
+					if !bytes.Contains(body, []byte("stored compaction notes")) {
+						t.Error("reopened request lost compaction notes")
+					}
+					for _, msg := range request.Messages {
+						if msg.Role == "assistant" && bytes.Contains(msg.Content, []byte("obsolete answer")) {
+							t.Error("reopened request replayed the archived assistant turn")
+						}
+					}
+				}
+				answer := "retained answer"
+				if requests == 1 {
+					answer = "obsolete answer"
+				}
+				if bytes.Contains(body, []byte("Summarize the work")) {
+					answer = "stored compaction notes"
+				}
+				return response(r, `{"choices":[{"delta":{"content":"`+answer+`"},"finish_reason":"stop"}]}`), nil
+			}
 			if run >= 21 && run <= 23 {
 				if bytes.Count(body, []byte("Queued steering instruction")) != 1 || bytes.Contains(body, []byte("Discarded steering instruction")) {
 					t.Errorf("%s did not deliver steering exactly once", scenario)
@@ -409,7 +441,7 @@ func TestNodeEngineTurns(t *testing.T) {
 		if run == 16 && requests != 2 {
 			t.Fatalf("host tool turn made %d requests", requests)
 		}
-		if run >= 8 && run != 14 && run != 16 && run != 25 && requests != 1 {
+		if run >= 8 && run != 14 && run != 16 && run != 25 && run != 30 && requests != 1 {
 			t.Fatalf("%s made %d model requests", scenario, requests)
 		}
 		if run == 7 && requests != 8 {

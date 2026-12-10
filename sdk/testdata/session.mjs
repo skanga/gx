@@ -48,6 +48,9 @@ const memory = createMemoryPersistence();
 const journalEvents = () => memory.records.flatMap(r => JSON.parse(Buffer.from(r.data)).events);
 const persistence = {
   load: async () => {
+    if (scenario === 'reopenHistory') {
+      await memory.append({expected:null, idempotencyKey:'seed', data:await readFile(join(workspace,'compacted-journal.json'))});
+    }
     if (scenario === 'restoreAutoYield') {
       const {cursor} = await memory.append({expected:null, idempotencyKey:'prefix', data:Buffer.alloc(0)});
       await memory.saveCheckpoint({through:cursor, data:await readFile(join(workspace,'yielded.fxsn'))});
@@ -70,7 +73,7 @@ const persistence = {
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
   ...await journalOptions(),
   ...(['hostTools','autoYield'].includes(scenario) && { checkpointAfterBytes: 0 }),
-  ...(scenario === 'fencedFile' && { persistence }),
+  ...(['compactHistory','reopenHistory','fencedFile'].includes(scenario) && { persistence }),
   ...(['hostTools','fencedWrite','reopenWrites','resumeWrites','autoYield','restoreAutoYield'].includes(scenario) && { persistence,
     tools: {
       read: { description: 'Concurrent reads', inputSchema: { type: 'object' }, idempotent: true,
@@ -512,6 +515,18 @@ try {
     for await (const _ of resumed) {}
     assert.equal((await resumed.result).stopReason,'end_turn');
     assert.deepEqual(hostTrace,[]);
+  } else if (scenario === 'compactHistory') {
+    for (const prompt of ['first', 'second', 'third', '/compact']) {
+      assert.equal((await engine.prompt(prompt).result).stopReason, 'end_turn');
+    }
+    const events = journalEvents();
+    assert.equal(events.at(-1).type, 'history_replaced');
+    assert.equal(events.at(-1).data[0].kind, 'compacted_summary');
+    assert.equal(events.filter(e => e.type === 'turn_committed').length, 3);
+    await writeFile(join(workspace,'compacted-journal.json'), JSON.stringify({format:'libfx-journal-v1',events}));
+  } else if (scenario === 'reopenHistory') {
+    assert.equal(engine.resume(), null);
+    assert.equal((await engine.prompt('continue').result).stopReason, 'end_turn');
   } else if (scenario === 'hostTools') {
     const turn = engine.prompt('Call the host function.', {turnId:'host-write'});
     const events = [];
