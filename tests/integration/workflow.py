@@ -11054,6 +11054,17 @@ def check_google_daily_limit():
     t.expect(b"Provider: google")
     t.expect(b"gx> ")
     assert b"sign in with Google" not in t.output and not google_daily_calls
+    parked = login.with_suffix(".parked")
+    login.rename(parked)
+    try:
+        status_env = dict(os.environ, **env)
+        status_env["GEMINI_API_KEY"] = "unused-key-fixture"
+        status_env.pop("GX_FIXTURE_GOOGLE", None)
+        raw = subprocess.check_output([binary, "--provider", "google", "status", "--json"], env=status_env, cwd=repo)
+        status = json.loads(raw)
+        assert status["auth"] == "API key", status
+    finally:
+        parked.rename(login)
     t.send(prompt)
     t.expect(b"resets in 5 h 18 min")
     t.expect(b"[2] Use a Gemini API key")
