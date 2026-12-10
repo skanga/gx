@@ -1569,11 +1569,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	if runErr != nil {
 		t.print("Message background: " + runErr.Error() + "\n")
 	}
-	t.slashMenuCategories, _, runErr = profile.JSONBoolSetting(t.Storage, profile.SlashMenuCategories)
+	t.slashMenuCategories, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.Repo, profile.SlashMenuCategories)
 	if runErr != nil {
 		t.print("Slash menu categories: " + runErr.Error() + "\n")
 	}
-	t.collapseTools, _, runErr = profile.JSONBoolSetting(t.Storage, profile.CollapseToolCalls)
+	t.collapseTools, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.Repo, profile.CollapseToolCalls)
 	if runErr != nil {
 		t.print("Collapse tool calls: " + runErr.Error() + "\n")
 		runErr = nil
@@ -1685,7 +1685,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	t.refreshWorkspaceLabel()
 	t.refreshContextLabel()
-	t.sessionTitles, err = profile.SessionTitlesEnabled(t.Storage, t.Repo)
+	t.sessionTitles, err = profile.WorkspacePreferenceEnabled(t.Storage, t.Repo, profile.SessionTitles)
 	if err != nil {
 		t.print("Session title generation disabled: " + err.Error() + "\n")
 		t.sessionTitles = false

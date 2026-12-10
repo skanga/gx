@@ -89,7 +89,7 @@ func storedConfigEntries(root, key string, global, workspace bool) ([]configEntr
 			entries = append(entries, configEntry{Key: name, Value: v, Origin: layer.origin, Workspace: layer.workspace, File: configSettingsPath(root)})
 		}
 		for name, value := range objectFields(layer.raw) {
-			if _, ok := inspectedSettings[name]; ok && name != "permission_mode" && (key == "" || name == key || strings.HasPrefix(key, name+".")) {
+			if _, ok := inspectedSettings[name]; (ok || profile.WorkspaceBoolPreference(name)) && name != "permission_mode" && (key == "" || name == key || strings.HasPrefix(key, name+".")) {
 				add(name, value)
 			}
 		}
@@ -363,10 +363,16 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
-		if key == "" || inspected {
+		if key == "" || inspected || profile.WorkspaceBoolPreference(key) {
 			rawEntries, err := storedConfigEntries(root, key, global, workspace)
 			if err != nil {
 				return err
+			}
+			if profile.WorkspaceBoolPreference(key) && !global && !workspace {
+				rawEntries = slices.DeleteFunc(rawEntries, func(e configEntry) bool {
+					raw, ok := e.Value.(json.RawMessage)
+					return !ok || e.Key != key || (string(raw) != "true" && string(raw) != "false")
+				})
 			}
 			entries = append(entries, rawEntries...)
 		}
@@ -553,7 +559,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 			entries = append(entries, flags...)
 		}
-		for _, name := range []string{profile.AutoUpgrade, profile.RexResumeRule, profile.RexSessionRename, profile.SlashMenuCategories, profile.MessageBackground, profile.CollapseToolCalls} {
+		for _, name := range []string{profile.AutoUpgrade, profile.RexResumeRule, profile.RexSessionRename, profile.MessageBackground} {
 			if workspace || key != "" && key != name {
 				continue
 			}
@@ -623,7 +629,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		if key == "" || key == profile.SessionTitles || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || statusKey || soundKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+		if key == "" || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || statusKey || soundKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return err
@@ -643,20 +649,6 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				entry := configEntry{Origin: layer.Origin, File: filepath.Join(root, profile.SettingsFile)}
 				if layer.Origin == "workspace" {
 					entry.Workspace = repo
-				}
-				if (key == "" || key == profile.SessionTitles) && layer.SessionTitles != nil {
-					raw := layer.SessionTitles
-					if op == "list" || global || workspace || string(raw) == "true" || string(raw) == "false" {
-						title := entry
-						title.Key, title.File, title.Value = profile.SessionTitles, configSettingsPath(root), raw
-						if raw[0] == '"' {
-							var value string
-							if json.Unmarshal(raw, &value) == nil {
-								title.Value = value
-							}
-						}
-						entries = append(entries, title)
-					}
 				}
 				if (key == "" || key == profile.ReviewModelSetting) && layer.ReviewModel != nil {
 					review := entry
@@ -1038,7 +1030,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			changed, err = profile.SetStatusLine(root, strings.TrimPrefix(key, "status_line."), enabled)
 		} else if key == "provider_strict" || experimentalKey || key == profile.AutoUpgrade || key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
 			file = filepath.Join(root, profile.SettingsFile)
-			if experimentalKey || key == profile.SessionTitles {
+			if experimentalKey || profile.WorkspaceBoolPreference(key) {
 				file = configSettingsPath(root)
 			}
 			changed, err = profile.SetJSONBoolSetting(root, key, enabled)

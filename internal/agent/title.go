@@ -28,7 +28,7 @@ func (a *Agent) startTitle(ctx context.Context, prompt string, hasImages bool) f
 			return nil
 		}
 	} else if a.Profile != "" {
-		enabled, err := profile.SessionTitlesEnabled(a.Profile, a.Workspace.Root)
+		enabled, err := profile.WorkspacePreferenceEnabled(a.Profile, a.Workspace.Root, profile.SessionTitles)
 		if !enabled || err != nil {
 			return nil
 		}

@@ -193,7 +193,6 @@ func (layer SettingsLayer) Reviewer() string {
 }
 
 type SettingsLayer struct {
-	SessionTitles           json.RawMessage
 	FirstToolChoice         json.RawMessage
 	ReviewModel             json.RawMessage
 	Routing                 GatewayRouting
@@ -211,7 +210,6 @@ type SettingsLayer struct {
 }
 
 type settingsLayer struct {
-	SessionTitles   json.RawMessage `json:"session_titles"`
 	FirstToolChoice json.RawMessage `json:"first_call_tool_choice"`
 	ReviewModel     json.RawMessage `json:"review_model"`
 	RoutingSettings
@@ -310,7 +308,7 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	var layers []SettingsLayer
 	for index, layer := range settings {
 		origin := []string{"global", "workspace"}[index]
-		entry := SettingsLayer{SessionTitles: layer.SessionTitles, FirstToolChoice: layer.FirstToolChoice, ReviewModel: layer.ReviewModel, Routing: layer.RoutingSettings.Effective(), Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		entry := SettingsLayer{FirstToolChoice: layer.FirstToolChoice, ReviewModel: layer.ReviewModel, Routing: layer.RoutingSettings.Effective(), Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
 		entry.Sound, err = soundFields(layer.Sound)
 		if err != nil {
 			return nil, err
@@ -484,37 +482,59 @@ func JSONBoolSetting(storage, key string) (bool, bool, error) {
 	}
 }
 
-// SessionTitlesEnabled reads the profile default and the selected workspace's
-// legacy preference. Saving the global preference migrates those overrides.
-func SessionTitlesEnabled(storage, repo string) (bool, error) {
-	layers, err := readSettingsLayers(storage, repo)
-	if err != nil {
+// WorkspaceBoolPreference identifies global switches formerly saved per workspace.
+func WorkspaceBoolPreference(key string) bool {
+	return key == SessionTitles || key == SlashMenuCategories || key == CollapseToolCalls
+}
+
+func WorkspacePreferenceEnabled(storage, repo, key string) (bool, error) {
+	if !WorkspaceBoolPreference(key) {
+		return false, fmt.Errorf("unknown workspace preference %q", key)
+	}
+	raw, err := SettingsJSON(storage)
+	enabled := DefaultJSONBool(key)
+	if err != nil || raw == nil {
+		return enabled, err
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
 		return false, err
 	}
-	enabled := true
-	for _, layer := range layers {
-		switch string(layer.SessionTitles) {
+	var workspaces map[string]json.RawMessage
+	if data := doc["workspaces"]; repo != "" && data != nil {
+		if err := json.Unmarshal(data, &workspaces); err != nil {
+			return false, err
+		}
+	}
+	var workspace map[string]json.RawMessage
+	if data := workspaces[repo]; data != nil {
+		if err := json.Unmarshal(data, &workspace); err != nil {
+			return false, err
+		}
+	}
+	for _, v := range []json.RawMessage{doc[key], workspace[key]} {
+		switch string(v) {
 		case "":
 		case "true":
 			enabled = true
 		case "false":
 			enabled = false
 		default:
-			return false, fmt.Errorf("%s must be a boolean", SessionTitles)
+			return false, fmt.Errorf("%s must be a boolean", key)
 		}
 	}
 	return enabled, nil
 }
 
-func migrateSessionTitles(storage string, doc map[string]any) (bool, error) {
+func migrateWorkspaceBool(storage, key string, doc map[string]any) (bool, error) {
 	workspaces, _ := doc["workspaces"].(map[string]any)
 	changed := false
 	for path, raw := range workspaces {
 		w, _ := raw.(map[string]any)
-		if _, ok := w[SessionTitles]; !ok {
+		if _, ok := w[key]; !ok {
 			continue
 		}
-		delete(w, SessionTitles)
+		delete(w, key)
 		if len(w) == 0 {
 			delete(workspaces, path)
 		}
@@ -540,7 +560,7 @@ func migrateSessionTitles(storage string, doc map[string]any) (bool, error) {
 	if !info.IsDir() {
 		return false, fmt.Errorf("invalid settings backup directory %s", dir)
 	}
-	return true, replaceFile(filepath.Join(dir, "settings.json.preference-migration.session_titles.json"), original)
+	return true, replaceFile(filepath.Join(dir, "settings.json.preference-migration."+key+".json"), original)
 }
 
 func SetJSONBoolSetting(root, key string, value *bool) (bool, error) {
@@ -549,9 +569,9 @@ func SetJSONBoolSetting(root, key string, value *bool) (bool, error) {
 	}
 	return editSettings(root, nil, value != nil, func(node map[string]any) (bool, error) {
 		migrated := false
-		if key == SessionTitles {
+		if WorkspaceBoolPreference(key) {
 			var err error
-			migrated, err = migrateSessionTitles(root, node)
+			migrated, err = migrateWorkspaceBool(root, key, node)
 			if err != nil {
 				return false, err
 			}

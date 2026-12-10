@@ -3745,7 +3745,12 @@ collapsed_env = dict(env, GX_HOME=str(tmp / "collapsed-tools"), NO_COLOR="1")
 def collapse_config(*args):
     return json.loads(subprocess.check_output([binary, "config", *args, "--json"], cwd=repo, env=collapsed_env))
 assert collapse_config("get", "collapse_tool_calls")["entries"][0]["value"] is False
-collapse_config("set", "collapse_tool_calls", "true")
+collapse_home = Path(collapsed_env["GX_HOME"])
+collapse_home.mkdir(exist_ok=True)
+(collapse_home / "settings.json").write_text(json.dumps({
+    "collapse_tool_calls": False, "workspaces": {str(repo): {"collapse_tool_calls": True}}
+}))
+assert collapse_config("get", "collapse_tool_calls")["entries"][0]["origin"] == "workspace"
 for name in ("one", "two"):
     (repo / ("collapse-" + name)).write_text("full transcript marker " + name)
 steps = [("read_file", {"path": "collapse-one"}), ("read_file", {"path": "collapse-two"})]
@@ -6585,6 +6590,9 @@ t.close(terminate=True)
 # column. Hiding it preserves both duplicate choices and their source binding.
 menu_home = tmp / "slash-metadata-profile"
 menu_home.mkdir()
+(menu_home / "settings.json").write_text(json.dumps({
+    "slash_menu_categories": False, "workspaces": {str(repo): {"slash_menu_categories": True}}
+}))
 (menu_home / "themes").mkdir()
 (menu_home / "themes/selector.json").write_text('{"colors":{"user_card_accent":"#123456","tag":"#345678"}}')
 menu_env = {"GX_HOME": str(menu_home), "GX_THEME": "selector", "TERM":"xterm-256color",
@@ -6614,7 +6622,8 @@ t.send(b"/settings")
 t.expect(b"Settings   [All]")
 os.write(t.fd,b"Slash menu categories\x1b[D")
 t.expect(b"> Slash menu categories   off")
-assert json.loads((menu_home / "settings.json").read_text())["slash_menu_categories"] is False
+menu_settings = json.loads((menu_home / "settings.json").read_text())
+assert menu_settings["slash_menu_categories"] is False and str(repo) not in menu_settings["workspaces"]
 os.write(t.fd,b"\x1b")
 t.expect(b"gx> ")
 t.close(terminate=True)
