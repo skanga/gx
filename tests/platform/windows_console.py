@@ -125,13 +125,14 @@ def monitor_events(payload):
             yield event
 
 
-def fixture(work):
+def fixture(work, sandbox):
     calls = [
         ("shell", {"command": "go test ./..."}),
         ("read_file", {"path": "add.go"}),
         ("edit_file", {"path": "add.go", "old_string": "return a - b", "new_string": "return a + b"}),
         ("shell", {"command": "go test ./..."}),
-        ("shell", {"command": "python worker.py"}),
+        ("shell", {"command": "echo misplaced > misplaced", "runner": "remote"} if sandbox else
+                  {"command": "python worker.py"}),
     ]
     requests = []
 
@@ -181,16 +182,15 @@ def fixture(work):
     return ThreadingHTTPServer(("127.0.0.1", 0), Handler), requests, calls
 
 
-def exercise(tmp):
+def exercise(tmp, binary, sandbox=False):
+    tmp.mkdir()
     root = Path(__file__).resolve().parents[2]
     repo = tmp / "repo"
     shutil.copytree(root / "testdata/failing-test", repo)
     note = repo / "README.md"
     note.write_bytes(note.read_bytes() + b"Unrelated user edit\n")
     original = note.read_bytes()
-    binary = tmp / "gx.exe"
-    subprocess.run(["go", "build", "-o", binary, "./cmd/gx"], check=True, cwd=root)
-    server, requests, calls = fixture(repo)
+    server, requests, calls = fixture(repo, sandbox)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = dict(os.environ, GX_HOME=str(tmp / "storage"), GX_PROVIDER="chat", GX_MODEL="fixture",
                GX_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1", GX_MODE="full-access",
@@ -198,7 +198,29 @@ def exercise(tmp):
 
     storage = Path(env["GX_HOME"])
     storage.mkdir()
-    (storage / "settings.json").write_text(json.dumps({"experimental": {"monitor": True}}))
+    (storage / "settings.json").write_text(json.dumps({
+        "experimental": {"monitor": True, "sandbox_execution": sandbox}}))
+    if sandbox:
+        directory = storage / "sandbox"
+        directory.mkdir()
+        provider = directory / "provider.py"
+        provider.write_text("""import json, signal, subprocess, sys, time
+from pathlib import Path
+child = subprocess.Popen([sys.executable, "worker.py", "child"],
+                         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+def stop(*_):
+    child.terminate()
+    child.wait(timeout=5)
+    Path("provider-stopped").touch()
+    sys.exit(0)
+signal.signal(signal.SIGBREAK, stop)
+Path("provider-args.tmp").write_text(json.dumps(sys.argv[1:]))
+Path("provider-args.tmp").replace("provider-args")
+while True: time.sleep(0.05)
+""")
+        (directory / "config.json").write_text(json.dumps({
+            "provider": [sys.executable, str(provider)], "grace_ms": 5000}))
+
 
     with ExitStack() as files:
         # Both APIs require access beyond that of redirected standard streams.
@@ -232,6 +254,12 @@ def exercise(tmp):
             assert wait(handle, 0) == 258, "worker exited before interrupt"
             # Register after launching gx so the application inherits normal Ctrl-C handling.
             signal.signal(signal.SIGINT, lambda *args: None)
+            if sandbox:
+                deadline = time.monotonic() + 5
+                while not (repo / "provider-args").exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                argv = json.loads((repo / "provider-args").read_text())
+                assert argv[:3] == ["run", "--mode", "remote"] and argv[-2:] == ["--", calls[4][1]["command"]], argv
             checked(console.interrupt(0, 0))
             console.expect("gx>", process, after="Interrupted.")
             assert wait(handle, 5000) == 0, "shell descendant survived cancellation"
@@ -251,6 +279,15 @@ def exercise(tmp):
             assert (repo / "effects").read_text().splitlines() == ["once"]
             winfunc("CloseHandle", wintypes.BOOL, wintypes.HANDLE)(handle)
             handle = None
+
+            if sandbox:
+                assert (repo / "provider-stopped").exists(), "provider missed the Windows break event"
+                assert not (repo / "misplaced").exists(), "remote command executed locally"
+                assert note.read_bytes() == original
+                console.line("/quit")
+                assert process.wait(timeout=10) == 0
+                assert console.modes() == before
+                return
 
             # A quiet monitor must survive its launching turn. Quitting gx must
             # reap its child even when the child has a separate console group.
@@ -319,13 +356,19 @@ if __name__ == "__main__":
         raise SystemExit("Requires a native Windows console")
     if len(sys.argv) == 1:
         # Give this test its own console, even on a noninteractive Actions runner.
-        with tempfile.TemporaryDirectory() as tmp:
-            log = Path(tmp) / "console-test.log"
-            with log.open("wb") as output:
-                result = subprocess.run([sys.executable, __file__, tmp], timeout=240,
-                                        stdout=output, stderr=output,
-                                        creationflags=subprocess.CREATE_NEW_CONSOLE)
-            if result.returncode:
-                raise SystemExit(log.read_text(errors="replace") or f"Exit code {result.returncode}")
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            binary = tmp / "gx.exe"
+            root = Path(__file__).resolve().parents[2]
+            subprocess.run(["go", "build", "-o", binary, "./cmd/gx"], check=True, cwd=root)
+            for placement in ("local", "remote"):
+                log = tmp / f"{placement}-console.log"
+                with log.open("wb") as output:
+                    result = subprocess.run([sys.executable, __file__, tmp, placement], timeout=240,
+                                            stdout=output, stderr=output,
+                                            creationflags=subprocess.CREATE_NEW_CONSOLE)
+                if result.returncode:
+                    raise SystemExit(log.read_text(errors="replace") or f"Exit code {result.returncode}")
     else:
-        exercise(Path(sys.argv[1]))
+        tmp, placement = Path(sys.argv[1]), sys.argv[2]
+        exercise(tmp / placement, tmp / "gx.exe", sandbox=placement == "remote")
