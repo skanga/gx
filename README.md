@@ -387,6 +387,13 @@ continues the matching open turn or acknowledges the last completed
 turn with empty usage and no further model call. Older sessions and turns
 started outside the JavaScript SDK can have a null ID.
 
+If gx stopped after starting a tool and before saving its result, recovery
+emits a failed `tool_end` and tells the model that the tool may have partly run.
+Pass `onAmbiguous` to `resume()` or to `prompt()` with the open turn ID
+when the host can check the tool's effects. The synchronous callback receives
+`{ executionId, name, input }` for each interrupted call. Returning
+`"rerun"` retries that call under its original ID and permission rules.
+
 Call `await turn.yield()` to request a pause before the next model request.
 The call acknowledges the request. Await `turn.result` to see whether the
 turn finished or reached the pause and returned `stopReason: "yielded"`.

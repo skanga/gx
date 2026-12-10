@@ -872,6 +872,22 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	} else if prompt == "" {
 		return nil, &rpcError{-32602, "Empty prompt"}
 	}
+	var rerun []string
+	if recovery && len(a.Meta.FX.Rerun) > 0 {
+		if !s.embeddedClient || json.Unmarshal(a.Meta.FX.Rerun, &rerun) != nil {
+			return nil, &rpcError{-32602, "Invalid recovery rerun list"}
+		}
+		eligible := map[string]bool{}
+		for _, op := range v.a.Session.AmbiguousCalls() {
+			eligible[op.Call.ID] = true
+		}
+		for _, id := range rerun {
+			if !eligible[id] {
+				return nil, &rpcError{-32602, "Expected distinct running calls from the open turn"}
+			}
+			delete(eligible, id)
+		}
+	}
 	compact := !recovery && string(a.Meta.FX.FreshOutput) != "true" && bareCompact(a.Prompt, a.Meta.FX.Rerun)
 	v.compacting = compact
 	steering := &editorSteering{promptID: p.ID, saved: v.a.Session}
@@ -927,7 +943,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if compact {
 			issue = s.compact(turn, v)
 		} else {
-			err = s.prompt(turn, v, prompt, images, resources, recovery)
+			err = s.prompt(turn, v, prompt, images, resources, recovery, rerun...)
 		}
 		v.a.ReportModelUsage = nil
 		if observer != nil {
@@ -1055,7 +1071,7 @@ func (s *server) compact(ctx context.Context, v *active) *rpcError {
 	return nil
 }
 
-func (s *server) prompt(ctx context.Context, v *active, text string, images []model.Image, resources []string, recovery bool) error {
+func (s *server) prompt(ctx context.Context, v *active, text string, images []model.Image, resources []string, recovery bool, rerun ...string) error {
 	a := v.a
 	a.DiscardUnansweredPrompt = true
 	id := a.Session.ID()
@@ -1197,7 +1213,16 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 		}
 	}
 	if recovery {
-		return a.ResumeRequest(ctx)
+		if s.embeddedClient {
+			answered, err := a.Session.AnswerAmbiguous(rerun)
+			if err != nil {
+				return err
+			}
+			for _, op := range answered {
+				update(toolUpdate(op.Call, op.Status, op.Result))
+			}
+		}
+		return a.ResumeWithReruns(ctx, rerun)
 	}
 	return a.RunWithResources(ctx, text, images, resources)
 }

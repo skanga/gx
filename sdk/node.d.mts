@@ -52,14 +52,16 @@ export interface GxTurn extends AsyncIterable<GxTurnEvent> {
   cancel(options?: { reason?: 'handoff' }): void;
 }
 
+export type GxOnAmbiguous = (call: { executionId: string; name: string; input: unknown }) => 'rerun' | void;
+
 export interface GxEngine {
   readonly sessionId: string;
-  prompt(input: string | readonly { type: string; [key: string]: unknown }[], options?: { signal?: AbortSignal; turnId?: string; yieldAt?: number }): GxTurn;
+  prompt(input: string | readonly { type: string; [key: string]: unknown }[], options?: { signal?: AbortSignal; turnId?: string; yieldAt?: number; onAmbiguous?: GxOnAmbiguous }): GxTurn;
   followUp(input: string | readonly { type: 'text'; text: string }[]): Promise<GxTurn> & {
     readonly id: string;
     readonly accepted: Promise<{ id: string }>;
   };
-  resume(options?: { signal?: AbortSignal; yieldAt?: number }): GxTurn | null;
+  resume(options?: { signal?: AbortSignal; yieldAt?: number; onAmbiguous?: GxOnAmbiguous }): GxTurn | null;
   checkpoint(): Promise<Uint8Array>;
   close(): Promise<void>;
 }

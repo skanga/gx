@@ -27,6 +27,7 @@ import (
 )
 
 type Operation struct {
+	RecoveryAnswered         bool                 `json:",omitempty"`
 	ChildSessionID           string               `json:",omitempty"`
 	OpenedRecord             *OpenedRecord        `json:",omitempty"`
 	SubagentStarted          bool                 `json:",omitempty"`
@@ -176,6 +177,7 @@ type Session struct {
 	lock               *os.File
 	state              snapshot
 	pending            map[string]bool
+	replaying          map[string]bool // Scoped to a host-selected recovery batch.
 
 	requestedCompaction string // Model named by an idle /compact in this open session.
 }
@@ -1358,6 +1360,101 @@ func (s *Session) HasPendingTurn() bool {
 	return s.state.SuspendedSystem != nil
 }
 
+// AmbiguousCalls returns calls from the open turn whose execution started
+// without a recorded result. A later assistant step has already consumed
+// earlier recovery receipts, so only its most recent batch is eligible.
+func (s *Session) AmbiguousCalls() []Operation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ambiguousCalls()
+}
+
+func (s *Session) ambiguousCalls() []Operation {
+	if s.state.SuspendedSystem == nil {
+		return nil
+	}
+	for i := len(s.state.Messages) - 1; i >= 0; i-- {
+		m := s.state.Messages[i]
+		if m.Role == "user" {
+			break
+		}
+		if m.Role != "assistant" {
+			continue
+		}
+		if len(m.Calls) == 0 {
+			break
+		}
+		ambiguous := make(map[string]Operation)
+		for _, op := range s.state.Operations {
+			if !op.RecoveryAnswered && op.InterruptedBeforeResult() && (op.Legacy == nil || op.Legacy.RunningAtInterruption) {
+				ambiguous[op.Call.ID] = op
+			}
+		}
+		var calls []Operation
+		for _, call := range m.Calls {
+			if op, ok := ambiguous[call.ID]; ok {
+				op.Call = call
+				calls = append(calls, op)
+			}
+		}
+		return calls
+	}
+	return nil
+}
+
+// AnswerAmbiguous commits the receipts the host accepts as possibly run.
+func (s *Session) AnswerAmbiguous(rerun []string) ([]Operation, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var answered []Operation
+	ids := make(map[string]bool)
+	for _, op := range s.ambiguousCalls() {
+		if !slices.Contains(rerun, op.Call.ID) {
+			answered = append(answered, op)
+			ids[op.Call.ID] = true
+		}
+	}
+	if len(answered) == 0 {
+		return nil, nil
+	}
+	next := s.state
+	next.Operations = slices.Clone(next.Operations)
+	for i, op := range next.Operations {
+		if ids[op.Call.ID] {
+			next.Operations[i].RecoveryAnswered = true
+		}
+	}
+	return answered, s.saveMetadata(next)
+}
+
+// ReplayAmbiguous allows the selected recovery receipts to be replaced once,
+// in original call order. The old receipt remains durable until Start or Skip.
+func (s *Session) ReplayAmbiguous(ids []string, run func([]model.Call) error) error {
+	s.mu.Lock()
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+	var calls []model.Call
+	for _, op := range s.ambiguousCalls() {
+		if selected[op.Call.ID] {
+			calls = append(calls, op.Call)
+		}
+	}
+	if len(calls) != len(ids) || s.replaying != nil {
+		s.mu.Unlock()
+		return errors.New("rerun requires distinct running calls from the open turn")
+	}
+	s.replaying = selected
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.replaying = nil
+		s.mu.Unlock()
+	}()
+	return run(calls)
+}
+
 // ClientTurns identifies the open turn and the most recently closed one for
 // a host retrying a prompt after reconnecting. CLI turns can have empty IDs.
 func (s *Session) ClientTurns() (openID string, pending bool, lastClosedID string) {
@@ -1657,13 +1754,16 @@ func (s *Session) Start(call model.Call, approval string) error {
 func (s *Session) StartAt(call model.Call, approval, target, repeatOf string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.checkNew(call); err != nil {
+	next := s.state
+	if err := s.recordOperation(&next, Operation{Call: call, Approval: approval, Status: "started", Target: target, RepeatOf: repeatOf}); err != nil {
 		return err
 	}
+	if err := s.save(next); err != nil {
+		return err
+	}
+	delete(s.replaying, call.ID)
 	s.pending[call.ID] = true
-	next := s.state
-	next.Operations = append(slices.Clip(next.Operations), Operation{Call: call, Approval: approval, Status: "started", Target: target, RepeatOf: repeatOf})
-	return s.save(next)
+	return nil
 }
 
 // Finish commits the operation outcome, transcript result and any edit together.
@@ -1829,12 +1929,11 @@ func (s *Session) skip(call model.Call, status, reason string, notes []model.Bou
 	if status != "denied" && status != "cancelled" && status != "invalid" && status != "error" && status != "deferred" {
 		return fmt.Errorf("invalid skipped tool status %q", status)
 	}
-	if err := s.checkNew(call); err != nil {
+	next := s.state
+	if err := s.recordOperation(&next, Operation{Call: call, Approval: reason, Status: status, Result: reason}); err != nil {
 		return err
 	}
-	next := s.state
 	next.PendingRuleNotes = append(slices.Clip(next.PendingRuleNotes), notes...)
-	next.Operations = append(slices.Clip(next.Operations), Operation{Call: call, Approval: reason, Status: status, Result: reason})
 	next.Messages = append(slices.Clip(next.Messages), model.Message{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: reason})
 	if len(s.pending) == 1 && s.pending[call.ID] {
 		next.finishToolBatch()
@@ -1843,18 +1942,30 @@ func (s *Session) skip(call model.Call, status, reason string, notes []model.Bou
 		return err
 	}
 	delete(s.pending, call.ID)
+	delete(s.replaying, call.ID)
 	return nil
 }
 
-func (s *Session) checkNew(call model.Call) error {
+func (s *Session) recordOperation(next *snapshot, operation Operation) error {
+	call := operation.Call
 	if call.ID == "" {
 		return errors.New("empty tool call ID")
 	}
-	for _, op := range s.state.Operations {
-		if op.Call.ID == call.ID {
+	for i, op := range next.Operations {
+		if op.Call.ID != call.ID {
+			continue
+		}
+		if !s.replaying[call.ID] || !op.InterruptedBeforeResult() {
 			return fmt.Errorf("tool call %s already recorded", call.ID)
 		}
+		next.Operations = slices.Clone(next.Operations)
+		next.Operations[i] = operation
+		next.Messages = slices.DeleteFunc(slices.Clone(next.Messages), func(m model.Message) bool {
+			return m.Role == "tool" && m.ToolCallID == call.ID
+		})
+		return nil
 	}
+	next.Operations = append(slices.Clip(next.Operations), operation)
 	return nil
 }
 

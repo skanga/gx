@@ -663,6 +663,10 @@ func (a *Agent) RunWithSkills(ctx context.Context, prompt string, images []model
 }
 
 func (a *Agent) ResumeRequest(ctx context.Context) error {
+	return a.ResumeWithReruns(ctx, nil)
+}
+
+func (a *Agent) ResumeWithReruns(ctx context.Context, ids []string) error {
 	if a.ChildProvider != nil {
 		if err := a.Session.RestoreNestedTasks(); err != nil {
 			return err
@@ -671,10 +675,10 @@ func (a *Agent) ResumeRequest(ctx context.Context) error {
 	if a.ChildProvider != nil && !a.Session.HasPendingTurn() && a.Session.HasPendingForegroundWork() {
 		return a.withChildren(ctx, nil)
 	}
-	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, "", nil, nil, nil, true, nil) })
+	return a.withChildren(ctx, func(ctx context.Context) error { return a.runTurn(ctx, "", nil, nil, nil, true, nil, ids...) })
 }
 
-func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans []model.SkillSpan, resume bool, uris []string) (runErr error) {
+func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image, selected []workspace.Skill, spans []model.SkillSpan, resume bool, uris []string, rerunIDs ...string) (runErr error) {
 	if a.parentAgent != nil && a.ReportChildUsage != nil {
 		a.ReportChildUsage(a.Session.ID(), a.agentName, nil)
 	}
@@ -1392,6 +1396,57 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		return answer, requestErr
 	}
+	executeBatch := func(ctx context.Context, calls []model.Call) (bool, error) {
+		learned := make(map[string]bool)
+		delivery.batch = make(map[string]uint64)
+		lifecycle := toolHooks{agent: a, capture: progress.capture}
+		effectiveCalls := slices.Clone(calls)
+		for i, call := range effectiveCalls {
+			if call.Name == "vision" && turnWorkspace.InspectImages == nil {
+				if p, ok := a.Provider.(interface{ UnavailableVisionResult(context.Context) string }); ok {
+					if err := a.recordSkipped(call, "error", p.UnavailableVisionResult(ctx)); err != nil {
+						return false, err
+					}
+					continue
+				}
+			}
+			if visionRequired && call.Name != "vision" {
+				reason := model.ToolExecutionFailure(call.Name, "Only Vision can be called while attached images are pending.", "Call Vision for the pending images before using other tools.")
+				if err := a.recordSkipped(call, "error", reason); err != nil {
+					return false, err
+				}
+				continue
+			}
+			if err := a.handle(ctx, &turnWorkspace, &effectiveCalls[i], catalog, seenInstructions, learned, delivery, &permissionTurn, &lifecycle); err != nil {
+				return false, err
+			}
+		}
+		for _, m := range a.Session.BatchApprovalFeedback() {
+			a.Print("┋ " + m.Content + "\n")
+		}
+		if err := lifecycle.finishBatch(ctx, effectiveCalls); err != nil {
+			return false, err
+		}
+		if lifecycle.stop != nil {
+			a.notifyHook("warning", "A hook ended the turn: "+*lifecycle.stop)
+			return true, a.appendReply(model.Message{Role: "assistant"}, progress)
+		}
+		maps.Copy(seenInstructions, learned)
+		maps.Copy(delivery.current, delivery.batch)
+		return false, nil
+	}
+	if len(rerunIDs) > 0 {
+		visionRequired = textOnlyVision && len(a.pendingVisionIDs()) > 0
+		var stopped bool
+		err := a.Session.ReplayAmbiguous(rerunIDs, func(calls []model.Call) error {
+			var err error
+			stopped, err = executeBatch(ctx, calls)
+			return err
+		})
+		if err != nil || stopped {
+			return err
+		}
+	}
 	for step := checkpoint.Step; a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -1633,43 +1688,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if len(reply.Calls) == 0 && reply.OutputCut == nil {
 			return nil
 		}
-		learned := make(map[string]bool)
-		delivery.batch = make(map[string]uint64)
-		lifecycle := toolHooks{agent: a, capture: progress.capture}
-		effectiveCalls := slices.Clone(reply.Calls)
-		for i, call := range effectiveCalls {
-			if call.Name == "vision" && turnWorkspace.InspectImages == nil {
-				if p, ok := a.Provider.(interface{ UnavailableVisionResult(context.Context) string }); ok {
-					if err := a.recordSkipped(call, "error", p.UnavailableVisionResult(ctx)); err != nil {
-						return err
-					}
-					continue
-				}
-			}
-			if visionRequired && call.Name != "vision" {
-				reason := model.ToolExecutionFailure(call.Name, "Only Vision can be called while attached images are pending.", "Call Vision for the pending images before using other tools.")
-				if err := a.recordSkipped(call, "error", reason); err != nil {
-					return err
-				}
-				continue
-			}
-			if err = a.handle(ctx, &turnWorkspace, &effectiveCalls[i], catalog, seenInstructions, learned, delivery, &permissionTurn, &lifecycle); err != nil {
-				return err
-			}
-		}
-		for _, m := range a.Session.BatchApprovalFeedback() {
-			a.Print("┋ " + m.Content + "\n")
-		}
-		if err := lifecycle.finishBatch(ctx, effectiveCalls); err != nil {
+		stopped, err := executeBatch(ctx, reply.Calls)
+		if err != nil || stopped {
 			return err
 		}
-		if lifecycle.stop != nil {
-			a.notifyHook("warning", "A hook ended the turn: "+*lifecycle.stop)
-			return a.appendReply(model.Message{Role: "assistant"}, progress)
-		}
 		step++
-		maps.Copy(seenInstructions, learned)
-		maps.Copy(delivery.current, delivery.batch)
 	}
 	if err := a.Session.Append(model.Message{Role: "assistant", Content: ErrStepLimit.Error(), WorkspaceCaptures: progress.capture.end(), TurnSummary: progress.summaryAt(time.Now())}); err != nil {
 		return err

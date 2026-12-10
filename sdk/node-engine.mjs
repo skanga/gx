@@ -74,7 +74,7 @@ function turnEvent(update, tools) {
     case 'tool_call_update':
       if (update.status === 'completed' || update.status === 'failed') {
         const content = update.content?.find(item => item.content?.type === 'text')?.content.text;
-        return { type: 'tool_end', id, name: tools.get(id) ?? 'tool', ...(content !== undefined && { content }), isError: update.status === 'failed' };
+        return { type: 'tool_end', id, name: tools.get(id) ?? update.title ?? 'tool', ...(content !== undefined && { content }), isError: update.status === 'failed' };
       }
   }
 }
@@ -109,7 +109,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
   const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '741638a5', model: model ?? '' };
   const requests = new Map();
   const following = [];
-  let nextFollowUp, lastTurnId;
+  let nextFollowUp, lastTurnId, runningCalls = [], decidingRecovery = false;
   let resumable = false, savedTurnId = null, handedOff = false;
   let active, closing, ended = false, seq = 0;
   function emit(type, fields = {}) {
@@ -179,6 +179,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
         const state = update._meta?.fx;
         if (update.sessionUpdate === 'session_info_update' && typeof state?.resumable === 'boolean') {
           resumable = state.resumable;
+          runningCalls = state.runningCalls ?? [];
           savedTurnId = state.turnId || null;
           lastTurnId = state.lastTurnId || null;
           nextFollowUp = state.nextFollowUp;
@@ -238,20 +239,25 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
   function checkIdle() {
     if (ended || closing) throw new Error('gx engine closed');
     if (handedOff) throw new Error('gx engine handed off its session; reopen it to continue');
-    if (active) throw new Error('gx engine already has an active turn');
+    if (active || decidingRecovery) throw new Error('gx engine already has an active turn');
   }
-  function prompt(input, { signal, turnId = 'turn_' + randomUUID(), yieldAt } = {}) {
+  function checkAmbiguousCallback(callback) {
+    if (callback !== undefined && typeof callback !== 'function') throw new TypeError('onAmbiguous must be a function');
+  }
+  function prompt(input, { signal, turnId = 'turn_' + randomUUID(), yieldAt, onAmbiguous } = {}) {
+    checkAmbiguousCallback(onAmbiguous);
     checkIdle();
     if (typeof turnId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(turnId)) throw new TypeError('invalid turnId');
-    if (resumable && turnId === savedTurnId) return start([], signal, turnId, true, false, yieldAt);
+    if (resumable && turnId === savedTurnId) return start([], signal, turnId, true, false, yieldAt, false, onAmbiguous);
     if (turnId === lastTurnId) return start([], signal, turnId, false, false, yieldAt, true);
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
     if (!Array.isArray(blocks) || !blocks.length) throw new TypeError('expected prompt text or content blocks');
     return start(blocks, signal, turnId, false, false, yieldAt);
   }
-  function resume({ signal, yieldAt } = {}) {
+  function resume({ signal, yieldAt, onAmbiguous } = {}) {
+    checkAmbiguousCallback(onAmbiguous);
     checkIdle();
-    if (resumable) return start([], signal, savedTurnId, true, false, yieldAt);
+    if (resumable) return start([], signal, savedTurnId, true, false, yieldAt, false, onAmbiguous);
     if (!nextFollowUp) return null;
     return startFollowUp(nextFollowUp, signal, yieldAt);
   }
@@ -291,12 +297,25 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     });
     return Object.assign(started, { id, accepted });
   }
-  function start(blocks, signal, turnId, recovery, followUp = false, yieldAt, alreadyEnded = false) {
+  function start(blocks, signal, turnId, recovery, followUp = false, yieldAt, alreadyEnded = false, onAmbiguous) {
     if (yieldAt !== undefined && (!Number.isSafeInteger(yieldAt) || yieldAt <= 0)) {
       throw new TypeError('yieldAt must be a positive integer in milliseconds since the epoch');
     }
     if (signal !== undefined && (typeof signal?.addEventListener !== 'function' || typeof signal?.removeEventListener !== 'function')) {
       throw new TypeError('prompt signal must be an AbortSignal');
+    }
+    const rerun = [];
+    if (recovery && onAmbiguous && !signal?.aborted) {
+      decidingRecovery = true;
+      try {
+        for (const call of runningCalls) {
+          let input;
+          try { input = JSON.parse(call.arguments); } catch { input = call.arguments; }
+          if (onAmbiguous({ executionId: call.id, name: call.name, input }) === 'rerun') rerun.push(call.id);
+          if (signal?.aborted) break;
+        }
+      } finally { decidingRecovery = false; }
+      checkIdle();
     }
     let yieldRequest, iteratorTaken = false, submitted = false;
     const events = new Readable({ objectMode: true, read() {} });
@@ -340,7 +359,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     } else {
       active = turn;
       signal?.addEventListener('abort', cancel, { once: true });
-      const params = { sessionId, prompt: blocks, _meta: { fx: { turnId, continueRecovery: recovery, followUp, yieldAt } } };
+      const params = { sessionId, prompt: blocks, _meta: { fx: { turnId, continueRecovery: recovery, ...(rerun.length && { rerun }), followUp, yieldAt } } };
       result = request('session/prompt', params, () => {
         // The acp.send observer can cancel before the frame reaches the core.
         submitted = !controller.signal.aborted;

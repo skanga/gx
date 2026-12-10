@@ -64,7 +64,16 @@ func (s *server) sessionInfo(saved *session.Session) error {
 	update := object{"sessionUpdate": "session_info_update", "title": title, "updatedAt": updated.UTC().Format(time.RFC3339Nano)}
 	if s.embeddedClient {
 		id, pending, last := saved.ClientTurns()
-		update["_meta"] = object{"fx": object{"resumable": pending, "turnId": id, "lastTurnId": last, "nextFollowUp": saved.NextFollowUp().ID}}
+		details := object{"resumable": pending, "turnId": id, "lastTurnId": last, "nextFollowUp": saved.NextFollowUp().ID}
+		if calls := saved.AmbiguousCalls(); len(calls) > 0 {
+			running := make([]object, 0, len(calls))
+			for _, op := range calls {
+				call := op.Call
+				running = append(running, object{"id": call.ID, "name": call.Name, "arguments": call.Arguments})
+			}
+			details["runningCalls"] = running
+		}
+		update["_meta"] = object{"fx": details}
 	}
 	return s.update(saved.ID(), update)
 }

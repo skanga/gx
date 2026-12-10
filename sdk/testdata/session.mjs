@@ -11,8 +11,13 @@ const writable = new Socket({ fd: 4, readable: false, writable: true });
 writable.once('finish', () => writable.destroy());
 let approvals = 0, turn, abortOnSend, pressure;
 const sent = [];
+let runningCalls;
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
   onEvent(event) {
+    if (event.type === 'acp.receive') {
+      const calls = event.message.params?.update?._meta?.fx?.runningCalls;
+      if (calls) runningCalls = calls;
+    }
     if (event.type === 'output.backpressure') pressure?.resolve(event);
     if (event.type === 'acp.send') {
       sent.push(event.message.method);
@@ -20,7 +25,7 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
     }
   },
   workspace, sessionId, checkpoint: scenario === 'restore' ? await readFile(join(workspace, 'saved.fxcp')) : undefined, confirm: async ({ toolCall }) => {
-    assert.equal(toolCall.title.includes(scenario === 'pressure' ? 'write_file' : 'read_file'), true);
+    assert.equal(toolCall.title.includes(['pressure', 'rerun'].includes(scenario) ? 'write_file' : 'read_file'), true);
     approvals++;
     if (scenario === 'yield' && !sessionId) {
       const a = turn.yield();
@@ -182,6 +187,42 @@ try {
     assert.ok(saved instanceof Uint8Array);
     assert.equal(Buffer.from(saved.subarray(0, 4)).toString(), 'FXCP');
     if (scenario === 'checkpoint') await writeFile(join(workspace, 'saved.fxcp'), saved);
+  } else if (scenario === 'rerun') {
+    assert.throws(() => engine.resume({ onAmbiguous: 'rerun' }), /onAmbiguous must be a function/);
+    const before = sent.length;
+    assert.throws(() => engine.resume({ onAmbiguous() { throw new Error('decision unavailable'); } }), /decision unavailable/);
+    const abort = new AbortController();
+    const cancelled = engine.resume({ signal: abort.signal, onAmbiguous() { abort.abort(); return 'rerun'; } });
+    assert.equal((await cancelled.result).stopReason, 'cancelled');
+    assert.equal(sent.length, before);
+    const asked = [];
+    const turn = engine.prompt('Retry the saved turn.', { turnId: 'unfinished', onAmbiguous(call) {
+      asked.push(call);
+      return 'rerun';
+    } });
+    const events = [];
+    for await (const event of turn) events.push(event);
+    assert.equal((await turn.result).stopReason, 'end_turn');
+    assert.deepEqual(asked, [{ executionId: 'in-flight', name: 'write_file', input: { path: 'unconfirmed.txt', content: 'unexpected' } }]);
+    const activity = events.filter(e => e.id === 'in-flight');
+    assert.deepEqual(activity.map(e => e.type), ['tool_start', 'tool_end']);
+    assert.equal(activity[1].isError, false);
+    assert.equal(approvals, 1);
+    assert.equal(await readFile(join(workspace, 'unconfirmed.txt'), 'utf8'), 'unexpected');
+  } else if (scenario === 'ambiguous') {
+    assert.deepEqual(runningCalls, [{ id: 'in-flight', name: 'write_file', arguments: '{"path":"unconfirmed.txt","content":"unexpected"}' }]);
+    const resumed = engine.resume();
+    const events = [];
+    for await (const event of resumed) events.push(event);
+    assert.equal((await resumed.result).stopReason, 'end_turn');
+    const [answer, ...other] = events.filter(event => event.id === 'in-flight');
+    assert.equal(answer.type, 'tool_end');
+    assert.equal(answer.name, 'write_file');
+    assert.equal(answer.isError, true);
+    assert.match(answer.content, /may have partly run/);
+    assert.equal(other.length, 0);
+    assert.equal(approvals, 0);
+    await assert.rejects(readFile(join(workspace, 'unconfirmed.txt')), { code: 'ENOENT' });
   } else if (scenario === 'pressure') await testOutputPressure();
   else if (scenario === 'yield') await testYield();
   else await testConversation();

@@ -319,6 +319,81 @@ func TestRecoverPendingInProcess(t *testing.T) {
 	}
 }
 
+func TestReopenedTurnIdentifiesOnlyAmbiguousCalls(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "check files"}, "system", false))
+	done := model.Call{ID: "done", Name: "read_file", Arguments: `{"path":"first"}`}
+	running := model.Call{ID: "running", Name: "read_file", Arguments: `{"path":"second"}`}
+	queued := model.Call{ID: "queued", Name: "read_file", Arguments: `{"path":"third"}`}
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: []model.Call{done, running, queued}}))
+	requireOK(t, s.Start(done, "allowed"))
+	requireOK(t, s.Finish(done.ID, "completed", "first file", nil))
+	requireOK(t, s.Start(running, "allowed"))
+	requireOK(t, s.Close())
+	reopened, err := OpenID(root, repo, s.ID())
+	requireOK(t, err)
+	defer reopened.Close()
+	if got := reopened.AmbiguousCalls(); len(got) != 1 || got[0].Call != running || got[0].Result != unfinishedToolResult {
+		t.Fatalf("ambiguous calls after reopen: %+v", got)
+	}
+	requireOK(t, reopened.Append(model.Message{Role: "assistant", Content: "checked"}))
+	if got := reopened.AmbiguousCalls(); len(got) != 0 {
+		t.Fatalf("already answered batch offered again: %+v", got)
+	}
+}
+
+func TestRecoveryDecisionsSurviveAnotherInterruptedExecution(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	calls := []model.Call{{ID: "keep", Name: "read_file"}, {ID: "retry", Name: "read_file"}}
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "check files"}, "system", false))
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: calls}))
+	for _, call := range calls {
+		requireOK(t, s.Start(call, "allowed"))
+	}
+	requireOK(t, s.RecoverPending())
+	for _, ids := range [][]string{{"unknown"}, {"retry", "retry"}} {
+		if err := s.ReplayAmbiguous(ids, func([]model.Call) error {
+			t.Fatal("invalid recovery selection executed")
+			return nil
+		}); err == nil {
+			t.Fatal("accepted invalid selection", ids)
+		}
+	}
+	answered, err := s.AnswerAmbiguous([]string{"retry"})
+	requireOK(t, err)
+	if len(answered) != 1 || answered[0].Call.ID != "keep" {
+		t.Fatal(answered)
+	}
+	requireOK(t, s.ReplayAmbiguous([]string{"retry"}, func(batch []model.Call) error {
+		return s.Start(batch[0], "confirmed again")
+	}))
+	requireOK(t, s.Close())
+	reopened, err := OpenID(root, repo, s.ID())
+	requireOK(t, err)
+	defer reopened.Close()
+	if got := reopened.AmbiguousCalls(); len(got) != 1 || got[0].Call.ID != "retry" {
+		t.Fatalf("after second interruption: %+v", got)
+	}
+	requireOK(t, reopened.ReplayAmbiguous([]string{"retry"}, func(batch []model.Call) error {
+		return reopened.Skip(batch[0], "denied", "host denied")
+	}))
+	ops := reopened.Operations()
+	if len(ops) != 2 || ops[0].Status != "uncertain" || ops[1].Status != "denied" {
+		t.Fatal(ops)
+	}
+	var receipts []string
+	for _, m := range reopened.Messages() {
+		if m.Role == "tool" {
+			receipts = append(receipts, m.Content)
+		}
+	}
+	if !reflect.DeepEqual(receipts, []string{unfinishedToolResult, "host denied"}) {
+		t.Fatal(receipts)
+	}
+}
+
 func TestResumeFromAnotherWorkspace(t *testing.T) {
 	root, origin, destination := t.TempDir(), testutil.Workspace(t), testutil.Workspace(t)
 	s := newSession(t, root, origin)

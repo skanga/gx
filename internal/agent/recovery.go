@@ -20,7 +20,7 @@ func (a *Agent) repeatOf(action *workspace.Action) string {
 		if op.RepeatOf != "" {
 			resolved[op.RepeatOf] = true
 		}
-		if op.Status != "uncertain" || resolved[op.Call.ID] {
+		if op.Status != "uncertain" || resolved[op.Call.ID] || op.Call.ID == action.Call.ID {
 			continue
 		}
 		if repeatedAction(a.Workspace.Root, op, action) {

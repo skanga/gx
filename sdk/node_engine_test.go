@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"gx/internal/model"
+	"gx/internal/session"
 	"gx/sdk"
 )
 
@@ -32,7 +34,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 8; run++ {
+	for run := 0; run < 10; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -66,6 +68,30 @@ func TestNodeEngineTurns(t *testing.T) {
 		if run == 7 {
 			scenario = "pressure"
 		}
+		if run >= 8 {
+			scenario = "ambiguous"
+			if run == 9 {
+				scenario = "rerun"
+			}
+			stored, err := session.Open(state, root, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id = stored.ID()
+			call := model.Call{ID: "in-flight", Name: "write_file", Arguments: `{"path":"unconfirmed.txt","content":"unexpected"}`}
+			if err := stored.BeginTurn(model.Message{Role: "user", Content: "Write a file.", ClientTurnID: "unfinished"}, "system", false); err != nil {
+				t.Fatal(err)
+			}
+			if err := stored.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := stored.Start(call, "allowed"); err != nil {
+				t.Fatal(err)
+			}
+			if err := stored.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
 		requests := 0
 		client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Path == "/v1/models" {
@@ -76,6 +102,12 @@ func TestNodeEngineTurns(t *testing.T) {
 				return nil, err
 			}
 			requests++
+			if scenario == "ambiguous" && bytes.Count(body, []byte("may have partly run")) != 1 {
+				t.Error("model did not receive exactly one uncertainty receipt")
+			}
+			if scenario == "rerun" && (bytes.Contains(body, []byte("may have partly run")) || bytes.Count(body, []byte(`"tool_call_id":"in-flight"`)) != 1) {
+				t.Error("rerun must replace the original receipt with one tool result")
+			}
 			if scenario == "pressure" {
 				if requests >= 6 {
 					return response(r, `{"choices":[{"delta":{"content":"Part."},"finish_reason":"length"}],"usage":{"prompt_tokens":5,"completion_tokens":7}}`), nil
@@ -203,6 +235,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if (run == 5 && requests != 2) || (run == 6 && requests != 1) {
 			t.Fatalf("checkpoint scenario %d made %d requests", run, requests)
+		}
+		if run >= 8 && requests != 1 {
+			t.Fatalf("ambiguous recovery made %d model requests", requests)
 		}
 		if run == 7 && requests != 8 {
 			t.Fatalf("output pressure scenario made %d requests", requests)
