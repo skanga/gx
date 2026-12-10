@@ -141,3 +141,31 @@ func TestRebuiltRequestCapacity(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexCatalogUsesVisibleModelMetadata(t *testing.T) {
+	const reviewer = `{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}`
+	const hidden = `{"visibility":"hide","supported_in_api":true,"context_window":"private","input_modalities":false}`
+	const unsupported = `{"visibility":"list","supported_in_api":false,"slug":42}`
+	const visible = `{"slug":"visible","visibility":"list","supported_in_api":true,"input_modalities":["text","image"],"supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}],"additional_speed_tiers":["fast"],"context_window":272000}`
+	rows, err := codexModels([]byte(`{"models":[` + strings.Join([]string{hidden, reviewer, unsupported, visible}, ",") + `]}`))
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("visible catalog rows %v, error %v", rows, err)
+	}
+	if rows[0].ID != codexReviewer || rows[0].ImageInput == nil || *rows[0].ImageInput {
+		t.Fatalf("model without image modality: %+v", rows[0])
+	}
+	row := rows[1]
+	if row.ID != "visible" || row.ImageInput == nil || !*row.ImageInput || !row.Fast || row.ContextWindow != 272000 || strings.Join(row.Efforts, " ") != "low high" {
+		t.Fatalf("visible model lost its capabilities: %+v", row.Capabilities)
+	}
+	for _, field := range []string{
+		`"input_modalities":[` + strings.Repeat(`"text",`, 32) + `"image"]`,
+		`"input_modalities":null`, `"input_modalities":[null]`,
+		`"additional_speed_tiers":null`, `"supported_reasoning_levels":null`,
+	} {
+		body := `{"models":[` + strings.TrimSuffix(reviewer, "}") + "," + field + `}]}`
+		if _, err := codexModels([]byte(body)); err == nil {
+			t.Errorf("accepted invalid metadata %s", field)
+		}
+	}
+}

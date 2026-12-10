@@ -291,44 +291,32 @@ func validModelID(id string) bool {
 	return id != "" && len(id) <= 1024 && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
 }
 
+// Codex exposes metadata only for API-supported, listed models. A hidden
+// model's private metadata can have a different shape from a public entry.
 func codexModels(b []byte) ([]CatalogModel, error) {
-	var catalog struct {
-		Models []struct {
-			ContextWindow uint32   `json:"context_window"`
-			MaxOutput     uint32   `json:"max_output_tokens"`
-			Modalities    []string `json:"input_modalities"`
-			Slug          string
-			Visibility    string
-			Supported     *bool                     `json:"supported_in_api"`
-			Levels        []struct{ Effort string } `json:"supported_reasoning_levels"`
-			Tiers         []string                  `json:"additional_speed_tiers"`
-		}
-	}
+	var catalog struct{ Models []json.RawMessage }
 	if err := json.Unmarshal(b, &catalog); err != nil || catalog.Models == nil || len(catalog.Models) > 128 {
 		return nil, errors.New("invalid Codex model catalog")
 	}
 	var rows []CatalogModel
 	hasReviewer := false
-	for _, m := range catalog.Models {
-		if m.Supported == nil || m.Visibility == "" {
+	for _, raw := range catalog.Models {
+		var listing struct {
+			Visibility string
+			Supported  *bool `json:"supported_in_api"`
+		}
+		if json.Unmarshal(raw, &listing) != nil || listing.Supported == nil || listing.Visibility == "" {
 			return nil, errors.New("missing Codex model visibility or API support")
 		}
-		if !*m.Supported || m.Visibility != "list" {
+		if !*listing.Supported || listing.Visibility != "list" {
 			continue
 		}
-		if !validModelID(m.Slug) || strings.Contains(m.Slug, " ") || len(m.Levels) > 16 || len(m.Tiers) > 32 {
-			return nil, errors.New("invalid Codex model entry")
+		row, err := codexModelEntry(raw)
+		if err != nil {
+			return nil, err
 		}
-		caps := &Capabilities{ImageInput: imageCapability(m.Modalities), ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutput, Efforts: []string{}, Fast: slices.Contains(m.Tiers, "fast")}
-		for _, level := range m.Levels {
-			effort, err := model.ParseEffort(level.Effort)
-			if err != nil {
-				return nil, errors.New("invalid Codex model effort")
-			}
-			caps.Efforts = append(caps.Efforts, effort)
-		}
-		rows = append(rows, CatalogModel{ID: m.Slug, Source: "Codex", Capabilities: caps})
-		if m.Slug == codexReviewer {
+		rows = append(rows, row)
+		if row.ID == codexReviewer {
 			hasReviewer = true
 		}
 	}
@@ -336,6 +324,61 @@ func codexModels(b []byte) ([]CatalogModel, error) {
 		return nil, fmt.Errorf("Codex catalog is missing permission reviewer %s", codexReviewer)
 	}
 	return rows, nil
+}
+
+func codexModelEntry(raw json.RawMessage) (CatalogModel, error) {
+	var m struct {
+		Slug          string
+		ContextWindow uint32          `json:"context_window"`
+		MaxOutput     uint32          `json:"max_output_tokens"`
+		Modalities    json.RawMessage `json:"input_modalities"`
+		Tiers         json.RawMessage `json:"additional_speed_tiers"`
+		Levels        json.RawMessage `json:"supported_reasoning_levels"`
+	}
+	if json.Unmarshal(raw, &m) != nil || !validModelID(m.Slug) || strings.Contains(m.Slug, " ") {
+		return CatalogModel{}, errors.New("invalid Codex model entry")
+	}
+	image, err := codexListContains(m.Modalities, "image")
+	if err != nil {
+		return CatalogModel{}, err
+	}
+	fast, err := codexListContains(m.Tiers, "fast")
+	if err != nil {
+		return CatalogModel{}, err
+	}
+	var levels []struct{ Effort string }
+	if m.Levels != nil && (json.Unmarshal(m.Levels, &levels) != nil || levels == nil || len(levels) > 16) {
+		return CatalogModel{}, errors.New("invalid Codex reasoning levels")
+	}
+	caps := &Capabilities{ImageInput: &image, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutput, Efforts: make([]string, 0, len(levels)), Fast: fast}
+	for _, level := range levels {
+		effort, err := model.ParseEffort(level.Effort)
+		if err != nil {
+			return CatalogModel{}, errors.New("invalid Codex model effort")
+		}
+		caps.Efforts = append(caps.Efforts, effort)
+	}
+	return CatalogModel{ID: m.Slug, Source: "Codex", Capabilities: caps}, nil
+}
+
+func codexListContains(raw json.RawMessage, value string) (bool, error) {
+	if raw == nil {
+		return false, nil
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil || items == nil || len(items) > 32 {
+		return false, errors.New("invalid Codex model capability list")
+	}
+	for _, item := range items {
+		var name *string
+		if json.Unmarshal(item, &name) != nil || name == nil {
+			return false, errors.New("invalid Codex model capability")
+		}
+		if *name == value {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ContextWindow reports capacity already advertised for the active model.

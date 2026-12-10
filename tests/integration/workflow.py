@@ -491,6 +491,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                  supported_reasoning_levels=[{"effort": "minimal"}, {"effort": "high"}]),
             dict(slug="gpt-5.6-luna", visibility="list", supported_in_api=True),
         ]
+        if self.headers.get("Authorization") == "Bearer model-completion-fixture":
+            models.append(dict(visibility="hide", supported_in_api=True, input_modalities=123))
+            models.append(dict(visibility="list", supported_in_api=False, slug=42))
         body = json.dumps({"data": chat_catalog} if self.path == "/v1/models" else {"models": models}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
