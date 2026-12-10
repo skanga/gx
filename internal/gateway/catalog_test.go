@@ -161,3 +161,93 @@ func TestCatalogRequiresTeamForSavedLogin(t *testing.T) {
 		t.Fatalf("selected team catalog: %+v, %v", cat, err)
 	}
 }
+
+func TestGatewayPickerHighlightsAndRetainsCatalog(t *testing.T) {
+	ids := strings.Fields("openai/gpt-8-mini anthropic/claude-sonnet-9 google/gemini-4-hydrogen google/future openai/gpt-3 openai/gpt-4 openai/gpt-5 openai/gpt-6-codex google/gemini-4-carbon google/gemini-4-neon anthropic/claude-opus-5 anthropic/claude-fable-4 xai/grok-build-2 deepseek/deepseek-flash deepseek/deepseek-pro minimax/minimax-m3 zai/glm-6-fast zai/glm-5 openai/gpt-5")
+	cat := Catalog{}
+	for i, id := range ids {
+		cat.Entries = append(cat.Entries, CatalogEntry{ID: id, released: int64(i + 1)})
+	}
+	cat.Entries[13].released = cat.Entries[14].released
+	cat.Entries[14].Vision = true
+	rows := cat.PickerEntries()
+	var got []string
+	for _, row := range rows {
+		got = append(got, row.ID)
+	}
+	want := strings.Fields("anthropic/claude-fable-4 openai/gpt-5 xai/grok-build-2 anthropic/claude-opus-5 zai/glm-5 deepseek/deepseek-pro minimax/minimax-m3 deepseek/deepseek-flash google/gemini-4-neon google/gemini-4-carbon google/gemini-4-hydrogen openai/gpt-6-codex openai/gpt-8-mini anthropic/claude-sonnet-9 google/future openai/gpt-3 openai/gpt-4 zai/glm-6-fast")
+	if !slices.Equal(got, want) || !rows[5].Vision || cat.Entries[0].ID != ids[0] {
+		t.Fatalf("picker order or metadata changed: %+v", rows)
+	}
+}
+
+func TestGatewaySourcePicksFeaturedOrSavedModel(t *testing.T) {
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	http.DefaultTransport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"acme/tool","tags":["tool-use"]},{"id":"openai/gpt-5"}]}`))}, nil
+	})
+	for _, tc := range []struct{ saved, want string }{{"", "openai/gpt-5"}, {"missing", "openai/gpt-5"}, {"acme/tool", "acme/tool"}} {
+		got, err := ModelForSource(context.Background(), "ai_gateway_api_key", tc.saved)
+		if got != tc.want || err != nil {
+			t.Fatalf("saved %q: got %q, %v; want %q", tc.saved, got, err, tc.want)
+		}
+	}
+}
+
+// Port of fx's full Gateway catalog highlight fixture.
+func TestGatewayPickerProviderHighlights(t *testing.T) {
+	entries, err := parseCatalog([]byte(`{"data":[
+{"id":"anthropic/claude-opus-4.8","type":"language","released":50,"tags":["tool-use"]},
+{"id":"anthropic/claude-opus-4.7","type":"language","released":40,"tags":["tool-use"]},
+{"id":"anthropic/claude-opus-4.6","type":"language","released":30,"tags":["tool-use"]},
+{"id":"anthropic/claude-opus-4.5","type":"language","released":20,"tags":["tool-use"]},
+{"id":"anthropic/claude-sonnet-4.6","type":"language","released":60,"tags":["tool-use"]},
+{"id":"alibaba/qwen3.7-max","type":"language","released":130,"tags":["tool-use"]},
+{"id":"alibaba/qwen3.7-plus","type":"language","released":120,"tags":["tool-use"]},
+{"id":"openai/gpt-5.5","type":"language","released":90,"tags":["tool-use"]},
+{"id":"openai/gpt-5.5-pro","type":"language","released":90,"tags":["tool-use"]},
+{"id":"openai/gpt-5.4","type":"language","released":85,"tags":["tool-use"]},
+{"id":"openai/gpt-5.4-mini","type":"language","released":85,"tags":["tool-use"]},
+{"id":"openai/gpt-5.3-codex","type":"language","released":80,"tags":["tool-use"]},
+{"id":"openai/gpt-5.2-codex","type":"language","released":70,"tags":["tool-use"]},
+{"id":"openai/gpt-5.2","type":"language","released":70,"tags":["tool-use"]},
+{"id":"openai/o3","type":"language","released":110,"tags":["tool-use"]},
+{"id":"openai/gpt-oss-120b","type":"language","released":100,"tags":["tool-use"]},
+{"id":"xai/grok-build-0.1","type":"language","released":95,"tags":["tool-use"]},
+{"id":"google/gemini-3.1-pro-preview","type":"language","released":120,"tags":["tool-use"]},
+{"id":"zai/glm-5.2","type":"language","released":100,"tags":["tool-use"]},
+{"id":"zai/glm-5.2-fast","type":"language","released":100,"tags":["tool-use"]},
+{"id":"zai/glm-5.1","type":"language","released":90,"tags":["tool-use"]},
+{"id":"zai/glm-5","type":"language","released":80,"tags":["tool-use"]},
+{"id":"deepseek/deepseek-v4-test","type":"language","released":110,"tags":["tool-use"]},
+{"id":"deepseek/deepseek-v4-flash","type":"language","released":110,"tags":["tool-use"]},
+{"id":"deepseek/deepseek-v4-pro","type":"language","released":110,"tags":["tool-use"]},
+{"id":"minimax/minimax-m3","type":"language","released":140,"tags":["tool-use"]},
+{"id":"minimax/minimax-m2.7","type":"language","released":130,"tags":["tool-use"]}
+]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := (Catalog{Entries: entries}).PickerEntries()
+	want := strings.Fields("openai/gpt-5.5 xai/grok-build-0.1 anthropic/claude-opus-4.8 zai/glm-5.2 deepseek/deepseek-v4-pro minimax/minimax-m3 alibaba/qwen3.7-max alibaba/qwen3.7-plus anthropic/claude-opus-4.7 anthropic/claude-opus-4.6")
+	if len(rows) != len(entries) {
+		t.Fatalf("got %d of %d entries", len(rows), len(entries))
+	}
+	for i, id := range want {
+		if rows[i].ID != id {
+			t.Errorf("row %d: got %s, want %s", i, rows[i].ID, id)
+		}
+	}
+	seen := map[string]bool{}
+	for _, m := range rows {
+		seen[m.ID] = true
+	}
+	for _, m := range entries {
+		if !seen[m.ID] {
+			t.Errorf("missing %s", m.ID)
+		}
+	}
+}

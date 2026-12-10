@@ -96,7 +96,7 @@ func (c *Client) gatewayModels(ctx context.Context, browse bool, credential [sha
 	}
 	rows := make([]CatalogModel, 0, len(cat.Entries))
 	denied := cat.PublicNotice != "" || c.teamHasNoPass()
-	for _, m := range cat.Entries {
+	for _, m := range cat.PickerEntries() {
 		rows = append(rows, CatalogModel{ID: m.ID, Source: "gateway", FastVariantOf: m.FastVariantOf, Capabilities: &Capabilities{TokenPass: m.TokenPass && !denied, ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: slices.Clone(m.Efforts), Fast: m.Fast, Ultrafast: m.Ultrafast}})
 	}
 	return rows, notice, nil

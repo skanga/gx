@@ -124,7 +124,7 @@ func ModelForSource(ctx context.Context, source, preferredModel string) (string,
 	if len(catalog.Entries) == 0 {
 		return "", errors.New("target model catalog is empty")
 	}
-	return catalog.Entries[0].ID, nil
+	return catalog.PickerEntries()[0].ID, nil
 }
 
 func fetchCatalog(ctx context.Context, publicFallback bool) (Catalog, error) {
@@ -334,6 +334,10 @@ var providers = []string{"anthropic", "openai", "google", "xai", "deepseek", "me
 var geminiLineup = []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"}
 var majorVersion = regexp.MustCompile(`(gpt|grok)-([0-9]+)`)
 
+func catalogWords(lower string) []string {
+	return strings.FieldsFunc(lower, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') })
+}
+
 func modelRank(id string) (tier, provider, lineup int) {
 	prefix, _, hasPrefix := strings.Cut(id, "/")
 	provider = slices.Index(providers, prefix)
@@ -346,7 +350,7 @@ func modelRank(id string) (tier, provider, lineup int) {
 	}
 	lineup = len(geminiLineup)
 	lower := strings.ToLower(id)
-	words := strings.FieldsFunc(lower, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') })
+	words := catalogWords(lower)
 	switch {
 	case strings.Contains(lower, "preview") || slices.Contains(words, "beta"):
 		tier = 4

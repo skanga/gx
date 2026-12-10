@@ -50,7 +50,7 @@ func checkTeam(ctx context.Context, token, id string) teamCheck {
 		}
 		if err == nil {
 			ids := make([]string, 0, len(catalog.Entries))
-			for _, m := range catalog.Entries {
+			for _, m := range catalog.PickerEntries() {
 				ids = append(ids, m.ID)
 			}
 			return teamCheck{models: ids}
