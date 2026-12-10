@@ -13,6 +13,36 @@ import (
 	"gx/internal/workspace"
 )
 
+func TestCommandFilePickerOwnership(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		draft string
+		want  bool
+	}{
+		{"/review @src/main.go", true},
+		{"/mcpx @src/main.go", true},
+		{"explain /mcp @src/main.go", true},
+		{"/MODEL @src/main.go", true},
+		{" \t/mcp\tadd memory npx @scope/pkg", false},
+		{"\n/mcp add memory npx @scope/pkg", false},
+		{"/hooks test @scope/pkg", false},
+		{"/hook test @scope/pkg", false},
+		{"/copy @file", false},
+		{"/effort @file", false},
+		{"/model @provider", false},
+		{"/login @provider", false},
+		{"/provider @vercel", false},
+	} {
+		draft := []rune(tc.draft)
+		for _, cursor := range []int{len(draft), len(draft) - 1} {
+			_, got := composerFileQuery(draft, cursor, root)
+			if got != tc.want {
+				t.Errorf("file picker for %q at %d = %v, want %v", tc.draft, cursor, got, tc.want)
+			}
+		}
+	}
+}
+
 func TestExplicitPathSelectionRechecksKind(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "example.txt")

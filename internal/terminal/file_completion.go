@@ -21,8 +21,31 @@ type fileQuery struct {
 	prefix, name, parent string
 }
 
+// A few commands own their argument picker or accept literal package names.
+func commandOwnsFileQuery(text []rune) bool {
+	for len(text) > 0 && strings.ContainsRune(" \t\r\n", text[0]) {
+		text = text[1:]
+	}
+	if len(text) == 0 || text[0] != '/' {
+		return false
+	}
+	for i, r := range text {
+		if r != ' ' && r != '\t' {
+			continue
+		}
+		switch string(text[:i]) {
+		case "/mcp", "/hook", "/hooks":
+			return true
+		case "/copy", "/model", "/effort", "/provider", "/login":
+			return r == ' '
+		}
+		break
+	}
+	return false
+}
+
 func composerFileQuery(text []rune, cursor int, root string) (fileQuery, bool) {
-	if len(text) == 0 || text[0] == '/' {
+	if cursor < 0 || cursor > len(text) || commandOwnsFileQuery(text) {
 		return fileQuery{}, false
 	}
 	for i := 0; i < cursor; i++ {

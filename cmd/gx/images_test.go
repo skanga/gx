@@ -90,7 +90,11 @@ func (imageFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		if err != nil || !bytes.Equal(content, []byte(im.data)) {
 			return nil, fmt.Errorf("incorrect saved image at %s", matches[0])
 		}
-		quoted, _ := json.Marshal(matches[0])
+		savedPath, err := filepath.EvalSymlinks(matches[0])
+		if err != nil {
+			return nil, err
+		}
+		quoted, _ := json.Marshal(savedPath)
 		fmt.Fprintf(&notes, "[Image #%d (%s) is saved at %s.]\n", i+1, im.mime, quoted)
 	}
 	want := []map[string]any{{"type": textType, "text": notes.String() + "compare"}}

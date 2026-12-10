@@ -6043,6 +6043,13 @@ t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == "@first-episode-late.txt please"
 
+# Ordinary slash arguments can complete paths. MCP package arguments remain literal.
+os.write(t.fd, b"/review @first-episode-late")
+t.expect(b"\x1b[1mfirst-episode-late\x1b[0m.txt")
+os.write(t.fd, b"\t")
+t.expect(b"gx> /review @first-episode-late.txt ")
+os.write(t.fd, b"\x15")
+
 # Complete inside a quoted mention and continue typing before the original tail.
 os.write(t.fd, b'Before @"./first" after')
 t.expect(b'gx> Before @"./first" after')
