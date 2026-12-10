@@ -403,6 +403,42 @@ func (t *Terminal) effortLevels(catalog []provider.CatalogModel) []string {
 	return levels
 }
 
+// effortCompletions preserves the model's declared order and prefers direct
+// matches. Tab on the bare command anchors an empty query to the active level.
+func effortCompletions(levels []string, current, query string, anchor bool) ([]slashCommand, int) {
+	if len(levels) < 2 {
+		return nil, 0
+	}
+	current = model.EffectiveEffort(levels, current)
+	query = strings.TrimSpace(query)
+	if level, err := model.ParseEffort(query); err == nil && level == "auto" {
+		query = "default"
+	}
+	var rows []slashCommand
+	for _, level := range levels {
+		label := level
+		if level == "auto" {
+			label = "default"
+		}
+		if rank := menuMatch(query, 1, label); rank > 0 {
+			row := slashCommand{name: label, rank: rank}
+			if level == current {
+				row.description = "current"
+			}
+			rows = append(rows, row)
+		}
+	}
+	if slices.ContainsFunc(rows, func(row slashCommand) bool { return row.rank >= 3 }) {
+		rows = slices.DeleteFunc(rows, func(row slashCommand) bool { return row.rank < 3 })
+	}
+	for i, row := range rows {
+		if strings.EqualFold(query, row.name) || query == "" && anchor && row.description == "current" {
+			return rows, i
+		}
+	}
+	return rows, 0
+}
+
 // effortPicker handles direct choices and builds the menu from the same list.
 func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, cycle bool) *sessionPicker {
 	levels := t.effortLevels(catalog)

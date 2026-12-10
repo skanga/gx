@@ -86,6 +86,7 @@ type composer struct {
 	loadSkills        func() []workspace.Skill
 	launchOptions     func() []slashCommand
 	themeOptions      func() []slashCommand
+	effortOptions     func() ([]string, string)
 	providerOptions   func() ([]string, string)
 	googleMethods     bool
 	gatewayMethods    bool

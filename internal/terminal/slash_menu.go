@@ -76,6 +76,9 @@ type slashMenu struct {
 	themeRows       []slashCommand
 	loaded          time.Time
 	watchServers    bool
+	effortRequested bool
+	effortAnchor    bool
+	effortHasLevels bool
 }
 
 // Keep the labels and fingerprints, so an open picker need not retain the replies.
@@ -132,6 +135,14 @@ func (m *slashMenu) update(c *composer) {
 		m.copySnapshot = nil
 		m.copyLabels = nil
 	}
+	effortMenu := name == "/effort" && hasArg && c.effortOptions != nil
+	if (m.command == "/effort") != effortMenu {
+		m.dismissed = false
+	}
+	if !effortMenu {
+		m.effortRequested, m.effortAnchor = false, false
+	}
+	m.effortHasLevels = false
 	if name != "/launch" || !hasArg {
 		m.launchRows = nil
 	}
@@ -168,7 +179,7 @@ func (m *slashMenu) update(c *composer) {
 		return
 	}
 	providerMenu := (name == "/provider" || name == "/login") && c.providerOptions != nil
-	argumentMenu := copyMenu || hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
+	argumentMenu := effortMenu || copyMenu || hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
 		return
@@ -180,12 +191,19 @@ func (m *slashMenu) update(c *composer) {
 			m.copyLabels = nil
 		}
 	}
-	if m.dismissed || !copyMenu && c.cursor != len(c.text) {
+	if effortMenu {
+		m.command = spelling
+	}
+	if m.dismissed || !copyMenu && !effortMenu && c.cursor != len(c.text) {
 		return
 	}
 	if argumentMenu {
 		m.command = spelling
-		if providerMenu {
+		if effortMenu {
+			levels, current := c.effortOptions()
+			m.effortHasLevels = len(levels) > 1
+			m.items, m.selected = effortCompletions(levels, current, arg, m.effortAnchor)
+		} else if providerMenu {
 			filter := strings.TrimSpace(arg)
 			names, current := c.providerOptions()
 			// fx spells the built-in Gateway "vercel". Keep the alias available
@@ -461,6 +479,9 @@ func (c *composer) refreshServerMenu() bool {
 }
 
 func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata bool) []string {
+	if m.effortHasLevels && !m.dismissed && len(m.items) == 0 && width > 0 && height > 0 {
+		return []string{clipPanelText("no matching effort", width)}
+	}
 	if m.copySnapshot != nil && !m.dismissed && len(m.items) == 0 && width > 0 && height > 0 {
 		message := "no matching copy targets"
 		if m.copySnapshot.stale {
@@ -552,6 +573,11 @@ func (c *composer) slashKey(k key) bool {
 		}
 		return true
 	}
+	if k == 27 && m.command == "/effort" && !m.dismissed {
+		m.dismissed = true
+		m.items = nil
+		return true
+	}
 	if s := m.copySnapshot; s != nil {
 		switch k {
 		case '\t', '\r', '\n':
@@ -626,10 +652,12 @@ func (c *composer) slashKey(k key) bool {
 			return false
 		}
 		if k == '\t' {
+			openEffort := m.command == "" && item.name == "/effort"
 			if m.moreArguments || m.command == "" && item.takesArguments() {
 				command += " "
 			}
 			c.set(command)
+			c.slash.effortAnchor = openEffort
 			c.slash.update(c)
 			c.updateWorkspaceActions()
 			return true

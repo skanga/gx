@@ -402,3 +402,40 @@ func TestCopyPickerDismissalEndsOnTriggerChange(t *testing.T) {
 		t.Fatal("copy picker did not reopen after trigger changed")
 	}
 }
+
+func TestInlineEffortUsesModelLevels(t *testing.T) {
+	c := composer{effortOptions: func() ([]string, string) { return []string{"auto", "future-tier", "low", "high", "xhigh"}, "xhigh" }}
+	c.set("/effort")
+	c.slash.update(&c)
+	if !c.slashKey('\t') || string(c.text) != "/effort " || c.slash.items[c.slash.selected].name != "xhigh" {
+		t.Fatal("Tab on bare effort did not highlight active level", c.slash.items)
+	}
+	c.edit('h')
+	c.slash.update(&c)
+	if len(c.slash.items) != 2 || c.slash.items[0].name != "high" || c.slash.items[1].name != "xhigh" {
+		t.Fatal(c.slash.items)
+	}
+	c.slashKey(down)
+	if !c.slashKey('\t') || string(c.text) != "/effort xhigh" {
+		t.Fatal(string(c.text))
+	}
+	c.set("/effort ft")
+	c.slash.update(&c)
+	if c.slashKey('\r') || string(c.text) != "/effort future-tier" {
+		t.Fatal(string(c.text))
+	}
+	c.set("/effort bogus")
+	c.slash.update(&c)
+	if rows := c.slash.rows(80, 10, syntax.Palette{}, false); !slices.Equal(rows, []string{"no matching effort"}) {
+		t.Fatal(rows)
+	}
+	if !c.slashKey(27) || c.slashKey('\r') {
+		t.Fatal("dismissal or typed fallback failed")
+	}
+	c.effortOptions = func() ([]string, string) { return []string{"auto"}, "auto" }
+	c.set("/effort ")
+	c.slash.update(&c)
+	if len(c.slash.items) != 0 || len(c.slash.rows(80, 10, syntax.Palette{}, false)) != 0 {
+		t.Fatal("model without levels offered effort completion")
+	}
+}

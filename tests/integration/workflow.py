@@ -181,6 +181,11 @@ release_markdown = threading.Event()
 release_argument_frame = threading.Event()
 release_ask_reply = threading.Event()
 release_copy_reply = threading.Event()
+effort_catalog_started = threading.Event()
+release_effort_catalog = threading.Event()
+effort_catalog_requests = []
+effort_turn_started = threading.Event()
+release_effort_turn = threading.Event()
 chat_catalog = [{"id": "local-chat"}, {"id": "fixture", "input_modalities": ["text", "image"]}]
 overflow_at = None
 summary_requests = []
@@ -467,6 +472,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(503, b"{}")
             return
         assert self.path == "/v1/models" or self.path.startswith("/v1/models?client_version="), self.path
+        if self.headers.get("Authorization") == "Bearer effort-catalog-fixture":
+            effort_catalog_requests.append(self.path)
+            effort_catalog_started.set()
+            release_effort_catalog.wait(15)
         models = [
             dict(slug="fixture", visibility="list", supported_in_api=True, input_modalities=["text", "image"], additional_speed_tiers=["fast"],
                  supported_reasoning_levels=[{"effort": "minimal"}, {"effort": "high"}]),
@@ -1538,6 +1547,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             last_input = json.dumps(request.get("input", [])[-1:])
             if "Stream until interrupted." in last_input:
                 prompt = "Stream until interrupted."
+            elif "Hold the inline effort turn." in last_input:
+                effort_turn_started.set()
+                release_effort_turn.wait(15)
+                answer = "Held turn used " + request["reasoning"]["effort"]
+                self.mcp_reply(200, stream("codex", len(steps), answer), "text/event-stream")
+                return
             elif "Report the resumed reasoning effort." in last_input:
                 answer = "Received effort " + request["reasoning"]["effort"] + " and tier " + request.get("service_tier", "default")
                 self.mcp_reply(200, stream("codex", len(steps), answer), "text/event-stream")
@@ -3166,6 +3181,42 @@ editor_durable_recovery(1, reject_prompt="same process")
 editor_durable_recovery(1, reject_prompt="reload")
 steps = original_steps
 
+def check_inline_effort():
+    t = Terminal(extra_env={"GX_PROVIDER": "codex", "GX_API_KEY": "effort-catalog-fixture",
+                            "GX_HOME": str(repo.parent / "effort-completion-home")})
+    try:
+        os.write(t.fd, b"/effort ")
+        assert effort_catalog_started.wait(10)
+        t.send(b"mi")
+        t.expect(b"gx> /effort mi")
+        release_effort_catalog.set()
+        t.expect(b"Reasoning effort: minimal")
+        os.write(t.fd, b"/effort\t")
+        t.expect("❯ minimal".encode())
+        os.write(t.fd, b"\x1b[B\t")
+        t.expect(b"gx> /effort high")
+        os.write(t.fd, b"\r")
+        t.expect(b"Reasoning effort: high")
+        os.write(t.fd, b"/effort nonesuch")
+        t.expect(b"no matching effort")
+        os.write(t.fd, b"\r")
+        t.expect(b"Reasoning effort levels for fixture: default, minimal, high")
+        t.send(b"Hold the inline effort turn.")
+        assert effort_turn_started.wait(10)
+        t.send(b"/effort mi")
+        t.expect(b"Reasoning effort: minimal")
+        release_effort_turn.set()
+        t.expect(b"Held turn used high")
+        t.expect(b"7501;state=done")
+        t.send(b"Report the resumed reasoning effort.")
+        t.expect(b"Received effort low")
+        assert len(effort_catalog_requests) == 1, effort_catalog_requests
+    finally:
+        release_effort_turn.set()
+        release_effort_catalog.set()
+        t.close(terminate=True)
+
+
 for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("codex", True)]:
     ask = protocol == "codex" and not crash
     requests, reviews = [], []
@@ -3206,6 +3257,8 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         t.expect(b"Permission mode: ask")
         t.send(b"\x1b[A\x17auto")
         t.expect(b"Permission mode: auto")
+    if protocol == "codex" and not crash:
+        check_inline_effort()
     if protocol == "codex":
         t.send(b"/effort medium")
         t.expect(b"Reasoning effort levels for fixture: default, minimal, high")
