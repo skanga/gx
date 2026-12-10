@@ -70,14 +70,19 @@ func TestInterruptForegroundSandbox(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("provider fixture uses POSIX signal traps")
 	}
+	checkForegroundSandboxInterrupt(t, []string{"/bin/sh", "-c",
+		`trap 'echo stopped > acknowledged; exit 0' TERM
+        echo ready > ready
+        while :; do sleep 1; done`})
+}
+
+func checkForegroundSandboxInterrupt(t *testing.T, provider []string) {
+	t.Helper()
 	w := testWorkspace(t)
 	if err := os.Mkdir(filepath.Join(filepath.Dir(w.hookTrustPath), "sandbox"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	w.sandbox = &runner.Config{GraceMS: 1000, Provider: []string{"/bin/sh", "-c",
-		`trap 'echo stopped > acknowledged; exit 0' TERM
-        echo ready > ready
-        while :; do sleep 1; done`}}
+	w.sandbox = &runner.Config{GraceMS: 1000, Provider: provider}
 	action, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: `{"command":"wait","runner":"remote","yield_time_ms":10000}`})
 	if err != nil {
 		t.Fatal(err)
@@ -119,14 +124,19 @@ func TestEscalateSandboxStop(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("provider fixture uses POSIX signal traps")
 	}
+	checkSandboxStopEscalation(t, []string{"/bin/sh", "-c",
+		`trap 'echo received > stopping' TERM
+		echo ready > ready
+		while :; do sleep 0.1; done`})
+}
+
+func checkSandboxStopEscalation(t *testing.T, provider []string) {
+	t.Helper()
 	w := testWorkspace(t)
 	if err := os.Mkdir(filepath.Join(filepath.Dir(w.hookTrustPath), "sandbox"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	w.sandbox = &runner.Config{GraceMS: 10000, Provider: []string{"/bin/sh", "-c",
-		`trap 'echo received > stopping' TERM
-		echo ready > ready
-		while :; do sleep 0.1; done`}}
+	w.sandbox = &runner.Config{GraceMS: 10000, Provider: provider}
 	action, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: `{"command":"wait","runner":"remote","yield_time_ms":1}`})
 	if err != nil {
 		t.Fatal(err)
