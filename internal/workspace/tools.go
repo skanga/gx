@@ -161,7 +161,7 @@ func arguments(call model.Call) (map[string]string, error) {
 			if !ok {
 				return nil, fmt.Errorf("missing %s", key)
 			}
-			if (key == "path" || key == "query" || key == "command" || key == "old_string") && v == "" {
+			if (key == "path" || key == "query" || key == "command") && v == "" {
 				return nil, fmt.Errorf("%s must have a value", key)
 			}
 		}

@@ -771,3 +771,61 @@ func TestAttachedRuleLinkUsesOwningFolder(t *testing.T) {
 		}
 	}
 }
+
+func TestEditMatchFailureReportsBoundedContext(t *testing.T) {
+	w := testWorkspace(t)
+	for _, tc := range []struct{ file, old, lines string }{
+		{"a = 1; a = 1\nb = 2\na = 1\n", "a = 1", "found 3 occurrences, on lines 1, 3), provide more context\nLine 1 reads:\na = 1; a = 1\nLines 2-3 read:\nb = 2\na = 1"},
+		{"x\nx\nx\nx\nx\nx\nx\n", "x", "found 7 occurrences, on lines 1, 2, 3, 4, 5, ...), provide more context\nLine 1 reads:\nx\nLine 2 reads:\nx\nLine 3 reads:\nx"},
+		{"a\nb\n", "\n", "found 2 occurrences, on lines 1, 2), provide more context\nLine 1 reads:\na\nLine 2 reads:\nb"},
+		{"a = 1\r\nb = 2\r\na = 1\r\n", "a = 1", "found 2 occurrences, on lines 1, 3), provide more context\nLine 1 reads:\na = 1\nLines 2-3 read:\nb = 2\r\na = 1"},
+		{strings.Repeat("a", 2049), "a", "found 2049 occurrences, on line 1), provide more context"},
+	} {
+		put(t, w, "sample", tc.file)
+		args, _ := json.Marshal(map[string]string{"path": "sample", "old_string": tc.old, "new_string": "updated"})
+		action, err := w.Prepare(context.Background(), model.Call{Name: "edit_file", Arguments: string(args)})
+		var ambiguous *EditMatchFailure
+		if action != nil || !errors.As(err, &ambiguous) || strings.Contains(err.Error(), " reads:") {
+			t.Fatalf("unexpected preparation result %v, %v", action, err)
+		}
+		if got := ambiguous.WithLines(); got != "edit_file failed: old_string is not unique ("+tc.lines {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestClosestEditLines(t *testing.T) {
+	const file = "import os\n\ndef load(path):\n    with open(path) as f:\n        data = f.read()\n    return data.strip()\n\nTIMEOUT = 30 # secs\n"
+	for _, tc := range []struct{ content, old, want string }{
+		{file, "def load(path):\n  with open(path) as f:\n    text = f.read()\n  return data.strip()\n", "lines 3-6.\nThey currently read:\ndef load(path):\n    with open(path) as f:\n        data = f.read()\n    return data.strip()"},
+		{file, "TIMEOUT = 60", "line 8.\nIt currently reads:\nTIMEOUT = 30 # secs"},
+		{"[server]\r\nport = 8080\r\nhost = \"localhost\"\r\n", "port = 8080\nhost = \"localhost\"\n", "lines 2-3.\nThey currently read:\nport = 8080\r\nhost = \"localhost\""},
+		{strings.Repeat("a", 4097), strings.Repeat("a", 4096) + "b", ""},
+		{strings.Repeat("same\n", 100001), "same\ndifferent", ""},
+		{file, "unrelated", ""},
+	} {
+		want := editNotFound
+		if tc.want != "" {
+			want = "edit_file failed: old_string not found in file; the closest match is " + tc.want + "\nIf the change is already applied, do not retry this edit."
+		}
+		if got := closestEditHint(tc.content, tc.old); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestIdenticalAndEmptyEdit(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "empty", "")
+	for _, tc := range []struct{ old, replacement, want string }{
+		{"same", "same", "edit_file failed: old_string and new_string are identical"},
+		{"", "", "edit_file failed: old_string and new_string are identical"},
+		{"", "insert", editNotFound},
+	} {
+		args, _ := json.Marshal(map[string]string{"path": "empty", "old_string": tc.old, "new_string": tc.replacement})
+		act, err := w.Prepare(context.Background(), model.Call{Name: "edit_file", Arguments: string(args)})
+		if act != nil || err == nil || err.Error() != tc.want {
+			t.Fatalf("got %v, %v", act, err)
+		}
+	}
+}

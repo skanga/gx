@@ -854,15 +854,23 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		after := args["content"]
 		if call.Name == "edit_file" {
 			old, replacement := args["old_string"], args["new_string"]
+			if old == replacement {
+				return nil, &EditMatchFailure{identical: true}
+			}
+			if old == "" {
+				return nil, &EditMatchFailure{}
+			}
 			count := strings.Count(before, old)
 			if count == 0 {
 				if shown := model.UnescapeCarriedTags(old); shown != old {
-					old, replacement = shown, model.UnescapeCarriedTags(replacement)
-					count = strings.Count(before, old)
+					if matches := strings.Count(before, shown); matches > 0 {
+						old, replacement = shown, model.UnescapeCarriedTags(replacement)
+						count = matches
+					}
 				}
 			}
 			if count != 1 {
-				return nil, errors.New("old_string must match exactly once; read the current file and retry")
+				return nil, &EditMatchFailure{Path: rel, Target: target, InWorkspace: inside, content: before, old: old, count: count}
 			}
 			after = strings.Replace(before, old, replacement, 1)
 		}

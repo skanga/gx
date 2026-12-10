@@ -2000,6 +2000,25 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 
 const modeChangedDuringReview = "The permission mode changed while this tool was being checked. Submit the call again under the current mode."
 
+func (a *Agent) canShowEditLines(w *workspace.Workspace, mode string, failure *workspace.EditMatchFailure) bool {
+	if !w.AllowsAgentTool("read_file") {
+		return false
+	}
+	if mode == "full-access" {
+		return true
+	}
+	decision := w.ToolRules.BuiltinDecision("read_file", failure.Path)
+	if decision == "deny" {
+		return false
+	}
+	if decision == "allow" || slices.ContainsFunc(a.SessionGrants(), func(g permissions.Grant) bool {
+		return g.AllowsFileTarget("read_file", failure.Target)
+	}) {
+		return true
+	}
+	return decision != "ask" && mode == "auto" && failure.InWorkspace
+}
+
 func (a *Agent) permissionRules(w *workspace.Workspace, mode string) (profile.PermissionRules, error) {
 	if a.Profile == "" || mode == "full-access" {
 		return nil, nil
@@ -2123,6 +2142,14 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 			}
 			if errors.Is(err, workspace.ErrMutationPolicyDenied) {
 				return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
+			}
+			var match *workspace.EditMatchFailure
+			if errors.As(err, &match) {
+				message := match.Error()
+				if a.canShowEditLines(w, mode, match) {
+					message = match.WithLines()
+				}
+				return a.recordSkipped(call, "error", message)
 			}
 			var failure *workspace.FileToolFailure
 			if errors.As(err, &failure) || previous != nil {

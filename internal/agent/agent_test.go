@@ -786,3 +786,45 @@ func TestPermissionModeChangeDuringApprovalCancelsTool(t *testing.T) {
 		t.Fatalf("expected cancelled operation, got %#v", ops)
 	}
 }
+
+func TestFailedEditReadDisclosure(t *testing.T) {
+	for _, tc := range []struct {
+		mode, policy, old, detail string
+		show                      bool
+	}{
+		{"auto", "", "a = 1", "on lines 1, 3", true},
+		{"auto", "deny", "a = 1", "found 2 occurrences", false},
+		{"auto", "ask", "timeout = 45", "old_string not found", false},
+		{"ask", "", "timeout = 45", "old_string not found", false},
+		{"ask", "allow", "timeout = 45", "closest match is line 2", true},
+	} {
+		t.Run(tc.mode+"-"+tc.policy+"-"+tc.old, func(t *testing.T) {
+			a, store := newTestAgent(t, tc.mode)
+			a.Profile = store
+			path := filepath.Join(a.Workspace.Root, "code")
+			const file = "a = 1\ntimeout = 42 # internal comment\na = 1\n"
+			if err := os.WriteFile(path, []byte(file), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.policy != "" {
+				raw := fmt.Sprintf(`{"permission":{"read":{"code":%q}}}`, tc.policy)
+				if err := os.WriteFile(filepath.Join(store, profile.SettingsFile), []byte(raw), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			call := toolCall("edit", "edit_file", map[string]string{"path": "code", "old_string": tc.old, "new_string": "updated"})
+			a.Provider = scripted(t, []model.Call{call}, nil)
+			if err := a.Run(context.Background(), "edit the file"); err != nil {
+				t.Fatal(err)
+			}
+			ops := a.Session.Operations()
+			if len(ops) != 1 || ops[0].Status != "error" || !strings.Contains(ops[0].Result, tc.detail) || strings.Contains(ops[0].Result, "internal comment") != tc.show {
+				t.Fatalf("unexpected operations: %+v", ops)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != file {
+				t.Fatalf("file changed after failed edit: %q, %v", data, err)
+			}
+		})
+	}
+}

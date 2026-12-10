@@ -8720,6 +8720,23 @@ assert len(requests) == 7
 assert (repo / edit_path).read_bytes() == b"second\n+++last" and (repo / empty_path).read_bytes() == b""
 assert b"---first" not in t.output and b"+++last" not in t.output
 
+# An ambiguous edit can be retried with the context received by the provider.
+hint_file = repo / "edit-context.txt"
+hint_file.write_text("first section\nvalue=1\nsecond section\nvalue=1\n")
+def retry_ambiguous_edit(request):
+    hint = request["messages"][-1]["content"]
+    assert "found 2 occurrences, on lines 2, 4" in hint, hint
+    context = hint.split("Lines 3-4 read:\n", 1)[1]
+    assert context == "second section\nvalue=1", hint
+    return {"path": hint_file.name, "old_string": context, "new_string": context.replace("1", "2")}
+requests.clear()
+steps = [("edit_file", {"path": hint_file.name, "old_string": "value=1", "new_string": "value=2"}),
+         ("edit_file", retry_ambiguous_edit)]
+t = Terminal(flags=("ask", "--json", "--yolo", "--no-save", "Update the second section."),
+             first_output=b'"final_output":"Session continued."')
+t.close(finished=True)
+assert len(requests) == 3 and hint_file.read_text() == "first section\nvalue=1\nsecond section\nvalue=2\n"
+
 # The activity row appears between calls and is erased below prior scrollback.
 requests.clear()
 steps = [("read_file", {"path": "sample.txt"})]
