@@ -84,14 +84,12 @@ func (c *Client) DisplayEffort(id, selected string) string {
 }
 
 // GatewayTurnEffort is empty on routes without in-conversation effort updates.
-func (c *Client) GatewayTurnEffort() string {
+func (c *Client) GatewayTurnEffort(ctx context.Context) string {
 	if c.Protocol != "gateway" || model.GatewayCompactionVendor(c.Model) != "openai" {
 		return ""
 	}
-	if c.ReasoningEffort != nil {
-		if wish := c.ReasoningEffort(); wish != "" {
-			return wish
-		}
+	if wish := c.TurnSelection(ctx).Effort; wish != "" {
+		return wish
 	}
 	return "auto"
 }

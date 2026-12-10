@@ -646,6 +646,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		a.ReportChildUsage(a.Session.ID(), a.agentName, nil)
 	}
 	if p, ok := a.Provider.(*provider.Client); ok {
+		if a.parentAgent == nil && a.HookSurface != "acp" {
+			ctx = p.WithTurnSelection(ctx)
+		}
 		ctx = p.WithTurnCatalog(ctx, a.operationalNotice)
 	}
 	if p, ok := a.Provider.(interface{ ValidateTurnSpeed(context.Context) error }); ok {
@@ -889,12 +892,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 	}
 	effortProvider, _ := a.Provider.(interface {
-		GatewayTurnEffort() string
+		GatewayTurnEffort(context.Context) string
 		GatewayEffortLevels(context.Context) ([]string, error)
 	})
 	var gatewayEffort string
 	if effortProvider != nil {
-		gatewayEffort = effortProvider.GatewayTurnEffort()
+		gatewayEffort = effortProvider.GatewayTurnEffort(ctx)
 	}
 	if !resume {
 		if ap.Prompt != "" {
@@ -1393,7 +1396,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		if errors.Is(err, errChildModelChanged) {
 			if gatewayEffort != "" {
-				gatewayEffort = effortProvider.GatewayTurnEffort()
+				gatewayEffort = effortProvider.GatewayTurnEffort(ctx)
 			}
 			continue
 		}

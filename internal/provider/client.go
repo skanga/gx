@@ -321,14 +321,38 @@ func (c *Client) CallIdentity() (string, string) {
 	return safeCallText(c.Protocol, 256), safeCallText(c.Model, 1024)
 }
 
+type turnSelectionKey struct{}
+type selectedTurn struct {
+	client  *Client
+	options model.TurnSelection
+}
+
+// WithTurnSelection keeps the options of an admitted prompt through tool calls
+// and retries. A child or a later turn captures its own selection.
+func (c *Client) WithTurnSelection(ctx context.Context) context.Context {
+	return context.WithValue(ctx, turnSelectionKey{}, selectedTurn{c, c.liveSelection()})
+}
+
 func (c *Client) TurnSelection(ctx context.Context) model.TurnSelection {
+	selected, ok := ctx.Value(turnSelectionKey{}).(selectedTurn)
+	var options model.TurnSelection
+	if ok && selected.client == c {
+		options = selected.options
+	} else {
+		options = c.liveSelection()
+	}
+	options.Fast = options.Fast && !model.FastDisabled(ctx)
+	return options
+}
+
+func (c *Client) liveSelection() model.TurnSelection {
 	provider, name := c.CallIdentity()
 	s := model.TurnSelection{Provider: provider, Model: name}
 	if c.ReasoningEffort != nil {
 		s.Effort = c.ReasoningEffort()
 	}
 	s.Ultrafast = c.UltrafastMode != nil && c.UltrafastMode()
-	s.Fast = !s.Ultrafast && !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode()
+	s.Fast = !s.Ultrafast && c.FastMode != nil && c.FastMode()
 	return s
 }
 
@@ -365,7 +389,7 @@ func (c *Client) CheckUltrafast(ctx context.Context) error {
 }
 
 func (c *Client) ValidateTurnSpeed(ctx context.Context) error {
-	if c.UltrafastMode != nil && c.UltrafastMode() {
+	if c.TurnSelection(ctx).Ultrafast {
 		return c.CheckUltrafast(ctx)
 	}
 	return nil

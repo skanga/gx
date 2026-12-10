@@ -59,11 +59,12 @@ func (c *Client) CompactPrefix(ctx context.Context, history []model.Message, too
 		return model.Message{}, errors.New("provider compaction unavailable for this model")
 	}
 	effort := anchor
-	if effort == "" && c.ReasoningEffort != nil {
-		effort = c.ReasoningEffort()
+	selection := c.TurnSelection(ctx)
+	if effort == "" {
+		effort = selection.Effort
 	}
 	ctx = context.WithValue(ctx, gatewayCompactionKey{}, vendor)
-	return c.turnRequest(ctx, history, tools, nil, c.Model, effort, !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode(), false, nil, checkpointRequest, false)
+	return c.turnRequest(ctx, history, tools, nil, c.Model, effort, selection.Fast, false, nil, checkpointRequest, false)
 }
 
 func gatewayCompactionBlock(parts []json.RawMessage, vendor string) bool {
@@ -114,10 +115,7 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 			break
 		}
 	}
-	effort := ""
-	if c.ReasoningEffort != nil {
-		effort = c.ReasoningEffort()
-	}
+	effort := c.TurnSelection(ctx).Effort
 	estimate := func(messages []model.Message, definitions []model.Tool, calibrate bool) (uint64, error) {
 		messages = model.WithholdDroppedImages(messages)
 		messages = c.projectVisionReferences(c.Model, messages)

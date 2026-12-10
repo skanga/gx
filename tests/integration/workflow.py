@@ -160,6 +160,8 @@ def sibling_credit_reply(prompt):
 
 copy_fixture = "Copy café.\n\n```go\r\nfmt.Println(\"$x\")\r\n```"
 stream_interrupted = threading.Event()
+ultrafast_requests = []
+speed_shortcut_release = threading.Event()
 ask_interrupted = threading.Event()
 suspended_requests = {}
 resume_note = "Resuming from unexpected session interruption."
@@ -1050,7 +1052,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
                 ultrafast_requests.append(request)
                 reply = [{"type":"text-delta","delta":"Fixture speed reply."},{"type":"finish","finishReason":{"unified":"stop"}}]
-                if "Check downgrade" not in json.dumps(request["prompt"][-1]):
+                if "Hold the request while I change speed." in json.dumps(request["prompt"][-1]):
+                    assert speed_shortcut_release.wait(15)
+                    reply = [{"type":"tool-call","toolCallId":"speed_read","toolName":"read_file","input":{"path":"speed.txt"}},
+                             {"type":"finish","finishReason":{"unified":"tool-calls"}}]
+                elif "Check downgrade" not in json.dumps(request["prompt"][-1]):
                     reply[-1]["providerMetadata"] = {"gateway":{"serviceTier":"ultrafast"}}
                 self.mcp_reply(200,"".join("data: "+json.dumps(frame)+"\n\n" for frame in reply).encode(),"text/event-stream")
                 return
@@ -1518,7 +1524,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if "Stream until interrupted." in last_input:
                 prompt = "Stream until interrupted."
             elif "Report the resumed reasoning effort." in last_input:
-                answer = "Received effort " + request["reasoning"]["effort"]
+                answer = "Received effort " + request["reasoning"]["effort"] + " and tier " + request.get("service_tier", "default")
                 self.mcp_reply(200, stream("codex", len(steps), answer), "text/event-stream")
                 return
         if prompt in ("Stream until interrupted.", "Cancel the unfinished Markdown."):
@@ -8934,7 +8940,7 @@ assert configure("unset", "shortcuts.ctrl+f")["changed"]
 def check_shortcut_routes():
     state = tmp / "shortcut-routes"
     state.mkdir()
-    keys = {"f5": "/stats", "f6": "/sound off", "f7": "/ultrafast always", "ctrl+j": "/stats", "f8": "/help", "f9": "/status", "f10": "/usage", "f11": "/effort high"}
+    keys = {"f5": "/stats", "f6": "/sound off", "f7": "/ultrafast always", "ctrl+j": "/stats", "f8": "/help", "f9": "/status", "f10": "/usage", "f11": "/effort high", "f12": "/fast", "alt+u": "/ultrafast status"}
     (state / "settings.json").write_text(json.dumps({"shortcuts": keys}))
     t = Terminal(extra_env={"GX_HOME": str(state)})
     os.write(t.fd, b"kept draft\x1b[15~")
@@ -8960,6 +8966,14 @@ def check_shortcut_routes():
         os.write(t.fd, b"pending draft\x1b[19~")
         t.expect(b"Show commands and keys")
         os.write(t.fd, b"\x1b")
+        t.expect(b"gx> pending draft")
+        # All toggles may arrive before the first catalog lookup completes.
+        os.write(t.fd, b"\x1b[24~" * 3)
+        for choice in (b"on", b"off", b"on"):
+            t.expect(b"Fast mode: " + choice)
+        t.expect(b"gx> pending draft")
+        os.write(t.fd, b"\x1bu")
+        t.expect(b"This model does not come with an Ultrafast mode.")
         t.expect(b"gx> pending draft")
         os.write(t.fd, b"\x1b[23~")
         t.expect(b"Reasoning effort: high")
@@ -8994,8 +9008,38 @@ def check_shortcut_routes():
     os.write(t.fd, b"\x1b[15~")
     t.expect(b"* stats: ansi_bytes=")
     t.send(b"Report the resumed reasoning effort.")
-    t.expect(b"Received effort high")
+    t.expect(b"Received effort high and tier priority")
     t.close(terminate=True)
+
+    state = tmp / "shortcut-gateway-speed"
+    state.mkdir()
+    (state / "settings.json").write_text(json.dumps({"session_titles": False, "shortcuts": {"f12": "/ultrafast on"}}))
+    env = {"GX_PROVIDER": "gateway", "GX_HOME": str(state), "AI_GATEWAY_API_KEY": "ultra-fixture",
+           "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
+    before = len(ultrafast_requests)
+    work = tmp / "speed-workspace"
+    work.mkdir()
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    (work / "speed.txt").write_text("speed fixture content")
+    t = Terminal(model="openai/fixture", extra_env=env, second_http=True, workdir=work)
+    try:
+        t.send(b"Hold the request while I change speed.")
+        t.wait_for(lambda: len(ultrafast_requests) == before + 1, "the standard-speed request")
+        os.write(t.fd, b"Check updated speed.\x1b[24~")
+        t.expect(b"Ultrafast mode: requested on")
+        t.expect(b"gx> Check updated speed.")
+        speed_shortcut_release.set()
+        t.expect(b"Fixture speed reply.")
+        t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+        t.send(b"")
+        t.expect(b"Fixture speed reply.")
+        assert len(ultrafast_requests) == before + 3
+        assert "speed fixture content" in json.dumps(ultrafast_requests[before + 1]["prompt"][-1])
+        assert all("openai" not in r["providerOptions"] for r in ultrafast_requests[before:before + 2])
+        assert ultrafast_requests[-1]["providerOptions"]["openai"]["serviceTier"] == "ultrafast"
+    finally:
+        speed_shortcut_release.set()
+        t.close(terminate=True)
 
 check_shortcut_routes()
 
@@ -9545,7 +9589,7 @@ assert configure("get", "provider")["entries"][0]["value"] == "chat"
 t.close(terminate=True)
 
 # Gateway speed choices affect foreground calls and survive a saved session.
-ultrafast_requests = []
+ultrafast_requests.clear()
 ultra_home = tmp / "ultrafast-state"
 ultra_home.mkdir()
 ultra_file = ultra_home / "settings.json"

@@ -562,6 +562,7 @@ func (t *Terminal) commitModel(client *provider.Client, id, effort string, fast 
 	client.Model, t.Model = id, id
 	if oldModel != id || fast != nil {
 		t.UltrafastOverride = nil
+		t.publishSpeedDefaults()
 	}
 	t.refreshContextLabel()
 	if err := profile.SaveModel(t.Storage, client.ConnectionID(), id); err != nil {

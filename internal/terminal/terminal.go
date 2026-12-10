@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -158,6 +159,7 @@ type Terminal struct {
 	UltrafastOverride   *bool
 	FastOverride        *bool
 	fastDefault         bool
+	requestSpeed        atomic.Pointer[speedDefaults]
 	defaultBinding      string
 	overrideModel       string
 	LaunchDefaults      LaunchDefaults
@@ -947,8 +949,6 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 		if current, _ := t.Agent.Provider.(*provider.Client); current != client {
 			client.Routing = t.Agent.Workspace.Routing.With(client.Routing)
 			client.ReasoningEffort = func() string { return t.Agent.Session.ReasoningEffort() }
-			client.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
-			client.UltrafastMode = t.ultrafastMode
 			t.Agent.Provider = client
 			t.launchModel, t.profileModel = "", modelID
 			t.FastOverride, t.UltrafastOverride = nil, nil
@@ -974,6 +974,9 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	t.Agent.MCP.Close()
 	t.Agent.ClearChildScreenModes()
 	t.Agent.Session = next
+	if client != nil {
+		t.bindRequestSpeed(client, next)
+	}
 	t.refreshContextLabel()
 	if t.Agent.MCP != nil {
 		t.Agent.MCP.AgentServers = next.AgentProfile().Servers
@@ -1001,13 +1004,12 @@ func (t *Terminal) activateProvider(next *provider.Client) error {
 		return err
 	}
 	next.ReasoningEffort = func() string { return t.Agent.Session.ReasoningEffort() }
-	next.UltrafastMode = t.ultrafastMode
 	t.UltrafastOverride = nil
-	next.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
 	t.Model, t.Agent.Provider = id, next
 	t.refreshContextLabel()
 	t.launchModel, t.profileModel = "", id
 	t.FastOverride = nil
+	t.bindRequestSpeed(next, t.Agent.Session)
 	t.Agent.ClearGrants()
 	if err := profile.SelectProvider(t.Storage, next.Protocol, connection, id); err != nil {
 		t.print("Could not save the default provider: " + err.Error() + "\n")
@@ -1017,6 +1019,26 @@ func (t *Terminal) activateProvider(next *provider.Client) error {
 	}
 	t.print("Provider: " + next.Protocol + " · Model: " + id + "\n")
 	return nil
+}
+
+// Provider requests may read these launch defaults while the composer changes speed.
+// The session already synchronizes its own saved preferences.
+type speedDefaults struct {
+	fast, ultra *bool
+	fallback    bool
+}
+
+func (t *Terminal) publishSpeedDefaults() {
+	t.requestSpeed.Store(&speedDefaults{t.FastOverride, t.UltrafastOverride, t.fastDefault})
+}
+
+func (t *Terminal) bindRequestSpeed(client *provider.Client, owner *session.Session) {
+	t.publishSpeedDefaults()
+	client.FastMode = func() bool {
+		defaults := t.requestSpeed.Load()
+		return owner.FastMode(defaults.fast, defaults.fallback)
+	}
+	client.UltrafastMode = func() bool { return owner.UltrafastMode(t.requestSpeed.Load().ultra) }
 }
 
 func (t *Terminal) ultrafastMode() bool { return t.Agent.Session.UltrafastMode(t.UltrafastOverride) }
@@ -1047,6 +1069,7 @@ func (t *Terminal) setUltrafast(enabled, fromSettings bool) error {
 }
 
 func (t *Terminal) saveUltrafastDefault(enabled, fromSettings bool) error {
+	defer t.publishSpeedDefaults()
 	t.UltrafastOverride = nil
 	if enabled {
 		t.FastOverride = nil
@@ -1085,6 +1108,7 @@ func (t *Terminal) setFast(enabled, fromSettings, tokenPass bool) error {
 }
 
 func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
+	defer t.publishSpeedDefaults()
 	t.FastOverride = nil
 	if t.Model != "" && (includeLaunch || t.Model != t.launchModel) {
 		if enabled {
@@ -1102,6 +1126,88 @@ func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
 			t.defaultBinding = t.fastBinding()
 		}
 	}
+}
+
+func isSpeedCommand(command string) bool {
+	name, _, _ := strings.Cut(command, " ")
+	return name == "/fast" || name == "/ultrafast"
+}
+
+// speedCommand returns the catalog lookup to perform if availability is unknown.
+func (t *Terminal) speedCommand(command string, client *provider.Client, catalog []provider.CatalogModel, loaded bool) string {
+	fields := strings.Fields(command)
+	arg := strings.ToLower(strings.Join(fields[1:], " "))
+	if fields[0] == "/ultrafast" {
+		switch arg {
+		case "off":
+			if err := t.setUltrafast(false, false); err != nil {
+				t.print(err.Error() + "\n")
+			}
+			return ""
+		case "", "status", "on":
+			if client == nil || client.Protocol != "gateway" {
+				t.print("This model does not come with an Ultrafast mode.\n")
+				return ""
+			}
+			if arg == "" {
+				arg = "status"
+			}
+			command = "/ultrafast " + arg
+		default:
+			t.print("usage: /ultrafast [on|off|status]\n")
+			return ""
+		}
+	} else {
+		switch {
+		case arg != "" && arg != "on" && arg != "off":
+			t.print("usage: /fast [on|off]\n")
+			return ""
+		case arg == "off" || arg == "" && !t.ultrafastMode() && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault):
+			if err := t.setFast(false, false, false); err != nil {
+				t.print(err.Error() + "\n")
+			}
+			return ""
+		case client == nil || client.Protocol != "codex" && client.Protocol != "gateway":
+			t.print("This model does not offer fast mode.\n")
+			return ""
+		}
+		command = "/fast on"
+	}
+	if !loaded {
+		return command
+	}
+	switch command {
+	case "/ultrafast status", "/ultrafast on":
+		supported := client.Protocol == "gateway" && slices.ContainsFunc(catalog, func(m provider.CatalogModel) bool { return m.ID == t.Model && m.Capabilities != nil && m.Ultrafast })
+		if !supported && !t.ultrafastMode() {
+			t.print("This model does not come with an Ultrafast mode.\n")
+		} else if command == "/ultrafast on" {
+			if err := t.setUltrafast(true, false); err != nil {
+				t.print(err.Error() + "\n")
+			}
+		} else {
+			t.print("Ultrafast mode: requested: " + onOff(t.ultrafastMode()) + "\n")
+		}
+	case "/fast on":
+		var caps *provider.Capabilities
+		for _, entry := range catalog {
+			if entry.ID == t.Model {
+				caps = entry.Capabilities
+				break
+			}
+		}
+		switch {
+		case caps == nil:
+			t.print("Fast mode availability is unknown for " + t.Model + ".\n")
+		case caps.Fast:
+			if err := t.setFast(true, false, caps.TokenPass); err != nil {
+				t.print(err.Error() + "\n")
+			}
+		default:
+			t.print("This model does not offer fast mode.\n")
+		}
+	}
+	return ""
 }
 
 func (t *Terminal) showEffort(choice string) {
@@ -1464,8 +1570,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if err := t.Agent.Session.InitializeUltrafast(ultraDefault); err != nil {
 			return err
 		}
-		client.UltrafastMode = t.ultrafastMode
-		client.FastMode = func() bool { return t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) }
+		t.bindRequestSpeed(client, t.Agent.Session)
 	}
 	if t.LaunchDefaults.ModelOverride {
 		t.launchModel = t.Model
@@ -2254,17 +2359,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}(done)
 	}
 	// A catalog lookup from a shortcut has its own lifetime. The foreground
-	// request keeps its cancellation handle while the user chooses an effort.
+	// request keeps its cancellation handle while the user changes model settings.
 	type catalogReply struct {
 		models []provider.CatalogModel
 		err    error
 	}
 	var shortcutCatalog chan catalogReply
 	var cancelShortcutCatalog context.CancelFunc
-	var pendingEfforts []string
-	var effortSession *session.Session
-	var effortProvider *provider.Client
-	var effortModel string
+	var pendingShortcuts []string
+	var shortcutSession *session.Session
+	var shortcutProvider *provider.Client
+	var shortcutModelID string
 	stopShortcutCatalog := func() {
 		if cancelShortcutCatalog != nil {
 			cancelShortcutCatalog()
@@ -2273,17 +2378,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	defer stopShortcutCatalog()
 	loadCatalog := func(command string) {
-		if workingTurn && (command == "Ctrl-T" || strings.HasPrefix(command, "/effort ")) {
-			if shortcutCatalog != nil && effortSession == t.Agent.Session && effortProvider == client && effortModel == t.Model {
-				pendingEfforts = append(pendingEfforts, command)
+		if workingTurn && (command == "Ctrl-T" || strings.HasPrefix(command, "/effort ") || isSpeedCommand(command)) {
+			if shortcutCatalog != nil && shortcutSession == t.Agent.Session && shortcutProvider == client && shortcutModelID == t.Model {
+				pendingShortcuts = append(pendingShortcuts, command)
 				return
 			}
 			stopShortcutCatalog()
 			ctx, stop := context.WithCancel(turns)
 			reply := make(chan catalogReply, 1)
 			shortcutCatalog, cancelShortcutCatalog = reply, stop
-			effortSession, effortProvider, effortModel = t.Agent.Session, client, t.Model
-			pendingEfforts = []string{command}
+			shortcutSession, shortcutProvider, shortcutModelID = t.Agent.Session, client, t.Model
+			pendingShortcuts = []string{command}
 			t.print("Loading models…\n")
 			go func(target *provider.Client) {
 				models, err := target.PickerModels(ctx)
@@ -2332,35 +2437,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			} else if query != "" {
 				picker.filter(query)
 			}
-		case "/ultrafast status", "/ultrafast on":
-			supported := client.Protocol == "gateway" && slices.ContainsFunc(catalog, func(m provider.CatalogModel) bool { return m.ID == t.Model && m.Capabilities != nil && m.Ultrafast })
-			if !supported && !t.ultrafastMode() {
-				t.print("This model does not come with an Ultrafast mode.\n")
-			} else if command == "/ultrafast on" {
-				if err := t.setUltrafast(true, false); err != nil {
-					t.print(err.Error() + "\n")
-				}
-			} else {
-				t.print("Ultrafast mode: requested: " + onOff(t.ultrafastMode()) + "\n")
-			}
-		case "/fast on":
-			var caps *provider.Capabilities
-			for _, entry := range catalog {
-				if entry.ID == t.Model {
-					caps = entry.Capabilities
-					break
-				}
-			}
-			switch {
-			case caps == nil:
-				t.print("Fast mode availability is unknown for " + t.Model + ".\n")
-			case caps.Fast:
-				if err := t.setFast(true, false, caps.TokenPass); err != nil {
-					t.print(err.Error() + "\n")
-				}
-			default:
-				t.print("This model does not offer fast mode.\n")
-			}
+		case "/ultrafast status", "/ultrafast on", "/fast on":
+			t.speedCommand(command, client, catalog, true)
 		case "Ctrl-T":
 			picker = t.effortPicker(catalog, nil, true)
 		default:
@@ -3313,15 +3391,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			visit(done != nil)
 		case reply := <-shortcutCatalog:
 			stopShortcutCatalog()
-			if effortSession != t.Agent.Session || effortProvider != client || effortModel != t.Model {
+			if shortcutSession != t.Agent.Session || shortcutProvider != client || shortcutModelID != t.Model {
 				continue
 			}
 			if reply.err != nil {
 				t.print("Could not load models: " + gateway.SafeLine(reply.err.Error()) + "\n")
 			} else {
 				catalog, catalogLoaded = reply.models, time.Now()
-				for _, command := range pendingEfforts {
-					t.effortPicker(catalog, strings.Fields(command)[1:], command == "Ctrl-T")
+				for _, command := range pendingShortcuts {
+					if isSpeedCommand(command) {
+						t.speedCommand(command, client, catalog, true)
+					} else {
+						t.effortPicker(catalog, strings.Fields(command)[1:], command == "Ctrl-T")
+					}
 				}
 			}
 			redraw()
@@ -4058,7 +4140,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input.files == nil && input.inline == nil && len(input.slash.items) == 0 && len(input.workspaceActions) == 0
 			command, _ := action.(string)
 			effortShortcut := strings.HasPrefix(command, "/effort ")
-			turnShortcut := effortShortcut || profile.ShortcutCommandRoute(command) == profile.ShortcutPreview || slices.Contains([]string{"/help", "/status", "/stats", "/usage", "/version"}, command)
+			turnShortcut := effortShortcut || isSpeedCommand(command) || profile.ShortcutCommandRoute(command) == profile.ShortcutPreview || slices.Contains([]string{"/help", "/status", "/stats", "/usage", "/version"}, command)
 			canDispatch := client != nil && clipboard.result == nil && wireClipboard.timer == nil && (done == nil || workingTurn && turnShortcut)
 			if action != nil && composerFocused && canDispatch {
 				disarmExit()
@@ -4884,7 +4966,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			switchWhileDelegating := workingTurn && len(fieldsForSwitch) > 0 &&
 				(fieldsForSwitch[0] == "/fork" || fieldsForSwitch[0] == "/resume") &&
 				!t.Agent.Session.HasPendingTurn() && t.Agent.Session.HasPendingForegroundWork()
-			runDuringTurn := shortcutCommand && (line == "/help" || effortShortcut)
+			runDuringTurn := shortcutCommand && (line == "/help" || effortShortcut || isSpeedCommand(command))
 			if done != nil && waiting == nil && !freshSession && !switchWhileDelegating && !runDuringTurn {
 				fields := fieldsForSwitch
 				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images" || fields[0] == "/diff") {
@@ -5158,49 +5240,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
-			if len(fields) > 0 && fields[0] == "/ultrafast" {
-				arg := strings.ToLower(strings.Join(fields[1:], " "))
-				switch arg {
-				case "off":
-					if err := t.setUltrafast(false, false); err != nil {
-						t.print(err.Error() + "\n")
-					}
-				case "", "status", "on":
-					if arg == "" {
-						arg = "status"
-					}
-					switch {
-					case client == nil || client.Protocol != "gateway":
-						t.print("This model does not come with an Ultrafast mode.\n")
-					case catalog == nil:
-						loadCatalog("/ultrafast " + arg)
-						continue
-					default:
-						applyCatalog("/ultrafast " + arg)
-						continue
-					}
-				default:
-					t.print("usage: /ultrafast [on|off|status]\n")
-				}
-				t.draw(prefix, &input)
-				continue
-			}
-			if len(fields) > 0 && fields[0] == "/fast" {
-				arg := strings.ToLower(strings.Join(fields[1:], " "))
-				switch {
-				case arg != "" && arg != "on" && arg != "off":
-					t.print("usage: /fast [on|off]\n")
-				case arg == "off" || (arg == "" && !t.ultrafastMode() && t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)):
-					if err := t.setFast(false, false, false); err != nil {
-						t.print(err.Error() + "\n")
-					}
-				case client == nil || client.Protocol != "codex" && client.Protocol != "gateway":
-					t.print("This model does not offer fast mode.\n")
-				case catalog == nil:
-					loadCatalog("/fast on")
+			if len(fields) > 0 && (fields[0] == "/fast" || fields[0] == "/ultrafast") {
+				if workingTurn && shortcutCatalog != nil {
+					loadCatalog(line)
 					continue
-				default:
-					applyCatalog("/fast on")
+				}
+				if lookup := t.speedCommand(line, client, catalog, catalog != nil); lookup != "" {
+					if workingTurn {
+						lookup = line
+					}
+					loadCatalog(lookup)
 					continue
 				}
 				t.draw(prefix, &input)
