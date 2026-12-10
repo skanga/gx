@@ -1,4 +1,5 @@
 import { customProviderDefinition } from './custom-provider.mjs';
+import { normalizeObserve } from './observation.mjs';
 import { modelChoice } from './model-choice.mjs';
 import { createDurableAgentFactory, checkHandOffBound } from './durable.mjs';
 import { gxHarness } from './gx-harness.mjs';
@@ -103,7 +104,8 @@ function normalizeInstructions(value = '') {
 
 /** Start or reopen a local gx session and stream its prompt events. */
 export async function createGxEngine(options) {
-  const { checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage, instructions, tools, toolContext, ...coreOptions } = options;
+  const observer = normalizeObserve(options);
+  const { observe, hooks, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage, instructions, tools, toolContext, ...coreOptions } = options;
   Object.assign(coreOptions, modelChoice(coreOptions));
   const imageStore = persistence?.[Symbol.for('libfx.persistenceImages')];
   if (imageStore != null && (typeof imageStore.get !== 'function' || typeof imageStore.put !== 'function')) {
@@ -130,7 +132,7 @@ export async function createGxEngine(options) {
     coreOptions.hostInstructions = normalizeInstructions(instructions);
   }
   try {
-    return await connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage: writeImage, tools, toolContext });
+    return await connectEngine(openCore(coreOptions), { ...coreOptions, observer, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage: writeImage, tools, toolContext });
   } catch (error) {
     if (readFailure) throw readFailure.error;
     throw error;

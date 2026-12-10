@@ -1,3 +1,5 @@
+import type { GxObserve, GxToolObservation } from './observation.mjs';
+export type { GxObserve, GxToolObservation, GxHookEvent } from './observation.mjs';
 export { memory, wakeHandler } from './durable.mjs';
 export type { Durability } from './durable.mjs';
 export { encodeXtermKeyEvent, xtermAdapter } from './xterm.mjs';
@@ -60,6 +62,7 @@ export interface GxToolExecution {
   executionId: string;
   sessionId: string;
   context?: unknown;
+  observation?: GxToolObservation;
 }
 
 export type GxHostTool =
@@ -68,6 +71,9 @@ export type GxHostTool =
   | { providerExecuted: true; execute?: never };
 
 export type GxEngineOptions = GxCoreOptions & {
+  observe?: GxObserve;
+  /** @deprecated Use observe. */
+  hooks?: GxObserve;
   persistence?: Persistence;
   checkpointAfterBytes?: number;
   instructions?: string | readonly string[];

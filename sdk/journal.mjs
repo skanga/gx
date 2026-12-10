@@ -180,7 +180,7 @@ export function copyJournalSnapshot(value) {
 
 // Load the host's cursor independently of the engine's event sequence. Host
 // cursors can name non-journal entries and need not be numbers.
-export async function openJournal(store, onAppend) {
+export async function openJournal(store, onAppend, onCommit) {
   if (store?.saveCheckpoint !== undefined && typeof store.saveCheckpoint !== 'function') throw new TypeError('saveCheckpoint must be a function');
   if (typeof store?.load !== 'function' || typeof store?.append !== 'function') throw new TypeError('persistence requires load and append');
   const saved = await store.load();
@@ -273,6 +273,7 @@ export async function openJournal(store, onAppend) {
     const result = await store.append({expected:head, idempotencyKey:writer + ':' + firstSeq, data:payload, barrier, ...(wantsMarks && {marks})});
     if (!validCursor(result?.cursor)) throw new TypeError('invalid persistence append cursor');
     head = result.cursor;
+    onCommit?.({cursor: head, firstSeq, lastSeq: firstSeq + count - 1, eventCount: count});
     tailBytes += payload.byteLength;
   }
 
@@ -305,7 +306,7 @@ export async function openJournal(store, onAppend) {
     await storeRecord(encoded, marks, firstSeq, count, barrier);
   }
   return {
-    snapshot, records,
+    snapshot, records, loaded: {cursor: head, lastSeq: seq},
     settled: () => chain,
     async checkpoint(threshold, capture) {
       const settled = chain;

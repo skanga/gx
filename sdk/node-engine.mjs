@@ -1,3 +1,4 @@
+import { sessionObserver } from './observation.mjs';
 import { openJournal, encodeRestoreRecords, copyJournalSnapshot, FxJournalVersionError } from './journal.mjs';
 export { FxJournalVersionError };
 import { promptBlocks, preparePromptImages } from './prompt-input.mjs';
@@ -115,9 +116,10 @@ function steeringText(input) {
 export const durableEngine = Symbol('gx.durableEngine');
 export const durableSessionId = Symbol('gx.durableSessionId');
 
-export async function connectEngine(stream, { workspace, sessionId, [durableSessionId]: durableId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes }) {
+export async function connectEngine(stream, { workspace, sessionId, [durableSessionId]: durableId, model, observer, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes }) {
   let registry, journal, journalFailure, journalFailureReported = false;
 
+  const observation = observer && sessionObserver(observer, () => sessionId);
   const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '', model: model ?? '' };
   const requests = new Map();
   const following = [];
@@ -178,6 +180,8 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     signal.addEventListener('abort', onAbort, { once: true });
     try {
       const options = { signal, sessionId: durableId ?? sessionId, executionId: params.toolCallId, ...(toolContext !== undefined && { context: toolContext }) };
+      const scope = observation?.tool(params.toolCallId, signal);
+      if (scope) options.observation = scope;
       const value = await Promise.race([execute(params.input, options), stopped]);
       if (!signal.aborted) result = await hostResult(value, signal, writeCheckpointImage);
     } catch (err) {
@@ -214,6 +218,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     return journal.append(type, data, extra, turnId, barrier).catch(error => {
       if (!journalFailure) {
         journalFailure = error;
+        observation?.journal('journal.error', {error: error.name, fenced: error.cause?.code === 'FX_FENCED' || error.code === 'FX_FENCED'});
         emit('journal.error', {error: error.cause instanceof Error ? error.cause.name : 'Error'});
         active?.cancel();
         rejectWaiting(journalFailure);
@@ -223,6 +228,13 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
   }
   async function receive() {
     for await (const { message: msg, size } of coreMessages(stream)) {
+      if (msg.method === 'libfx/hook') {
+        if (observation && msg.params?.version === 1 && msg.params.rootSessionId === sessionId) {
+          if (handedOff && msg.params.type === 'turn.end') msg.params.data.handoff = true;
+          observation.publish(msg.params);
+        }
+        continue;
+      }
       emit('acp.receive', { message: msg });
       if (msg.method === 'libgx/journal_append') {
         if (!journal || !active || msg.params?.sessionId !== sessionId) {
@@ -344,7 +356,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     }
     if (persistence !== undefined) {
       if (sessionId || initialCheckpoint !== undefined || journalSnapshot !== undefined || journalRecords !== undefined) throw new TypeError('persistence requires a fresh local session');
-      journal = await openJournal(persistence, fields => emit('journal.append', fields));
+      journal = await openJournal(persistence, fields => emit('journal.append', fields), receipt => observation?.journal('journal.commit', receipt));
       journalSnapshot = journal.snapshot;
       records = journal.records;
     }
@@ -369,7 +381,8 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     const info = await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { notices: {} }, ...(tools !== undefined && { libfx: { tools: registry.descriptors } }) }, _meta: { fx: { terminal: false } } });
     if (journal && info.agentCapabilities?._meta?.fx?.journalWriter !== true) throw new Error('gx core does not support live journal writes');
     if (info.agentInfo?.version) checkpointMeta.libfxVersion = 'gx/' + info.agentInfo.version;
-    const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId, ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
+    const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId, ...(observer && { _meta: { fx: { hooks: { captureContent: observer.captureContent } } } }), ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
+    if (observer && session._meta?.fx?.hooksVersion !== 1) throw new Error('Semantic hooks require a gx core with hooks version 1');
     if (!sessionId) sessionId = session.sessionId;
     if (bytes !== undefined || records?.length) {
       const journalRestore = journalSnapshot !== undefined || records !== undefined;
@@ -399,6 +412,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         if (changed.length) emit('checkpoint.mismatch', { sessionId, changed, saved, current: { ...checkpointMeta } });
       }
     }
+    if (journal) observation?.journal('journal.restore', {...journal.loaded, resumable, openTurnId: savedTurnId, lastTurnId: lastTurnId ?? null});
     emit('runtime.ready');
   } catch (err) {
     await close().catch(() => {});

@@ -464,7 +464,7 @@ async function editorFixture(t, options = {}) {
     workspace: process.cwd(), ...options,
   });
   send({ id: (await next()).id, result: { agentInfo: {} } });
-  send({ id: (await next()).id, result: { sessionId: 'fixture' } });
+  send({ id: (await next()).id, result: { sessionId: 'fixture', ...(options.observer && {_meta:{fx:{hooksVersion:1}}}) } });
   return { engine: await connected, next, send, wire, responses };
 }
 
@@ -703,4 +703,69 @@ test('a third crash ends the restored turn and preserves the crash_loop error', 
   assert.equal(saved.at(-1).data.kind, 'interrupted');
   const later = await open();
   try { assert.equal(later.resume(), null); } finally { await later.close(); }
+});
+
+test('SDK observers receive native turn events and committed journal receipts', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-observe-'));
+  t.after(() => rm(workspace, {recursive: true, force: true}));
+  const options = {workspace, stateDir: join(workspace, 'state'), nativeAddon: process.env.GX_NATIVE_ADDON,
+    model: 'fixture', apiKey: 'fixture', baseURL: 'offline://fixture/v1'};
+  await assert.rejects(createGxEngine({...options, observe: {}, hooks: {}}), /observe or hooks/);
+  for (const captureContent of [false, true]) {
+    const events = [], errors = [], persistence = createMemoryPersistence();
+    const observer = {
+      captureContent,
+      parent: {rootSessionId:'root', sessionId:'parent', turnId:'outer', callId:'delegate'},
+      async onEvent(event) {
+        events.push(event);
+        if (event.type === 'turn.start') throw new Error('observer failed');
+      },
+      onError(error) { errors.push(error.message); throw Error('ignored'); },
+    };
+    const engine = await createGxEngine({...options, persistence, [captureContent ? 'hooks' : 'observe']: observer});
+    try {
+      await assert.rejects(engine.prompt('private input', {turnId:'observed'}).result, /provider connection failed/);
+      const start = events.find(event => event.type === 'turn.start');
+      assert.equal(start.sessionId, engine.sessionId);
+      assert.equal(start.turnId, 'observed');
+      assert.equal(start.parentCallId, 'delegate');
+      assert.equal(start.rootSessionId, 'root');
+      assert.equal(start.data.input, captureContent ? 'private input' : undefined);
+      if (!captureContent) assert.ok(!JSON.stringify(events).includes('private input'));
+      assert.deepEqual(errors, ['observer failed']);
+      assert.equal(events.find(event => event.type === 'turn.end').data.outcome, 'failed');
+      assert.deepEqual(events[0].data, {cursor:null, lastSeq:0, resumable:false, openTurnId:null, lastTurnId:null});
+      const receipts = events.filter(event => event.type === 'journal.commit');
+      assert.deepEqual(receipts.map(event => event.data.cursor), persistence.records.map(record => record.cursor));
+      assert.ok(receipts.length > 0);
+    } finally { await engine.close(); }
+  }
+});
+
+test('an observed host tool links waits, MCP operations and child sessions to its call', async t => {
+  const captured = [], diagnosticHooks = [];
+  const {engine, next, send} = await editorFixture(t, {
+    observer: {captureContent:false, onEvent: event => captured.push(event)},
+    onEvent: event => { if (event.message?.method === 'libfx/hook') diagnosticHooks.push(event); },
+    tools: { lookup: {description:'Find a match', inputSchema:{}, async execute(input, {observation}) {
+      assert.deepEqual(observation.childObserve().parent, {rootSessionId:'fixture', sessionId:'fixture', turnId:'outer', callId:'lookup-1'});
+      await observation.wait({kind:'question', prompt:'private'}, async () => ({outcome:'accepted', answers:['private']}));
+      await observation.mcp({server:'docs', tool:'search', correlationId:'request-1'}, async () => ({isError:false}));
+      return 'found';
+    } } },
+  });
+  const turn = engine.prompt('search');
+  const prompt = await next();
+  const scope = {version:1, sessionId:'fixture', rootSessionId:'fixture', parentSessionId:null,
+    turnId:'outer', executionId:'exec', stepIndex:1, contentCaptured:false, contentTruncated:false};
+  send({method:'libfx/hook', params:{...scope, type:'tool.start', data:{call:{callId:'lookup-1', name:'lookup'}}}});
+  send({method:'libfx/tool_call', id:99, params:{sessionId:'fixture', name:'lookup', toolCallId:'lookup-1', input:{}}});
+  assert.equal((await next()).result.content, 'found');
+  send({id:prompt.id, result:{stopReason:'end_turn'}});
+  await turn.result;
+  assert.deepEqual(captured.map(event => event.type), ['tool.start','wait.start','wait.end','mcp.start','mcp.request','mcp.end']);
+  assert.equal(captured[4].data.requestId, 'request-1');
+  assert.ok(captured.every(event => event.executionId === 'exec' && event.turnId === 'outer'));
+  assert.ok(!JSON.stringify(captured).includes('private'));
+  assert.deepEqual(diagnosticHooks, []);
 });
