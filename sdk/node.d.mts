@@ -1,5 +1,7 @@
 import type { Duplex } from 'node:stream';
 
+export class FxJournalVersionError extends Error { readonly code: 'FX_JOURNAL_VERSION' }
+
 export interface GxListModelsOptions {
   apiKey: string;
   fetch?: typeof globalThis.fetch;
@@ -44,6 +46,7 @@ export interface GxEngineOptions extends GxCoreOptions {
   resizeImage?(image: { bytes: Uint8Array; mimeType: string }): GxResizedImage | Promise<GxResizedImage>;
   sessionId?: string;
   checkpoint?: ArrayBuffer | ArrayBufferView;
+  journalSnapshot?: ArrayBuffer | ArrayBufferView;
   onEvent?(event: { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown } | { type: 'output.backpressure'; timestamp: number; bufferedBytes: number; bufferedEvents: number } | { type: 'output.discarded'; timestamp: number; reason: 'cancelled'; bytes: number } | { type: 'checkpoint.mismatch'; timestamp: number; sessionId: string; changed: (keyof GxCheckpointMeta)[]; saved: GxCheckpointMeta; current: GxCheckpointMeta }): void;
   confirm?(params: {
     sessionId: string;

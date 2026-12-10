@@ -7,6 +7,7 @@ import { Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+export { FxJournalVersionError } from './node-engine.mjs';
 export { listModels } from './models.mjs';
 
 const require = createRequire(import.meta.url);
@@ -87,9 +88,9 @@ function normalizeInstructions(value = '') {
 
 /** Start or reopen a local gx session and stream its prompt events. */
 export async function createGxEngine(options) {
-  const { checkpoint, resizeImage, writeCheckpointImage, instructions, tools, toolContext, ...coreOptions } = options;
+  const { checkpoint, journalSnapshot, resizeImage, writeCheckpointImage, instructions, tools, toolContext, ...coreOptions } = options;
   if (instructions !== undefined || coreOptions.systemPrompt === undefined) {
     coreOptions.hostInstructions = normalizeInstructions(instructions);
   }
-  return connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint, resizeImage, writeCheckpointImage, tools, toolContext });
+  return connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint, journalSnapshot, resizeImage, writeCheckpointImage, tools, toolContext });
 }

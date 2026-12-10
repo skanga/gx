@@ -76,6 +76,7 @@ type UpdateTurn struct {
 }
 
 type snapshot struct {
+	ImportedLastTurnID       string                  `json:",omitempty"` // Snapshot cursor when the previous prompt has been compacted away.
 	LegacyIndexedChildren    []string                `json:",omitempty"`
 	RecoveredOutputs         *legacyRecoveredOutputs `json:",omitempty"`
 	LegacyOmittedFiles       []string                `json:",omitempty"`
@@ -1480,7 +1481,7 @@ func (s *Session) ClientTurns() (openID string, pending bool, lastClosedID strin
 		}
 		return openID, pending, m.ClientTurnID
 	}
-	return openID, pending, ""
+	return openID, pending, s.state.ImportedLastTurnID
 }
 
 func (snap *snapshot) stoppedBeforeFinish() bool {

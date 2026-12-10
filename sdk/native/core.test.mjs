@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { Duplex, PassThrough } from 'node:stream';
 import { connectEngine } from '../node-engine.mjs';
-import { openCore, createGxEngine } from '../node.mjs';
+import { openCore, createGxEngine, FxJournalVersionError } from '../node.mjs';
 
 test('native Node core initializes, creates a session and reopens it', { timeout: 10000 }, async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'gx-node-workspace-'));
@@ -148,6 +148,30 @@ test('native checkpoints restore in a fresh profile and detect corruption', { ti
   bytes[bytes.length - 1] ^= 1;
   await assert.rejects(createGxEngine({ ...target, checkpoint: bytes }), /invalid engine checkpoint/);
   await assert.rejects(createGxEngine({ ...target, checkpoint: new Uint8Array(4 * 1024 * 1024 + 1) }), /too large/);
+});
+
+test('native Node opens fx journal snapshots and distinguishes newer formats', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-snapshot-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const options = { workspace, stateDir: join(workspace, 'state'), model: 'fixture', apiKey: 'fixture',
+    nativeAddon: process.env.GX_NATIVE_ADDON, baseURL: 'offline://fixture/v1' };
+  const fixtures = new URL('../../internal/session/testdata/', import.meta.url);
+  const snapshot = await readFile(new URL('journal-closed-one.fxsn', fixtures));
+  const engine = await createGxEngine({ ...options, journalSnapshot: snapshot });
+  try {
+    assert.equal(engine.resume(), null);
+    assert.equal((await engine.prompt('duplicate', { turnId: 'closed-one' }).result).stopReason, 'end_turn');
+  } finally { await engine.close(); }
+  const checkpoint = await readFile(new URL('engine-v2.fxcp', fixtures));
+  const newer = error => error instanceof FxJournalVersionError && error.code === 'FX_JOURNAL_VERSION';
+  snapshot[4] = 127;
+  const corrupt = Buffer.from(checkpoint);
+  corrupt.writeUInt16LE(1, 6);
+  await assert.rejects(createGxEngine({ ...options, checkpoint: corrupt }), /invalid engine checkpoint/);
+  checkpoint.writeUInt16LE(127, 4);
+  await assert.rejects(createGxEngine({ ...options, journalSnapshot: snapshot }), newer);
+  await assert.rejects(createGxEngine({ ...options, checkpoint }), newer);
+  await assert.rejects(createGxEngine({ ...options, journalSnapshot: snapshot, checkpoint }), TypeError);
 });
 
 test('Node restores fx host images once by digest', { timeout: 10000 }, async t => {

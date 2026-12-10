@@ -109,8 +109,13 @@ function steeringText(input) {
   return text;
 }
 
+export class FxJournalVersionError extends Error {
+  name = 'FxJournalVersionError';
+  code = 'FX_JOURNAL_VERSION';
+}
+
 // Use the same client over a native stream or an editor transport.
-export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initial }) {
+export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot }) {
   let registry;
   const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '', model: model ?? '' };
   const requests = new Map();
@@ -253,6 +258,8 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
   try {
     if (resizeImage !== undefined && typeof resizeImage !== 'function') throw new TypeError('resizeImage must be a function');
     if (writeCheckpointImage !== undefined && typeof writeCheckpointImage !== 'function') throw new TypeError('writeCheckpointImage must be a function');
+    if (initialCheckpoint !== undefined && journalSnapshot !== undefined) throw new TypeError('specify either checkpoint or journalSnapshot');
+    const initial = journalSnapshot === undefined ? initialCheckpoint : journalSnapshot;
     let bytes;
     if (initial !== undefined) {
       if (sessionId) throw new TypeError('checkpoint requires a fresh session');
@@ -270,7 +277,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId, ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
     if (!sessionId) sessionId = session.sessionId;
     if (bytes !== undefined) {
-      const { checkpointMeta: saved } = await request('libfx/restore', { sessionId, checkpoint: bytes });
+      const { checkpointMeta: saved } = await request(journalSnapshot === undefined ? 'libfx/restore' : 'libfx/restore_snapshot', { sessionId, checkpoint: bytes });
       if (saved) {
         const changed = Object.keys(checkpointMeta).filter(key => saved[key] && saved[key] !== checkpointMeta[key]);
         if (changed.length) emit('checkpoint.mismatch', { sessionId, changed, saved, current: { ...checkpointMeta } });
@@ -279,6 +286,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     emit('runtime.ready');
   } catch (err) {
     await close().catch(() => {});
+    if (err.code === -32010) throw new FxJournalVersionError(err.message, { cause: err });
     throw err;
   }
   function checkIdle() {

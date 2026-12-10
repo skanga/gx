@@ -16,6 +16,11 @@ let runningCalls, resize, storeImage;
 const secondRead = Promise.withResolvers();
 const hostTrace = [];
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
+  ...(scenario === 'journalSnapshot' && {
+    journalSnapshot: await readFile(new URL('../../internal/session/testdata/journal-open-two.fxsn', import.meta.url)),
+    tools: { lookup: { description: 'Saved lookup', inputSchema: { type: 'object' },
+      execute() { assert.fail('completed lookup ran again'); } } },
+  }),
   ...(scenario === 'hostTools' && {
     tools: {
       read: { description: 'Concurrent reads', inputSchema: { type: 'object' }, idempotent: true,
@@ -406,6 +411,15 @@ try {
     assert.equal(other.length, 0);
     assert.equal(approvals, 0);
     await assert.rejects(readFile(join(workspace, 'unconfirmed.txt')), { code: 'ENOENT' });
+  } else if (scenario === 'journalSnapshot') {
+    assert.equal((await engine.prompt('duplicate', { turnId: 'closed-one' }).result).stopReason, 'end_turn');
+    const resumed = engine.resume();
+    assert.equal(resumed.id, 'open-two');
+    let text = '';
+    for await (const event of resumed) if (event.type === 'text_delta') text += event.delta;
+    assert.equal((await resumed.result).stopReason, 'end_turn');
+    assert.equal(text, 'Resumed on gx.');
+    assert.equal(engine.resume(), null);
   } else if (scenario === 'hostTools') {
     const turn = engine.prompt('Call the host function.');
     const events = [];

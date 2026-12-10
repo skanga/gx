@@ -729,7 +729,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			result["sessionId"] = id
 		}
 		return result, nil
-	case "libfx/checkpoint", "libfx/restore", "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
+	case "libfx/checkpoint", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
 	default:
 		return nil, &rpcError{-32601, "Method not found"}
 	}
@@ -743,18 +743,30 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	if v.a.Session.ID() != a.SessionID {
 		return nil, &rpcError{-32602, "Session is not active"}
 	}
-	if p.Method == "libfx/checkpoint" || p.Method == "libfx/restore" {
+	if p.Method == "libfx/checkpoint" || p.Method == "libfx/restore" || p.Method == "libfx/restore_snapshot" {
 		if !s.embeddedClient {
 			return nil, &rpcError{-32601, "Method not found"}
 		}
 		if v.busy() {
 			return nil, &rpcError{-32600, "Session is busy"}
 		}
-		if p.Method == "libfx/restore" {
-			if err := v.a.Session.RestoreEngineCheckpointWithImages(a.Checkpoint, s.opts.ReadCheckpointImage); err != nil {
+		if p.Method == "libfx/restore" || p.Method == "libfx/restore_snapshot" {
+			restore := v.a.Session.RestoreEngineCheckpointWithImages
+			if p.Method == "libfx/restore_snapshot" {
+				restore = v.a.Session.RestoreJournalSnapshot
+			}
+			if err := restore(a.Checkpoint, s.opts.ReadCheckpointImage); err != nil {
+				if errors.Is(err, session.ErrNewerEngineFormat) {
+					return nil, &rpcError{-32010, err.Error()}
+				}
 				return nil, &rpcError{-32602, err.Error()}
 			}
 			result := object{}
+			if p.Method == "libfx/restore_snapshot" {
+				if err := s.sessionInfo(v.a.Session); err != nil {
+					return nil, &rpcError{-32603, err.Error()}
+				}
+			}
 			if meta := v.a.Session.RestoredCheckpointMeta(); meta != (session.CheckpointMeta{}) {
 				result["checkpointMeta"] = meta
 			}

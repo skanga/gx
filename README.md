@@ -428,6 +428,8 @@ for self-contained history.
 
 To keep prompt pixels in a host store, supply `writeCheckpointImage(digest, bytes)` when opening the engine. gx waits for the write before sending the prompt. The digest is the lowercase SHA-256 of the final image bytes, after any resize. Store them under that name and return once they are durable. With the writer configured, checkpoints reference stored prompt images by digest. Earlier inline images keep their original representation while retained. The host-backed session keeps the newest images from completed turns, up to 4,096 images and 512 MiB of decoded pixels. Prompt images and tool-result images share that budget. An open turn can still use its own images alongside them. When a completed turn pushes older images out, the next model request receives a notice in their place. Restore applies the destination’s image budget before reading from the host store. Images that fall outside the new budget can already be absent from the store.
 
+To resume from an fx journal snapshot, pass its FXSN bytes to `createGxEngine({ ...options, journalSnapshot: bytes })` in a fresh workspace session. Use this when the snapshot is the latest saved state. If the store has journal records after the snapshot, those records also need replay to recover the current turn. Call `engine.resume()` to continue a yielded turn. It returns `null` for a snapshot taken between turns.
+
 To restore an fx or gx checkpoint
 that references images in your store, pass `readCheckpointImage: digest =>
 store.get(digest)` to `createGxEngine`. Return the original image bytes as an

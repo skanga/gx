@@ -34,8 +34,7 @@ func (r *checkpointImageResolver) describe(name string, size *int, media string)
 	return model.Image{MediaType: media, StoredDigest: name}, nil
 }
 
-func (r *checkpointImageResolver) load(history []model.Message, window ImageWindow) error {
-	window.applyWithDescriptors(history, false, r.descriptors)
+func (r *checkpointImageResolver) load(history []model.Message) error {
 	cache := make(map[string]model.Image)
 	var count, total int
 	for _, m := range history {
