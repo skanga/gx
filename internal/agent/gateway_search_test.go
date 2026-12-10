@@ -24,6 +24,40 @@ type searchGatewayTransport func(*http.Request) (*http.Response, error)
 
 func (f searchGatewayTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestGatewayFirstCallToolChoice(t *testing.T) {
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	a, storage := newTestAgent(t, "auto")
+	a.Profile = storage
+	off := false
+	if _, err := profile.SetJSONBoolSetting(storage, profile.SessionTitles, &off); err != nil {
+		t.Fatal(err)
+	}
+	a.Workspace.FirstToolChoice = "none"
+	var choices []string
+	a.Provider = &provider.Client{Protocol: "gateway", Model: "fixture", HTTP: &http.Client{Transport: searchGatewayTransport(func(r *http.Request) (*http.Response, error) {
+		var body struct{ ToolChoice struct{ Type string } }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		choices = append(choices, body.ToolChoice.Type)
+		frames := []string{`{"type":"text-delta","delta":"Done."}`, `{"type":"finish","finishReason":{"unified":"stop"}}`}
+		if len(choices) == 1 {
+			frames = []string{`{"type":"tool-call","toolCallId":"c1","toolName":"glob_files","input":{"pattern":"*.txt"}}`, `{"type":"finish","finishReason":{"unified":"tool-calls"}}`}
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"))}, nil
+	})}}
+	for _, prompt := range []string{"List text files.", "Thanks."} {
+		if err := a.Run(context.Background(), prompt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(choices, []string{"none", "auto", "none"}) {
+		t.Fatal(choices)
+	}
+}
+
 func TestGatewayHostedSearchTurn(t *testing.T) {
 	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
 	t.Setenv("AI_GATEWAY_API_KEY", "fixture")

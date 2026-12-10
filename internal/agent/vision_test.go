@@ -107,6 +107,9 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 					return "", nil
 				}
 			}
+			if source == "attachments" {
+				a.Workspace.FirstToolChoice = "none"
+			}
 			native := false
 			c := &provider.Client{Model: "text", Connection: &profile.ModProvider{Name: "local", Protocol: "openai-chat-completions", BaseURL: "http://localhost/v1", ToolChoice: "send", VisionModel: "eyes", Models: []profile.ConnectionModel{{ID: "text", Vision: &native}}}}
 			main, vision := 0, 0
@@ -168,6 +171,9 @@ func TestConfiguredVisionFromAgent(t *testing.T) {
 				wantCalls := 2
 				if source == "attachments" {
 					wantCalls = 3
+				}
+				if source == "attachments" && (len(req.Tools) != 0 || req.Choice != "") {
+					t.Fatal("first unrestricted request advertised tools", raw)
 				}
 				if main != wantCalls || req.Choice == "required" {
 					t.Fatal("vision gate did not settle")

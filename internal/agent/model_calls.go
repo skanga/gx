@@ -140,7 +140,7 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 	var observedID uint64
 	if observer := a.Observer; observer != nil {
 		choice := "auto"
-		if model.ToolRecoveryFrom(ctx) == model.ReconcileProviderTool {
+		if model.ToolCallsDisabled(ctx) || model.ToolRecoveryFrom(ctx) == model.ReconcileProviderTool {
 			choice = "none"
 		} else if model.VisionRequired(ctx) {
 			choice = "required"

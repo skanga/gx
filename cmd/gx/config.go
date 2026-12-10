@@ -26,6 +26,7 @@ var experimentalConfigKeys = []string{profile.HooksSetting, profile.MonitorSetti
 
 // These settings are inspected through config and changed by their owning command.
 var inspectedSettings = map[string]string{
+	profile.FirstCallToolChoice:  "",
 	"permission_mode":            "use /permissions in a session, or --permission-mode for one run",
 	"permission":                 "use /permissions in a session",
 	"additional_directories":     "use gx workspace",
@@ -390,6 +391,20 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			if mode, env := permissionModeEnvironment(); !global && !workspace && profile.ValidMode(mode) {
 				entries = append(entries, configEntry{Key: "permission_mode", Value: mode, Origin: "env", Variable: env})
 			}
+		}
+		if key == profile.FirstCallToolChoice && !global && !workspace {
+			choice := configEntry{Key: key, Value: "auto", Origin: "default"}
+			for _, e := range entries {
+				raw, _ := e.Value.(string)
+				if v := profile.ParseFirstToolChoice(raw); v != "" {
+					if raw == v {
+						choice = e
+					} else {
+						choice = configEntry{Key: key, Value: v, Origin: "default"}
+					}
+				}
+			}
+			entries = []configEntry{choice}
 		}
 		if key == "" || routingKey {
 			layers, err := profile.RoutingLayers(root, ".", global, workspace)
@@ -816,6 +831,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	file := filepath.Join(root, name)
 	if workspace && !placementKey {
 		return fail("WorkspaceConfigWrite", "preferences apply to every workspace, so set and unset don't take --workspace")
+	}
+	if key == profile.FirstCallToolChoice {
+		owner = "edit " + configSettingsPath(root)
 	}
 	if inspected {
 		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; "+owner)

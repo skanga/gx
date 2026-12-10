@@ -673,6 +673,23 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				}
 			}
 		}
+		if model.ToolCallsDisabled(ctx) {
+			switch {
+			case c.Protocol == "gateway" && c.Connection == nil:
+				request["toolChoice"] = object{"type": "none"}
+			case c.Connection == nil && (c.Protocol == "codex" || c.grok()):
+				if len(tools) > 0 || c.Protocol == "codex" {
+					request["tool_choice"] = "none"
+				}
+			default:
+				delete(request, "tools")
+				delete(request, "tool_choice")
+				delete(request, "parallel_tool_calls")
+				if c.google() {
+					delete(request["generation_config"].(object), "tool_choice")
+				}
+			}
+		}
 		if c.Protocol == "gateway" && model.ToolRecoveryFrom(ctx) == model.ReconcileProviderTool {
 			request["toolChoice"] = object{"type": "none"}
 		}
@@ -808,6 +825,9 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		msg, err = readModelStream(resp.Body, codex, name, emit, model.StreamProgressFrom(ctx), &prior, capture)
 	}
 
+	if model.ToolCallsDisabled(ctx) && (c.Connection != nil || c.google() || c.Protocol == "chat" || c.Protocol == "") && len(msg.Calls) > 0 {
+		return zero, errors.New("unexpected tool call while tool choice is none")
+	}
 	reserveReplyAliases(&msg, view, requestIDs)
 	if cause := finishResponse(resp.Body); cause != nil {
 		var timeout *phaseTimeout

@@ -70,3 +70,14 @@ func ToolRecoveryFrom(ctx context.Context) ToolRecovery {
 	recovery, _ := ctx.Value(toolRecoveryKey{}).(ToolRecovery)
 	return recovery
 }
+
+type noToolChoiceKey struct{}
+
+func WithoutToolCalls(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noToolChoiceKey{}, true)
+}
+
+func ToolCallsDisabled(ctx context.Context) bool {
+	v, _ := ctx.Value(noToolChoiceKey{}).(bool)
+	return v
+}

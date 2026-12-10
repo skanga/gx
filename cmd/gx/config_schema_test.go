@@ -56,6 +56,24 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Fatal("schema command wrote to profile", err)
 	}
+	if got := run(0, "config", "get", "first_call_tool_choice", "--json"); !strings.Contains(got, `"origin":"default"`) || !strings.Contains(got, `"value":"auto"`) {
+		t.Fatal(got)
+	}
+	if err := os.MkdirAll(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"first_call_tool_choice":" NONE "}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(0, "config", "get", "first_call_tool_choice", "--json"); !strings.Contains(got, `"value":"none"`) {
+		t.Fatal(got)
+	}
+	if got := run(0, "config", "get", "first_call_tool_choice", "--global", "--json"); !strings.Contains(got, `"value":" NONE "`) {
+		t.Fatal(got)
+	}
+	if got := run(2, "config", "set", "first_call_tool_choice", "none", "--json"); !strings.Contains(got, "RefusedConfigSetting") {
+		t.Fatal(got)
+	}
 	for _, key := range []string{"sandbox_team", "sandbox_project"} {
 		run(1, "config", "get", key)
 		run(0, "config", "set", key, "--", "--Team.Name_3")

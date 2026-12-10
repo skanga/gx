@@ -1117,6 +1117,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		return changed, err
 	}
+	firstChoicePending := checkpoint.Step == 0 && a.Workspace.FirstToolChoice == "none"
 	var submitted, visionRequired bool
 	request := func(ctx context.Context, afterOverflow bool) (answer model.Message, requestErr error) {
 		rebuilt := afterOverflow
@@ -1243,6 +1244,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		if visionRequired {
 			requestCtx = model.RequireVision(requestCtx)
+		} else if firstChoicePending {
+			requestCtx = model.WithoutToolCalls(requestCtx)
 		}
 		if _, ok := a.Provider.(*provider.Client); ok {
 			requestCtx = provider.WithCompactedCalls(requestCtx, a.Session.CompactedTurnCalls())
@@ -1260,7 +1263,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			h.setAcceptDirect(true)
 			defer h.setAcceptDirect(false)
 		}
-		return a.requestWithRetry(requestCtx, afterOverflow, requestTools, func(requestCtx context.Context, attempt requestAttempt) (model.Message, error) {
+		answer, requestErr = a.requestWithRetry(requestCtx, afterOverflow, requestTools, func(requestCtx context.Context, attempt requestAttempt) (model.Message, error) {
 			obsolete := partial.Len()
 			restart := func() {
 				if obsolete == 0 {
@@ -1296,6 +1299,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 			return reply, err
 		})
+		if !visionRequired && (requestErr == nil || errors.Is(requestErr, model.ErrOutputLimit)) {
+			firstChoicePending = false
+		}
+		return answer, requestErr
 	}
 	for step := checkpoint.Step; a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {
 		if err = ctx.Err(); err != nil {

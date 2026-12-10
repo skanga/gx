@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -47,6 +48,7 @@ type Workspace struct {
 	LaunchDirectory       string
 	Routing               profile.GatewayRouting
 	DefaultEffort         string
+	FirstToolChoice       string
 	ReviewModel           string
 	SettingsWarnings      []string
 	Placement             ToolPlacement
@@ -147,6 +149,15 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	}
 	var paths []string
 	for _, layer := range layers {
+		if len(layer.FirstToolChoice) > 0 {
+			var choice string
+			if layer.FirstToolChoice[0] != '"' || json.Unmarshal(layer.FirstToolChoice, &choice) != nil {
+				return nil, fmt.Errorf("%s: %s must be a string", profile.SettingsFile, profile.FirstCallToolChoice)
+			}
+			if choice = profile.ParseFirstToolChoice(choice); choice != "" {
+				w.FirstToolChoice = choice
+			}
+		}
 		if id := layer.Reviewer(); id != "" {
 			w.ReviewModel = id
 		}

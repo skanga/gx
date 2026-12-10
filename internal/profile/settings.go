@@ -162,6 +162,18 @@ func ProjectSettingsJSON(dir string) (json.RawMessage, string, error) {
 
 const SettingsFile = "settings.json"
 
+const FirstCallToolChoice = "first_call_tool_choice"
+
+func ParseFirstToolChoice(value string) string {
+	switch strings.ToLower(strings.Trim(value, " \t\r\n")) {
+	case "auto":
+		return "auto"
+	case "none":
+		return "none"
+	}
+	return ""
+}
+
 const ReviewModelSetting = "review_model"
 
 func ReviewModelID(raw string) string {
@@ -181,6 +193,7 @@ func (layer SettingsLayer) Reviewer() string {
 }
 
 type SettingsLayer struct {
+	FirstToolChoice         json.RawMessage
 	ReviewModel             json.RawMessage
 	Routing                 GatewayRouting
 	Ultrafast               *bool
@@ -197,7 +210,8 @@ type SettingsLayer struct {
 }
 
 type settingsLayer struct {
-	ReviewModel json.RawMessage `json:"review_model"`
+	FirstToolChoice json.RawMessage `json:"first_call_tool_choice"`
+	ReviewModel     json.RawMessage `json:"review_model"`
 	RoutingSettings
 	Sound       json.RawMessage `json:"sound"`
 	Permission  json.RawMessage `json:"permission"`
@@ -294,7 +308,7 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	var layers []SettingsLayer
 	for index, layer := range settings {
 		origin := []string{"global", "workspace"}[index]
-		entry := SettingsLayer{ReviewModel: layer.ReviewModel, Routing: layer.RoutingSettings.Effective(), Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		entry := SettingsLayer{FirstToolChoice: layer.FirstToolChoice, ReviewModel: layer.ReviewModel, Routing: layer.RoutingSettings.Effective(), Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
 		entry.Sound, err = soundFields(layer.Sound)
 		if err != nil {
 			return nil, err
