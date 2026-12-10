@@ -6922,8 +6922,8 @@ if sys.platform.startswith("linux") or sys.platform == "darwin":
         t.expect(b"Resume [0/0]> ")
         os.write(t.fd, b"\x1b[114;9u")
         t.expect(b"All workspaces. Tab for current workspace")
-        t.send(selection_session.encode())
-        t.expect(b"Resumed ")
+        t.send("pre 🇺🇸".encode())
+        t.expect(b"Resumed " + selection_session.encode())
         t.expect("pre 🇺🇸 !e\u0301".encode())
     finally:
         t.close(terminate=True)
