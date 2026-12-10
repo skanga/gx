@@ -140,6 +140,7 @@ func (q question) visibleIn(pager *transcriptPager) bool {
 }
 
 type Terminal struct {
+	ConfigWarnings       []string
 	counters             renderCounters
 	folderReview         *profile.FolderHookReview
 	instance             *terminalInstance
@@ -1760,7 +1761,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.assistantStream = stream
 		t.Agent.AssistantText, t.Agent.AssistantTextDone = stream.push, stream.finish
 	}
+	var shortcuts profile.ShortcutBindings
+	if t.raw {
+		shortcuts.Reload(t.Storage, true)
+	}
 	t.banner()
+	if count := len(t.ConfigWarnings); count != 0 {
+		noun := "configuration issue"
+		if count != 1 {
+			noun += "s"
+		}
+		t.print(fmt.Sprintf("config: %d %s (ctrl+o to view)\n", count, noun))
+	}
 	if themeNotice != "" {
 		t.print(gateway.SafeLine(themeNotice) + "\n")
 	}
@@ -1890,28 +1902,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	catalogCommand := ""
 	var catalogResult *[]provider.CatalogModel
 	var preset map[string]any
-	var shortcuts map[string]any
-	var lastShortcutIssue string
-	reloadShortcuts := func() {
-		m, err := profile.Shortcuts(t.Storage)
-		if err != nil {
-			if lastShortcutIssue == err.Error() {
-				return
-			}
-			lastShortcutIssue = err.Error()
-			outcome := "no shortcuts are active"
-			if len(shortcuts) > 0 {
-				outcome = "your previous shortcuts stay active"
-			}
-			t.print(gateway.SafeLine(err.Error()) + "; " + outcome + "\n")
-			return
-		}
-		lastShortcutIssue = ""
-		shortcuts = m
-	}
-	if t.raw {
-		reloadShortcuts()
-	}
 	client, _ := t.Agent.Provider.(*provider.Client)
 	var done chan error
 	var feedbackExpiry <-chan time.Time
@@ -3569,7 +3559,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 				}
 				t.refreshWorkspaceLabel()
-				reloadShortcuts()
+				if notice := shortcuts.Reload(t.Storage, false); notice != "" {
+					t.print(notice + "\n")
+				}
 			}
 			hookRunning = false
 			wasManual := manualCompaction
@@ -4183,7 +4175,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			shortcutCommand := false
-			action := shortcuts[ev.chord]
+			action := shortcuts.Keys[ev.chord]
 			composerFocused := waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 && !usage.open &&
 				input.files == nil && input.inline == nil && len(input.slash.items) == 0 && len(input.workspaceActions) == 0
 			command, _ := action.(string)

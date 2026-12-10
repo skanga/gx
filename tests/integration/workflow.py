@@ -9115,6 +9115,73 @@ def check_shortcut_routes():
         stream_interrupted.set()
         t.close(terminate=True)
 
+    state = tmp / "shortcut-reload"
+    state.mkdir()
+    path = state / "settings.json"
+    path.write_text('{"shortcuts":{"up":"/permissions ask"}}')
+    env = {"GX_HOME": str(state), "GX_PROVIDER": "gateway", "AI_GATEWAY_API_KEY": "ultra-fixture",
+           "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
+    t = Terminal(model="openai/plain", extra_env=env)
+    try:
+        assert b"config: 1 configuration issue (ctrl+o to view)" in t.output
+        assert b"invalid_shortcuts" not in t.output
+        os.write(t.fd, b"\x0f")
+        t.expect(b"invalid_shortcuts")
+        t.expect(b"/permissions ask is not available from shortcuts")
+        os.write(t.fd, b"\x1b")
+        t.expect(b"gx> ")
+
+        def turn(notice=None):
+            t.send(b"Check shortcuts.")
+            t.expect(b"Fixture speed reply.")
+            if notice:
+                t.expect(notice)
+            t.expect(b"gx> ")
+
+        def check_key(active):
+            start = len(t.output)
+            os.write(t.fd, b"\x1b[15~")
+            if active:
+                t.expect(b"* stats: ansi_bytes=")
+            os.write(t.fd, b"probe")
+            t.expect(b"gx> probe")
+            if not active:
+                assert b"* stats: ansi_bytes=" not in plain_file_links(t.output[start:])
+            os.write(t.fd, b"\x15")
+
+        path.write_text('{"shortcuts":{"bogus+1":"/model"}}')
+        turn(b'profile shortcut "bogus+1" is invalid; no shortcuts are active')
+        good = '{"shortcuts":{"f5":"/stats"}}'
+        path.write_text(good)
+        turn()
+        check_key(True)
+        refused = '{"shortcuts":{"up":"/permissions ask"}}'
+        notice = b'profile shortcut "up" is invalid; /permissions ask is not available from shortcuts; your previous shortcuts stay active'
+        path.write_text(refused)
+        turn(notice)
+        start = len(t.output)
+        turn()
+        assert notice not in t.output[start:]
+        replacement = path.with_suffix(".new")
+        replacement.write_text(refused)
+        replacement.replace(path)
+        turn(notice)
+        path.write_text("[]")
+        turn(b"profile shortcuts could not be read; your previous shortcuts stay active")
+        check_key(True)
+        for remove in (False, True):
+            if remove:
+                path.unlink()
+            else:
+                path.write_text("{}")
+            turn()
+            check_key(False)
+            path.write_text(good)
+            turn()
+            check_key(True)
+    finally:
+        t.close(terminate=True)
+
 check_shortcut_routes()
 
 # A profile chord opens the picker without consuming the draft. A preset

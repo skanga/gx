@@ -1,10 +1,13 @@
 package profile
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,7 +162,7 @@ func ValidateShortcut(value any) error {
 	return err
 }
 
-type ShortcutProblem struct{ key, reason string }
+type ShortcutProblem struct{ key, reason, chord string }
 
 func (p *ShortcutProblem) Error() string {
 	key := p.key
@@ -173,17 +176,43 @@ func (p *ShortcutProblem) Error() string {
 	return msg + "; the shortcuts map is ignored; other settings still load; bind each key to a command or a model preset (see gx config schema); at most 32 shortcuts"
 }
 
-func shortcutMap(obj map[string]any) (map[string]any, error) {
-	value, found := obj["shortcuts"]
-	if !found {
+// shortcutMap reads keys in file order so diagnostics point to the first
+// rejected binding, including when two spellings normalize to one chord.
+func shortcutMap(raw json.RawMessage) (map[string]any, error) {
+	if raw == nil {
 		return nil, nil
 	}
-	m, ok := value.(map[string]any)
-	if !ok || len(m) > 32 {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if tok, _ := d.Token(); tok != json.Delim('{') {
 		return nil, &ShortcutProblem{key: "shortcuts"}
 	}
-	out := make(map[string]any, len(m))
-	for _, raw := range slices.Sorted(maps.Keys(m)) {
+	type binding struct {
+		chord  string
+		action any
+	}
+	var bindings []binding
+	for d.More() {
+		if len(bindings) == 32 {
+			return nil, &ShortcutProblem{key: "shortcuts"}
+		}
+		key, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, ok := key.(string)
+		if !ok {
+			return nil, &ShortcutProblem{key: "shortcuts"}
+		}
+		var value any
+		if err := d.Decode(&value); err != nil {
+			return nil, err
+		}
+		bindings = append(bindings, binding{name, value})
+	}
+	out := make(map[string]any, len(bindings))
+	for _, entry := range bindings {
+		raw := entry.chord
 		key := "shortcuts." + raw
 		name, err := ShortcutChord(raw)
 		if err != nil {
@@ -191,19 +220,19 @@ func shortcutMap(obj map[string]any) (map[string]any, error) {
 			if strings.Contains(err.Error(), " is reserved for gx:") {
 				reason = err.Error()
 			}
-			return nil, &ShortcutProblem{key, reason}
+			return nil, &ShortcutProblem{key: key, reason: reason, chord: raw}
 		}
 		if _, ok := out[name]; ok {
-			return nil, &ShortcutProblem{key: key}
+			return nil, &ShortcutProblem{key: key, chord: raw}
 		}
-		field, reason, err := validateShortcut(m[raw])
+		field, reason, err := validateShortcut(entry.action)
 		if err != nil {
 			if field != "" {
 				key += "." + field
 			}
-			return nil, &ShortcutProblem{key, reason}
+			return nil, &ShortcutProblem{key: key, reason: reason, chord: raw}
 		}
-		out[name] = m[raw]
+		out[name] = entry.action
 	}
 	return out, nil
 }
@@ -213,11 +242,85 @@ func Shortcuts(root string) (map[string]any, error) {
 	if err != nil || raw == nil {
 		return nil, err
 	}
-	var obj map[string]any
-	if err = json.Unmarshal(raw, &obj); err != nil {
+	return documentShortcuts(raw)
+}
+
+func documentShortcuts(raw json.RawMessage) (map[string]any, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
-	return shortcutMap(obj)
+	if obj == nil {
+		return nil, errors.New("expected a profile settings object")
+	}
+	return shortcutMap(obj["shortcuts"])
+}
+
+// ShortcutBindings holds the last usable map across profile edits.
+type ShortcutBindings struct {
+	Keys       map[string]any
+	info       os.FileInfo
+	changeTime int64
+}
+
+// Reload reads changed settings once. Temporary I/O failures leave the stamp
+// alone so the next turn can retry.
+func (b *ShortcutBindings) Reload(root string, startup bool) string {
+	path := filepath.Join(root, SettingsFile)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		*b = ShortcutBindings{}
+		return ""
+	}
+	if err != nil {
+		return ""
+	}
+	changeTime := shortcutChangeTime(info)
+	if b.info != nil && os.SameFile(b.info, info) && b.info.Size() == info.Size() && b.info.ModTime().Equal(info.ModTime()) && b.info.Mode() == info.Mode() && changeTime == b.changeTime {
+		return ""
+	}
+	raw, err := readSettingsDocument(path)
+	if err != nil {
+		var readErr *SettingsReadError
+		if !errors.As(err, &readErr) || !slices.Contains([]string{"StreamTooLong", "SyntaxError", "UnexpectedEndOfInput", "DuplicateField"}, readErr.Code) {
+			return ""
+		}
+	}
+	b.info, b.changeTime = info, changeTime
+	if startup {
+		raw = effectiveSettingsDocument(raw)
+	}
+	if err == nil {
+		var keys map[string]any
+		keys, err = documentShortcuts(raw)
+		if err == nil {
+			b.Keys = keys
+			return ""
+		}
+	}
+	outcome := "; no shortcuts are active"
+	if len(b.Keys) > 0 {
+		outcome = "; your previous shortcuts stay active"
+	}
+	var problem *ShortcutProblem
+	if errors.As(err, &problem) && problem.chord != "" {
+		notice := `profile shortcut "` + printableShortcutText(problem.chord, 64) + `" is invalid`
+		if problem.reason != "" {
+			notice += "; " + printableShortcutText(problem.reason, 256)
+		}
+		return notice + outcome
+	}
+	return "profile shortcuts could not be read" + outcome
+}
+
+func printableShortcutText(value string, limit int) string {
+	b := []byte(value[:min(len(value), limit)])
+	for i, c := range b {
+		if c < 0x20 || c > 0x7e {
+			b[i] = '?'
+		}
+	}
+	return string(b)
 }
 
 func SetShortcut(root, chord string, value any) (bool, error) {
@@ -255,7 +358,11 @@ func SetShortcut(root, chord string, value any) (bool, error) {
 		if len(m) == 0 {
 			delete(obj, "shortcuts")
 		}
-		_, err := shortcutMap(obj)
+		raw, err := json.Marshal(m)
+		if err != nil {
+			return false, err
+		}
+		_, err = shortcutMap(raw)
 		return err == nil, err
 	})
 }

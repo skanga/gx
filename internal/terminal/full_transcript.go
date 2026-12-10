@@ -594,6 +594,13 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	}
 	if revision != p.revision {
 		entries := transcriptEntries(messages, ops)
+		if main && len(t.ConfigWarnings) != 0 {
+			warnings := make([]transcriptEntry, 0, len(t.ConfigWarnings)+len(entries))
+			for _, issue := range t.ConfigWarnings {
+				warnings = append(warnings, transcriptEntry{text: issue})
+			}
+			entries = append(warnings, entries...)
+		}
 		for i := range p.cache {
 			if i >= len(entries) || !entries[i].equal(p.entries[i]) {
 				delete(p.cache, i)

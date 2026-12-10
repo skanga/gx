@@ -97,18 +97,26 @@ func projectSettingFix(key, file string) string {
 }
 
 func warnSettings(prefix, storage string) {
+	for _, issue := range settingsWarnings(storage) {
+		fmt.Fprintln(os.Stderr, prefix, issue)
+	}
+}
+
+func settingsWarnings(storage string) []string {
+	var issues []string
 	if profile.RetiredSkillSettingActive(storage, ".") {
-		fmt.Fprintln(os.Stderr, prefix+" config user:", profile.RetiredSkillDiagnostic)
+		issues = append(issues, "config user: "+profile.RetiredSkillDiagnostic)
 	}
 	if issue := shortcutDiagnostic(storage); issue != "" {
-		fmt.Fprintln(os.Stderr, prefix+" config user:", issue)
+		issues = append(issues, "config user: "+issue)
 	}
 	raw, file, _ := profile.ProjectSettingsJSON(".")
 	for key := range objectFields(raw) {
 		if projectSettingFix(key, file) != "" {
-			fmt.Fprintln(os.Stderr, prefix+" config project:", ignoredSettingDetail(key))
+			issues = append(issues, "config project: "+ignoredSettingDetail(key))
 		}
 	}
+	return issues
 }
 
 func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorkspaces bool) ([]unknownSetting, []ignoredProjectSetting) {

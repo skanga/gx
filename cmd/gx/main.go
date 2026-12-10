@@ -814,9 +814,12 @@ func run() error {
 		if err != nil {
 			return nil, err
 		}
-		warnSettings("gx:", storage)
-		for _, warning := range w.SettingsWarnings {
-			fmt.Fprintln(os.Stderr, "gx:", warning)
+		warnings := append(settingsWarnings(storage), w.SettingsWarnings...)
+		if runtime.GOOS == "windows" || !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
+			for _, warning := range warnings {
+				fmt.Fprintln(os.Stderr, "gx:", warning)
+			}
+			warnings = nil
 		}
 		maps.Copy(w.Placement, placement)
 		w.ContextLimits.Apply(limits)
@@ -910,6 +913,7 @@ func run() error {
 		client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
 		a.ChildProvider = childProvider(newClient)
 		term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
+		term.ConfigWarnings = warnings
 		term.LaunchDefaults = launchDefaults
 		if profile.ModsEnabled(storage) {
 			term.ModCommand = sessionMods
