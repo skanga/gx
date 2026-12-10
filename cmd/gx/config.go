@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1131,15 +1132,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	} else if profile.NumericSetting(key) {
 		var limit *uint64
 		if op == "set" {
-			n, ok := profile.ParseLimit(key, words[2])
-			if !ok {
-				hint := "use a whole number of steps; 0 means no limit"
-				if key == profile.ToolBytesSetting {
-					hint = "use a whole number of bytes, at least 1024"
-				} else if key == profile.CompactSetting {
-					hint = "use a whole percentage from 10 through 80"
-				}
-				return fail("InvalidConfigValue", fmt.Sprintf("invalid value for %s: %s (%s)", key, words[2], hint))
+			n, err := parseConfigLimit(key, words[2])
+			if err != nil {
+				return fail("InvalidConfigValue", err.Error())
 			}
 			limit = &n
 			value = n
@@ -1215,6 +1210,22 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		_, err = fmt.Fprintf(out, "%s set to %v in %s.\n", key, value, file)
 	}
 	return err
+}
+
+// The CLI accepts 32-bit limits even on hosts that can read larger saved values.
+func parseConfigLimit(key, raw string) (uint64, error) {
+	n, ok := profile.ParseLimit(key, raw)
+	if ok && n <= math.MaxUint32 {
+		return n, nil
+	}
+	hint := "use a whole number of steps; 0 means no limit"
+	switch key {
+	case profile.ToolBytesSetting:
+		hint = "use a whole number of bytes, at least 1024"
+	case profile.CompactSetting:
+		hint = "use a whole number from 10 to 80"
+	}
+	return 0, fmt.Errorf("invalid value for %s: %s (%s)", key, raw, hint)
 }
 
 type configEntry struct {

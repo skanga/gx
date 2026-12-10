@@ -45,7 +45,7 @@ func TestRepositoryRoot(t *testing.T) {
 
 func TestHelpOutput(t *testing.T) {
 	var guide string
-	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"--provider", "chat", "--help"}, {"ask", "--help"}, {"--resume", "--help"}, {"--unknown-option"}} {
+	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"--provider", "chat", "--help"}, {"ask", "--help"}, {"ask", "--bad", "-h"}, {"ask", "--config", "--help"}, {"ask", "--", "--help"}, {"--resume", "--help"}, {"--unknown-option"}} {
 		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
 		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir())
 		var stderr bytes.Buffer

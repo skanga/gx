@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,9 +65,9 @@ func (o *askOverrides) set(raw string) error {
 		}
 		o.effort = v
 	case profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting:
-		n, ok := profile.ParseLimit(key, value)
-		if !ok {
-			return fmt.Errorf("invalid value for %s: %s", key, value)
+		n, err := parseConfigLimit(key, value)
+		if err != nil {
+			return err
 		}
 		if o.limits == nil {
 			o.limits = make(map[string]uint64)
@@ -167,6 +168,9 @@ func (o *askOptions) flags(f *flag.FlagSet) {
 // Ask accepts options between prompt words. Consume each option's value before
 // looking for output flags, including when a value itself starts with a dash.
 func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string, globalCount int) error {
+	if slices.Contains(args[globalCount:], "--help") || slices.Contains(args[globalCount:], "-h") {
+		return flag.ErrHelp
+	}
 	var prompt []string
 	var firstErr error
 	for i := 0; i < len(args); i++ {
@@ -198,7 +202,7 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string, globalCount in
 		f := cli.Lookup(key)
 		if f == nil {
 			if firstErr == nil {
-				if key == "h" || key == "help" {
+				if word == "-help" {
 					return flag.ErrHelp
 				}
 				if key == "resume-id" {

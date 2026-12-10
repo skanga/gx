@@ -56,6 +56,19 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Fatal("schema command wrote to profile", err)
 	}
+	for _, key := range []string{"max_agent_steps", "max_tool_result_bytes"} {
+		run(0, "config", "set", key, "4_294_967_295")
+		if got := run(2, "config", "set", key, "4294967296", "--json"); !strings.Contains(got, "InvalidConfigValue") {
+			t.Fatal(got)
+		}
+		if got := run(2, "ask", "--config", key+"=4294967296", "hello"); !strings.Contains(got, "invalid value for "+key) {
+			t.Fatal(got)
+		}
+		if got := run(0, "config", "get", key); strings.TrimSpace(got) != "4294967295" {
+			t.Fatal(got)
+		}
+		run(0, "config", "unset", key)
+	}
 	if got := run(0, "config", "get", "first_call_tool_choice", "--json"); !strings.Contains(got, `"origin":"default"`) || !strings.Contains(got, `"value":"auto"`) {
 		t.Fatal(got)
 	}
