@@ -137,7 +137,7 @@ func (s *Session) checkpointBatch(request *model.Message, results []model.Messag
 			}
 			output = strings.TrimPrefix(output, imageResultNotice(m.ToolImageHandle))
 		}
-		result := checkpointResult{Feedback: []string{}, ID: m.ToolCallID, Name: name, Status: status, Output: &output, OutputBytes: len(output), StoredBytes: len(output), Created: m.SentAtMS}
+		result := checkpointResult{Feedback: []string{}, Review: m.ReviewFeedback, ID: m.ToolCallID, Name: name, Status: status, Output: &output, OutputBytes: len(output), StoredBytes: len(output), Created: m.SentAtMS}
 		if len(images) > 0 {
 			result.Images, err = checkpointToolImages(images, namedImages)
 			if err != nil {
@@ -203,14 +203,18 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 		if r.FilePresentation != nil || r.CommandReplay != nil || r.CommandPresentation != nil || r.TerminalPresentation != nil {
 			return nil, nil, unsupportedHistory
 		}
-		if r.Handle != nil || r.Truncated || r.Review || r.ImageHandle != nil {
+		_, native := hosted[r.ID]
+		if r.Review && (native || r.Status != "failure") {
+			return nil, nil, invalidCheckpoint
+		}
+		if r.Handle != nil || r.Truncated || r.ImageHandle != nil {
 			return nil, nil, unsupportedHistory
 		}
 		if len(*r.Output) != r.StoredBytes || r.OutputBytes != r.StoredBytes {
 			return nil, nil, invalidCheckpoint
 		}
 		delete(pending, r.ID)
-		if _, native := hosted[r.ID]; native {
+		if native {
 			if len(r.Images) > 0 || len(r.Feedback) > 0 {
 				return nil, nil, unsupportedHistory
 			}
@@ -224,7 +228,7 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 				status = "deferred"
 			}
 		}
-		msg := model.Message{Role: "tool", ToolCallID: r.ID, Content: *r.Output, ToolFailed: failed, SentAtMS: r.Created}
+		msg := model.Message{Role: "tool", ToolCallID: r.ID, Content: *r.Output, ToolFailed: failed, ReviewFeedback: r.Review, SentAtMS: r.Created}
 		if len(r.Images) > 0 {
 			images, err := unpackToolImages("", r.Images, resolver)
 			if err != nil {

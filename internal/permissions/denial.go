@@ -93,6 +93,12 @@ func reviewUnavailable(tool string, err error) string {
 	return string(data)
 }
 
+// IsReviewFeedback identifies a decision returned by the permission gate.
+func IsReviewFeedback(result string) bool {
+	var envelope permissionResult
+	return json.Unmarshal([]byte(result), &envelope) == nil && envelope.Error.Type == "tool_review_held" && envelope.Error.Held
+}
+
 // DenialSummary preserves plain-text results from earlier sessions.
 func DenialSummary(result string) string {
 	var envelope permissionResult

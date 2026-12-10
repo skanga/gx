@@ -65,7 +65,7 @@ func (s *Session) PermissionReviewContext(ctx context.Context, callID string) (r
 			return "", nil, false
 		}
 		m := turn[i]
-		if m.Role != "tool" || m.ToolCallID == "" {
+		if m.Role != "tool" || m.ToolCallID == "" || m.ReviewFeedback {
 			continue
 		}
 		r := ReviewResult{ID: m.ToolCallID, Tool: "unknown", Content: m.Content}

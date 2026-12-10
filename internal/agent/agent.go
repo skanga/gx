@@ -2192,7 +2192,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 			return a.recordSkipped(call, "cancelled", err.Error())
 		}
 		if !allowed {
-			return a.recordSkipped(call, "denied", reason)
+			return a.recordSkippedResult(call, "denied", session.ToolResultRecord{Text: reason, ReviewFeedback: permissions.IsReviewFeedback(reason)})
 		}
 		if err = ctx.Err(); err != nil {
 			return a.recordSkipped(call, "cancelled", err.Error())
@@ -2351,6 +2351,11 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 }
 
 func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
+	return a.recordSkippedResult(call, status, session.ToolResultRecord{Text: reason})
+}
+
+func (a *Agent) recordSkippedResult(call model.Call, status string, result session.ToolResultRecord) error {
+	reason := result.Text
 	if !a.groupsTool(call) {
 		display := reason
 		if status == "denied" {
@@ -2358,10 +2363,10 @@ func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
 		}
 		a.printToolResult(display+"\n", true)
 	}
-	if err := a.Session.Skip(call, status, reason); err != nil {
+	if err := a.Session.SkipWithResult(call, status, result); err != nil {
 		return err
 	}
-	if err := a.journalToolResult(call, status, session.ToolResultRecord{Text: reason}); err != nil {
+	if err := a.journalToolResult(call, status, result); err != nil {
 		return err
 	}
 	if a.Observer != nil {

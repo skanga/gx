@@ -47,12 +47,16 @@ func (s *InspectStep) addLegacyResult(data json.RawMessage) bool {
 		Completeness string
 		Preview      *string
 		InlineOutput *string         `json:"inline_output"`
+		Review       bool            `json:"review_feedback"`
 		Native       bool            `json:"provider_native"`
 		Created      int64           `json:"created_at_ms"`
 		Feedback     []string        `json:"permission_feedback"`
 		Presentation json.RawMessage `json:"committed_file_presentation"`
 	}
 	if json.Unmarshal(data, &saved) != nil || (saved.Status != "success" && saved.Status != "failure") || saved.Handle == "" || saved.Stored == nil || *saved.Stored < 0 || saved.Created < 0 || !slices.Contains([]string{"complete", "partial", "unknown"}, saved.Completeness) {
+		return false
+	}
+	if saved.Review && (saved.Native || saved.Status != "failure") {
 		return false
 	}
 	if !slices.ContainsFunc(s.Calls, func(c InspectCall) bool { return c.ID == saved.ID && c.Name == saved.Name }) ||

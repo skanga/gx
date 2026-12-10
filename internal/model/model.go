@@ -186,6 +186,7 @@ type Message struct {
 	DuplicateHostedStep  bool              `json:"-"`          // All hosted results already belong to this turn.
 	StandaloneResponse   bool              `json:",omitempty"` // An assistant step before the final reply in the same turn.
 	OutputCut            *OutputCut        `json:",omitempty"`
+	ReviewFeedback       bool              `json:",omitempty"` // This failure came from the permission reviewer.
 	ToolFailed           bool              `json:",omitempty"`
 	Anthropic            *AnthropicReplay  `json:",omitempty"`
 	RequestEstimate      *RequestEstimate  `json:",omitempty"`

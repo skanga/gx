@@ -627,6 +627,15 @@ func TestTurnPreservesReviewerCautionAcrossModelSteps(t *testing.T) {
 	if reviews != 2 || len(ops) != 3 || ops[0].Status != "denied" || ops[1].Status != "denied" || ops[0].Result != ops[1].Result || ops[2].Status != "completed" {
 		t.Fatalf("reviews=%d operations=%#v", reviews, ops)
 	}
+	var reviewed []string
+	for _, msg := range a.Session.Messages() {
+		if msg.ReviewFeedback {
+			reviewed = append(reviewed, msg.ToolCallID)
+		}
+	}
+	if len(reviewed) != 2 || reviewed[0] != "first" || reviewed[1] != "repeat" {
+		t.Fatal("review feedback on unexpected calls", reviewed)
+	}
 	a.Provider = scripted(t, []model.Call{write("next", "one")}, review)
 	if err := a.Run(context.Background(), "reconsider"); err != nil {
 		t.Fatal(err)

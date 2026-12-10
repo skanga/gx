@@ -278,6 +278,9 @@ func recoveryResult(raw json.RawMessage, version int, archived bool) (string, ma
 		complete = "partial"
 	}
 	v := map[string]any{"call_id": id, "tool_name": name, "status": r.Status, "completeness": complete, "provider_native": *r.Native, "output_bytes": r.Bytes, "stored_bytes": r.Stored, "preview": preview, "created_at_ms": r.Created, "permission_feedback": r.Feedback, "committed_file_presentation": r.Presentation, "tool_image_handle": r.ImageHandle}
+	if string(fields["review_feedback"]) == "true" {
+		v["review_feedback"] = true
+	}
 	if r.Replay != nil && string(r.Replay) != "null" {
 		var replay struct {
 			Kind   string

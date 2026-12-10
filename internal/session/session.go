@@ -1825,6 +1825,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 
 // ToolResultRecord records a tool response with its attachments, usage, and context in one transaction.
 type ToolResultRecord struct {
+	ReviewFeedback                               bool
 	RuleNotes                                    []model.BoundaryNote
 	OpenedRecord                                 *OpenedRecord
 	SubagentStarted                              bool
@@ -1925,16 +1926,18 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 
 // Skip records a tool call that never executed.
 func (s *Session) Skip(call model.Call, status, reason string) error {
-	return s.skip(call, status, reason, nil)
+	return s.SkipWithResult(call, status, ToolResultRecord{Text: reason})
 }
 
 const DeferredForInstructions = "Scoped project instructions were added before execution. Review them and reissue this tool call if it is still appropriate."
 
 func (s *Session) DeferForInstructions(call model.Call, notes []model.BoundaryNote) error {
-	return s.skip(call, "deferred", DeferredForInstructions, notes)
+	return s.SkipWithResult(call, "deferred", ToolResultRecord{Text: DeferredForInstructions, RuleNotes: notes})
 }
 
-func (s *Session) skip(call model.Call, status, reason string, notes []model.BoundaryNote) error {
+// SkipWithResult persists the decision and its provenance in the same transaction.
+func (s *Session) SkipWithResult(call model.Call, status string, result ToolResultRecord) error {
+	reason := result.Text
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if status != "denied" && status != "cancelled" && status != "invalid" && status != "error" && status != "deferred" {
@@ -1944,8 +1947,8 @@ func (s *Session) skip(call model.Call, status, reason string, notes []model.Bou
 	if err := s.recordOperation(&next, Operation{Call: call, Approval: reason, Status: status, Result: reason}); err != nil {
 		return err
 	}
-	next.PendingRuleNotes = append(slices.Clip(next.PendingRuleNotes), notes...)
-	msg := model.Message{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: reason}
+	next.PendingRuleNotes = append(slices.Clip(next.PendingRuleNotes), result.RuleNotes...)
+	msg := model.Message{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: reason, ReviewFeedback: result.ReviewFeedback}
 	if s.replaying != nil {
 		next.insertRecoveryReceipt(msg)
 	} else {

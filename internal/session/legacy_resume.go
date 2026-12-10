@@ -659,6 +659,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			}
 			result := step.Results[len(step.Results)-1]
 			var extra struct {
+				Review bool    `json:"review_feedback"`
 				Image  *string `json:"tool_image_handle"`
 				Replay string  `json:"command_replay_ref"`
 			}
@@ -688,6 +689,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			if err != nil {
 				return err
 			}
+			msg.ReviewFeedback = extra.Review
 			if kind == "legacy_archived_result" {
 				if body != nil {
 					op.Legacy.Handle = legacyInlineHandle(call.ID, call.Name, *body)
