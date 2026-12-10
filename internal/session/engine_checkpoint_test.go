@@ -121,6 +121,52 @@ func TestCheckpointSavedEditReview(t *testing.T) {
 	}
 }
 
+func TestNativeEditReviewRoundTrip(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.Append(model.Message{Role: "user", Content: "fix"}))
+	call := model.Call{ID: "edit", Name: "edit_file", Arguments: `{"path":"sum.go"}`}
+	edit := model.Edit{Path: "sum.go", Before: "context\nbroken\n", After: "context\nfixed\n"}
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}))
+	requireOK(t, s.Start(call, "allowed"))
+	requireOK(t, s.Finish(call.ID, "completed", "edited", &edit))
+	requireOK(t, s.Append(model.Message{Role: "assistant", Content: "done"}))
+	detail, err := Inspect(root, repo, s.ID(), 0)
+	requireOK(t, err)
+	review := detail.History[0].Execution.Steps[0].Results[0].Presentation
+	data, err := s.EngineCheckpoint()
+	requireOK(t, err)
+	other := NewEphemeral(t.TempDir())
+	requireOK(t, other.RestoreEngineCheckpoint(data))
+	if got := other.Diff(); got != "sum.go\n context\n-broken\n+fixed\n" {
+		t.Fatalf("restored diff = %q", got)
+	}
+	ops := other.Operations()
+	if len(ops) != 1 || !bytes.Equal(ops[0].CheckpointFileReview, review) || !validCheckpointFileReview(review) {
+		t.Fatal(ops)
+	}
+	var p nativeFileReview
+	requireOK(t, json.Unmarshal(ops[0].CheckpointFileReview, &p))
+	if p.Added != 1 || p.Removed != 1 || len(p.Preview) != 3 || *p.Preview[1].Old != 2 || *p.Preview[2].New != 2 {
+		t.Fatal(p)
+	}
+}
+
+func TestNativeEditPreviewElidesRowsAndEscapesControlBytes(t *testing.T) {
+	edit := model.Edit{Path: "new.go", Created: true, After: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\t\n"}
+	op := Operation{Status: "completed", Edit: &edit}
+	raw, err := op.fileReview()
+	requireOK(t, err)
+	var p nativeFileReview
+	requireOK(t, json.Unmarshal(raw, &p))
+	if !p.Truncated || p.Kind != "added" || p.Added != 8 || len(p.Preview) != 6 || len(p.Rows) != 8 {
+		t.Fatal(p)
+	}
+	if p.Preview[3].Kind != "elision" || p.Preview[3].Text != "⋯ +3 omitted" || p.Preview[5].Text != `eight\x09` || p.Rows[7].Text != "eight\t" {
+		t.Fatalf("preview = %+v, review = %+v", p.Preview, p.Rows)
+	}
+}
+
 func TestRestoreFXReplayCheckpoint(t *testing.T) {
 	data, err := os.ReadFile("testdata/engine-v2-replay.fxcp")
 	requireOK(t, err)

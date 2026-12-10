@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"gx/internal/model"
 	"gx/internal/permissions"
+	"gx/internal/session/diff"
 	"gx/internal/workspace"
 )
 
@@ -36,8 +36,6 @@ func reviewFieldSize(s string) int {
 	}
 	return n
 }
-
-type reviewRow struct{ kind, text string }
 
 type editEvidence struct {
 	rows strings.Builder
@@ -67,7 +65,7 @@ func (e *editEvidence) add(kind, value string) bool {
 	return true
 }
 
-func (e *editEvidence) context(lines []string, beforeChange, afterChange bool) bool {
+func (e *editEvidence) context(lines []string, _, _ int, beforeChange, afterChange, _ bool) bool {
 	head, tail := 0, len(lines)
 	if beforeChange {
 		head = min(5, tail)
@@ -91,151 +89,11 @@ func (e *editEvidence) context(lines []string, beforeChange, afterChange bool) b
 	return true
 }
 
-func editLines(s string) []string {
-	if s == "" {
-		return nil
-	}
-	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
-}
-
-// Exact matching for small changes. The bounded LCS table uses fx's
-// addition-first tie break during reverse traversal.
-func computedReviewRows(ctx context.Context, old, next []string) []reviewRow {
-	stride := len(next) + 1
-	table := make([]uint16, (len(old)+1)*stride)
-	for i, a := range old {
-		if ctx.Err() != nil {
-			return nil
-		}
-		for j, b := range next {
-			at := (i+1)*stride + j + 1
-			if a == b {
-				table[at] = table[at-stride-1] + 1
-			} else {
-				table[at] = max(table[at-1], table[at-stride])
-			}
-		}
-	}
-	var rows []reviewRow
-	for i, j := len(old), len(next); i > 0 || j > 0; {
-		at := i*stride + j
-		switch {
-		case i > 0 && j > 0 && old[i-1] == next[j-1]:
-			i--
-			j--
-			rows = append(rows, reviewRow{"context", old[i]})
-		case j > 0 && (i == 0 || table[at-1] >= table[at-stride]):
-			j--
-			rows = append(rows, reviewRow{"addition", next[j]})
-		default:
-			i--
-			rows = append(rows, reviewRow{"deletion", old[i]})
-		}
-	}
-	slices.Reverse(rows)
-	return rows
-}
-
 func reviewEdit(ctx context.Context, edit model.Edit) (string, bool) {
-	if ctx.Err() != nil {
-		return "", false
-	}
 	var evidence editEvidence
-	if edit.Before == edit.After {
-		evidence.add("notice", "No content changes")
-		return evidence.rows.String(), true
-	}
-	old := editLines(edit.Before)
-	if ctx.Err() != nil {
+	add := func(kind, text string, _ int) bool { return evidence.add(kind, text) }
+	if !diff.WalkReview(ctx, edit.Before, edit.After, add, evidence.context) {
 		return "", false
-	}
-	next := editLines(edit.After)
-	var beforeMarker, afterMarker string
-	if len(old) > 0 && len(next) > 0 && strings.HasSuffix(edit.Before, "\n") != strings.HasSuffix(edit.After, "\n") {
-		if strings.HasSuffix(edit.Before, "\n") {
-			beforeMarker = "(trailing newline removed)"
-		} else {
-			afterMarker = "(trailing newline added)"
-		}
-	}
-	oldCount, newCount := len(old), len(next)
-	if beforeMarker != "" {
-		oldCount++
-	}
-	if afterMarker != "" {
-		newCount++
-	}
-	if oldCount+newCount <= 16384 && (oldCount+1)*(newCount+1) <= 1000000 {
-		if beforeMarker != "" {
-			old = append(old, beforeMarker)
-		}
-		if afterMarker != "" {
-			next = append(next, afterMarker)
-		}
-		rows := computedReviewRows(ctx, old, next)
-		if ctx.Err() != nil {
-			return "", false
-		}
-		for i := 0; i < len(rows); {
-			if ctx.Err() != nil {
-				return "", false
-			}
-			if rows[i].kind != "context" {
-				if !evidence.add(rows[i].kind, rows[i].text) {
-					return "", false
-				}
-				i++
-				continue
-			}
-			start := i
-			var same []string
-			for i < len(rows) && rows[i].kind == "context" {
-				same = append(same, rows[i].text)
-				i++
-			}
-			if !evidence.context(same, start > 0, i < len(rows)) {
-				return "", false
-			}
-		}
-	} else {
-		// fx's large-file fallback retains the common ends and shows all
-		// deletions and additions between them.
-		prefix := 0
-		for prefix < min(len(old), len(next)) && old[prefix] == next[prefix] {
-			if ctx.Err() != nil {
-				return "", false
-			}
-			prefix++
-		}
-		suffix := 0
-		for suffix < min(len(old), len(next))-prefix && old[len(old)-1-suffix] == next[len(next)-1-suffix] {
-			if ctx.Err() != nil {
-				return "", false
-			}
-			suffix++
-		}
-		if !evidence.context(old[:prefix], false, true) {
-			return "", false
-		}
-		for _, s := range old[prefix : len(old)-suffix] {
-			if ctx.Err() != nil || !evidence.add("deletion", s) {
-				return "", false
-			}
-		}
-		for _, s := range next[prefix : len(next)-suffix] {
-			if ctx.Err() != nil || !evidence.add("addition", s) {
-				return "", false
-			}
-		}
-		if beforeMarker != "" && !evidence.add("deletion", beforeMarker) {
-			return "", false
-		}
-		if afterMarker != "" && !evidence.add("addition", afterMarker) {
-			return "", false
-		}
-		if !evidence.context(next[len(next)-suffix:], true, false) {
-			return "", false
-		}
 	}
 	return evidence.rows.String(), true
 }

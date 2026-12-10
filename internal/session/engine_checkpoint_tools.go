@@ -138,8 +138,12 @@ func (s *Session) checkpointBatch(request *model.Message, results []model.Messag
 			output = strings.TrimPrefix(output, imageResultNotice(m.ToolImageHandle))
 		}
 		result := checkpointResult{Feedback: []string{}, Review: m.ReviewFeedback, ID: m.ToolCallID, Name: name, Status: status, Output: &output, OutputBytes: len(output), StoredBytes: len(output), Created: m.SentAtMS}
-		if raw := operations[m.ToolCallID].CheckpointFileReview; len(raw) != 0 {
-			result.FilePresentation = &raw
+		review, err := operations[m.ToolCallID].fileReview()
+		if err != nil {
+			return step, err
+		}
+		if review != nil {
+			result.FilePresentation = &review
 		}
 		if len(images) > 0 {
 			result.Images, err = checkpointToolImages(images, namedImages)

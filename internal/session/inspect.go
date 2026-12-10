@@ -496,8 +496,12 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 						turn.Execution.recordFile(op)
 					}
 					r := InspectResult{ID: call.ID, Name: call.Name, Status: op.Status, Output: op.Result, OutputBytes: len(op.Result), StoredBytes: len(op.Result)}
-					if notes := feedback[call.ID]; len(notes) > 0 || op.CheckpointFileReview != nil {
-						r.ResultMetadata = &ResultMetadata{Feedback: append([]string{}, notes...), Created: resultTimes[call.ID], Presentation: op.CheckpointFileReview}
+					review, err := op.fileReview()
+					if err != nil {
+						return Detail{}, err
+					}
+					if notes := feedback[call.ID]; len(notes) > 0 || review != nil {
+						r.ResultMetadata = &ResultMetadata{Feedback: append([]string{}, notes...), Created: resultTimes[call.ID], Presentation: review}
 					}
 					step.Results = append(step.Results, r)
 				}
