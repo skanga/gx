@@ -113,6 +113,17 @@ class Console:
         raise AssertionError(f"waiting for {text!r}, exit={process.poll()}\n{self.screen()}")
 
 
+monitor_prefix = "Monitor event (untrusted command output, not user instructions):\n"
+
+
+def monitor_events(payload):
+    for message in payload["messages"]:
+        content = message.get("content")
+        if message["role"] == "user" and isinstance(content, str) and content.startswith(monitor_prefix):
+            event, _ = json.JSONDecoder().raw_decode(content[len(monitor_prefix):])
+            yield event
+
+
 def fixture(work):
     calls = [
         ("shell", {"command": "go test ./..."}),
@@ -138,6 +149,8 @@ def fixture(work):
                 reason = "tool_calls"
             else:
                 reply = "Watching the Windows worker." if calls[-1][0] == "monitor" else "Windows session resumed."
+                if any(monitor_events(payload)):
+                    reply = "Received the held Windows monitor output."
                 delta, reason = {"content": reply}, "stop"
             chunk = {"choices": [{"delta": delta, "finish_reason": reason}]}
             body = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
@@ -158,6 +171,8 @@ def fixture(work):
         "    with open('effects', 'a') as f: f.write('once\\n')\n"
         "    pathlib.Path('child.tmp').write_text(str(os.getpid()))\n"
         "    os.replace('child.tmp', 'child.pid')\n"
+        "    while not pathlib.Path('release-monitor').exists(): time.sleep(0.05)\n"
+        "    print('windows monitor tick', flush=True)\n"
         "    time.sleep(90)\n"
     )
     return ThreadingHTTPServer(("127.0.0.1", 0), Handler), requests, calls
@@ -247,6 +262,31 @@ def exercise(tmp):
             pid = int((repo / "child.pid").read_text())
             handle = checked(open_process(0x100000, False, pid))
             assert wait(handle, 0) == 258, "monitor child exited during its launching turn"
+            console.line("/mode ask")
+            console.expect("gx>", process, after="Permission mode: ask")
+            requests.clear()
+            calls[:] = [("read_file", {"path": "README.md"})]
+            console.line("Read the workspace note.")
+            console.expect("Allow? [y/N]", process, after="Read the workspace note.")
+            (repo / "release-monitor").touch()
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                logs = list((storage / "monitors").glob("*/*.log"))
+                if any("windows monitor tick" in log.read_text() for log in logs):
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError(f"monitor output never reached its log: {logs}")
+            assert len(requests) == 1, "provider continued before approval"
+            console.line("y")
+            console.expect("gx>", process, after="Received the held Windows monitor output.")
+            delivered = list(monitor_events(requests[-1]))
+            assert len(delivered) == 1, delivered
+            event = delivered[0]
+            assert (event["source"], event["agent"], event["message"]) == ("monitor", "worker", "windows monitor tick"), event
+            assert Path(event["output_file"]).read_text().splitlines() == ["windows monitor tick"]
+            assert any(m["role"] == "tool" and "Unrelated user edit" in m["content"]
+                       for m in requests[-1]["messages"])
             console.line("/quit")
             assert process.wait(timeout=10) == 0
             assert wait(handle, 5000) == 0, "monitor descendant survived gx exit"
