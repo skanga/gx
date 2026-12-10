@@ -57,6 +57,28 @@ test('native Node core initializes, creates a session and reopens it', { timeout
   }
 });
 
+test('createGxEngine runs the image hook before submitting the native turn', { timeout: 10000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gx-resize-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const options = { nativeAddon: process.env.GX_NATIVE_ADDON, workspace: dir, stateDir: join(dir, 'state'), model: 'fixture', apiKey: 'fixture' };
+  await assert.rejects(createGxEngine({ ...options, resizeImage: null }), /resizeImage must be a function/);
+  let calls = 0;
+  const engine = await createGxEngine({ ...options, resizeImage({ bytes, mimeType }) {
+    assert.equal(bytes.constructor, Uint8Array);
+    assert.equal(mimeType, 'image/custom');
+    calls++;
+    throw new Error('conversion unavailable');
+  } });
+  try {
+    const turn = engine.prompt([{ type: 'image', data: 'AQID', mimeType: 'image/custom' }]);
+    await assert.rejects(turn.result, /conversion unavailable/);
+    assert.equal(calls, 1);
+    assert.equal(engine.resume(), null);
+  } finally {
+    await engine.close();
+  }
+});
+
 test('createGxEngine cancels a turn and releases the native core', { timeout: 10000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'gx-engine-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

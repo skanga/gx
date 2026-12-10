@@ -11,8 +11,9 @@ const writable = new Socket({ fd: 4, readable: false, writable: true });
 writable.once('finish', () => writable.destroy());
 let approvals = 0, turn, abortOnSend, pressure;
 const sent = [];
-let runningCalls;
+let runningCalls, resize;
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
+  resizeImage: scenario === 'resize' ? image => resize(image) : undefined,
   onEvent(event) {
     if (event.type === 'acp.receive') {
       const calls = event.message.params?.update?._meta?.fx?.runningCalls;
@@ -202,6 +203,57 @@ try {
     assert.ok(saved instanceof Uint8Array);
     assert.equal(Buffer.from(saved.subarray(0, 4)).toString(), 'FXCP');
     if (scenario === 'checkpoint') await writeFile(join(workspace, 'saved.fxcp'), saved);
+  } else if (scenario === 'resize') {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=', 'base64');
+    const gray = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNkAAAAAgAB4iG8MwAAAABJRU5ErkJggg==', 'base64');
+    const input = { type: 'image', data: 'AQID', mimeType: 'image/custom' };
+    const before = sent.length;
+    const entered = Promise.withResolvers();
+    resize = () => { entered.resolve(); return new Promise(() => {}); };
+    const interrupted = engine.prompt([input]);
+    await entered.promise;
+    interrupted.cancel();
+    assert.equal((await interrupted.result).stopReason, 'cancelled');
+    resize = () => ({ bytes: 'bad', mimeType: 'image/png' });
+    await assert.rejects(engine.prompt([input]).result, /resizeImage must return/);
+    resize = () => ({ bytes: new Uint8Array(4 * 1024 * 1024), mimeType: 'image/png' });
+    await assert.rejects(engine.prompt([input]).result, RangeError);
+    resize = () => ({ bytes: new Uint8Array(3 * 1024 * 1024), mimeType: 'image/png' });
+    await assert.rejects(engine.prompt([input, input]).result, /frame limit/);
+    assert.equal(sent.length, before);
+    // Once resized pixels exceed the combined budget, keep referenced
+    // originals by name and avoid reading later referenced Blobs.
+    class Unread extends Blob { arrayBuffer() { throw new Error('unexpected image read'); } }
+    const referenced = { ...input, sourceRef: 'host:large' };
+    const oversized = Buffer.alloc(3200000);
+    png.copy(oversized);
+    let conversions = 0;
+    resize = () => { conversions++; return { bytes: oversized, mimeType: 'image/png' }; };
+    abortOnSend = new AbortController();
+    const aggregate = engine.prompt([referenced, input, {
+      type: 'image', sourceRef: 'host:unread', data: new Unread([png], { type: 'image/png' }),
+    }], { signal: abortOnSend.signal });
+    assert.equal((await aggregate.result).stopReason, 'cancelled');
+    assert.equal(conversions, 2);
+    abortOnSend = undefined;
+    const source = new Uint8Array(5 * 1024 * 1024);
+    source[0] = 7;
+    const scratch = new Uint8Array(256);
+    const seen = [];
+    resize = async ({ bytes, mimeType }) => {
+      seen.push([bytes.constructor.name, bytes.length, bytes[0], mimeType]);
+      const output = seen.length === 1 ? png : gray;
+      scratch.set(output);
+      return { bytes: scratch.subarray(0, output.length), mimeType: 'image/png' };
+    };
+    const valid = engine.prompt([
+      { type: 'image', data: source, mimeType: 'image/custom' },
+      { type: 'image', data: new Blob([Uint8Array.of(8)], { type: 'image/jpeg' }) },
+      { type: 'image', sourceRef: 'host:original', mimeType: 'image/png' },
+    ]);
+    source.fill(0);
+    assert.equal((await valid.result).stopReason, 'end_turn');
+    assert.deepEqual(seen, [['Uint8Array', source.length, 7, 'image/custom'], ['Uint8Array', 1, 8, 'image/jpeg']]);
   } else if (scenario === 'blob') {
     const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=', 'base64');
     class HeldImage extends Blob {

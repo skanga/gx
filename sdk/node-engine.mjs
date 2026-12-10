@@ -1,4 +1,4 @@
-import { promptBlocks, readBlobPrompt } from './prompt-input.mjs';
+import { promptBlocks, preparePromptImages } from './prompt-input.mjs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
@@ -104,7 +104,7 @@ function steeringText(input) {
 }
 
 // Use the same client over a native stream or an editor transport.
-export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, checkpoint: initial }) {
+export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, resizeImage, checkpoint: initial }) {
   // fx uses the FNV-1a digest of the JSON host tool descriptors. gx
   // currently exposes built-in tools and has an empty host descriptor list.
   const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '741638a5', model: model ?? '' };
@@ -211,6 +211,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     return closing.then(() => undefined);
   }
   try {
+    if (resizeImage !== undefined && typeof resizeImage !== 'function') throw new TypeError('resizeImage must be a function');
     let bytes;
     if (initial !== undefined) {
       if (sessionId) throw new TypeError('checkpoint requires a fresh session');
@@ -251,7 +252,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     if (typeof turnId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(turnId)) throw new TypeError('invalid turnId');
     if (resumable && turnId === savedTurnId) return start([], signal, turnId, true, false, yieldAt, false, onAmbiguous);
     if (turnId === lastTurnId) return start([], signal, turnId, false, false, yieldAt, true);
-    return start(promptBlocks(input), signal, turnId, false, false, yieldAt);
+    return start(promptBlocks(input, resizeImage !== undefined), signal, turnId, false, false, yieldAt);
   }
   function resume({ signal, yieldAt, onAmbiguous } = {}) {
     checkAmbiguousCallback(onAmbiguous);
@@ -369,10 +370,10 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
         });
       }
       let reply;
-      if (blocks.some(b => b.data instanceof Blob)) {
+      if (blocks.some(b => b.type === 'image' && b.data !== undefined && (resizeImage || b.data instanceof Blob))) {
         let markReady;
         promptReady = new Promise(resolve => { markReady = resolve; });
-        reply = readBlobPrompt(blocks, controller.signal).then(prepared => {
+        reply = Promise.resolve().then(() => preparePromptImages(blocks, controller.signal, resizeImage)).then(prepared => {
           if (!prepared || controller.signal.aborted) return { stopReason: 'cancelled' };
           const response = submit(prepared);
           markReady(submitted);

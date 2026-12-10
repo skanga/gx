@@ -76,6 +76,6 @@ async function serveImageReads(input, output, readImage) {
 
 /** Start or reopen a local gx session and stream its prompt events. */
 export async function createGxEngine(options) {
-  const { checkpoint, ...coreOptions } = options;
-  return connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint });
+  const { checkpoint, resizeImage, ...coreOptions } = options;
+  return connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint, resizeImage });
 }

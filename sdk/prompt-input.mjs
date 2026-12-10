@@ -22,12 +22,13 @@ function imageSize(data) {
   throw new TypeError('expected image bytes or base64');
 }
 
-function imageBlock({ data, mimeType, sourceRef }, index) {
+function imageBlock({ data, mimeType, sourceRef }, index, resize) {
   if (data instanceof Blob) {
     if (mimeType !== undefined && mimeType !== data.type) throw new TypeError('image mimeType disagrees with Blob.type');
     mimeType = data.type;
   }
-  if (typeof mimeType !== 'string' || !Object.hasOwn(signatures, mimeType)) throw new TypeError(`unsupported MIME type for image block ${index}`);
+  if (typeof mimeType !== 'string' || !mimeType.length || mimeType.length > 128 ||
+      ((!resize || data === undefined) && !Object.hasOwn(signatures, mimeType))) throw new TypeError(`unsupported MIME type for image block ${index}`);
   if (sourceRef !== undefined) {
     if (typeof sourceRef !== 'string' || !sourceRef.length || /[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(sourceRef)) {
       throw new TypeError('invalid image sourceRef');
@@ -38,14 +39,14 @@ function imageBlock({ data, mimeType, sourceRef }, index) {
   if (data === undefined && sourceRef !== undefined) return { block, size: 0 };
   const size = data instanceof Blob ? blobSize.call(data) : imageSize(data);
   if (!size) throw new TypeError('expected non-empty image data');
-  if (size > imageLimit) {
+  if (!resize && size > imageLimit) {
     if (sourceRef !== undefined) return { block, size: 0 };
     throw new RangeError(`image block ${index} exceeds ${imageLimit} bytes`);
   }
   return { block, size, data };
 }
 
-export function promptBlocks(input) {
+export function promptBlocks(input, resize = false) {
   const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
   if (!Array.isArray(blocks)) throw new TypeError('expected prompt text or content blocks');
   const images = [];
@@ -61,7 +62,7 @@ export function promptBlocks(input) {
       }
       case 'image': {
         if (images.length === 8) throw new RangeError('prompt cannot contain more than 8 images');
-        const image = imageBlock(value, index);
+        const image = imageBlock(value, index, resize);
         images.push(image);
         return image.block;
       }
@@ -71,16 +72,28 @@ export function promptBlocks(input) {
   if (!images.length && !prompt.some(b => b.type === 'text' && b.text.length)) throw new TypeError('prompt is empty');
   const frameBase = Buffer.byteLength(JSON.stringify({ sessionId: '', prompt })) + 128;
   const attachmentOverhead = Buffer.byteLength(',"_meta":{"fx":{"attachment":4294967295}}');
-  const frameSize = () => images.reduce((sum, img) => sum + (img.size ? attachmentOverhead + 4 * Math.ceil(img.size / 3) : 0), frameBase);
+  function frameSize() {
+    let total = frameBase;
+    for (const image of images) {
+      if (!image.size) continue;
+      total += attachmentOverhead;
+      if (!resize) total += 4 * Math.ceil(image.size / 3);
+    }
+    return total;
+  }
   if (frameSize() > frameLimit) {
     for (const image of images) {
-      if (image.block.sourceRef !== undefined) image.size = 0;
+      if (!resize && image.block.sourceRef !== undefined) image.size = 0;
     }
     if (frameSize() > frameLimit) throw new RangeError(`prompt exceeds the ${frameLimit} byte frame limit`);
   }
   for (const { block, data, size } of images) {
     if (!size) continue;
-    if (data instanceof Blob) {
+    if (resize && (data instanceof ArrayBuffer || ArrayBuffer.isView(data))) {
+      block.data = Uint8Array.from(byteView(data));
+      continue;
+    }
+    if (resize || data instanceof Blob) {
       block.data = data;
       continue;
     }
@@ -96,23 +109,63 @@ export function promptBlocks(input) {
   return prompt;
 }
 
-// A cancelled turn releases its caller even if a host Blob's read never settles.
-export async function readBlobPrompt(blocks, signal) {
+function byteView(value) {
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+}
+
+export async function preparePromptImages(blocks, signal, resizeImage) {
   let stop;
   const stopped = new Promise(resolve => { stop = () => resolve(null); });
   signal.addEventListener('abort', stop, { once: true });
   try {
     const prepared = [];
+    let imageBytes = 0, omitReferences = false;
     for (const block of blocks) {
       if (signal.aborted) return null;
-      if (!(block.data instanceof Blob)) {
+      if (block.type !== 'image' || block.data === undefined) {
         prepared.push(block);
         continue;
       }
-      const data = await Promise.race([block.data.arrayBuffer(), stopped]);
-      if (signal.aborted) return null;
-      if (!(data instanceof ArrayBuffer)) throw new TypeError('invalid Blob image bytes');
-      prepared.push({ ...block, data });
+      const { data, ...image } = block;
+      prepared.push(image);
+      if (omitReferences && image.sourceRef !== undefined) continue;
+
+      let bytes;
+      if (data instanceof Blob) {
+        const buffer = await Promise.race([data.arrayBuffer(), stopped]);
+        if (signal.aborted) return null;
+        if (!(buffer instanceof ArrayBuffer)) throw new TypeError('invalid Blob image bytes');
+        bytes = new Uint8Array(buffer);
+      } else {
+        bytes = typeof data === 'string' ? byteView(Buffer.from(data, 'base64')) : byteView(data);
+      }
+      if (resizeImage) {
+        const output = await Promise.race([resizeImage({ bytes, mimeType: image.mimeType }), stopped]);
+        if (signal.aborted) return null;
+        bytes = byteView(output?.bytes);
+        if (!bytes?.length || typeof output.mimeType !== 'string' || !output.mimeType.length || output.mimeType.length > 128) {
+          throw new TypeError('resizeImage must return non-empty bytes and a mimeType');
+        }
+        image.mimeType = output.mimeType;
+      }
+      if (bytes.length > imageLimit) {
+        if (image.sourceRef !== undefined) continue;
+        throw new RangeError(`image exceeds ${imageLimit} bytes`);
+      }
+      // The hook may reuse its output buffer when preparing the next image.
+      image.data = resizeImage ? Uint8Array.from(bytes) : bytes;
+      imageBytes += bytes.length;
+      if (imageBytes > frameLimit * 3 / 4) {
+        omitReferences = true;
+        for (const item of prepared) {
+          if (item.sourceRef !== undefined && item.data !== undefined) {
+            imageBytes -= item.data.byteLength;
+            delete item.data;
+          }
+        }
+        if (imageBytes > frameLimit * 3 / 4) throw new RangeError('prompt images exceed the 6 MiB limit');
+      }
     }
     return promptBlocks(prepared);
   } finally {

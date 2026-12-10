@@ -34,7 +34,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 11; run++ {
+	for run := 0; run < 12; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -67,6 +67,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 7 {
 			scenario = "pressure"
+		}
+		if run == 11 {
+			scenario = "resize"
 		}
 		if run == 10 {
 			scenario = "blob"
@@ -107,6 +110,13 @@ func TestNodeEngineTurns(t *testing.T) {
 			requests++
 			if scenario == "ambiguous" && bytes.Count(body, []byte("may have partly run")) != 1 {
 				t.Error("model did not receive exactly one uncertainty receipt")
+			}
+			if scenario == "resize" {
+				for _, encoded := range []string{"CAQAAAC1HAwCAAAA", "CAAAAAA6fptVAAAA"} {
+					if bytes.Count(body, []byte(encoded)) != 1 {
+						t.Errorf("expected one copy of resized PNG with header %s", encoded)
+					}
+				}
 			}
 			if scenario == "blob" && (!bytes.Contains(body, []byte("iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB")) || bytes.Contains(body, []byte("withdraw this"))) {
 				t.Error("unexpected blob prompt payload")
@@ -243,7 +253,7 @@ func TestNodeEngineTurns(t *testing.T) {
 			t.Fatalf("checkpoint scenario %d made %d requests", run, requests)
 		}
 		if run >= 8 && requests != 1 {
-			t.Fatalf("ambiguous recovery made %d model requests", requests)
+			t.Fatalf("%s made %d model requests", scenario, requests)
 		}
 		if run == 7 && requests != 8 {
 			t.Fatalf("output pressure scenario made %d requests", requests)
