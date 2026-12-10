@@ -9,11 +9,12 @@ import (
 	"gx/internal/model"
 )
 
-// A checkpoint carries the replay descriptor. The framed output belongs to its original session.
+// Checkpoints carry result metadata. External output belongs to the original session.
 type checkpointCommandDetails struct {
 	Terminal                 *checkpointTerminalAction `json:",omitempty"`
 	Replay                   *checkpointOutputReplay
 	Process                  *checkpointProcess
+	Handle                   *string `json:",omitempty"`
 	Preview                  *string
 	OutputBytes, StoredBytes int
 	Truncated                bool

@@ -510,6 +510,9 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 						}
 						r.OutputBytes, r.StoredBytes = saved.OutputBytes, saved.StoredBytes
 						r.Preview, r.Truncated = saved.Preview, saved.Truncated
+						if saved.Handle != nil {
+							r.Handle = *saved.Handle
+						}
 					}
 					step.Results = append(step.Results, r)
 				}

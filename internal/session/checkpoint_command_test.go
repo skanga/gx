@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"gx/internal/model"
@@ -126,5 +127,27 @@ func TestCheckpointRejectsMalformedTerminalActions(t *testing.T) {
 		if json.Unmarshal([]byte(raw), &action) == nil {
 			t.Errorf("accepted terminal action %s", raw)
 		}
+	}
+}
+
+func TestHandledFileReadCheckpoint(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-handled-output.fxcp")
+	requireOK(t, err)
+	for round := 0; round < 2; round++ {
+		root, repo := t.TempDir(), t.TempDir()
+		s := newSession(t, root, repo)
+		requireOK(t, s.RestoreEngineCheckpoint(data))
+		detail, err := Inspect(root, repo, s.ID(), 0)
+		requireOK(t, err)
+		r := detail.History[0].Execution.Steps[0].Results[0]
+		wantHandle := ResultHandle(strings.Repeat("x", 800))
+		if r.ResultMetadata == nil || r.Handle != wantHandle || r.Output != "shortened output" || r.Preview == nil || *r.Preview != "x..." || r.StoredBytes != 800 || r.OutputBytes != 900 || !r.Truncated {
+			t.Fatalf("unexpected restored output: %+v", r)
+		}
+		if _, err := s.ToolResult(r.Handle); err == nil {
+			t.Fatal("preview was served as the external result body")
+		}
+		data, err = s.EngineCheckpoint()
+		requireOK(t, err)
 	}
 }

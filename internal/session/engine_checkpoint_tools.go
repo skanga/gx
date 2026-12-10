@@ -142,7 +142,7 @@ func (s *Session) checkpointBatch(request *model.Message, results []model.Messag
 		if saved := op.CheckpointCommand; saved != nil {
 			result.CommandReplay, result.CommandPresentation, result.TerminalPresentation = saved.Replay, saved.Process, saved.Terminal
 			result.OutputBytes, result.StoredBytes = saved.OutputBytes, saved.StoredBytes
-			result.Truncated, result.Preview = saved.Truncated, saved.Preview
+			result.Truncated, result.Preview, result.Handle = saved.Truncated, saved.Preview, saved.Handle
 		} else {
 			result.CommandPresentation = processPresentation(op.CommandResult)
 			if op.CommandResult != nil && op.CommandResult.OutputFile != nil {
@@ -225,21 +225,17 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 		if r.Review && (native || r.Status != "failure") {
 			return nil, nil, invalidCheckpoint
 		}
-		isCommand := r.CommandReplay != nil || r.CommandPresentation != nil || r.TerminalPresentation != nil
-		if !isCommand && (r.Truncated || r.Preview != nil || r.OutputBytes != len(*r.Output) || r.StoredBytes != len(*r.Output)) {
-			// A successful command can have stream byte counts but no exit annotation.
-			c := checkpointCall{Name: call.Name, Arguments: call.Arguments}
-			isCommand = c.isCapturedCommand()
-		}
-		if r.Handle != nil || r.Truncated && !isCommand || r.ImageHandle != nil {
+		hasPresentation := r.CommandReplay != nil || r.CommandPresentation != nil || r.TerminalPresentation != nil
+		hasExternalOutput := r.Handle != nil || r.Truncated || r.OutputBytes != len(*r.Output) || r.StoredBytes != len(*r.Output)
+		if r.ImageHandle != nil {
 			return nil, nil, unsupportedHistory
 		}
-		if r.StoredBytes < 0 || r.OutputBytes < 0 || !isCommand && (len(*r.Output) != r.StoredBytes || r.OutputBytes != r.StoredBytes) {
+		if r.StoredBytes < 0 || r.OutputBytes < 0 {
 			return nil, nil, invalidCheckpoint
 		}
 		delete(pending, r.ID)
 		if native {
-			if len(r.Images) > 0 || len(r.Feedback) > 0 || r.FilePresentation != nil || isCommand {
+			if len(r.Images) > 0 || len(r.Feedback) > 0 || r.FilePresentation != nil || hasPresentation || hasExternalOutput {
 				return nil, nil, unsupportedHistory
 			}
 			continue
@@ -262,8 +258,8 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 		}
 		msgs = append(msgs, msg)
 		op := Operation{Call: call, Status: status, Result: *r.Output}
-		if isCommand {
-			op.CheckpointCommand = &checkpointCommandDetails{Terminal: r.TerminalPresentation, Replay: r.CommandReplay, Process: r.CommandPresentation, Preview: r.Preview, Truncated: r.Truncated, OutputBytes: r.OutputBytes, StoredBytes: r.StoredBytes}
+		if hasPresentation || hasExternalOutput || r.Preview != nil {
+			op.CheckpointCommand = &checkpointCommandDetails{Terminal: r.TerminalPresentation, Replay: r.CommandReplay, Process: r.CommandPresentation, Handle: r.Handle, Preview: r.Preview, Truncated: r.Truncated, OutputBytes: r.OutputBytes, StoredBytes: r.StoredBytes}
 		}
 		if r.FilePresentation != nil {
 			op.CheckpointFileReview = *r.FilePresentation
