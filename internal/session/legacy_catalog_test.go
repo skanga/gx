@@ -349,6 +349,42 @@ func TestLegacyInterruptedTurnWithOmittedFields(t *testing.T) {
 	}
 }
 
+func TestLegacyInterruptedToolArgumentRepair(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "legacy-call"
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	cases := []struct{ args, provider, want string }{
+		{`{"depth":1,"depth":2}`, "", "{}"},
+		{"", "", "{}"},
+		{"[1]", "", "{}"},
+		{"[1]", "receipt", "[1]"},
+		{"{", "receipt", "{}"},
+		{` {"depth":2} `, "", ` {"depth":2} `},
+	}
+	var turns []any
+	for _, tc := range cases {
+		call := map[string]string{"id": "call", "name": "glob_files", "arguments_json": tc.args}
+		if tc.provider != "" {
+			call["provider_result"] = tc.provider
+		}
+		turns = append(turns, map[string]any{"kind": "interrupted", "user": map[string]string{"text": "inspect"}, "tool_call": call})
+	}
+	data, err := json.Marshal(map[string]any{"schema_version": 1, "id": id, "workspace_root": repo, "history_len": len(turns), "history": turns})
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), data, 0600))
+	d, err := Inspect(root, repo, id, 0)
+	requireOK(t, err)
+	if len(d.History) != len(cases) {
+		t.Fatalf("got %d turns", len(d.History))
+	}
+	for i, turn := range d.History {
+		if turn.InterruptedTools == nil || turn.Call == nil || turn.Call.Arguments != cases[i].want {
+			t.Errorf("turn %d interrupted call = %+v, want arguments %q", i, turn.InterruptedTools, cases[i].want)
+		}
+	}
+}
+
 func TestInlineBackgroundCommandRecord(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
 	const id = "legacy-background"

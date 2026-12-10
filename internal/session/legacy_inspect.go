@@ -488,17 +488,29 @@ func (m legacyHeader) readInlineTurns(importing bool, emit legacyEventSink) erro
 				return ErrInvalidSessionFormat
 			}
 			if string(turn.Call) != "null" {
-				var call InspectCall
+				var call struct {
+					ID             string
+					Name           string
+					Arguments      *string         `json:"arguments_json"`
+					ProviderResult json.RawMessage `json:"provider_result"`
+				}
 				d := json.NewDecoder(bytes.NewReader(turn.Call))
 				d.DisallowUnknownFields()
-				if err := d.Decode(&call); err != nil || call.ID == "" || call.Name == "" || call.Arguments == "" {
+				if err := d.Decode(&call); err != nil || call.ID == "" || call.Name == "" || call.Arguments == nil || m.Version == 3 && *call.Arguments == "" {
 					return ErrInvalidSessionFormat
 				}
 				var result *string
 				if call.ProviderResult != nil && json.Unmarshal(call.ProviderResult, &result) != nil {
 					return ErrUnsupportedVersion
 				}
-				data, _ := json.Marshal(map[string]any{"call_id": call.ID, "tool_name": call.Name, "arguments_json": call.Arguments, "provider_result": result})
+				args := *call.Arguments
+				if m.Version <= 2 {
+					input := strings.TrimSpace(args)
+					if !jsonwire.Valid([]byte(input)) || !jsonwire.ValidWithinDepth(input, 256) || result == nil && !strings.HasPrefix(input, "{") {
+						args = "{}"
+					}
+				}
+				data, _ := json.Marshal(map[string]any{"call_id": call.ID, "tool_name": call.Name, "arguments_json": args, "provider_result": result})
 				if err := emit(0, "tool_call", data); err != nil {
 					return err
 				}
