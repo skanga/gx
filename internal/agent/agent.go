@@ -647,7 +647,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	if p, ok := a.Provider.(*provider.Client); ok {
 		if a.parentAgent == nil && a.HookSurface != "acp" {
-			ctx = p.WithTurnSelection(ctx)
+			var finish func()
+			ctx, finish = p.BeginTurnSelection(ctx)
+			defer finish()
 		}
 		ctx = p.WithTurnCatalog(ctx, a.operationalNotice)
 	}

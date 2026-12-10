@@ -1443,7 +1443,7 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 			p.Speed = client.TurnSelection(context.Background()).Speed()
 		}
 		p.Provider = cmp.Or(p.Provider, client.Protocol)
-		p.Model = cmp.Or(p.Model, client.Model)
+		p.Model = cmp.Or(p.Model, client.TurnModel())
 		if p.Effort == "" && client.ReasoningEffort != nil {
 			p.Effort = client.ReasoningEffort()
 		}

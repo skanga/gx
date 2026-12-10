@@ -34,25 +34,25 @@ func (v *visionCapture) prefix(delta string) string {
 // VisionRoute reports the fallback model and whether the main model requires it.
 func (c *Client) VisionRoute(ctx context.Context) (string, bool) {
 	if c.Protocol == "gateway" && c.Connection == nil {
-		caps, err := c.modelCapabilities(ctx, c.Model)
+		caps, err := c.modelCapabilities(ctx, c.requestModelID(ctx))
 		return "google/gemini-2.5-flash", err == nil && caps.ImageInput != nil && !*caps.ImageInput
 	}
 	if c.Connection == nil || c.Connection.VisionModel == "" {
 		return "", false
 	}
-	return c.Connection.VisionModel, c.textOnlyModel(c.Model)
+	return c.Connection.VisionModel, c.textOnlyModel(c.requestModelID(ctx))
 }
 
 // CanRoutePromptImages lets auxiliary work wait for an image prompt to pass
 // the same capability check as the conversation request.
 func (c *Client) CanRoutePromptImages(ctx context.Context) bool {
-	caps, err := c.modelCapabilities(ctx, c.Model)
-	return err == nil && (c.textOnlyModel(c.Model) || caps.ImageInput != nil && *caps.ImageInput)
+	caps, err := c.modelCapabilities(ctx, c.requestModelID(ctx))
+	return err == nil && (c.textOnlyModel(c.requestModelID(ctx)) || caps.ImageInput != nil && *caps.ImageInput)
 }
 
 // UnavailableVisionResult explains an out-of-route tool call to the model.
 func (c *Client) UnavailableVisionResult(ctx context.Context) string {
-	caps, _ := c.modelCapabilities(ctx, c.Model)
+	caps, _ := c.modelCapabilities(ctx, c.requestModelID(ctx))
 	suggestion := "Continue without Vision."
 	if caps.ImageInput != nil && *caps.ImageInput || caps.ImageInput == nil && c.Protocol != "gateway" {
 		suggestion = "Continue using the model's native image input without Vision."

@@ -85,7 +85,7 @@ func (c *Client) DisplayEffort(id, selected string) string {
 
 // GatewayTurnEffort is empty on routes without in-conversation effort updates.
 func (c *Client) GatewayTurnEffort(ctx context.Context) string {
-	if c.Protocol != "gateway" || model.GatewayCompactionVendor(c.Model) != "openai" {
+	if c.Protocol != "gateway" || model.GatewayCompactionVendor(c.requestModelID(ctx)) != "openai" {
 		return ""
 	}
 	if wish := c.TurnSelection(ctx).Effort; wish != "" {
@@ -95,7 +95,7 @@ func (c *Client) GatewayTurnEffort(ctx context.Context) string {
 }
 
 func (c *Client) GatewayEffortLevels(ctx context.Context) ([]string, error) {
-	caps, err := c.modelCapabilities(ctx, c.Model)
+	caps, err := c.modelCapabilities(ctx, c.requestModelID(ctx))
 	return caps.Efforts, err
 }
 
@@ -339,13 +339,15 @@ func codexModels(b []byte) ([]CatalogModel, error) {
 }
 
 // ContextWindow reports capacity already advertised for the active model.
-func (c *Client) ContextWindow() uint32 {
+func (c *Client) ContextWindow() uint32 { return c.ContextWindowFor(c.TurnModel()) }
+
+func (c *Client) ContextWindowFor(id string) uint32 {
 	if c.Connection != nil {
-		return c.Connection.ModelMetadata(c.Model).ContextWindow
+		return c.Connection.ModelMetadata(id).ContextWindow
 	}
 	catalog := c.currentCatalog()
 	if catalog == nil {
 		return 0
 	}
-	return catalog.models[c.Model].ContextWindow
+	return catalog.models[id].ContextWindow
 }

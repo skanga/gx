@@ -161,6 +161,7 @@ def sibling_credit_reply(prompt):
 copy_fixture = "Copy café.\n\n```go\r\nfmt.Println(\"$x\")\r\n```"
 stream_interrupted = threading.Event()
 ultrafast_requests = []
+speed_models = []
 speed_shortcut_release = threading.Event()
 ask_interrupted = threading.Event()
 suspended_requests = {}
@@ -449,6 +450,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             credits_queries.append(self.headers.get("Authorization"))
             credits_release.wait(10)
             self.mcp_reply(403, b'{"error":{"code":"credit_card_required","message":"Buy credits to use AI Gateway."}}')
+            return
+        if self.path == "/v1/models" and self.headers.get("Authorization") == "Bearer offline-model-catalog":
+            self.mcp_reply(503, b"{}")
             return
         assert self.path == "/v1/models" or self.path.startswith("/v1/models?client_version="), self.path
         models = [
@@ -1051,6 +1055,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 return
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
                 ultrafast_requests.append(request)
+                speed_models.append(self.headers.get("ai-language-model-id"))
                 reply = [{"type":"text-delta","delta":"Fixture speed reply."},{"type":"finish","finishReason":{"unified":"stop"}}]
                 if "Hold the request while I change speed." in json.dumps(request["prompt"][-1]):
                     assert speed_shortcut_release.wait(15)
@@ -9011,34 +9016,103 @@ def check_shortcut_routes():
     t.expect(b"Received effort high and tier priority")
     t.close(terminate=True)
 
-    state = tmp / "shortcut-gateway-speed"
-    state.mkdir()
-    (state / "settings.json").write_text(json.dumps({"session_titles": False, "shortcuts": {"f12": "/ultrafast on"}}))
-    env = {"GX_PROVIDER": "gateway", "GX_HOME": str(state), "AI_GATEWAY_API_KEY": "ultra-fixture",
-           "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
-    before = len(ultrafast_requests)
-    work = tmp / "speed-workspace"
-    work.mkdir()
-    subprocess.run(["git", "init", "-q", str(work)], check=True)
-    (work / "speed.txt").write_text("speed fixture content")
-    t = Terminal(model="openai/fixture", extra_env=env, second_http=True, workdir=work)
+    for selection in ("preset", "picker", "command"):
+        state = tmp / ("shortcut-gateway-" + selection)
+        state.mkdir()
+        preset = {"model": "openai/fixture", "provider": "gateway", "effort": "auto", "fast_mode": False}
+        shortcuts = {"f12": "/ultrafast on", "alt+m": "/model", "f11": preset}
+        (state / "settings.json").write_text(json.dumps({"session_titles": False, "shortcuts": shortcuts}))
+        env = {"GX_PROVIDER": "gateway", "GX_HOME": str(state), "AI_GATEWAY_API_KEY": "ultra-fixture",
+               "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
+        before = len(ultrafast_requests)
+        speed_shortcut_release.clear()
+        work = tmp / ("speed-workspace-" + selection)
+        work.mkdir()
+        subprocess.run(["git", "init", "-q", str(work)], check=True)
+        (work / "speed.txt").write_text("speed fixture content")
+        if selection == "picker":
+            env["GX_MODE"] = "ask"
+        t = Terminal(model="openai/plain", extra_env=env, second_http=True, workdir=work)
+        try:
+            t.send(b"Hold the request while I change speed.")
+            t.wait_for(lambda: len(ultrafast_requests) == before + 1, "the standard-speed request")
+            if selection != "command":
+                os.write(t.fd, b"Check updated speed.")
+            if selection == "picker":
+                os.write(t.fd, b"\x10")
+                t.expect(b"Choose a model.")
+                os.write(t.fd, b"\x1b")
+                t.expect(b"gx> Check updated speed.")
+                os.write(t.fd, b"\x1bm")
+                t.expect(b"Choose a model.")
+                t.send(b"openai/fixture")
+                t.expect(b"Speed [")
+                t.send(b"normal")
+            elif selection == "command":
+                t.send(b"/model openai/fixture")
+            else:
+                os.write(t.fd, b"\x1b[23~")
+            t.expect(b"Model: openai/fixture")
+            if selection == "command":
+                os.write(t.fd, b"Check updated speed.")
+            t.expect(b"gx> Check updated speed.")
+            os.write(t.fd, b"\x1b[24~")
+            t.expect(b"Ultrafast mode: requested on")
+            t.expect(b"gx> Check updated speed.")
+            if selection == "picker":
+                os.write(t.fd, b"\x10")
+                t.expect(b"Choose a model.")
+            speed_shortcut_release.set()
+            if selection == "picker":
+                t.expect(b"Allow? [y/N]")
+                t.send(b"y")
+            t.expect(b"Fixture speed reply.")
+            t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+            t.send(b"")
+            t.expect(b"Fixture speed reply.")
+            t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+            saved, = state.glob("sessions/*/*.json")
+            session = json.loads(saved.read_text())
+            assert session["Model"]["ID"] == "openai/fixture"
+            calls = [call["model"] for msg in session["Messages"]
+                     for call in msg.get("ModelCalls", []) if call["purpose"] == "turn"]
+            assert calls == ["openai/plain", "openai/plain", "openai/fixture"], calls
+            assert len(ultrafast_requests) == before + 3
+            assert speed_models[-3:] == ["openai/plain", "openai/plain", "openai/fixture"], speed_models[-3:]
+            assert "speed fixture content" in json.dumps(ultrafast_requests[before + 1]["prompt"][-1])
+            assert all("openai" not in r["providerOptions"] for r in ultrafast_requests[before:before + 2])
+            assert ultrafast_requests[-1]["providerOptions"]["openai"]["serviceTier"] == "ultrafast"
+        finally:
+            speed_shortcut_release.set()
+            t.close(terminate=True)
+        if selection == "preset":
+            settings = json.loads((state / "settings.json").read_text())
+            settings["models"]["gateway"] = "openai/plain"
+            (state / "settings.json").write_text(json.dumps(settings))
+            t = Terminal(model="", flags=("--resume", saved.stem), extra_env=env, workdir=work)
+            try:
+                t.send(b"Check the resumed model.")
+                t.expect(b"Fixture speed reply.")
+                assert speed_models[-1] == "openai/fixture"
+            finally:
+                t.close(terminate=True)
+
+    state = tmp / "offline-model-selection"
+    stream_interrupted.clear()
+    env = {"GX_HOME": str(state), "GX_PROVIDER": "chat", "GX_API_KEY": "offline-model-catalog"}
+    t = Terminal(extra_env=env, second_http=True)
     try:
-        t.send(b"Hold the request while I change speed.")
-        t.wait_for(lambda: len(ultrafast_requests) == before + 1, "the standard-speed request")
-        os.write(t.fd, b"Check updated speed.\x1b[24~")
-        t.expect(b"Ultrafast mode: requested on")
-        t.expect(b"gx> Check updated speed.")
-        speed_shortcut_release.set()
-        t.expect(b"Fixture speed reply.")
-        t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
-        t.send(b"")
-        t.expect(b"Fixture speed reply.")
-        assert len(ultrafast_requests) == before + 3
-        assert "speed fixture content" in json.dumps(ultrafast_requests[before + 1]["prompt"][-1])
-        assert all("openai" not in r["providerOptions"] for r in ultrafast_requests[before:before + 2])
-        assert ultrafast_requests[-1]["providerOptions"]["openai"]["serviceTier"] == "ultrafast"
+        t.send(b"Stream until interrupted.")
+        t.expect(b"Streaming now")
+        t.send(b"/model explicit-model")
+        t.expect(b"Could not load models")
+        t.expect(b"Model: explicit-model")
+        os.write(t.fd, b"\x03")
+        t.expect(b"Interrupted.")
+        saved, = state.glob("sessions/*/*.json")
+        assert json.loads(saved.read_text())["Model"]["ID"] == "explicit-model"
     finally:
-        speed_shortcut_release.set()
+        stream_interrupted.set()
         t.close(terminate=True)
 
 check_shortcut_routes()

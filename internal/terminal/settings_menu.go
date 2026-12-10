@@ -304,7 +304,7 @@ func (t *Terminal) refreshContextLabel() {
 	if n, ok := t.Agent.Session.LastInputTokens(); ok {
 		t.contextLabel = fmt.Sprintf("context: %d tokens", n)
 		if c, ok := t.Agent.Provider.(*provider.Client); ok {
-			if w := c.ContextWindow(); w > 0 {
+			if w := c.ContextWindowFor(t.Model); w > 0 {
 				t.contextLabel = fmt.Sprintf("context: %d/%d tokens", n, w)
 			}
 		}

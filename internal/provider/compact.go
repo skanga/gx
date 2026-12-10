@@ -19,20 +19,20 @@ import (
 // SummaryModels chooses the session model first. Gateway credentials can also
 // submit the same excerpt to a different model family.
 func (c *Client) SummaryModels() (primary, fallback string) {
-	if c.Protocol != "gateway" || c.Model == "" {
+	if c.Protocol != "gateway" || c.TurnModel() == "" {
 		return "", ""
 	}
 	alternate := "zai/glm-5.3"
-	if strings.HasPrefix(strings.ToLower(c.Model), "zai/") {
+	if strings.HasPrefix(strings.ToLower(c.TurnModel()), "zai/") {
 		alternate = "deepseek/deepseek-v4.1-flash"
 	}
-	if c.passCoversPair(c.Model, alternate) {
-		return c.Model, alternate
+	if c.passCoversPair(c.TurnModel(), alternate) {
+		return c.TurnModel(), alternate
 	}
-	if strings.HasPrefix(c.Model, "anthropic/") {
-		return c.Model, "openai/gpt-6-sol"
+	if strings.HasPrefix(c.TurnModel(), "anthropic/") {
+		return c.TurnModel(), "openai/gpt-6-sol"
 	}
-	return c.Model, "anthropic/claude-sonnet-5"
+	return c.TurnModel(), "anthropic/claude-sonnet-5"
 }
 
 func (c *Client) SummaryTurn(ctx context.Context, name string, history []model.Message, emit func(string)) (model.Message, error) {
@@ -54,7 +54,7 @@ type gatewayCompactionKey struct{}
 // CompactPrefix submits the conversation prefix and its original tool definitions
 // to the current model. Its returned replay belongs to that model.
 func (c *Client) CompactPrefix(ctx context.Context, history []model.Message, tools []model.Tool, anchor string) (model.Message, error) {
-	vendor := model.GatewayCompactionVendor(c.Model)
+	vendor := model.GatewayCompactionVendor(c.requestModelID(ctx))
 	if c.Protocol != "gateway" || vendor == "" {
 		return model.Message{}, errors.New("provider compaction unavailable for this model")
 	}
@@ -64,7 +64,7 @@ func (c *Client) CompactPrefix(ctx context.Context, history []model.Message, too
 		effort = selection.Effort
 	}
 	ctx = context.WithValue(ctx, gatewayCompactionKey{}, vendor)
-	return c.turnRequest(ctx, history, tools, nil, c.Model, effort, selection.Fast, false, nil, checkpointRequest, false)
+	return c.turnRequest(ctx, history, tools, nil, c.requestModelID(ctx), effort, selection.Fast, false, nil, checkpointRequest, false)
 }
 
 func gatewayCompactionBlock(parts []json.RawMessage, vendor string) bool {
@@ -97,7 +97,7 @@ func usableInputTokens(caps Capabilities) uint64 {
 // CompactionRetention returns zero below the threshold or with an unknown
 // model window. Otherwise it returns the number of recent whole turns to keep.
 func (c *Client) CompactionRetention(ctx context.Context, history []model.Message, tools []model.Tool, percent uint64) (int, error) {
-	caps, err := c.modelCapabilities(ctx, c.Model)
+	caps, err := c.modelCapabilities(ctx, c.requestModelID(ctx))
 	if err != nil || caps.ContextWindow == 0 {
 		return 0, err
 	}
@@ -107,7 +107,7 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 	for i := len(history) - 1; i >= 0; i-- {
 		m := history[i]
 		last := m.RequestEstimate
-		if m.Role != "assistant" || last == nil || last.Connection != connection || last.Model != c.Model {
+		if m.Role != "assistant" || last == nil || last.Connection != connection || last.Model != c.requestModelID(ctx) {
 			continue
 		}
 		if m.Usage != nil && m.Usage.Input != nil && *m.Usage.Input > 0 {
@@ -118,18 +118,18 @@ func (c *Client) CompactionRetention(ctx context.Context, history []model.Messag
 	effort := c.TurnSelection(ctx).Effort
 	estimate := func(messages []model.Message, definitions []model.Tool, calibrate bool) (uint64, error) {
 		messages = model.WithholdDroppedImages(messages)
-		messages = c.projectVisionReferences(c.Model, messages)
+		messages = c.projectVisionReferences(c.requestModelID(ctx), messages)
 		messages = projectEarlierImages(messages, currentPromptIndex(messages), caps.ImageInput)
-		messages = projectToolImageRoute(messages, caps.ImageInput, c.textOnlyModel(c.Model))
+		messages = projectToolImageRoute(messages, caps.ImageInput, c.textOnlyModel(c.requestModelID(ctx)))
 		messages = projectRequestImages(messages)
 		build := func(view []model.Message) ([]byte, error) {
-			body, err := c.buildRequest(c.Model, c.endpointHash(), effort, view, definitions, caps.Efforts)
+			body, err := c.buildRequest(c.requestModelID(ctx), c.endpointHash(), effort, view, definitions, caps.Efforts)
 			if err != nil {
 				return nil, err
 			}
 			return json.Marshal(body)
 		}
-		body, view, err := fitImageRequest(ctx, messages, c.imageLimit(imageLimitKey{connection, c.Model}), build)
+		body, view, err := fitImageRequest(ctx, messages, c.imageLimit(imageLimitKey{connection, c.requestModelID(ctx)}), build)
 		if err != nil {
 			return 0, err
 		}

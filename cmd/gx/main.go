@@ -1035,7 +1035,7 @@ func childProvider(newClient func(string) *provider.Client) func(agent.Provider,
 			child.HTTP, child.BaseURL, child.APIKey, child.AuthPath, child.Connection = client.HTTP, client.BaseURL, client.APIKey, client.AuthPath, client.Connection
 			child.GoogleCredentialSource = client.GoogleCredentialSource
 		}
-		child.Model = client.Model
+		child.Model = client.TurnModel()
 		if p.Model != "" {
 			child.Model = p.Model
 		}

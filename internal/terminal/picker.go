@@ -559,7 +559,8 @@ func (t *Terminal) commitModel(client *provider.Client, id, effort string, fast 
 	if err := t.Agent.Session.SetModelSpeed(client.SessionConnectionID(), id, effort, fast, selectedUltra, binding); err != nil {
 		return err
 	}
-	client.Model, t.Model = id, id
+	client.SelectModel(id)
+	t.Model = id
 	if oldModel != id || fast != nil {
 		t.UltrafastOverride = nil
 		t.publishSpeedDefaults()

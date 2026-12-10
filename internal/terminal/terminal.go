@@ -953,7 +953,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 			t.launchModel, t.profileModel = "", modelID
 			t.FastOverride, t.UltrafastOverride = nil, nil
 		}
-		client.Model = modelID
+		client.SelectModel(modelID)
 	}
 	t.Model = modelID
 	t.settingCheck.stop()
@@ -999,7 +999,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 
 func (t *Terminal) activateProvider(next *provider.Client) error {
 	next.Routing = t.Agent.Workspace.Routing.With(next.Routing)
-	connection, id := next.ConnectionID(), next.Model
+	connection, id := next.ConnectionID(), next.SelectedModel()
 	if err := t.Agent.Session.SetModel(next.SessionConnectionID(), id); err != nil {
 		return err
 	}
@@ -1583,17 +1583,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if t.Model == "" {
 			t.Model = t.profileModel
-			c.Model = t.Model
+			c.SelectModel(t.Model)
 		}
 	}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok && resumed {
 		t.Model = t.resumedModel(t.Agent.Session)
-		c.Model = t.Model
+		c.SelectModel(t.Model)
 	}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
 		if t.Model == "" && c.Protocol == "google" && c.Connection == nil {
 			t.Model = provider.GoogleDefaultModel
-			c.Model = t.Model
+			c.SelectModel(t.Model)
 		}
 		var speed *bool
 		if c.Protocol == "gateway" {
@@ -1604,7 +1604,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			lookupCtx, stopLookup := context.WithCancel(context.Background())
 			defer func() { stopLookup(); c.WaitGatewayCheck() }()
 			t.Model, paid = c.GatewayStartModel(lookupCtx, t.Storage, t.Model, true)
-			c.Model = t.Model
+			c.SelectModel(t.Model)
 			if paid && t.FastOverride == nil {
 				standard := false
 				speed = &standard
@@ -2319,7 +2319,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				_ = googleauth.RetryDisconnect(ctx)
 			}
 			id, _, err := target.PrepareSelection(ctx, t.Storage, false, func(s string) { t.print(s + "\n") })
-			target.Model = id
+			target.SelectModel(id)
 			result <- err
 		}(done)
 	}
@@ -2366,7 +2366,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var shortcutCatalog chan catalogReply
 	var cancelShortcutCatalog context.CancelFunc
-	var pendingShortcuts []string
+	type catalogShortcut struct {
+		command string
+		preset  map[string]any
+		picker  *sessionPicker
+	}
+	var pendingShortcuts []catalogShortcut
 	var shortcutSession *session.Session
 	var shortcutProvider *provider.Client
 	var shortcutModelID string
@@ -2378,9 +2383,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	defer stopShortcutCatalog()
 	loadCatalog := func(command string) {
-		if workingTurn && (command == "Ctrl-T" || strings.HasPrefix(command, "/effort ") || isSpeedCommand(command)) {
+		if workingTurn && (command == "Ctrl-T" || command == "Ctrl-P" || command == "preset" || strings.HasPrefix(command, "/model ") || strings.HasPrefix(command, "/effort ") || isSpeedCommand(command)) {
+			action := catalogShortcut{command: command, preset: preset, picker: picker}
 			if shortcutCatalog != nil && shortcutSession == t.Agent.Session && shortcutProvider == client && shortcutModelID == t.Model {
-				pendingShortcuts = append(pendingShortcuts, command)
+				pendingShortcuts = append(pendingShortcuts, action)
 				return
 			}
 			stopShortcutCatalog()
@@ -2388,7 +2394,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			reply := make(chan catalogReply, 1)
 			shortcutCatalog, cancelShortcutCatalog = reply, stop
 			shortcutSession, shortcutProvider, shortcutModelID = t.Agent.Session, client, t.Model
-			pendingShortcuts = []string{command}
+			pendingShortcuts = []catalogShortcut{action}
 			t.print("Loading models…\n")
 			go func(target *provider.Client) {
 				models, err := target.PickerModels(ctx)
@@ -2455,6 +2461,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		} else {
 			prefix = "gx> "
 			t.draw(prefix, &input)
+		}
+	}
+	openModelCatalog := func() {
+		t.hide()
+		shortcutModel = true
+		picker = nil
+		if catalog == nil || time.Since(catalogLoaded) >= 5*time.Second {
+			// Keep early filter keystrokes in the picker while the catalog loads.
+			picker = &sessionPicker{label: "Model", loading: true, all: []pickerItem{}}
+			prefix = picker.prefix()
+			loadCatalog("Ctrl-P")
+			t.drawPicker(picker, prefix)
+		} else {
+			applyCatalog("Ctrl-P")
 		}
 	}
 	var checkedSession *session.Session
@@ -2745,7 +2765,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if err := t.Agent.Session.TrackLive(id); err != nil {
 					return err
 				}
-				t.Model, client.Model = id, id
+				t.Model = id
+				client.SelectModel(id)
 				t.refreshContextLabel()
 			}
 			if launchProfile.Effort != "" {
@@ -2944,7 +2965,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input = *q.replyDraft
 			}
 			waiting = &q
-			if q.showOnParent {
+			if q.showOnParent || shortcutModel {
 				picker, workspacePicker = nil, nil
 				shortcutModel = false
 				if catalogCommand == "Ctrl-P" || catalogCommand == "/model" {
@@ -3391,21 +3412,45 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			visit(done != nil)
 		case reply := <-shortcutCatalog:
 			stopShortcutCatalog()
-			if shortcutSession != t.Agent.Session || shortcutProvider != client || shortcutModelID != t.Model {
-				continue
-			}
-			if reply.err != nil {
-				t.print("Could not load models: " + gateway.SafeLine(reply.err.Error()) + "\n")
-			} else {
-				catalog, catalogLoaded = reply.models, time.Now()
-				for _, command := range pendingShortcuts {
-					if isSpeedCommand(command) {
-						t.speedCommand(command, client, catalog, true)
-					} else {
-						t.effortPicker(catalog, strings.Fields(command)[1:], command == "Ctrl-T")
-					}
+			sameTarget := shortcutSession == t.Agent.Session && shortcutProvider == client && shortcutModelID == t.Model
+			if sameTarget {
+				catalog = reply.models
+				if reply.err == nil {
+					catalogLoaded = time.Now()
+				} else {
+					t.print("Could not load models: " + gateway.SafeLine(reply.err.Error()) + "\n")
 				}
 			}
+			for _, action := range pendingShortcuts {
+				if action.command == "Ctrl-P" {
+					if !shortcutModel || picker == nil || picker != action.picker {
+						continue
+					}
+					retry, _ := shortcutProvider.PickerRetry()
+					if sameTarget && (reply.err == nil || !retry.IsZero()) {
+						applyCatalog("Ctrl-P")
+					} else {
+						shortcutModel, picker, prefix = false, nil, "gx> "
+					}
+					continue
+				}
+				if !sameTarget {
+					continue
+				}
+				switch {
+				case strings.HasPrefix(action.command, "/model "):
+					t.typedModel(client, catalog, strings.Fields(action.command)[1:])
+				case reply.err != nil:
+					continue
+				case action.command == "preset":
+					t.applyShortcutPreset(client, catalog, action.preset)
+				case isSpeedCommand(action.command):
+					t.speedCommand(action.command, client, catalog, true)
+				default:
+					t.effortPicker(catalog, strings.Fields(action.command)[1:], action.command == "Ctrl-T")
+				}
+			}
+			pendingShortcuts = nil
 			redraw()
 		case err := <-modelCommandDone:
 			cancelModelCommand()
@@ -3426,6 +3471,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			redraw()
 		case err := <-done:
 			if errors.Is(err, context.Canceled) {
+				if shortcutCatalog != nil && shortcutModel && picker != nil && picker.loading {
+					shortcutModel, picker, prefix = false, nil, "gx> "
+				}
 				stopShortcutCatalog()
 			}
 			if catalogCommand != "" && catalogResult != nil {
@@ -3687,7 +3735,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						t.print(fmt.Sprintf("Selected Vercel team: %s (%s).\n", chosenTeam.Name, chosenTeam.Slug))
 						catalog = nil
 						creditsReply = nil
-						teamTarget.Model = chosenTeam.Model
+						teamTarget.SelectModel(chosenTeam.Model)
 						teamTarget.TrackGatewayProfile(t.Storage)
 						if e := t.activateProvider(teamTarget); e != nil {
 							t.print("Error: " + e.Error() + "\n")
@@ -4140,7 +4188,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input.files == nil && input.inline == nil && len(input.slash.items) == 0 && len(input.workspaceActions) == 0
 			command, _ := action.(string)
 			effortShortcut := strings.HasPrefix(command, "/effort ")
-			turnShortcut := effortShortcut || isSpeedCommand(command) || profile.ShortcutCommandRoute(command) == profile.ShortcutPreview || slices.Contains([]string{"/help", "/status", "/stats", "/usage", "/version"}, command)
+			_, modelPreset := action.(map[string]any)
+			turnShortcut := modelPreset || command == "/model" || effortShortcut || isSpeedCommand(command) || profile.ShortcutCommandRoute(command) == profile.ShortcutPreview || slices.Contains([]string{"/help", "/status", "/stats", "/usage", "/version"}, command)
 			canDispatch := client != nil && clipboard.result == nil && wireClipboard.timer == nil && (done == nil || workingTurn && turnShortcut)
 			if action != nil && composerFocused && canDispatch {
 				disarmExit()
@@ -4551,19 +4600,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if ev.key == 16 && !ev.pasted {
 				if shortcutModel || picker != nil && picker.label == "Model" {
 					interrupt()
-				} else if waiting == nil && done == nil && client != nil && (picker == nil || picker.label == "Effort") {
-					t.hide()
-					shortcutModel = true
-					picker = nil
-					if catalog == nil || time.Since(catalogLoaded) >= 5*time.Second {
-						// Keep early filter keystrokes in the picker while the catalog loads.
-						picker = &sessionPicker{label: "Model", loading: true, all: []pickerItem{}}
-						prefix = picker.prefix()
-						loadCatalog("Ctrl-P")
-						t.drawPicker(picker, prefix)
-					} else {
-						applyCatalog("Ctrl-P")
-					}
+				} else if waiting == nil && (done == nil || workingTurn) && client != nil && (picker == nil || picker.label == "Effort") {
+					openModelCatalog()
 				}
 				continue
 			}
@@ -4966,7 +5004,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			switchWhileDelegating := workingTurn && len(fieldsForSwitch) > 0 &&
 				(fieldsForSwitch[0] == "/fork" || fieldsForSwitch[0] == "/resume") &&
 				!t.Agent.Session.HasPendingTurn() && t.Agent.Session.HasPendingForegroundWork()
-			runDuringTurn := shortcutCommand && (line == "/help" || effortShortcut || isSpeedCommand(command))
+			modelCommand := workingTurn && client != nil && len(fieldsForSwitch) > 0 && fieldsForSwitch[0] == "/model"
+			runDuringTurn := modelCommand || shortcutCommand && (line == "/help" || effortShortcut || isSpeedCommand(command))
 			if done != nil && waiting == nil && !freshSession && !switchWhileDelegating && !runDuringTurn {
 				fields := fieldsForSwitch
 				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images" || fields[0] == "/diff") {
@@ -5114,9 +5153,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
-				if client != nil && client.Protocol == "gateway" && model.GatewayCompactionVendor(client.Model) != "" && t.Agent.Session.HasRawContext() {
-					if t.Agent.Session.SwapRequestedCompaction(client.Model) != client.Model {
-						t.print(manualCompactionNotice(client.Model, t.raw) + "\n")
+				if client != nil && client.Protocol == "gateway" && model.GatewayCompactionVendor(client.TurnModel()) != "" && t.Agent.Session.HasRawContext() {
+					if t.Agent.Session.SwapRequestedCompaction(client.TurnModel()) != client.TurnModel() {
+						t.print(manualCompactionNotice(client.TurnModel(), t.raw) + "\n")
 					}
 					t.print("Context will be compacted before your next message.\n")
 					t.draw(prefix, &input)
@@ -5267,6 +5306,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				} else {
 					loadCatalog(command)
 				}
+				continue
+			}
+			if line == "/model" && workingTurn && client != nil {
+				openModelCatalog()
 				continue
 			}
 			if (line == "/model" && client != nil) || catalogEffort {

@@ -31,6 +31,8 @@ import (
 )
 
 type Client struct {
+	selectedModel                              atomic.Pointer[string]
+	runningModel                               atomic.Pointer[string]
 	GoogleCredentialSource                     string // Explicit choice for this conversation; empty uses the profile.
 	Routing                                    profile.GatewayRouting
 	configuredTransportOnce                    sync.Once
@@ -317,20 +319,52 @@ func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history 
 	return body, nil
 }
 
+// SelectModel updates the model for the next prompt. Model is the initial
+// value supplied by the caller before a selection is made.
+func (c *Client) SelectModel(id string) { c.selectedModel.Store(&id) }
+
+func (c *Client) SelectedModel() string {
+	if id := c.selectedModel.Load(); id != nil {
+		return *id
+	}
+	return c.Model
+}
+
+// TurnModel is also used by auxiliary calls that share this agent's turn,
+// including permission review and compaction.
+func (c *Client) TurnModel() string {
+	if id := c.runningModel.Load(); id != nil {
+		return *id
+	}
+	return c.SelectedModel()
+}
+
 func (c *Client) CallIdentity() (string, string) {
-	return safeCallText(c.Protocol, 256), safeCallText(c.Model, 1024)
+	return safeCallText(c.Protocol, 256), safeCallText(c.TurnModel(), 1024)
 }
 
 type turnSelectionKey struct{}
 type selectedTurn struct {
+	model   string
 	client  *Client
 	options model.TurnSelection
 }
 
-// WithTurnSelection keeps the options of an admitted prompt through tool calls
+// BeginTurnSelection keeps the options of an admitted prompt through tool calls
 // and retries. A child or a later turn captures its own selection.
-func (c *Client) WithTurnSelection(ctx context.Context) context.Context {
-	return context.WithValue(ctx, turnSelectionKey{}, selectedTurn{c, c.liveSelection()})
+func (c *Client) BeginTurnSelection(ctx context.Context) (context.Context, func()) {
+	id := c.SelectedModel()
+	selected := selectedTurn{client: c, model: id, options: c.liveSelection(id)}
+	c.runningModel.Store(&id)
+	finish := func() { c.runningModel.CompareAndSwap(&id, nil) }
+	return context.WithValue(ctx, turnSelectionKey{}, selected), finish
+}
+
+func (c *Client) requestModelID(ctx context.Context) string {
+	if selected, ok := ctx.Value(turnSelectionKey{}).(selectedTurn); ok && selected.client == c {
+		return selected.model
+	}
+	return c.TurnModel()
 }
 
 func (c *Client) TurnSelection(ctx context.Context) model.TurnSelection {
@@ -339,15 +373,14 @@ func (c *Client) TurnSelection(ctx context.Context) model.TurnSelection {
 	if ok && selected.client == c {
 		options = selected.options
 	} else {
-		options = c.liveSelection()
+		options = c.liveSelection(c.TurnModel())
 	}
 	options.Fast = options.Fast && !model.FastDisabled(ctx)
 	return options
 }
 
-func (c *Client) liveSelection() model.TurnSelection {
-	provider, name := c.CallIdentity()
-	s := model.TurnSelection{Provider: provider, Model: name}
+func (c *Client) liveSelection(id string) model.TurnSelection {
+	s := model.TurnSelection{Provider: safeCallText(c.Protocol, 256), Model: safeCallText(id, 1024)}
 	if c.ReasoningEffort != nil {
 		s.Effort = c.ReasoningEffort()
 	}
@@ -357,7 +390,7 @@ func (c *Client) liveSelection() model.TurnSelection {
 }
 
 // BindsReasoning reports whether a local summary must fold every completed turn.
-func (c *Client) BindsReasoning() bool { return model.BindsReasoning(c.Model) }
+func (c *Client) BindsReasoning() bool { return model.BindsReasoning(c.TurnModel()) }
 
 func (c *Client) Turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string)) (model.Message, error) {
 	return c.conversationTurn(ctx, history, tools, emit, false)
@@ -372,13 +405,13 @@ func (c *Client) TurnAfterCompaction(ctx context.Context, history []model.Messag
 var ErrUltrafastUnavailable = errors.New("UltrafastUnavailable")
 
 func (c *Client) CheckUltrafast(ctx context.Context) error {
-	if c.Protocol != "gateway" || !strings.HasPrefix(c.Model, "openai/") {
+	if c.Protocol != "gateway" || !strings.HasPrefix(c.requestModelID(ctx), "openai/") {
 		return ErrUltrafastUnavailable
 	}
 	if c.Routing.Strict != nil && *c.Routing.Strict && len(c.Routing.Order) > 0 && !slices.Contains(c.Routing.Order, "openai") {
 		return errors.New("ultrafast requires openai in the strict provider order")
 	}
-	caps, err := c.modelCapabilities(ctx, c.Model)
+	caps, err := c.modelCapabilities(ctx, c.requestModelID(ctx))
 	if err != nil {
 		return err
 	}
@@ -397,7 +430,7 @@ func (c *Client) ValidateTurnSpeed(ctx context.Context) error {
 
 func (c *Client) conversationTurn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), rebuilt bool) (model.Message, error) {
 	selection := c.TurnSelection(ctx)
-	return c.turnRequest(ctx, history, tools, emit, c.Model, selection.Effort, selection.Fast, rebuilt, nil, conversationRequest, selection.Ultrafast)
+	return c.turnRequest(ctx, history, tools, emit, c.requestModelID(ctx), selection.Effort, selection.Fast, rebuilt, nil, conversationRequest, selection.Ultrafast)
 }
 
 func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat) (model.Message, error) {
@@ -863,7 +896,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		msg, err = readGatewaySearchReply(ctx, resp.Body, emit, name, hostedSearch, credential, view...)
 		var failed *GatewayStreamFailure
 		if errors.As(err, &failed) {
-			failed.selected = safeCallText(c.Model, 64)
+			failed.selected = safeCallText(c.requestModelID(ctx), 64)
 			failed.fast = fast
 		}
 		msg.UltrafastUnconfirmed = ultra && !msg.UltrafastServed
@@ -995,7 +1028,7 @@ func (c *Client) baseURL() string {
 }
 
 func (c *Client) request(ctx context.Context, method, suffix, accept string, body []byte) (*http.Response, error) {
-	return c.requestModel(ctx, method, suffix, accept, body, c.Model, false, nil)
+	return c.requestModel(ctx, method, suffix, accept, body, c.requestModelID(ctx), false, nil)
 }
 func (c *Client) requestModel(ctx context.Context, method, suffix, accept string, body []byte, name string, title bool, trace *modelTrace) (*http.Response, error) {
 	codex := c.Protocol == "codex"
@@ -1379,12 +1412,12 @@ func (c *Client) ReviewerModel(override string) string {
 	if c.UsesJevReviewer(override) {
 		return jevModel(os.Getenv("TYPESAFE_API_KEY"))
 	}
-	name := c.Model
+	name := c.TurnModel()
 	if c.Protocol == "gateway" {
 		name = override
 		if name == "" {
 			name = "openai/gpt-5.6-luna"
-			if c.passCoversPair(c.Model, tokenPassDefaultModel) {
+			if c.passCoversPair(c.TurnModel(), tokenPassDefaultModel) {
 				name = tokenPassDefaultModel
 			}
 		}

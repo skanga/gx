@@ -18,7 +18,7 @@ func (c *Client) TitleModel() string {
 		return "gemini-3.5-flash-lite"
 	case "gateway":
 		const passModel = "zai/glm-5.3-flash"
-		if c.passCoversPair(c.Model, passModel) {
+		if c.passCoversPair(c.TurnModel(), passModel) {
 			return passModel
 		}
 		return "openai/gpt-5.6-luna"
