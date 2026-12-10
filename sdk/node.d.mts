@@ -1,5 +1,11 @@
 import type { Duplex } from 'node:stream';
 
+export interface GxListModelsOptions {
+  apiKey: string;
+  fetch?: typeof globalThis.fetch;
+}
+export function listModels(options: GxListModelsOptions): Promise<string[]>;
+
 export interface GxCoreOptions {
   workspace: string;
   stateDir: string;

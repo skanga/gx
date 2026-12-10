@@ -7,6 +7,8 @@ import { Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+export { listModels } from './models.mjs';
+
 const require = createRequire(import.meta.url);
 const defaultAddon = fileURLToPath(new URL('../dist/libgx.node', import.meta.url));
 

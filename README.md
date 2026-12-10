@@ -374,6 +374,8 @@ try {
 }
 ```
 
+To discover AI Gateway language model IDs before opening an engine, import `listModels` from `sdk/node.mjs` and call `await listModels({ apiKey })`. It returns the IDs in sorted order and accepts an optional `fetch` implementation.
+
 A Node prompt accepts text, resources, and up to eight PNG, JPEG, GIF, or WebP images.
 For example, pass `[{ type: "text", text: "Explain this screenshot." }, { type: "image", data: pngBuffer, mimeType: "image/png" }]`.
 Image data can be canonical base64, an ArrayBuffer, a view such as Buffer, or a Blob with its MIME type.

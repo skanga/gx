@@ -1,4 +1,6 @@
 // Adapted from vercel-labs/fx. See notices/fx-LICENSE.
+import { boundedText } from "./response-text.mjs";
+
 const refreshSkewMs = 5 * 60 * 1000;
 const maxRememberedCredentials = 256;
 const maxErrorBodyBytes = 64 * 1024;
@@ -29,25 +31,6 @@ async function withoutCredentials(response, ...credentials) {
   headers.delete("content-length");
   headers.delete("content-encoding");
   return new Response(body, { status: response.status, statusText: response.statusText, headers });
-}
-
-/** The body as text, or null once it exceeds `limit` bytes. */
-async function boundedText(response, limit) {
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let size = 0;
-  let text = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    text += decoder.decode(value, { stream: true });
-  }
 }
 
 /** True when the credentials can and should be refreshed before use. */
