@@ -5,6 +5,7 @@ package sdk_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -34,7 +35,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 16; run++ {
+	for run := 0; run < 17; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -67,6 +68,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 7 {
 			scenario = "pressure"
+		}
+		if run == 16 {
+			scenario = "hostTools"
 		}
 		if run == 14 {
 			scenario = "window"
@@ -120,6 +124,34 @@ func TestNodeEngineTurns(t *testing.T) {
 				return nil, err
 			}
 			requests++
+			if scenario == "hostTools" {
+				var req struct {
+					Tools    []struct{ Function struct{ Name string } }
+					Messages []struct {
+						Role    string
+						Content json.RawMessage
+					}
+				}
+				if err := json.Unmarshal(body, &req); err != nil {
+					return nil, err
+				}
+				if len(req.Tools) != 1 || req.Tools[0].Function.Name != "read_file" {
+					t.Errorf("wrong tools: %+v", req.Tools)
+				}
+				if requests == 1 {
+					return response(r, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"from-host","type":"function","function":{"name":"read_file","arguments":"{\"value\":\"7\"}"}}]},"finish_reason":"tool_calls"}]}`), nil
+				}
+				sawResult := false
+				for _, m := range req.Messages {
+					if m.Role == "tool" && bytes.Contains(m.Content, []byte("Host saw 7")) {
+						sawResult = true
+					}
+				}
+				if !sawResult || !bytes.Contains(body, []byte("data:image/png;base64,iVBOR")) {
+					t.Error("provider request missing host text or image")
+				}
+				return response(r, `{"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}`), nil
+			}
 			if scenario == "ambiguous" && bytes.Count(body, []byte("may have partly run")) != 1 {
 				t.Error("model did not receive exactly one uncertainty receipt")
 			}
@@ -292,7 +324,10 @@ func TestNodeEngineTurns(t *testing.T) {
 		if run == 14 && requests != 3 {
 			t.Fatalf("window made %d model requests", requests)
 		}
-		if run >= 8 && run != 14 && requests != 1 {
+		if run == 16 && requests != 2 {
+			t.Fatalf("host tool turn made %d requests", requests)
+		}
+		if run >= 8 && run != 14 && run != 16 && requests != 1 {
 			t.Fatalf("%s made %d model requests", scenario, requests)
 		}
 		if run == 7 && requests != 8 {

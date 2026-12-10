@@ -278,6 +278,16 @@ test('Node reports changed checkpoint metadata and stamps the current runtime', 
   const restored = await createGxEngine({ ...options, checkpoint });
   await restored.close();
   assert.equal(changes.length, 1);
+  const tools = { lookup: { description: 'Lookup', inputSchema: { type: 'object' }, execute() {} } };
+  const changed = await createGxEngine({ ...options, checkpoint, tools });
+  try {
+    assert.deepEqual(changes[1].changed, ['toolSchemaHash']);
+    assert.notEqual(changes[1].current.toolSchemaHash, changes[1].saved.toolSchemaHash);
+    checkpoint = await changed.checkpoint();
+  } finally { await changed.close(); }
+  const same = await createGxEngine({ ...options, checkpoint, tools: [{ name: 'lookup', ...tools.lookup }] });
+  await same.close();
+  assert.equal(changes.length, 2);
 });
 
 test('a withdrawn editor permission aborts only its own confirmation', { timeout: 5000 }, async () => {
@@ -393,6 +403,43 @@ test('a slow turn reader bounds unread output and cancellation releases the pipe
   const largeReader = turn[Symbol.asyncIterator]();
   assert.equal((await largeReader.next()).value.delta, text);
   assert.equal((await largeReader.next()).done, true);
+});
+
+test('host callbacks receive cancellation and reject calls for another session', async t => {
+  const called = Promise.withResolvers(), release = Promise.withResolvers();
+  let invocations = 0;
+  const { engine, next, send } = await editorFixture(t, { tools: [{
+    name: 'lookup', description: 'Look up a value', inputSchema: { type: 'object' },
+    async execute(input, { signal }) {
+      invocations++;
+      if (input.fail) throw new Error('lookup failed');
+      called.resolve(signal);
+      return release.promise;
+    },
+  }] });
+  const turn = engine.prompt('lookup');
+  const prompt = await next();
+  function call(id, sessionId, input) {
+    send({ id, method: 'libfx/tool_call', params: { name: 'lookup', sessionId, input, toolCallId: String(id) } });
+  }
+  call(11, 'other', {});
+  assert.equal((await next()).result.isError, true);
+  assert.equal(invocations, 0);
+  call(12, 'fixture', { fail: true });
+  assert.deepEqual((await next()).result, { content: 'lookup failed', isError: true });
+  call(13, 'fixture', {});
+  const signal = await called.promise;
+  turn.cancel();
+  assert.equal(signal.aborted, true);
+  assert.equal((await next()).method, 'session/cancel');
+  release.resolve('late result');
+  send({ id: prompt.id, result: { stopReason: 'cancelled' } });
+  assert.equal((await turn.result).stopReason, 'cancelled');
+  const again = engine.prompt('again');
+  const nextPrompt = await next();
+  assert.equal(nextPrompt.method, 'session/prompt');
+  send({ id: nextPrompt.id, result: { stopReason: 'end_turn' } });
+  await again.result;
 });
 
 test('tool starts carry either full arguments or a UTF-8 preview', async t => {

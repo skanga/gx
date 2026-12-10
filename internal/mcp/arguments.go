@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// repairArguments converts only top-level strings whose property schema
+// RepairArguments converts only top-level strings whose property schema
 // names one concrete JSON type. Preserve the original bytes on a no-op.
-func repairArguments(schema json.RawMessage, args string) string {
+func RepairArguments(schema json.RawMessage, args string) string {
 	if len(schema) == 0 || len(schema) > 256<<10 || len(args) > 1<<20 {
 		return args
 	}

@@ -822,7 +822,7 @@ func (r *Runtime) PrepareArguments(alias, args string) (string, string, error) {
 	if _, err := r.selectedSchema(r.Selected(m)); err != nil {
 		return "", "", err
 	}
-	return repairArguments(m.Arguments, args), string(m.Arguments), nil
+	return RepairArguments(m.Arguments, args), string(m.Arguments), nil
 }
 
 func (r *Runtime) Run(ctx context.Context, alias, args string) (string, error) {
@@ -859,7 +859,7 @@ func (r *Runtime) runPrepared(ctx context.Context, alias, args, reviewedSchema s
 		return "", err
 	}
 	if reviewedSchema == "" {
-		args = repairArguments(m.Arguments, args)
+		args = RepairArguments(m.Arguments, args)
 	} else if reviewedSchema != string(m.Arguments) && !reflect.DeepEqual(argumentValue(reviewedSchema), argumentValue(string(m.Arguments))) {
 		return "", fmt.Errorf("MCP tool %q changed after review; request a new action", alias)
 	}

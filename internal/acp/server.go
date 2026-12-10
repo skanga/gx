@@ -116,23 +116,24 @@ func (s *active) busy() bool {
 }
 
 type server struct {
-	trace          debugtrace.Trace
-	closing        atomic.Bool
-	listing        session.EditorListing
-	workspaceRoot  string
-	permissionMode string
-	sessionHooks   agent.SessionHooks
-	opts           Options
-	embeddedClient bool
-	notices        bool
-	editorInput    mcp.EditorInputMode
-	initialized    bool
-	active         *active
-	out            *json.Encoder
-	writeMu        sync.Mutex
-	pending        sync.Map
-	sequence       atomic.Uint64
-	workers        sync.WaitGroup
+	trace               debugtrace.Trace
+	closing             atomic.Bool
+	listing             session.EditorListing
+	workspaceRoot       string
+	permissionMode      string
+	sessionHooks        agent.SessionHooks
+	opts                Options
+	embeddedClient      bool
+	hostToolDescriptors json.RawMessage
+	notices             bool
+	editorInput         mcp.EditorInputMode
+	initialized         bool
+	active              *active
+	out                 *json.Encoder
+	writeMu             sync.Mutex
+	pending             sync.Map
+	sequence            atomic.Uint64
+	workers             sync.WaitGroup
 }
 
 // readFrame consumes one newline-delimited frame, draining an oversized frame
@@ -440,6 +441,17 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		fx, _ := meta["fx"].(object)
 		terminal, specified := fx["terminal"].(bool)
 		s.embeddedClient = specified && !terminal
+		if s.embeddedClient {
+			var client struct {
+				ClientCapabilities struct {
+					LibFX struct{ Tools json.RawMessage }
+				}
+			}
+			if err := json.Unmarshal(p.Params, &client); err != nil {
+				return nil, &rpcError{-32602, "Invalid libfx capabilities"}
+			}
+			s.hostToolDescriptors = client.ClientCapabilities.LibFX.Tools
+		}
 		s.initialized = true
 		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"systemPrompt": object{}, "list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}
@@ -603,6 +615,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 					return nil, &rpcError{-32603, err.Error()}
 				}
 			}
+			if err := s.configureHostTools(v.a, s.hostToolDescriptors); err != nil {
+				return nil, &rpcError{-32602, err.Error()}
+			}
 		} else {
 			run, err := s.opts.Open(ctx, cwd, id)
 			if err != nil {
@@ -625,6 +640,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 					run.Session.Close()
 					return nil, &rpcError{-32603, err.Error()}
 				}
+			}
+			if err := s.configureHostTools(run, s.hostToolDescriptors); err != nil {
+				run.Session.Close()
+				return nil, &rpcError{-32602, err.Error()}
 			}
 			run.EmbeddedClient = s.embeddedClient
 			if err := s.releaseSession(); err != nil {

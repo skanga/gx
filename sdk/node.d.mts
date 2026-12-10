@@ -24,8 +24,22 @@ export interface GxCheckpointMeta { libfxVersion: string; toolSchemaHash: string
 
 export interface GxResizedImage { bytes: ArrayBuffer | ArrayBufferView; mimeType: string }
 
+export interface GxToolExecution {
+  signal: AbortSignal;
+  executionId: string;
+  sessionId: string;
+  context?: unknown;
+}
+
+export type GxHostTool =
+  | { description: string; inputSchema: Record<string, unknown>; writes?: boolean; idempotent?: boolean;
+      providerExecuted?: false; execute(input: any, execution: GxToolExecution): unknown }
+  | { providerExecuted: true; execute?: never };
+
 export interface GxEngineOptions extends GxCoreOptions {
   instructions?: string | readonly string[];
+  tools?: readonly (GxHostTool & { name: string })[] | Record<string, GxHostTool & { name?: string }>;
+  toolContext?: unknown;
   writeCheckpointImage?(sha256: string, pixels: Uint8Array): void | Promise<void>;
   resizeImage?(image: { bytes: Uint8Array; mimeType: string }): GxResizedImage | Promise<GxResizedImage>;
   sessionId?: string;

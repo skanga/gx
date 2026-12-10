@@ -87,9 +87,9 @@ function normalizeInstructions(value = '') {
 
 /** Start or reopen a local gx session and stream its prompt events. */
 export async function createGxEngine(options) {
-  const { checkpoint, resizeImage, writeCheckpointImage, instructions, ...coreOptions } = options;
+  const { checkpoint, resizeImage, writeCheckpointImage, instructions, tools, toolContext, ...coreOptions } = options;
   if (instructions !== undefined || coreOptions.systemPrompt === undefined) {
     coreOptions.hostInstructions = normalizeInstructions(instructions);
   }
-  return connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint, resizeImage, writeCheckpointImage });
+  return connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint, resizeImage, writeCheckpointImage, tools, toolContext });
 }

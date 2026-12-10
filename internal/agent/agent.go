@@ -204,6 +204,7 @@ type Agent struct {
 	EmbeddedClient          bool
 	SystemPrompt            string
 	HostInstructions        *string
+	HostTools               *HostTools
 	ShellTimeout            time.Duration
 	grantMu                 sync.Mutex
 	grants                  []permissions.Grant
@@ -1037,7 +1038,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	tools, behind := turnWorkspace.ToolCatalog()
 	slices.SortStableFunc(tools, func(a, b model.Tool) int { return cmp.Compare(toolRank(a), toolRank(b)) })
-	textOnlyVision := turnWorkspace.InspectImages != nil
+	textOnlyVision := turnWorkspace.InspectImages != nil && a.HostTools == nil
 	contextMessages := a.Session.ContextMessages
 	if textOnlyVision {
 		contextMessages = a.Session.VisionContextMessages
@@ -1269,7 +1270,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				return model.Message{}, err
 			}
 		}
-		if visionRequired {
+		if a.HostTools != nil {
+			requestTools = a.HostTools.Tools
+		} else if visionRequired {
 			if !turnWorkspace.AllowsAgentTool("vision") {
 				return model.Message{}, errors.New("the agent profile disables vision for this text-only model")
 			}
@@ -1291,7 +1294,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				}
 			}
 		}
-		if host, ok := a.Provider.(interface{ GatewaySearchTool() (model.Tool, error) }); ok && !visionRequired && turnWorkspace.AllowsAgentTool("web_search") && !turnWorkspace.Placement["web_search"] {
+		if host, ok := a.Provider.(interface{ GatewaySearchTool() (model.Tool, error) }); ok && a.HostTools == nil && !visionRequired && turnWorkspace.AllowsAgentTool("web_search") && !turnWorkspace.Placement["web_search"] {
 			search, err := host.GatewaySearchTool()
 			if err != nil {
 				return model.Message{}, err
@@ -1416,6 +1419,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		lifecycle := toolHooks{agent: a, capture: progress.capture}
 		effectiveCalls := slices.Clone(calls)
 		for i, call := range effectiveCalls {
+			if a.HostTools != nil {
+				if err := a.runHostTool(ctx, call); err != nil {
+					return false, err
+				}
+				continue
+			}
 			if call.Name == "vision" && turnWorkspace.InspectImages == nil {
 				if p, ok := a.Provider.(interface{ UnavailableVisionResult(context.Context) string }); ok {
 					if err := a.recordSkipped(call, "error", p.UnavailableVisionResult(ctx)); err != nil {

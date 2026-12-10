@@ -14,6 +14,19 @@ let approvals = 0, turn, abortOnSend, pressure;
 const sent = [];
 let runningCalls, resize, storeImage;
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
+  ...(scenario === 'hostTools' && {
+    tools: { read_file: { description: 'Test host reader', inputSchema: { type: 'object', properties: { value: { type: 'integer' } } },
+      execute({ value }, options) {
+        assert.equal(options.sessionId, engine.sessionId);
+        assert.equal(options.executionId, 'from-host');
+        assert.equal(value, 7);
+        assert.equal(options.signal.aborted, false);
+        assert.equal(options.context.marker, 42);
+        return { type: 'libfx.tool-result', text: 'Host saw ' + value, images: [{
+          type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=',
+        }] };
+      } } }, toolContext: { marker: 42 },
+  }),
   writeCheckpointImage: ['store', 'storedRestore', 'window', 'restoreWindow'].includes(scenario) ? (...args) => storeImage(...args) : undefined,
   [Symbol.for('libfx.imageWindow')]: scenario === 'window' ? { images: 1 } : undefined,
   resizeImage: scenario === 'resize' ? image => resize(image) : undefined,
@@ -375,6 +388,15 @@ try {
     assert.equal(other.length, 0);
     assert.equal(approvals, 0);
     await assert.rejects(readFile(join(workspace, 'unconfirmed.txt')), { code: 'ENOENT' });
+  } else if (scenario === 'hostTools') {
+    const turn = engine.prompt('Call the host function.');
+    const events = [];
+    for await (const event of turn) events.push(event);
+    assert.equal((await turn.result).stopReason, 'end_turn');
+    const tool = events.filter(event => event.id === 'from-host');
+    assert.deepEqual(tool.map(event => event.type), ['tool_start', 'tool_end']);
+    assert.equal(tool[1].content, 'Host saw 7');
+    assert.equal(approvals, 0);
   } else if (scenario === 'pressure') await testOutputPressure();
   else if (scenario === 'yield') await testYield();
   else await testConversation();

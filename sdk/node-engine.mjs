@@ -1,4 +1,5 @@
 import { promptBlocks, preparePromptImages } from './prompt-input.mjs';
+import { hostTools, hostResult } from './host-tools.mjs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
@@ -109,10 +110,9 @@ function steeringText(input) {
 }
 
 // Use the same client over a native stream or an editor transport.
-export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initial }) {
-  // fx uses the FNV-1a digest of the JSON host tool descriptors. gx
-  // currently exposes built-in tools and has an empty host descriptor list.
-  const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '741638a5', model: model ?? '' };
+export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initial }) {
+  let registry;
+  const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '', model: model ?? '' };
   const requests = new Map();
   const following = [];
   let nextFollowUp, lastTurnId, runningCalls = [], decidingRecovery = false;
@@ -158,6 +158,39 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     const optionId = params.options.some(item => item.optionId === selected) ? selected : 'reject_once';
     send({ id, result: { outcome: { outcome: 'selected', optionId } } });
   }
+  async function executeTool({ id, params }, owner) {
+    const execute = registry?.executors.get(params?.name);
+    if (!execute || !owner || params.sessionId !== sessionId || owner.controller.signal.aborted) {
+      send({ id, result: { content: 'Host tool is unavailable', isError: true } });
+      return;
+    }
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, owner.controller.signal]);
+    owner.permissions.set(id, controller);
+    let result, onAbort;
+    const stopped = new Promise(resolve => { onAbort = () => resolve(); });
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      const options = { signal, sessionId, executionId: params.toolCallId, ...(toolContext !== undefined && { context: toolContext }) };
+      const value = await Promise.race([execute(params.input, options), stopped]);
+      if (!signal.aborted) result = await hostResult(value, signal, writeCheckpointImage);
+    } catch (err) {
+      result = { text: String(err?.message ?? err), isError: true };
+      if (err?.toolResult?.type === 'libfx.tool-result' && !signal.aborted) {
+        try { result = { ...await hostResult(err.toolResult, signal, writeCheckpointImage), isError: true }; } catch {}
+      }
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      owner.permissions.delete(id);
+    }
+    if (signal.aborted || active !== owner || ended || closing) return;
+    const reply = result.images
+      ? { content: JSON.stringify({ text: result.text, images: result.images }), contentType: 'rich', isError: !!result.isError }
+      : { content: result.text, isError: !!result.isError };
+    if (Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, result: reply })) + 1 > 8 * 1024 * 1024) {
+      send({ id, result: { content: 'Host tool result exceeded the response frame limit', isError: true } });
+    } else send({ id, result: reply });
+  }
   function rejectWaiting(error) {
     for (const entry of following.splice(0)) entry.reject(error);
   }
@@ -174,7 +207,9 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
   async function receive() {
     for await (const { message: msg, size } of coreMessages(stream)) {
       emit('acp.receive', { message: msg });
-      if (msg.method === 'session/request_permission') {
+      if (msg.method === 'libfx/tool_call') {
+        executeTool(msg, active).catch(err => stream.destroy(err));
+      } else if (msg.method === 'session/request_permission') {
         permission(msg, active).catch(err => stream.destroy(err));
       } else if (msg.method === '$/cancel_request' && msg.id === undefined) {
         const id = msg.params?.requestId;
@@ -227,8 +262,10 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       if (bytes.length > 4 * 1024 * 1024) throw new RangeError('checkpoint is too large');
       bytes = Buffer.from(bytes).toString('base64');
     }
+    registry = hostTools(tools);
+    checkpointMeta.toolSchemaHash = registry.hash;
     emit('runtime.start');
-    const info = await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { notices: {} } }, _meta: { fx: { terminal: false } } });
+    const info = await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { notices: {} }, ...(tools !== undefined && { libfx: { tools: registry.descriptors } }) }, _meta: { fx: { terminal: false } } });
     if (info.agentInfo?.version) checkpointMeta.libfxVersion = 'gx/' + info.agentInfo.version;
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId, ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
     if (!sessionId) sessionId = session.sessionId;
