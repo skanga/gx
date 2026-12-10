@@ -31,6 +31,10 @@ func (e StreamDecodeError) Error() string {
 		return "open ai codex resource limit exceeded"
 	case "XaiGrokResourceLimitExceeded":
 		return "xai grok resource limit exceeded"
+	case "ProtectedToolCallId":
+		return "protected tool call id"
+	case "InvalidToolCallId":
+		return "invalid tool call id"
 	case "InvalidToolArguments":
 		return "invalid tool arguments"
 	case "InvalidProviderState":

@@ -3,7 +3,7 @@ package provider
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
+
 	"fmt"
 	"slices"
 
@@ -38,6 +38,13 @@ func (c *Client) retainedReplay(m model.Message, name, binding string) bool {
 	}
 }
 
+func (c *Client) protectedToolCallError() error {
+	if c.Protocol == "gateway" || c.responses() {
+		return StreamDecodeError("ProtectedToolCallId")
+	}
+	return StreamDecodeError("InvalidToolCallId")
+}
+
 // Reserve all original IDs before assigning any alias. Opaque replay can refer
 // to an ID implicitly, so a collision with its history cannot be renumbered.
 func (c *Client) toolCallAliases(history []model.Message, name, binding string) (map[string]string, error) {
@@ -47,13 +54,13 @@ func (c *Client) toolCallAliases(history []model.Message, name, binding string) 
 		case "assistant":
 			for _, call := range m.Calls {
 				if call.ID == "" {
-					return nil, errors.New("InvalidToolCallId")
+					return nil, StreamDecodeError("InvalidToolCallId")
 				}
 				needed = needed || !portableToolID(call.ID) || c.Protocol == "gateway" && call.GatewayRepeatOf != "" && !portableToolID(call.GatewayRepeatOf)
 			}
 		case "tool":
 			if m.ToolCallID == "" {
-				return nil, errors.New("InvalidToolCallId")
+				return nil, StreamDecodeError("InvalidToolCallId")
 			}
 			needed = needed || !portableToolID(m.ToolCallID)
 		}
@@ -104,7 +111,7 @@ func (c *Client) toolCallAliases(history []model.Message, name, binding string) 
 				id = call.GatewayRepeatOf
 				reserved[id] = true
 			}
-			if replay || call.HostedName != "" {
+			if replay || call.ProviderExecuted || call.HostedName != "" {
 				protected[id] = true
 			} else if !portableToolID(id) {
 				local = append(local, id)
@@ -114,7 +121,7 @@ func (c *Client) toolCallAliases(history []model.Message, name, binding string) 
 	aliases := make(map[string]string)
 	for _, id := range local {
 		if protected[id] {
-			return nil, errors.New("ProtectedToolCallId")
+			return nil, c.protectedToolCallError()
 		}
 		if aliases[id] != "" {
 			continue
@@ -129,13 +136,13 @@ func (c *Client) toolCallAliases(history []model.Message, name, binding string) 
 				break
 			}
 			if opaque {
-				return nil, errors.New("ProtectedToolCallId")
+				return nil, c.protectedToolCallError()
 			}
 		}
 	}
 	for _, m := range history {
 		if m.Role == "tool" && !portableToolID(m.ToolCallID) && !protected[m.ToolCallID] && aliases[m.ToolCallID] == "" {
-			return nil, errors.New("InvalidToolCallId")
+			return nil, StreamDecodeError("InvalidToolCallId")
 		}
 	}
 	return aliases, nil
@@ -230,7 +237,7 @@ func reserveReplyAliases(msg *model.Message, history []model.Message, aliases ma
 	}
 	next := 1
 	for i, c := range msg.Calls {
-		if !aliasIDs[c.ID] || c.HostedName != "" {
+		if !aliasIDs[c.ID] || c.ProviderExecuted || c.HostedName != "" {
 			continue
 		}
 		var id string

@@ -32,6 +32,7 @@ func (codexResumeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	var req struct {
 		Input []struct {
 			Type, Phase string
+			CallID      string `json:"call_id"`
 			Sealed      string `json:"encrypted_content"`
 			Sequence    json.Number
 			Content     json.RawMessage
@@ -50,6 +51,21 @@ func (codexResumeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	expect := os.Getenv("GX_TEST_CODEX_REPLAY")
+	if expect == "native-ids" {
+		var calls, results []string
+		for _, item := range req.Input {
+			switch item.Type {
+			case "function_call":
+				calls = append(calls, item.CallID)
+			case "function_call_output":
+				results = append(results, item.CallID)
+			}
+		}
+		if len(calls) != 1 || calls[0] != "native:0" || len(results) != 1 || results[0] != calls[0] {
+			return nil, fmt.Errorf("saved IDs: calls %q, results %q", calls, results)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + `{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"Resumed."}]}]}}` + "\n\n"))}, nil
+	}
 	if expect == "over-limit" {
 		var wire strings.Builder
 		for n := 0; n < 129; n++ {
@@ -140,27 +156,45 @@ func TestCodexTurnRejectsOversizedToolBatch(t *testing.T) {
 	}
 }
 
-func TestCodexResumeInvalidLocalArguments(t *testing.T) {
-	root, repo := t.TempDir(), t.TempDir()
-	s, err := session.Open(root, repo, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := s.ID()
-	for _, m := range []model.Message{{Role: "user", Content: "original"}, {Role: "assistant", Calls: []model.Call{{ID: "c", Name: "read_file", Arguments: "[]"}}}, {Role: "tool", ToolCallID: "c", Content: "old result"}, {Role: "assistant", Content: "finished"}} {
-		if err := s.Append(m); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--provider", "codex", "--model", "fixture", "--json", "continue")
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+root, "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture.invalid", "GX_TEST_CODEX_REPLAY=resume-invalid")
-	raw, err := cmd.Output()
-	var r askResult
-	if err == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal(raw, &r) != nil || r.Error != "InvalidToolArguments" || len(r.Calls) != 0 || r.Recovery != nil {
-		t.Fatal(err, string(raw))
+func TestCodexResumeToolHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, args, wantError string
+		hosted                    bool
+	}{
+		{"invalid arguments", "c", "[]", "InvalidToolArguments", false},
+		{"oversized source ID", strings.Repeat("a", 1025), "{}", "OpenAICodexToolCallLimitExceeded", false},
+		{"provider-executed ID", "native:0", "[]", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo := t.TempDir(), t.TempDir()
+			s, err := session.Open(root, repo, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := s.ID()
+			for _, m := range []model.Message{{Role: "user", Content: "original"}, {Role: "assistant", Calls: []model.Call{{ID: tc.id, Name: "read_file", Arguments: tc.args, ProviderExecuted: tc.hosted}}}, {Role: "tool", ToolCallID: tc.id, Content: "old result"}, {Role: "assistant", Content: "finished"}} {
+				if err := s.Append(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--provider", "codex", "--model", "fixture", "--json", "continue")
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+root, "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture.invalid", "GX_TEST_CODEX_REPLAY=native-ids")
+			raw, err := cmd.Output()
+			var r askResult
+			if json.Unmarshal(raw, &r) != nil || r.Error != tc.wantError || len(r.Calls) != 0 || r.Recovery != nil {
+				t.Fatal(err, string(raw))
+			}
+			if tc.wantError == "" {
+				if err != nil || r.Final != "Resumed." {
+					t.Fatal(err, string(raw))
+				}
+			} else if err == nil || cmd.ProcessState.ExitCode() != 1 {
+				t.Fatal(err, string(raw))
+			}
+		})
 	}
 }

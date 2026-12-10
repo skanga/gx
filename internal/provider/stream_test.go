@@ -604,7 +604,7 @@ func TestResponsesToolLimits(t *testing.T) {
 	client := Client{Protocol: "codex"}
 	call := model.Call{ID: "id", Name: "read", Arguments: large}
 	replay := func(calls []model.Call) error {
-		_, err := client.requestBody("fixture", "", []model.Message{{Role: "assistant", Calls: calls}}, nil)
+		_, err := client.buildRequest("fixture", "", "", []model.Message{{Role: "assistant", Calls: calls}}, nil, nil)
 		return err
 	}
 	batch := make([]model.Call, maxResponsesToolCalls)
@@ -720,8 +720,12 @@ func TestResponsesReplayStateErrors(t *testing.T) {
 			c.Connection = &profile.ModProvider{Protocol: "openai-responses"}
 		}
 		for _, input := range []struct{ parts, code string }{{strings.Repeat(" ", (4<<20)+1), tc.tooLarge}, {`[{"type":"reasoning","type":"reasoning"}]`, tc.invalid}} {
-			history := []model.Message{{Role: "assistant", Codex: &model.CodexReplay{Parts: input.parts, Model: "m", EndpointHash: "origin"}}}
-			_, err := c.requestBody("m", "origin", history, nil)
+			binding := "origin"
+			if c.Connection != nil {
+				binding = c.SessionConnectionID()
+			}
+			history := []model.Message{{Role: "assistant", Codex: &model.CodexReplay{Parts: input.parts, Model: "m", EndpointHash: binding}}}
+			_, err := c.buildRequest("m", binding, "", history, nil, nil)
 			if err != StreamDecodeError(input.code) {
 				t.Fatal(tc.protocol, input.code, err)
 			}

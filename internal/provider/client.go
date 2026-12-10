@@ -113,15 +113,9 @@ func (c *Client) requestBody(name, endpointHash string, history []model.Message,
 			case "user":
 				items = append(items, object{"role": "user", "content": userContent(m, true)})
 			case "assistant":
-				if len(m.Calls) > maxResponsesToolCalls {
-					return nil, responsesLimitError(c.Protocol, "ToolCallLimitExceeded")
-				}
 				replay := m.Codex
 				if replay != nil && (replay.Model != name || replay.EndpointHash != endpointHash) {
 					replay = nil
-				}
-				if replay != nil && len(replay.Parts) > maxResponsesStateBytes {
-					return nil, responsesLimitError(c.Protocol, "ProviderStateTooLarge")
 				}
 				assistant, err := model.ResponsesAssistantInput(m.Content, replay)
 				if err != nil {
@@ -136,15 +130,6 @@ func (c *Client) requestBody(name, endpointHash string, history []model.Message,
 				}
 				items = append(items, assistant...)
 				for _, call := range m.Calls {
-					if call.ID == "" || len(call.ID) > maxResponsesIdentityBytes || call.Name == "" || len(call.Name) > maxResponsesIdentityBytes {
-						return nil, responsesLimitError(c.Protocol, "ToolCallLimitExceeded")
-					}
-					if len(call.Arguments) > maxResponsesArgumentBytes {
-						return nil, responsesLimitError(c.Protocol, "ToolArgumentsTooLarge")
-					}
-					if !call.ProviderExecuted && (!strings.HasPrefix(strings.TrimLeft(call.Arguments, " \t\r\n"), "{") || !jsonwire.Valid([]byte(call.Arguments)) || !jsonwire.ValidWithinDepth(call.Arguments, 256)) {
-						return nil, StreamDecodeError("InvalidToolArguments")
-					}
 					items = append(items, object{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": call.Arguments})
 				}
 			}
@@ -235,6 +220,34 @@ func (c *Client) requestBody(name, endpointHash string, history []model.Message,
 	return result, nil
 }
 
+// Validate saved calls before assigning wire aliases. An alias is always
+// short enough to send, even when the original ID exceeds the replay limit.
+func (c *Client) validateResponsesReplay(history []model.Message, name, binding string) error {
+	for _, m := range history {
+		if m.Role != "assistant" {
+			continue
+		}
+		if c.retainedReplay(m, name, binding) && len(m.Codex.Parts) > maxResponsesStateBytes {
+			return responsesLimitError(c.Protocol, "ProviderStateTooLarge")
+		}
+		if len(m.Calls) > maxResponsesToolCalls {
+			return responsesLimitError(c.Protocol, "ToolCallLimitExceeded")
+		}
+		for _, call := range m.Calls {
+			if call.ID == "" || len(call.ID) > maxResponsesIdentityBytes || call.Name == "" || len(call.Name) > maxResponsesIdentityBytes {
+				return responsesLimitError(c.Protocol, "ToolCallLimitExceeded")
+			}
+			if len(call.Arguments) > maxResponsesArgumentBytes {
+				return responsesLimitError(c.Protocol, "ToolArgumentsTooLarge")
+			}
+			if !call.ProviderExecuted && (!strings.HasPrefix(strings.TrimLeft(call.Arguments, " \t\r\n"), "{") || !jsonwire.Valid([]byte(call.Arguments)) || !jsonwire.ValidWithinDepth(call.Arguments, 256)) {
+				return StreamDecodeError("InvalidToolArguments")
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool, effortLevels []string) (object, error) {
 	return c.buildRequestWithIDs(name, endpointHash, effort, history, tools, effortLevels, nil, true)
 }
@@ -266,6 +279,11 @@ func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history 
 	}
 	if c.Protocol != "gateway" {
 		history = projectRepeatedCalls(history)
+	}
+	if c.responses() {
+		if err := c.validateResponsesReplay(history, name, endpointHash); err != nil {
+			return nil, err
+		}
 	}
 	aliases, err := c.toolCallAliases(history, name, endpointHash)
 	if err != nil {

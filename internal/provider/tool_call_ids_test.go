@@ -67,7 +67,7 @@ func TestFXToolIDProjection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			aliases, err := c.toolCallAliases(tc.history, "m", "binding")
 			if tc.problem != "" {
-				if err == nil || err.Error() != tc.problem {
+				if err == nil || err != StreamDecodeError(tc.problem) {
 					t.Fatalf("got %v", err)
 				}
 				return
@@ -81,6 +81,31 @@ func TestFXToolIDProjection(t *testing.T) {
 		aliases, err := c.toolCallAliases([]model.Message{call(id)}, "m", "")
 		if err != nil || !portableToolID(aliases[id]) {
 			t.Fatalf("alias for %q: %v (%v)", id, aliases, err)
+		}
+	}
+}
+
+func TestToolIDProjectionConflictingProvenance(t *testing.T) {
+	local := model.Message{Role: "assistant", Calls: []model.Call{{ID: "native:0", Name: "example", Arguments: "{}"}}}
+	hosted := local.Clone()
+	hosted.Calls[0].ProviderExecuted = true
+	result := model.Message{Role: "tool", ToolCallID: "native:0", Content: "done"}
+	for _, p := range []string{"gateway", "codex", "grok", "chat", "google", "openai-responses", "anthropic-messages", "openai-chat-completions"} {
+		c := Client{Protocol: p}
+		switch p {
+		case "openai-responses", "openai-chat-completions", "anthropic-messages":
+			c.Protocol = "local"
+			c.Connection = &profile.ModProvider{Name: "local", Protocol: p, BaseURL: "http://fixture"}
+		}
+		for _, history := range [][]model.Message{{local, result, hosted, result}, {hosted, result, local, result}} {
+			_, err := c.buildRequest("fixture", "binding", "", history, nil, nil)
+			want := StreamDecodeError("InvalidToolCallId")
+			if p == "gateway" || p == "codex" || p == "grok" || p == "openai-responses" {
+				want = "ProtectedToolCallId"
+			}
+			if err != want {
+				t.Errorf("%s: got %v, want %s", p, err, want)
+			}
 		}
 	}
 }
