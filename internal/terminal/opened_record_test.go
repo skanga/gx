@@ -1,8 +1,10 @@
 package terminal
 
 import (
+	"strings"
 	"testing"
 
+	"gx/internal/agent"
 	"gx/internal/model"
 	"gx/internal/session"
 )
@@ -29,5 +31,23 @@ func TestReopenedArchiveRows(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.args, got, tc.want)
 		}
+	}
+}
+
+func TestSeparatedArchiveReadsStayOnSeparateRows(t *testing.T) {
+	repo := t.TempDir()
+	s := session.NewEphemeral(repo)
+	var output strings.Builder
+	term := Terminal{Agent: &agent.Agent{Session: s}, raw: true, Repo: repo, Out: &output}
+	read := model.Call{Name: "read_tool_result", Arguments: `{"handle":"T51"}`}
+	term.observeTool(read, "", "completed", "", nil, false)
+	term.observeTool(model.Call{Name: "read_file", Arguments: `{"path":"notes.md"}`}, "", "completed", "", nil, false)
+	term.observeTool(read, "", "completed", "", nil, false)
+	term.observeTool(read, "", "error", "ResultHandleNotFound", nil, false)
+	term.observeTool(model.Call{Name: "read_tool_result", Arguments: `{"handle":"M3"}`}, "", "completed", "", nil, false)
+	term.flushGroup()
+	const rows = "├ Reopened an earlier tool call\n├ Read notes.md\n├ Reopened an earlier tool call\n├ Couldn't reopen an earlier tool call\n└ Reopened an earlier turn"
+	if !strings.Contains(strings.ReplaceAll(output.String(), "\r\n", "\n"), rows) {
+		t.Fatal(output.String())
 	}
 }

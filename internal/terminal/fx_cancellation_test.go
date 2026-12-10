@@ -155,6 +155,17 @@ func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 				t.Fatal(text)
 			}
 		}
+		var compact strings.Builder
+		raw := Terminal{Agent: &agent.Agent{Session: s}, Out: &compact, raw: true, Repo: repo}
+		raw.transcript()
+		if !strings.Contains(compact.String(), "Re-read 2 earlier results from before compaction") {
+			t.Fatalf("consecutive archive reads after import or fork:\n%s", compact.String())
+		}
+		for _, detail := range []string{"client.rs (T51)", `S to \x1b[31mboom (T52)`} {
+			if !strings.Contains(full.String(), detail) {
+				t.Fatalf("missing expanded archive row %q", detail)
+			}
+		}
 		var diff strings.Builder
 		term.Out = &diff
 		term.command("/diff")

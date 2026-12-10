@@ -52,7 +52,7 @@ func reopenedRow(id, status string, record *session.OpenedRecord) string {
 	switch status {
 	case "started":
 		return "Reopening " + noun
-	case "error", "failure", "invalid":
+	case "error", "failure", "failed", "invalid":
 		return "Couldn't reopen " + noun
 	case "cancelled":
 		return "Cancelled reopening " + noun

@@ -27,33 +27,34 @@ type mcpToolRow struct {
 }
 
 type toolGroup struct {
-	mcpRows                      map[string]mcpToolRow
-	liveMCPRow                   bool
-	cancellationNotices          []string
-	palette                      syntax.Palette
-	exploration                  map[string]*explorationRow
-	webRows                      map[int]bool
-	fetchRows                    map[int]bool
-	fetches                      map[string]*fetchPages
-	fetchFailed, fetchDenied     int
-	linkFiles                    bool
-	counts                       map[string]*toolCount
-	order                        []string
-	failedRows                   int
-	toolboxFailed, toolboxDenied int
-	toolboxCancelled             int
-	lastToolboxFailures          int
-	ran                          bool
-	command                      commandAttempts
-	refused                      refusedCommands
-	rows                         []string
-	published                    bool
-	entry                        int
-	lastKey                      string
-	repeats                      int
-	files                        map[string]*fileStoryRow
-	programs                     map[string]string
-	jobs                         map[string]shellStoryRow
+	reopenedCalls            int
+	mcpRows                  map[string]mcpToolRow
+	previewingRow            bool
+	cancellationNotices      []string
+	palette                  syntax.Palette
+	exploration              map[string]*explorationRow
+	webRows                  map[int]bool
+	fetchRows                map[int]bool
+	fetches                  map[string]*fetchPages
+	fetchFailed, fetchDenied int
+	linkFiles                bool
+	counts                   map[string]*toolCount
+	order                    []string
+	failedRows               int
+	failedCalls, deniedCalls int
+	cancelledCalls           int
+	endingFailures           int
+	ran                      bool
+	command                  commandAttempts
+	refused                  refusedCommands
+	rows                     []string
+	published                bool
+	entry                    int
+	lastKey                  string
+	repeats                  int
+	files                    map[string]*fileStoryRow
+	programs                 map[string]string
+	jobs                     map[string]shellStoryRow
 }
 
 type fileStoryRow struct {
@@ -70,7 +71,7 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		g.addToolbox(activity, status, result)
 		return
 	}
-	g.lastToolboxFailures = 0
+	g.endingFailures = 0
 	if c.Name == "shell" {
 		g.addShell(c, status, result)
 		return
@@ -205,7 +206,7 @@ func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, resul
 	label := strings.TrimSpace(activity.Verb + " " + subject)
 	if status == "completed" {
 		g.count(activity.Kind).n++
-		g.lastToolboxFailures = 0
+		g.endingFailures = 0
 		if activity.Kind == "mcp" {
 			if g.mcpRows == nil {
 				g.mcpRows = make(map[string]mcpToolRow)
@@ -223,15 +224,15 @@ func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, resul
 		switch status {
 		case "denied":
 			verb = "Denied"
-			g.toolboxDenied++
-			g.lastToolboxFailures = 0
+			g.deniedCalls++
+			g.endingFailures = 0
 		case "cancelled", "interrupted":
 			verb = "Cancelled"
-			g.toolboxCancelled++
-			g.lastToolboxFailures = 0
+			g.cancelledCalls++
+			g.endingFailures = 0
 		default:
-			g.toolboxFailed++
-			g.lastToolboxFailures++
+			g.failedCalls++
+			g.endingFailures++
 		}
 		if activity.Kind == "mcp" {
 			verb = activity.Verb
@@ -269,14 +270,14 @@ func (g toolGroup) header(collapsed bool) string {
 			return "● " + g.rows[0] + "\n"
 		}
 		var states []string
-		if g.toolboxFailed > 0 {
-			states = append(states, recapCount(g.toolboxFailed, "call failed", "calls failed"))
+		if g.failedCalls > 0 {
+			states = append(states, recapCount(g.failedCalls, "call failed", "calls failed"))
 		}
-		if g.toolboxDenied > 0 {
-			states = append(states, fmt.Sprintf("%d denied", g.toolboxDenied))
+		if g.deniedCalls > 0 {
+			states = append(states, fmt.Sprintf("%d denied", g.deniedCalls))
 		}
-		if g.toolboxCancelled > 0 {
-			states = append(states, fmt.Sprintf("%d cancelled", g.toolboxCancelled))
+		if g.cancelledCalls > 0 {
+			states = append(states, fmt.Sprintf("%d cancelled", g.cancelledCalls))
 		}
 		if len(states) > 0 {
 			return "● " + strings.Join(states, " · ") + "\n"
@@ -310,7 +311,7 @@ func (g toolGroup) header(collapsed bool) string {
 		if r := g.exploration[name]; r != nil {
 			n += len(r.names) - r.calls
 		}
-		if name == "grep_files" || name == "glob_files" {
+		if name == "grep_files" || name == "glob_files" || name == "read_tool_result" {
 			name = "search"
 		}
 		if _, exists := amount[name]; !exists {
@@ -406,14 +407,14 @@ func (g toolGroup) header(collapsed bool) string {
 	} else if g.ran && !g.hasRunningJob() {
 		row += " ✓"
 	}
-	if collapsed && g.lastToolboxFailures > 0 {
-		row += fmt.Sprintf(" · %d failed", g.lastToolboxFailures)
+	if collapsed && g.endingFailures > 0 {
+		row += fmt.Sprintf(" · %d failed", g.endingFailures)
 	}
-	if g.toolboxDenied > 0 {
-		row += fmt.Sprintf(" · %d denied", g.toolboxDenied)
+	if g.deniedCalls > 0 {
+		row += fmt.Sprintf(" · %d denied", g.deniedCalls)
 	}
-	if g.toolboxCancelled > 0 {
-		row += fmt.Sprintf(" · %d cancelled", g.toolboxCancelled)
+	if g.cancelledCalls > 0 {
+		row += fmt.Sprintf(" · %d cancelled", g.cancelledCalls)
 	}
 	return "● " + row + "\n"
 }
@@ -545,7 +546,7 @@ func (g toolGroup) text(collapsed bool) string {
 }
 
 func (g toolGroup) rowText(collapsed bool) string {
-	if len(g.rows) == 0 || collapsed && (len(g.rows) != 1 || len(g.jobs) == 0 && g.command.runs < 2 && !g.command.corrected) {
+	if len(g.rows) == 0 || collapsed && (len(g.rows) != 1 || g.counts["read_tool_result"] == nil && len(g.jobs) == 0 && g.command.runs < 2 && !g.command.corrected) {
 		return g.header(collapsed)
 	}
 	if len(g.rows) == 1 {
@@ -577,11 +578,48 @@ func (g toolGroup) rowText(collapsed bool) string {
 	return out.String()
 }
 
+func (g *toolGroup) addReopened(row, status string) {
+	g.command = commandAttempts{}
+	g.refused = refusedCommands{}
+	g.lastKey, g.repeats = "", 0
+	if status == "completed" {
+		g.endingFailures = 0
+		g.count("read_tool_result").n++
+		g.reopenedCalls++
+		if g.reopenedCalls > 1 {
+			g.rows[len(g.rows)-1] = fmt.Sprintf("Re-read %d earlier results from before compaction", g.reopenedCalls)
+			return
+		}
+	} else {
+		g.reopenedCalls = 0
+		if status == "cancelled" {
+			g.endingFailures = 0
+			g.cancelledCalls++
+			g.cancellationNotices = append(g.cancellationNotices, "▪ "+row+cancellationFollowUp)
+		} else {
+			g.failedCalls++
+			g.endingFailures++
+		}
+	}
+	g.rows = append(g.rows, row)
+}
+
+// Publish a running call in its existing row. Its completed predecessor still
+// owns the saved row until the new call has a result.
+func (t *Terminal) previewRow(index int, text string) {
+	saved := t.group.rows[index]
+	t.group.rows[index] = text
+	t.publishGroupLocked()
+	t.group.rows[index] = saved
+	t.group.previewingRow = true
+	t.progress.phase = ""
+}
+
 func (t *Terminal) observeTool(c model.Call, target, status, result string, edit *session.EditSummary, live bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.group.liveMCPRow {
-		t.group.liveMCPRow = false
+	if t.group.previewingRow {
+		t.group.previewingRow = false
 		if status == "deferred" && !t.viewerOpen {
 			t.publishGroupLocked()
 		}
@@ -604,6 +642,9 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 			_ = json.Unmarshal([]byte(c.Arguments), &args)
 			if id := reopenedID(c); id != "" {
 				t.progress.phase = reopenedRow(id, status, nil)
+				if n := t.group.reopenedCalls; n > 0 && !t.viewerOpen {
+					t.previewRow(len(t.group.rows)-1, fmt.Sprintf("Re-reading %d earlier results", n+1))
+				}
 			} else if query != "" {
 				t.progress.phase = "Searching web results for " + query
 			} else if c.Name == "shell" {
@@ -612,12 +653,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 			} else if activity, ok := workspace.DescribeToolboxActivity(c, "started", ""); ok {
 				t.progress.phase = strings.TrimSpace(activity.Verb + " " + statusLine(activity.Subject, 100))
 				if row, ok := t.group.mcpRows[activity.Key]; activity.Kind == "mcp" && ok && !t.viewerOpen {
-					saved := t.group.rows[row.index]
-					t.group.rows[row.index] = fmt.Sprintf("%s ×%d", t.progress.phase, row.calls+1)
-					t.publishGroupLocked()
-					t.group.rows[row.index] = saved
-					t.group.liveMCPRow = true
-					t.progress.phase = ""
+					t.previewRow(row.index, fmt.Sprintf("%s ×%d", t.progress.phase, row.calls+1))
 				}
 			} else if c.Name == "monitor" {
 				t.progress.phase = monitorRow(c.Arguments, status)
@@ -633,14 +669,22 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		}
 		return
 	}
+	var archiveRow string
 	if id := reopenedID(c); id != "" {
 		if row := reopenedRow(id, status, t.Agent.Session.OpenedToolRecord(c.ID)); row != "" {
-			t.printWithLayoutLocked(clean(row)+"\n", nil)
-			if status != "completed" {
-				t.printWithLayoutLocked(clean(result)+"\n", nil)
+			if t.raw {
+				archiveRow = row
+			} else {
+				t.printWithLayoutLocked(clean(row)+"\n", nil)
+				if status != "completed" {
+					t.printWithLayoutLocked(clean(result)+"\n", nil)
+				}
+				return
 			}
-			return
 		}
+	}
+	if archiveRow == "" {
+		t.group.reopenedCalls = 0
 	}
 	if name := subagentMessageTarget(c); name != "" && status == "completed" {
 		t.printWithLayoutLocked(clean(subagentMessageRow(name, result, t.Agent.Session.SubagentStarted(c.ID)))+"\n", nil)
@@ -650,11 +694,13 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 	if t.themePalette != nil {
 		t.group.palette = *t.themePalette
 	}
-	if query != "" && status == "completed" {
+	if archiveRow != "" {
+		t.group.addReopened(archiveRow, status)
+	} else if query != "" && status == "completed" {
 		t.group.command = commandAttempts{}
 		t.group.refused = refusedCommands{}
 		t.group.lastKey, t.group.repeats = "", 0
-		t.group.lastToolboxFailures = 0
+		t.group.endingFailures = 0
 		t.group.count("search").n++
 		t.group.explore(handle, "Searched web results for", query, query, "")
 	} else {

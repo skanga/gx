@@ -795,10 +795,16 @@ func (t *Terminal) transcript() {
 			t.flushGroup()
 			t.print(row + "\n")
 		} else if row := reopenedRow(reopenedID(op.Call), op.Status, op.OpenedRecord); m.Role == "tool" && row != "" {
-			t.flushGroup()
-			t.print(row + "\n")
-			if op.Status != "completed" {
-				t.printToolResult(m.Content+"\n", true)
+			if t.raw {
+				t.mu.Lock()
+				t.group.addReopened(row, op.Status)
+				t.mu.Unlock()
+			} else {
+				t.flushGroup()
+				t.print(row + "\n")
+				if op.Status != "completed" {
+					t.printToolResult(m.Content+"\n", true)
+				}
 			}
 		} else if name := subagentMessageTarget(op.Call); m.Role == "tool" && name != "" && op.Status == "completed" {
 			t.flushGroup()

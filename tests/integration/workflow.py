@@ -13356,6 +13356,8 @@ steps = [("read_tool_result", {"request": {"search": ["end of complete result", 
          ("read_tool_result", {"handle": "T1", "query": "end of complete result"})]
 t = Terminal(True)
 exchange(t, "Inspect the saved records.")
+assert b"Re-reading 3 earlier results" in t.output
+assert b"Re-read 3 earlier results from before compaction" in t.output
 sent = requests[0]["messages"]
 assert "First archived turn" not in json.dumps(sent)
 assert "Second archived turn" in json.dumps(sent) and "L1" in json.dumps(sent)
@@ -13372,6 +13374,8 @@ assert "L1 earlier compaction" in records[0] and "First archived turn" in record
 assert "F1 (T1): original result is archived." in records[0]
 assert "M1 turn" in records[1] and "[T1 read_file]" in records[1]
 assert "end of complete result" in records[2] and "(no matches)" not in records[2]
+t.close(terminate=True)
+t = Terminal(True, first_output=b"Re-read 3 earlier results from before compaction")
 t.close(terminate=True)
 
 requests.clear()
