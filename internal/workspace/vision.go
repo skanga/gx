@@ -7,7 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
-	"runtime"
+
 	"strings"
 
 	"gx/internal/attachment"
@@ -45,17 +45,6 @@ var (
 
 func unusedVisionSource(raw json.RawMessage) bool {
 	return bytes.Equal(raw, []byte("null")) || len(raw) >= 2 && raw[0] == '[' && len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0
-}
-
-func visionPathLimit() int {
-	switch runtime.GOOS {
-	case "windows":
-		return 32767*3 + 1
-	case "darwin", "ios", "freebsd", "openbsd", "netbsd", "dragonfly", "illumos", "solaris":
-		return 1024
-	default:
-		return 4096
-	}
 }
 
 func ParseVisionRequest(raw string) (VisionRequest, error) {
@@ -135,7 +124,7 @@ func ParseVisionRequest(raw string) (VisionRequest, error) {
 		}
 		seen := make(map[string]bool, len(r.Paths))
 		for _, path := range r.Paths {
-			if strings.Trim(path, " \n\r\t") == "" || len(path) > visionPathLimit() {
+			if strings.Trim(path, " \n\r\t") == "" || len(path) > maxToolPathBytes() {
 				return r, errors.New("vision arguments are invalid: InvalidImagePath. Each path must be a non-empty file path.")
 			}
 			if seen[path] {

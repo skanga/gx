@@ -54,7 +54,7 @@ func TestInvalidVisionRequestDiagnostics(t *testing.T) {
 		{`{"focus":"look","paths":["a","a"]}`, "DuplicateImagePath"},
 		{`{"focus":"look","paths":[" \t"]}`, "InvalidImagePath"},
 		{`{"focus":"look","paths":[null]}`, "InvalidImagePath"},
-		{`{"focus":"look","paths":["` + strings.Repeat("x", visionPathLimit()+1) + `"]}`, "InvalidImagePath"},
+		{`{"focus":"look","paths":["` + strings.Repeat("x", maxToolPathBytes()+1) + `"]}`, "InvalidImagePath"},
 	} {
 		_, err := ParseVisionRequest(tc.args)
 		if err == nil || !strings.HasPrefix(err.Error(), "vision arguments are invalid: "+tc.code+". ") {

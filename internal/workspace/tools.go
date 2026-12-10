@@ -2,9 +2,13 @@
 package workspace
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"runtime"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -127,10 +131,24 @@ func tools(sandbox bool) []model.Tool {
 	return result
 }
 
+func maxToolPathBytes() int {
+	switch runtime.GOOS {
+	case "windows":
+		return 32767*3 + 1
+	case "darwin", "ios", "freebsd", "openbsd", "netbsd", "dragonfly", "illumos", "solaris":
+		return 1024
+	default:
+		return 4096
+	}
+}
+
 func arguments(call model.Call) (map[string]string, error) {
 	for _, s := range specs {
 		if s.name != call.Name {
 			continue
+		}
+		if s.name == "edit_file" || s.name == "write_file" {
+			return mutationArguments(s, call.Arguments)
 		}
 		var raw map[string]*string
 		if err := json.Unmarshal([]byte(call.Arguments), &raw); err != nil {
@@ -169,4 +187,41 @@ func arguments(call model.Call) (map[string]string, error) {
 		return args, nil
 	}
 	return nil, fmt.Errorf("unknown tool %q", call.Name)
+}
+
+// File mutation decoders consume only their declared fields. Validate every
+// required field before checking sizes, as the tool runtime does in fx.
+func mutationArguments(spec toolSpec, raw string) (map[string]string, error) {
+	data := []byte(raw)
+	if !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(raw, 10000) {
+		return nil, fmt.Errorf("%s arguments must be valid JSON", spec.name)
+	}
+	if bytes.TrimSpace(data)[0] != '{' {
+		return nil, fmt.Errorf("%s arguments must be an object", spec.name)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	args := make(map[string]string, len(spec.required))
+	for _, key := range spec.required {
+		value, ok := fields[key]
+		if !ok {
+			return nil, fmt.Errorf("%s requires string field %q", spec.name, key)
+		}
+		var text string
+		if value[0] != '"' || json.Unmarshal(value, &text) != nil {
+			return nil, fmt.Errorf("%s field %q must be a string", spec.name, key)
+		}
+		args[key] = text
+	}
+	if len(args["path"]) > maxToolPathBytes() {
+		return nil, errors.New("file mutation preparation failed: path exceeds the preparation limit")
+	}
+	for _, key := range spec.required {
+		if key != "path" && len(args[key]) > maxFileBytes {
+			return nil, fmt.Errorf("%s failed: %s exceeds the 4 MiB preparation limit", spec.name, key)
+		}
+	}
+	return args, nil
 }

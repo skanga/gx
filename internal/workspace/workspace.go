@@ -353,6 +353,7 @@ func (w *Workspace) containingRoot(path string) string {
 }
 
 const maxFileBytes = 4 << 20
+const maxMutationFileBytes = 16 << 20
 
 func (w *Workspace) openTextFile(path string) (*os.File, error) {
 	info, err := os.Stat(path)
@@ -397,12 +398,12 @@ func (w *Workspace) readText(path string) (string, error) {
 }
 
 func readTextFrom(f io.Reader, path string) (string, error) {
-	b, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
+	b, err := io.ReadAll(io.LimitReader(f, maxMutationFileBytes+1))
 	if err != nil {
 		return "", err
 	}
-	if len(b) > maxFileBytes {
-		return "", fmt.Errorf("%s exceeds the %d-byte text file limit", path, maxFileBytes)
+	if len(b) > maxMutationFileBytes {
+		return "", errors.New("file mutation preparation failed: the file is larger than the 16 MiB limit for edit_file and write_file; make the change with a shell command instead")
 	}
 	s := string(b)
 	if !utf8.ValidString(s) || strings.IndexByte(s, 0) >= 0 {
@@ -872,10 +873,13 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			if count != 1 {
 				return nil, &EditMatchFailure{Path: rel, Target: target, InWorkspace: inside, content: before, old: old, count: count}
 			}
+			if len(before)-len(old)+len(replacement) > maxMutationFileBytes {
+				return nil, errors.New("edit_file failed: the edit would make the file larger than the 16 MiB limit for edit_file; make the change with a shell command instead")
+			}
 			after = strings.Replace(before, old, replacement, 1)
 		}
-		if len(after) > maxFileBytes || strings.IndexByte(after, 0) >= 0 {
-			return nil, errors.New("result must fit the text file limit and contain no NUL bytes")
+		if strings.IndexByte(after, 0) >= 0 {
+			return nil, errors.New("result must contain no NUL bytes")
 		}
 		a.Edit = &model.Edit{Path: rel, Before: before, After: after, Created: created}
 		for _, name := range []string{profile.SettingsFile, profile.CompactSetting, profile.CompactSetting + ".lock", profile.ToolBytesSetting, profile.ToolBytesSetting + ".lock", profile.StepSetting, profile.StepSetting + ".lock", profile.ModelsFile, profile.ModelsFile + ".lock", profile.FastSetting, profile.FastSetting + ".lock", profile.ContextSetting, profile.ContextSetting + ".lock", profile.HistorySetting, profile.HistorySetting + ".lock", profile.ModeFile, profile.RulesFile, profile.RulesFile + ".lock"} {

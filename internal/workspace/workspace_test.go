@@ -829,3 +829,114 @@ func TestIdenticalAndEmptyEdit(t *testing.T) {
 		}
 	}
 }
+
+func TestFileMutationPreparationLimits(t *testing.T) {
+	w := testWorkspace(t)
+	atLimit := strings.Repeat("é", maxFileBytes/2)
+	overLimit := atLimit + "!"
+	for _, tc := range []struct {
+		tool   string
+		fields []string
+	}{
+		{"write_file", []string{"path", "content"}},
+		{"edit_file", []string{"path", "old_string", "new_string"}},
+	} {
+		tool := tc.tool
+		for _, field := range tc.fields {
+			t.Run(tool+"/"+field, func(t *testing.T) {
+				args := map[string]string{"path": "missing/destination"}
+				if tool == "write_file" {
+					args["content"] = ""
+				} else {
+					args["old_string"], args["new_string"] = "old", "new"
+				}
+				args[field] = overLimit
+				want := tool + " failed: " + field + " exceeds the 4 MiB preparation limit"
+				if field == "path" {
+					args[field] = strings.Repeat("p", maxToolPathBytes()+1)
+					want = "file mutation preparation failed: path exceeds the preparation limit"
+				}
+				raw, err := json.Marshal(args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				action, err := w.Prepare(context.Background(), model.Call{Name: tool, Arguments: string(raw)})
+				if action != nil || err == nil || err.Error() != want {
+					t.Fatalf("got %v, %v", action, err)
+				}
+			})
+		}
+	}
+	created := prep(t, w, "write_file", map[string]string{"path": "limit.txt", "content": atLimit})
+	if _, err := created.Execute(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	edit := prep(t, w, "edit_file", map[string]string{"path": "limit.txt", "old_string": atLimit, "new_string": strings.Repeat("b", maxFileBytes)})
+	if _, err := edit.Execute(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFileMutationArgumentShapes(t *testing.T) {
+	w := testWorkspace(t)
+	for _, tc := range []struct{ tool, raw, want string }{
+		{"write_file", "{", "write_file arguments must be valid JSON"},
+		{"edit_file", "[]", "edit_file arguments must be an object"},
+		{"write_file", `{"content":"x"}`, `write_file requires string field "path"`},
+		{"write_file", `{"path":"note","content":null}`, `write_file field "content" must be a string`},
+		{"edit_file", `{"path":"note","old_string":"x"}`, `edit_file requires string field "new_string"`},
+		{"edit_file", `{"path":"note","old_string":2,"new_string":"x"}`, `edit_file field "old_string" must be a string`},
+		{"edit_file", `{"path":"note","path":"other","old_string":"a","new_string":"b"}`, "edit_file arguments must be valid JSON"},
+	} {
+		act, err := w.Prepare(context.Background(), model.Call{Name: tc.tool, Arguments: tc.raw})
+		if act != nil || err == nil || err.Error() != tc.want {
+			t.Fatalf("%s: %v, %v", tc.raw, act, err)
+		}
+	}
+	for _, call := range []model.Call{
+		{Name: "write_file", Arguments: `{"path":"note","content":"before","metadata":{"lines":[1,2]}}`},
+		{Name: "edit_file", Arguments: `{"path":"note","old_string":"before","new_string":"after","metadata":true}`},
+	} {
+		act, err := w.Prepare(context.Background(), call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = act.Execute(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(w.Root, "note"))
+	if err != nil || string(got) != "after" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestFileMutationPreimageAndResultLimits(t *testing.T) {
+	w := testWorkspace(t)
+	text := strings.Repeat("x", maxMutationFileBytes-1) + "1"
+	put(t, w, "large", text)
+	edit := prep(t, w, "edit_file", map[string]string{"path": "large", "old_string": "1", "new_string": "2"})
+	if _, err := edit.Execute(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"path":"large","old_string":"2","new_string":"23"}`
+	action, err := w.Prepare(context.Background(), model.Call{Name: "edit_file", Arguments: raw})
+	if action != nil || err == nil || !strings.Contains(err.Error(), "edit would make the file larger than the 16 MiB limit") {
+		t.Fatalf("oversized edit: %v, %v", action, err)
+	}
+	reset := prep(t, w, "write_file", map[string]string{"path": "large", "content": "reset"})
+	put(t, w, "large", text+"3")
+	if _, err = reset.Execute(context.Background()); err == nil {
+		t.Fatal("stale approved write replaced oversized file")
+	}
+	for _, call := range []model.Call{{Name: "edit_file", Arguments: raw}, {Name: "write_file", Arguments: `{"path":"large","content":"new"}`}} {
+		action, err = w.Prepare(context.Background(), call)
+		if action != nil || err == nil || !strings.Contains(err.Error(), "the file is larger than the 16 MiB limit for edit_file and write_file") {
+			t.Fatalf("oversized preimage: %v, %v", action, err)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(w.Root, "large"))
+	if err != nil || string(data) != text+"3" {
+		t.Fatal("rejected mutation changed the file", err)
+	}
+}
