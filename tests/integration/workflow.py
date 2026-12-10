@@ -12390,9 +12390,13 @@ if sys.platform.startswith("linux"):
         if action == "inline":
             os.write(picker.fd, b"\x1b[200~/login google\tapi\x1b[201~")
             picker.expect("❯ api-key".encode())
-            os.write(picker.fd, b"\x1b[D\t")
+            os.write(picker.fd, b"\x1b[H\x1b[C\t")
             picker.expect(b"gx> /login google api-key")
-            os.write(picker.fd, b" ")
+            os.write(picker.fd, b"\x1b[D")
+            picker.expect("❯ google".encode())
+            os.write(picker.fd, b"\x1b[C")
+            picker.expect(b"gx> /login google ")
+            os.write(picker.fd, b"api\x1b[C")
         else:
             picker.send(b"/provider")
             picker.expect(b"Choose a provider")

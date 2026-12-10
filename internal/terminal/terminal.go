@@ -5101,6 +5101,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						continue
 					}
 				}
+				if t.raw && done == nil && waiting == nil && !ev.pasted {
+					ev.key = input.providerArrow(ev.key)
+				}
 				if waiting == nil && !ev.pasted && (input.slashKey(ev.pickerKey()) || input.workspaceActionKey(ev.pickerKey()) || input.inlineKey(ev.pickerKey())) {
 					t.draw(prefix, &input)
 					continue

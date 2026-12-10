@@ -611,6 +611,25 @@ func (c *composer) atKeyMethod() bool {
 	return false
 }
 
+// In the provider picker, horizontal arrows can walk between columns.
+func (c *composer) providerArrow(k key) key {
+	if k != left && k != right || c.slash.dismissed {
+		return k
+	}
+	start, end := c.selectedRange()
+	command, _, nested := strings.Cut(c.slash.command, " ")
+	if start != end || command != "/provider" && command != "/login" {
+		return k
+	}
+	if k == left && nested {
+		return 27
+	}
+	if k == right && c.cursor == len(c.text) && len(c.slash.items) > 0 {
+		return '\r'
+	}
+	return k
+}
+
 func (c *composer) slashKey(k key) bool {
 	m := &c.slash
 	if k == 27 && (strings.HasPrefix(m.command, "/provider ") || strings.HasPrefix(m.command, "/login ")) {
@@ -619,7 +638,7 @@ func (c *composer) slashKey(k key) bool {
 		c.set(parent)
 		c.slash.update(c)
 		for i, row := range c.slash.items {
-			if row.name == selected {
+			if row.name == selected || selected == "vercel" && row.name == "gateway" && c.gatewayMethods {
 				c.slash.selected = i
 				break
 			}

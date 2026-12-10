@@ -273,6 +273,38 @@ func TestProviderPickerKeepsColumnAcrossCursorAndTokenSpacing(t *testing.T) {
 	}
 }
 
+func TestProviderColumnArrows(t *testing.T) {
+	c := composer{
+		providerOptions: func() ([]string, string) { return []string{"chat", "gateway"}, "chat" },
+		gatewayMethods:  true, gatewayKeys: []string{"env", "saved"},
+	}
+	c.set("/login vercel api-key ")
+	c.slash.update(&c)
+	for _, want := range []string{"api-key", "gateway"} {
+		if !c.slashKey(c.providerArrow(left)) || c.slash.items[c.slash.selected].name != want {
+			t.Fatalf("Left reached %q with rows %v, expected %s selected", string(c.text), c.slash.items, want)
+		}
+	}
+	if c.providerArrow(left) != left || c.providerArrow(right) != '\r' {
+		t.Fatal("provider root should submit only on Right")
+	}
+	c.cursor--
+	if c.providerArrow(right) != right {
+		t.Fatal("Right inside the draft should move the cursor")
+	}
+	c.set("/login gateway missing")
+	c.slash.update(&c)
+	if c.providerArrow(right) != right {
+		t.Fatal("Right should leave unmatched text alone")
+	}
+	c.set("/login gateway api")
+	c.slash.update(&c)
+	c.selecting, c.anchor = true, 0
+	if c.providerArrow(right) != right || c.providerArrow(left) != left {
+		t.Fatal("an active selection should retain both arrows")
+	}
+}
+
 func TestConfiguredVercelKeepsItsOwnProviderEntry(t *testing.T) {
 	c := composer{gatewayMethods: true, providerOptions: func() ([]string, string) { return []string{"gateway", "vercel"}, "vercel" }}
 	c.set("/login vercel")
