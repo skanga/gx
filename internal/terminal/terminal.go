@@ -1565,7 +1565,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.print("Sound settings: " + runErr.Error() + "\n")
 	}
 	t.playSound("bloom")
-	t.messageBackground, _, runErr = profile.JSONBoolSetting(t.Storage, profile.MessageBackground)
+	t.messageBackground, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.Repo, profile.MessageBackground)
 	if runErr != nil {
 		t.print("Message background: " + runErr.Error() + "\n")
 	}
@@ -1690,7 +1690,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.print("Session title generation disabled: " + err.Error() + "\n")
 		t.sessionTitles = false
 	}
-	t.rexSessionRename, _, err = profile.JSONBoolSetting(t.Storage, profile.RexSessionRename)
+	t.rexSessionRename, err = profile.WorkspacePreferenceEnabled(t.Storage, t.Repo, profile.RexSessionRename)
 	if err != nil {
 		t.print("Rex session naming disabled: " + err.Error() + "\n")
 		t.rexSessionRename = false

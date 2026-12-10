@@ -559,7 +559,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 			entries = append(entries, flags...)
 		}
-		for _, name := range []string{profile.AutoUpgrade, profile.RexResumeRule, profile.RexSessionRename, profile.MessageBackground} {
+		for _, name := range []string{profile.AutoUpgrade, profile.RexResumeRule} {
 			if workspace || key != "" && key != name {
 				continue
 			}

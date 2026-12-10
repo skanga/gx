@@ -5945,6 +5945,9 @@ esac
     title_exe.chmod(0o700)
     title_env = {"GX_HOME": str(tmp / "rex-title-profile"), "OSC7577_TOKEN": "",
                  "REX_BLOCK": "block:test", "REX_BIN_DIR": str(title_bin), "REX_SERVER": "unix:///test"}
+    title_home = Path(title_env["GX_HOME"])
+    title_home.mkdir(exist_ok=True)
+    (title_home / "settings.json").write_text(json.dumps({"rex_session_rename": False, "workspaces": {str(repo): {"rex_session_rename": True}}}))
     def wait_label(text):
         t.wait_for(lambda: label.read_text() == text, "Rex session label " + text)
     requests.clear()
@@ -6658,7 +6661,7 @@ requests.clear()
 # A submitted prompt uses the OSC 11 background, including after session replay.
 bg_home = tmp / "message-background-profile"
 bg_home.mkdir()
-(bg_home / "settings.json").write_text('{"message_background":true}')
+(bg_home / "settings.json").write_text(json.dumps({"message_background": False, "workspaces": {str(repo): {"message_background": True}}}))
 bg_env = {"GX_HOME": str(bg_home), "GX_THEME": "fx", "NO_COLOR": "",
           "TERM": "xterm-256color", "COLORTERM": "truecolor"}
 for resumed in (False, True):

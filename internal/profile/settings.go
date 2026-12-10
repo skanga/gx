@@ -484,7 +484,7 @@ func JSONBoolSetting(storage, key string) (bool, bool, error) {
 
 // WorkspaceBoolPreference identifies global switches formerly saved per workspace.
 func WorkspaceBoolPreference(key string) bool {
-	return key == SessionTitles || key == SlashMenuCategories || key == CollapseToolCalls
+	return key == SessionTitles || key == SlashMenuCategories || key == CollapseToolCalls || key == MessageBackground || key == RexSessionRename
 }
 
 func WorkspacePreferenceEnabled(storage, repo, key string) (bool, error) {
@@ -540,8 +540,8 @@ func migrateWorkspaceBool(storage, key string, doc map[string]any) (bool, error)
 		}
 		changed = true
 	}
-	if !changed {
-		return false, nil
+	if !changed || key == MessageBackground || key == RexSessionRename {
+		return changed, nil
 	}
 	// editSettings still holds the profile writer lock. Keep the original
 	// bytes recoverable before committing any removals.
@@ -549,16 +549,9 @@ func migrateWorkspaceBool(storage, key string, doc map[string]any) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	dir := filepath.Join(storage, "backups")
-	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return false, err
-	}
-	info, err := os.Lstat(dir)
+	dir, err := settingsBackupDir(storage)
 	if err != nil {
 		return false, err
-	}
-	if !info.IsDir() {
-		return false, fmt.Errorf("invalid settings backup directory %s", dir)
 	}
 	return true, replaceFile(filepath.Join(dir, "settings.json.preference-migration."+key+".json"), original)
 }
@@ -686,6 +679,7 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 		return false, err
 	}
 	defer lock.Close()
+	var original []byte
 	obj := map[string]any{}
 	info, err := os.Lstat(path)
 	if err == nil {
@@ -704,6 +698,7 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 		if len(data) > 1<<20 || !json.Valid(data) {
 			return false, fmt.Errorf("invalid settings file %s: %w", path, ErrInvalidSettingsFormat)
 		}
+		original = data
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.UseNumber()
 		if err := dec.Decode(&obj); err != nil || obj == nil {
@@ -739,6 +734,9 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 	if len(data)+1 > 1<<20 {
 		return false, errors.New("settings file exceeds size limit")
 	}
+	if original != nil {
+		_ = backupSettings(root, original)
+	} // Ordinary backups are best effort, as in fx.
 	err = replaceFile(path, append(data, '\n'))
 	return err == nil, err
 }

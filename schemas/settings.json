@@ -152,6 +152,8 @@
         "web_fetch_worker_model": {"$ref":"#/properties/web_fetch_worker_model"},
         "collapse_tool_calls": {"$ref":"#/properties/collapse_tool_calls"},
         "slash_menu_categories": {"$ref":"#/properties/slash_menu_categories"},
+        "message_background": {"$ref":"#/properties/message_background"},
+        "rex_session_rename": {"$ref":"#/properties/rex_session_rename"},
         "session_titles": {"$ref":"#/properties/session_titles"},
         "first_call_tool_choice": {"$ref":"#/properties/first_call_tool_choice"},
         "permission_mode": {"$ref":"#/properties/permission_mode"},
