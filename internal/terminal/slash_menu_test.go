@@ -82,6 +82,21 @@ func TestSlashTabStartsArguments(t *testing.T) {
 	}
 }
 
+func TestPermissionsTabLeavesCursorAtEndOfVerb(t *testing.T) {
+	var c composer
+	c.set("/permissions re")
+	c.slash.update(&c)
+	if !c.slashKey('\t') {
+		t.Fatal("Tab did not select the permission verb")
+	}
+	for _, ch := range "allow" {
+		c.edit(key(ch))
+	}
+	if got := string(c.text); got != "/permissions rememberallow" {
+		t.Fatalf("draft after Tab and typing allow = %q", got)
+	}
+}
+
 func TestSlashMCPArguments(t *testing.T) {
 	loads := 0
 	c := composer{loadServers: func() []mcp.ServerCompletion {
