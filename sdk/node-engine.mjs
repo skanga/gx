@@ -413,10 +413,10 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     if (turnId === lastTurnId) return start([], signal, turnId, false, false, yieldAt, true);
     return start(promptBlocks(input, resizeImage !== undefined), signal, turnId, false, false, yieldAt);
   }
-  function resume({ signal, yieldAt, onAmbiguous } = {}) {
+  function resume({ signal, yieldAt, onAmbiguous, [Symbol.for('libfx.resumeAfterCutoff')]: afterCutoff } = {}) {
     checkAmbiguousCallback(onAmbiguous);
     checkIdle();
-    if (resumable) return start([], signal, savedTurnId, true, false, yieldAt, false, onAmbiguous);
+    if (resumable) return start([], signal, savedTurnId, true, false, yieldAt, false, onAmbiguous, afterCutoff === true);
     if (!nextFollowUp) return null;
     return startFollowUp(nextFollowUp, signal, yieldAt);
   }
@@ -457,7 +457,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     });
     return Object.assign(started, { id, accepted });
   }
-  function start(blocks, signal, turnId, recovery, followUp = false, yieldAt, alreadyEnded = false, onAmbiguous) {
+  function start(blocks, signal, turnId, recovery, followUp = false, yieldAt, alreadyEnded = false, onAmbiguous, afterCutoff = false) {
     if (yieldAt !== undefined && (!Number.isSafeInteger(yieldAt) || yieldAt <= 0)) {
       throw new TypeError('yieldAt must be a positive integer in milliseconds since the epoch');
     }
@@ -524,7 +524,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
       active = turn;
       signal?.addEventListener('abort', cancel, { once: true });
       function submit(prepared) {
-        const params = { sessionId, prompt: prepared, _meta: { fx: { turnId, continueRecovery: recovery, ...(rerun.length && { rerun }), ...(journal && { journal: true }), followUp, yieldAt } } };
+        const params = { sessionId, prompt: prepared, _meta: { fx: { turnId, continueRecovery: recovery, ...(afterCutoff && { afterCutoff }), ...(rerun.length && { rerun }), ...(journal && { journal: true }), followUp, yieldAt } } };
         return request('session/prompt', params, () => {
           // The acp.send observer can cancel before the frame reaches the core.
           submitted = !controller.signal.aborted;

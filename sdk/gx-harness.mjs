@@ -68,8 +68,8 @@ export function gxHarness(createEngine, normalizeInstructions) {
         return {
           get openTurn() { return state.openTurn; },
           prompt(input, opts) { return durableTurn(engine.prompt(input, opts), state); },
-          resume({ rerun = true, ...opts } = {}) {
-            return durableTurn(engine.resume({ ...opts, onAmbiguous: call =>
+          resume({ rerun = true, afterCutoff = false, ...opts } = {}) {
+            return durableTurn(engine.resume({ ...opts, [Symbol.for('libfx.resumeAfterCutoff')]: afterCutoff, onAmbiguous: call =>
               rerun && rerunnable.has(call.name) ? 'rerun' : undefined }), state);
           },
           async settled() {

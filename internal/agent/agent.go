@@ -126,11 +126,12 @@ type TurnObserver interface {
 }
 
 type Agent struct {
-	Journal        func(kind string, data any) error
-	ShouldYield    func() bool
-	ClientFollowUp bool
-	ClientTurnID   string // Host identifier saved with the accepted user message.
-	reviewTraces   reviewTraceHistory
+	Journal           func(kind string, data any) error
+	ShouldYield       func() bool
+	ClientFollowUp    bool
+	ResumeAfterCutoff bool   // Host deliberately stopped the previous worker.
+	ClientTurnID      string // Host identifier saved with the accepted user message.
+	reviewTraces      reviewTraceHistory
 	// EditorUltrafastOverride applies only to this activation of the saved session.
 	EditorUltrafastOverride atomic.Pointer[bool]
 	ContextNotice           func(string)
@@ -726,7 +727,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	basePrompt := a.SystemPrompt
 	if resume {
-		system, stopped, err := a.Session.ClaimPendingTurn(a.RememberForContinue, a.HookSurface == "acp")
+		system, stopped, err := a.Session.ClaimPendingTurn(session.PendingTurnClaim{Interactive: a.RememberForContinue, Editor: a.HookSurface == "acp", AfterCutoff: a.ResumeAfterCutoff})
 		if err != nil {
 			return err
 		}

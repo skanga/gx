@@ -521,12 +521,12 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		SystemPrompt, SystemPromptMode json.RawMessage
 		Meta                           struct {
 			FX struct {
-				Journal                                     bool
-				Hooks, TurnID                               json.RawMessage
-				SystemPrompt                                json.RawMessage
-				YieldAt                                     int64
-				ProfileMCPServers, Steer, Handoff, FollowUp bool
-				Rerun, FreshOutput, ContinueRecovery        json.RawMessage
+				Journal                                                  bool
+				Hooks, TurnID                                            json.RawMessage
+				SystemPrompt                                             json.RawMessage
+				YieldAt                                                  int64
+				ProfileMCPServers, Steer, Handoff, FollowUp, AfterCutoff bool
+				Rerun, FreshOutput, ContinueRecovery                     json.RawMessage
 			}
 		} `json:"_meta"`
 		ConfigID, Value string
@@ -1036,6 +1036,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return v.yieldRequested.Load() || a.Meta.FX.YieldAt > 0 && time.Now().UnixMilli() >= a.Meta.FX.YieldAt
 			}
 			v.a.ClientFollowUp = a.Meta.FX.FollowUp
+			v.a.ResumeAfterCutoff = recovery && a.Meta.FX.AfterCutoff
 			v.a.ClientTurnID = clientTurnID(a.Meta.FX.TurnID)
 		}
 		journalStarted := recovery

@@ -500,6 +500,12 @@ func TestInterruptedSDKProcess(t *testing.T) {
 
 // Exercise the public Node agent with independent Go workers and a deterministic model.
 func TestDurableNodeWorkers(t *testing.T) {
+	for _, mode := range []string{"yield", "cutoff", "rerun"} {
+		t.Run(mode, func(t *testing.T) { testDurableWorkerHandoff(t, mode) })
+	}
+}
+
+func testDurableWorkerHandoff(t *testing.T, mode string) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("Node.js unavailable")
@@ -511,7 +517,7 @@ func TestDurableNodeWorkers(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, node, "testdata/durable-workers.mjs", root, addon)
+	cmd := exec.CommandContext(ctx, node, "testdata/durable-workers.mjs", root, addon, mode)
 	type worker struct{ input, output, queries, replies *os.File }
 	var workers []worker
 	for range 6 {
@@ -555,8 +561,8 @@ func TestDurableNodeWorkers(t *testing.T) {
 				mu.Lock()
 				bodies = append(bodies, string(body))
 				mu.Unlock()
-				if !bytes.Contains(body, []byte("Stored marker.")) {
-					return response(req, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"marker","type":"function","function":{"name":"remember","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`), nil
+				if !bytes.Contains(body, []byte("Stored marker.")) && !bytes.Contains(body, []byte("may have partly run")) {
+					return response(req, `{"choices":[{"delta":{"content":"Working. ","tool_calls":[{"index":0,"id":"marker","type":"function","function":{"name":"remember","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`), nil
 				}
 				return response(req, `{"choices":[{"delta":{"content":"Recorded."},"finish_reason":"stop"}]}`), nil
 			})}
@@ -569,6 +575,9 @@ func TestDurableNodeWorkers(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatalf("%v: %s", err, out.String())
+	}
+	if len(bodies) == 3 && mode == "cutoff" && !strings.Contains(bodies[1], "may have partly run") {
+		t.Fatal("resumed model request lacks an uncertain tool result")
 	}
 	if len(bodies) != 3 || !strings.Contains(bodies[2], "First durable prompt.") || !strings.Contains(bodies[2], "Recorded.") || !strings.Contains(bodies[2], "Remember my earlier turn.") {
 		t.Fatalf("expected three model calls and restored conversation, got %d", len(bodies))

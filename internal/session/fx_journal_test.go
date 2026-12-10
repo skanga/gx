@@ -209,7 +209,7 @@ func TestFXCrashBoundaries(t *testing.T) {
 				if s.StoppedBeforeFinish() != wantNotice {
 					t.Fatalf("expected stopped-turn warning: %v", wantNotice)
 				}
-				_, stopped, err := s.ClaimPendingTurn(true, false)
+				_, stopped, err := s.ClaimPendingTurn(PendingTurnClaim{Interactive: true})
 				requireOK(t, err)
 				messages := s.Messages()
 				if (messages[len(messages)-1].Content == resumeNotice) != wantNotice {

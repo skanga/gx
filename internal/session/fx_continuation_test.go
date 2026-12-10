@@ -170,7 +170,7 @@ func TestFXContinuationHistory(t *testing.T) {
 				t.Fatalf("provider tool results: %v", counts)
 			}
 			if format == "crash loop" {
-				_, stopped, err := s.ClaimPendingTurn(true, false)
+				_, stopped, err := s.ClaimPendingTurn(PendingTurnClaim{Interactive: true})
 				requireOK(t, err)
 				if !stopped {
 					t.Fatal("third crash restarted the request")

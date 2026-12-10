@@ -798,3 +798,25 @@ func TestScopedRulesAtInterruptedBatchBoundary(t *testing.T) {
 		t.Fatal(prior, current)
 	}
 }
+
+func TestCutoffsPreserveCrashBudgetAcrossClaims(t *testing.T) {
+	s := newSession(t, t.TempDir(), t.TempDir())
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "work"}, "system", false))
+	for _, step := range []struct {
+		cutoff  bool
+		crashes uint8
+	}{
+		{true, 0}, {false, 1}, {true, 1}, {false, 2}, {true, 2},
+	} {
+		_, stopped, err := s.ClaimPendingTurn(PendingTurnClaim{Editor: true, AfterCutoff: step.cutoff})
+		requireOK(t, err)
+		if stopped || s.JournalCrashes() != step.crashes {
+			t.Fatalf("cutoff=%v: stopped=%v, crashes=%d, want %d", step.cutoff, stopped, s.JournalCrashes(), step.crashes)
+		}
+	}
+	_, stopped, err := s.ClaimPendingTurn(PendingTurnClaim{Editor: true})
+	requireOK(t, err)
+	if !stopped {
+		t.Fatal("third unexpected interruption should stop the turn")
+	}
+}

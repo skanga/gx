@@ -1499,9 +1499,14 @@ func (s *Session) StoppedBeforeFinish() bool {
 
 const resumeNotice = "Resuming from unexpected session interruption."
 
+type PendingTurnClaim struct {
+	Interactive, Editor bool
+	AfterCutoff         bool // The durable host deliberately stopped the previous worker.
+}
+
 // ClaimPendingTurn counts an abrupt exit only when a new worker takes over.
 // Looking at a transcript or opening the session does not consume a retry.
-func (s *Session) ClaimPendingTurn(interactive, editor bool) (system string, stopped bool, err error) {
+func (s *Session) ClaimPendingTurn(claim PendingTurnClaim) (system string, stopped bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -1517,7 +1522,7 @@ func (s *Session) ClaimPendingTurn(interactive, editor bool) (system string, sto
 			}
 		}
 	}
-	if next.TurnRunning {
+	if next.TurnRunning && !claim.AfterCutoff {
 		if next.TurnCrashes >= 2 {
 			next.PendingSteering = nil
 			next.Interrupted = true
@@ -1527,7 +1532,7 @@ func (s *Session) ClaimPendingTurn(interactive, editor bool) (system string, sto
 		}
 		next.TurnCrashes++
 	}
-	if (editor || interactive) && next.stoppedBeforeFinish() {
+	if !claim.AfterCutoff && (claim.Editor || claim.Interactive) && next.stoppedBeforeFinish() {
 		// A notice is model context within the open turn, including after a second crash.
 		seen := false
 		for i := len(next.Messages) - 1; i >= 0; i-- {
@@ -1546,7 +1551,7 @@ func (s *Session) ClaimPendingTurn(interactive, editor bool) (system string, sto
 	}
 	next.TurnYielded = false
 	next.TurnRunning = true
-	if interactive {
+	if claim.Interactive {
 		next.InteractiveAt = time.Now().UnixNano()
 	}
 	return *next.SuspendedSystem, false, s.save(next)
