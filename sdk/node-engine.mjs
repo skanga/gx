@@ -283,6 +283,8 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         if (msg.error) {
           const { data } = msg.error;
           const error = Object.assign(new Error(msg.error.message), { code: msg.error.code });
+          error[Symbol.for('libfx.coreAnswered')] = true;
+          if (data?.code === 'crash_loop') error.code = data.code;
           if (typeof data?.model === 'string' && ['fast', 'effort', 'ultrafast'].includes(data.capability) &&
               data.code === 'LIBFX_MODEL_UNSUPPORTED_' + data.capability.toUpperCase()) {
             Object.assign(error, { code: data.code, model: data.model, capability: data.capability });

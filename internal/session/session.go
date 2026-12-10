@@ -1504,6 +1504,9 @@ type PendingTurnClaim struct {
 	AfterCutoff         bool // The durable host deliberately stopped the previous worker.
 }
 
+// TurnCrashLimit is the crash count at which a recovered turn is interrupted.
+const TurnCrashLimit = 3
+
 // ClaimPendingTurn counts an abrupt exit only when a new worker takes over.
 // Looking at a transcript or opening the session does not consume a retry.
 func (s *Session) ClaimPendingTurn(claim PendingTurnClaim) (system string, stopped bool, err error) {
@@ -1523,7 +1526,7 @@ func (s *Session) ClaimPendingTurn(claim PendingTurnClaim) (system string, stopp
 		}
 	}
 	if next.TurnRunning && !claim.AfterCutoff {
-		if next.TurnCrashes >= 2 {
+		if next.TurnCrashes >= TurnCrashLimit-1 {
 			next.PendingSteering = nil
 			next.Interrupted = true
 			next.RequestRetry = nil

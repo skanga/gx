@@ -731,17 +731,22 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err != nil {
 			return err
 		}
+		if a.Journal != nil {
+			crashes := a.Session.JournalCrashes()
+			if stopped {
+				// ClaimPendingTurn cleared the pending state at the crash limit.
+				crashes = session.TurnCrashLimit
+			}
+			if err := a.Journal("turn_resumed", map[string]any{"crashes": crashes}); err != nil {
+				return err
+			}
+		}
 		if stopped {
-			if a.HookSurface == "acp" || a.parentAgent != nil {
+			if a.HookSurface == "acp" || a.EmbeddedClient || a.parentAgent != nil {
 				return ErrTurnCrashLoop
 			}
 			a.Print(ErrTurnCrashLoop.Error() + "\n")
 			return nil
-		}
-		if a.Journal != nil {
-			if err := a.Journal("turn_resumed", map[string]any{"crashes": a.Session.JournalCrashes()}); err != nil {
-				return err
-			}
 		}
 		saved := a.Session.PendingTurnProgress()
 		progress.priorMS, progress.input, progress.output = saved.DurationMS, saved.Input, saved.Output

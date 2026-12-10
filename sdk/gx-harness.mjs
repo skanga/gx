@@ -21,7 +21,7 @@ function seedSnapshot(value) {
 
 function engineError(error, state) {
   if (error?.cause?.code === 'FX_FENCED') return error.cause;
-  if (error?.code === 'FX_FENCED' || !state.exited) return error;
+  if (error?.code === 'FX_FENCED' || error?.[Symbol.for('libfx.coreAnswered')] || !state.exited) return error;
   return Object.assign(new Error('gx engine stopped during a durable turn', { cause: error }), {code: 'FX_HARNESS_STOPPED'});
 }
 

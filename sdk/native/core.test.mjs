@@ -667,3 +667,40 @@ test('unsupported model options reject session creation with the capability and 
   const engine = await createGxEngine({...options, model: {id: 'fixture-fast', effort: 'default', fast: true, ultrafast: false}});
   await engine.close();
 });
+
+test('a third crash ends the restored turn and preserves the crash_loop error', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-sdk-crash-loop-'));
+  t.after(() => rm(workspace, {recursive: true, force: true}));
+  const options = {workspace, stateDir: join(workspace, 'state'), model: 'fixture', apiKey: 'fixture',
+    nativeAddon: process.env.GX_NATIVE_ADDON, baseURL: 'offline://fixture/v1'};
+  const first = createMemoryPersistence();
+  const source = await createGxEngine({...options, persistence: first});
+  try {
+    await assert.rejects(source.prompt('Remember this.', {turnId: 'crashing'}).result, /provider connection failed/);
+  } finally { await source.close(); }
+
+  const eventsOf = store => store.records.flatMap(record => JSON.parse(Buffer.from(record.data)).events);
+  const progress = eventsOf(first).find(event => event.type === 'turn_progress');
+  assert.ok(progress);
+  const events = [progress, ...[1, 2].map(crashes => ({
+    v: progress.v, seq: progress.seq + crashes, turn: progress.turn, type: 'turn_resumed', data: {crashes},
+  }))];
+  const persistence = createMemoryPersistence();
+  await persistence.append({expected: null, idempotencyKey: 'crashed', barrier: true,
+    data: Buffer.from(JSON.stringify({format: 'libfx-journal-v1', events}))});
+  const open = () => createGxEngine({...options, persistence});
+  const resumed = await open();
+  try {
+    const turn = resumed.resume();
+    const guard = {code: 'crash_loop', message: /crashed gx three times/};
+    await Promise.all([assert.rejects(turn.result, guard),
+      assert.rejects(async () => { for await (const _ of turn) {} }, guard)]);
+    assert.equal(resumed.resume(), null);
+  } finally { await resumed.close(); }
+  const saved = eventsOf(persistence);
+  assert.deepEqual(saved.filter(event => event.type === 'turn_resumed').map(event => event.data.crashes), [1, 2, 3]);
+  assert.equal(saved.at(-1).type, 'turn_committed');
+  assert.equal(saved.at(-1).data.kind, 'interrupted');
+  const later = await open();
+  try { assert.equal(later.resume(), null); } finally { await later.close(); }
+});
