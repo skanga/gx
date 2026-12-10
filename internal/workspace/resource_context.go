@@ -146,7 +146,7 @@ func (w *Workspace) resourceInstructions(uris, imagePaths []string, rules *[]Sco
 		reason, repair := "", ""
 		if err == nil && info.Mode()&os.ModeSymlink != 0 {
 			var ok bool
-			_, info, ok = linkedInstruction(file)
+			_, info, ok = linkedInstruction(file, "")
 			if !ok {
 				notes = append(notes, w.instructionOmission(file, file, "symlinked rule file", "replace the symlink with a regular file"))
 				continue

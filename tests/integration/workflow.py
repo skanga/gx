@@ -2511,6 +2511,37 @@ def editor_resource_context():
             assert "reason=oversized rule file" in notices and "reason=selection cap" in notices
 
 
+def editor_startup_rule_order():
+    home = tmp / "startup-rule-home"
+    workspace = home / "projects" / "repo"
+    profile = home / "profile"
+    workspace.mkdir(parents=True)
+    profile.mkdir()
+    shared = home / "shared.md"
+    shared.write_text("PROFILE_RULE")
+    (profile / "AGENTS.md").symlink_to(shared)
+    (workspace.parent / "AGENTS.md").write_text("ANCESTOR_RULE")
+    (workspace / "AGENTS.md").write_text("WORKSPACE_RULE")
+    (workspace / "docs").mkdir()
+    (workspace / "docs" / "AGENTS.md").write_text("NESTED_RULE")
+    (home / "AGENTS.md").write_text("HOME_ROOT_RULE")
+    steps.clear()
+    with editor_process(workspace, profile, server.server_port if server else 80,
+                        extra_env={"HOME": str(home)}) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        requests.clear()
+        send("session/prompt", {"sessionId": sid, "prompt": [{"type":"text", "text":"Hello."}]}, "prompt")
+        result, _ = receive("prompt")
+        assert result["result"]["stopReason"] == "end_turn", result
+        system = requests[0]["messages"][0]["content"]
+        assert system.index("PROFILE_RULE") < system.index("ANCESTOR_RULE") < system.index("WORKSPACE_RULE")
+        assert f'<global-rules from="{profile}/AGENTS.md">' in system
+        assert f'<scoped-rules from="{workspace.parent}/AGENTS.md" scope="{workspace.parent}">' in system
+        assert '<project-rules from="AGENTS.md">' in system
+        assert "NESTED_RULE" not in system and "HOME_ROOT_RULE" not in system
+
+
 def editor_attachment_rule_history():
     workspace = tmp / "editor-attachment-history"
     state = tmp / "editor-attachment-state"
@@ -3107,6 +3138,7 @@ editor_context_notice(False)
 editor_instruction_notice(False)
 editor_instruction_notice(True)
 editor_resource_context()
+editor_startup_rule_order()
 editor_attachment_rule_history()
 editor_system_prompt()
 editor_image_references()

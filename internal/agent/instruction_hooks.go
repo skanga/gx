@@ -58,7 +58,8 @@ func (a *Agent) instructionFilter(ctx context.Context) func(string, os.FileInfo)
 			}
 		}
 		reason := "nested_traversal"
-		if rel, err := filepath.Rel(filepath.Dir(path), a.Workspace.LaunchDirectory); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		rel, err := filepath.Rel(filepath.Dir(path), a.Workspace.LaunchDirectory)
+		if path == filepath.Join(a.Profile, "AGENTS.md") || (err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
 			reason = "session_start"
 		}
 		outcome, err := hooks.Dispatch(ctx, a.Profile, a.Workspace.LaunchDirectory, hooks.Event{Activation: a.HookActivation,

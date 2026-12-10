@@ -55,6 +55,7 @@ type Workspace struct {
 	ContextLimits         ContextLimits
 	Root                  string
 	OmitInstructions      bool
+	startupRulesLoaded    bool
 	MaxAgentSteps         uint64
 	AutoCompactPercent    uint64
 	MaxToolResultBytes    uint64
@@ -437,6 +438,9 @@ func (w *Workspace) instructions(path string, scoped *[]ScopedRule) (string, err
 		for _, part := range strings.Split(relative, "/") {
 			dirs = append(dirs, filepath.Join(dirs[len(dirs)-1], part))
 		}
+	}
+	if scoped != nil && w.startupRulesLoaded {
+		dirs = dirs[1:]
 	}
 	text, markers, err := w.collectInstructionBlocks(dirs, scoped, false)
 	if scoped != nil && len(*scoped) > 0 && markers != "" {

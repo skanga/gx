@@ -866,7 +866,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 	}
-	instructions, err := turnWorkspace.Instructions(".")
+	instructions, err := turnWorkspace.LoadStartupInstructions(a.Profile)
 	if err != nil {
 		return err
 	}
@@ -1135,7 +1135,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		return history, nil
 	}
 	permissionTurn := permissions.Turn{ReviewSkipped: a.recordSkippedReview}
-	seenInstructions := map[string]bool{instructions: true, "": true}
+	seenInstructions := map[string]bool{"": true}
 	var delivery scopedDelivery
 	delivery.prior, delivery.current = a.Session.ScopedRuleStamps()
 	maps.Copy(delivery.current, attachedStamps)

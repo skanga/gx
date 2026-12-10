@@ -181,13 +181,18 @@ type ScopedRule struct {
 }
 
 // A project rule may link to another regular file within its own folder.
-func linkedInstruction(file string) (string, os.FileInfo, bool) {
+func linkedInstruction(file, extraAuthority string) (string, os.FileInfo, bool) {
 	resolved, err := filepath.EvalSymlinks(file)
 	if err != nil {
 		return "", nil, false
 	}
 	if _, inside := relativeTo(filepath.Dir(file), resolved); !inside {
-		return "", nil, false
+		if extraAuthority == "" {
+			return "", nil, false
+		}
+		if _, allowed := relativeTo(extraAuthority, resolved); !allowed {
+			return "", nil, false
+		}
 	}
 	info, err := os.Lstat(resolved)
 	if err != nil || !info.Mode().IsRegular() {
@@ -212,7 +217,7 @@ func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule
 		resolved := file
 		if info.Mode()&os.ModeSymlink != 0 {
 			var ok bool
-			resolved, _, ok = linkedInstruction(file)
+			resolved, _, ok = linkedInstruction(file, "")
 			if !ok {
 				markers = append(markers, w.instructionOmission(file, file, "symlinked rule file", "replace the symlink with a regular file"))
 				continue
