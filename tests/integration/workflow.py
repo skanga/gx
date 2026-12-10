@@ -10902,7 +10902,7 @@ def check_gateway_malformed_calls():
     t = Terminal(model="native-model",extra_env=env)
     t.send(b"Resume a correction after restart.")
     try:
-        assert seen.wait(10)
+        t.wait_for(seen.is_set, "provider received the correction before restart")
         t.close(kill=True)
     finally:
         release.set()

@@ -18,11 +18,11 @@ import (
 func consentDir(parent *os.File, name string) (*os.File, error) {
 	fd := int(parent.Fd())
 	if err := unix.Mkdirat(fd, name, 0700); err != nil && !errors.Is(err, unix.EEXIST) {
-		return nil, err
+		return nil, &os.PathError{Op: "mkdirat", Path: filepath.Join(parent.Name(), name), Err: err}
 	}
 	child, err := unix.Openat(fd, name, unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_RDONLY, 0)
 	if err != nil {
-		return nil, err
+		return nil, &os.PathError{Op: "openat", Path: filepath.Join(parent.Name(), name), Err: err}
 	}
 	return os.NewFile(uintptr(child), filepath.Join(parent.Name(), name)), nil
 }
@@ -37,7 +37,7 @@ func replaceRecord(dir *os.File, name string, b []byte) error {
 	fd := int(dir.Fd())
 	handle, err := unix.Openat(fd, tmp, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC, 0600)
 	if err != nil {
-		return err
+		return &os.PathError{Op: "create", Path: filepath.Join(dir.Name(), tmp), Err: err}
 	}
 	defer unix.Unlinkat(fd, tmp, 0)
 	f := os.NewFile(uintptr(handle), tmp)
@@ -49,7 +49,7 @@ func replaceRecord(dir *os.File, name string, b []byte) error {
 		return err
 	}
 	if err = unix.Renameat(fd, tmp, fd, name); err != nil {
-		return err
+		return &os.LinkError{Op: "renameat", Old: filepath.Join(dir.Name(), tmp), New: filepath.Join(dir.Name(), name), Err: err}
 	}
 	return dir.Sync()
 }
@@ -57,9 +57,9 @@ func replaceRecord(dir *os.File, name string, b []byte) error {
 func tryRunnerLock(dir *os.File, name string) (*os.File, error) {
 	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
 	if err != nil {
-		return nil, err
+		return nil, &os.PathError{Op: "open lock", Path: filepath.Join(dir.Name(), name), Err: err}
 	}
-	f := os.NewFile(uintptr(fd), name)
+	f := os.NewFile(uintptr(fd), filepath.Join(dir.Name(), name))
 	info, err := f.Stat()
 	if err == nil && !info.Mode().IsRegular() {
 		err = errors.New("invalid sandbox config lock")
@@ -72,7 +72,7 @@ func tryRunnerLock(dir *os.File, name string) (*os.File, error) {
 		if errors.Is(err, unix.EWOULDBLOCK) {
 			return nil, filelock.ErrBusy
 		}
-		return nil, err
+		return nil, &os.PathError{Op: "lock", Path: f.Name(), Err: err}
 	}
 	return f, nil
 }

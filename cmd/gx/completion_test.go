@@ -84,7 +84,8 @@ func TestBashCompletionWordBreaks(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(bash, "-c", `set -eu
-source <(gx completion bash)
+adapter=$(gx completion bash)
+eval "$adapter"
 check() {
     local expected="$1"
     shift

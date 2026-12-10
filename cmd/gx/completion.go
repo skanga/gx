@@ -38,7 +38,7 @@ var completionScripts = map[string]string{
     COMPREPLY=()
     while IFS= read -r candidate; do
         COMPREPLY+=("${candidate#"$prefix"}")
-    done < <(command gx completion --words "${prior[@]}" "$current")
+    done < <(command gx completion --words ${prior[@]+"${prior[@]}"} "$current")
 }
 complete -o default -F _gx_complete gx
 `,
