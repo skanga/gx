@@ -148,6 +148,10 @@ func SaveModel(root, connection, id string) error {
 // SaveModelWithEffort commits a picker selection in one settings write.
 // An empty effort leaves the existing preference in place.
 func SaveModelWithEffort(root, connection, id, effort string) error {
+	return SaveModelSelection(root, connection, id, effort, nil)
+}
+
+func SaveModelSelection(root, connection, id, effort string, fast *bool) error {
 	if effort != "" {
 		var err error
 		effort, err = model.ParseEffort(effort)
@@ -155,11 +159,12 @@ func SaveModelWithEffort(root, connection, id, effort string) error {
 			return err
 		}
 	}
-	return saveModelChoice(root, connection, id, modelChoiceOptions{effort: effort})
+	return saveModelChoice(root, connection, id, modelChoiceOptions{effort: effort, fast: fast})
 }
 
 type modelChoiceOptions struct {
 	protocol, source, effort string
+	fast                     *bool
 }
 
 func SelectProvider(root, protocol, connection, id string) error {
@@ -201,6 +206,14 @@ func saveModelChoice(root, connection, id string, opts modelChoiceOptions) error
 			doc["models"] = models
 		}
 		changed := models[name] != id
+		if opts.fast != nil {
+			changed = removeWorkspaceOverrides("fast_mode", doc) || changed
+			changed = removeWorkspaceOverrides("fast_mode_model_bound", doc) || changed
+			changed = changed || doc["fast_mode"] != *opts.fast || doc["fast_mode_model_bound"] != true
+			doc["fast_mode"], doc["fast_mode_model_bound"] = *opts.fast, true
+		} else {
+			changed = clearFastBindings(doc, true) || changed
+		}
 		models[name] = id
 		if opts.protocol != "" && doc["provider"] != opts.protocol {
 			doc["provider"] = opts.protocol

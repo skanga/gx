@@ -83,7 +83,7 @@ func (s *server) configOptions(ctx context.Context, v *active) (object, []object
 		if speed == "fast" && !caps.Fast || speed == "ultrafast" && !caps.Ultrafast {
 			continue
 		}
-		current := v.a.Session.FastMode(nil, false)
+		current := editorFastMode(v, client)
 		label := "Fast Mode"
 		if speed == "ultrafast" {
 			current = v.a.EditorUltrafastMode()
@@ -92,6 +92,13 @@ func (s *server) configOptions(ctx context.Context, v *active) (object, []object
 		options = append(options, object{"id": speed, "name": label, "category": "model_config", "type": "select", "currentValue": strconv.FormatBool(current), "options": []object{{"value": "false", "name": "off"}, {"value": "true", "name": "on"}}})
 	}
 	return modes, options
+}
+
+func editorFastMode(v *active, c *provider.Client) bool {
+	if c.FastMode != nil {
+		return c.FastMode()
+	}
+	return v.a.Session.FastMode(nil, false)
 }
 
 func routeCapabilities(rows []provider.CatalogModel, c *provider.Client, id string) provider.Capabilities {
@@ -170,7 +177,7 @@ func (s *server) selectConfig(ctx context.Context, v *active, key, value string)
 		if !enabled && value != "false" {
 			return &rpcError{-32602, "Expected a boolean speed setting"}
 		}
-		current := v.a.Session.FastMode(nil, false)
+		current := editorFastMode(v, c)
 		if key == "ultrafast" {
 			current = v.a.EditorUltrafastMode()
 		}
@@ -309,7 +316,7 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 	}
 	caps := routeCapabilities(catalog, target, selected)
 	var fast *bool
-	if v.a.Session.FastMode(nil, false) {
+	if editorFastMode(v, client) {
 		fast = &caps.Fast
 	}
 	ultra := v.a.Session.UltrafastMode(nil)

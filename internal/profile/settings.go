@@ -38,11 +38,6 @@ func FastBinding(connection, id string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(connection+"\x00"+id)))
 }
 
-func FastDefault(root string) (bool, string, error) {
-	enabled, _, binding, err := readBoolSetting(root, FastSetting)
-	return enabled, binding, err
-}
-
 func readBoolSetting(root, name string) (bool, bool, string, error) {
 	path := filepath.Join(root, name)
 	info, err := os.Lstat(path)
@@ -102,14 +97,6 @@ func SetPromptHistory(root string, value *bool) (bool, error) {
 
 func SetBoolSetting(root, name string, enabled *bool) (bool, error) {
 	return setBoolSetting(root, name, enabled, "")
-}
-
-func SaveFast(root string, enabled bool, binding string) error {
-	if !enabled {
-		binding = ""
-	}
-	_, err := setBoolSetting(root, FastSetting, &enabled, binding)
-	return err
 }
 
 func setBoolSetting(root, name string, enabled *bool, binding string) (bool, error) {

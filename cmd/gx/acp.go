@@ -173,7 +173,12 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		}
 		client.Routing = w.Routing.With(client.Routing)
 		client.ReasoningEffort = s.ReasoningEffort
-		client.FastMode = func() bool { return s.FastMode(nil, false) }
+		defaultFast, _, err := profile.FastDefault(storage, cwd, "")
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		client.FastMode = func() bool { return s.FastMode(nil, defaultFast) }
 		a := &agent.Agent{HookSurface: "acp", Profile: storage, Mode: mode, Session: s, Workspace: w, Provider: client}
 		a.EditorUltrafastOverride.Store(ultra)
 		client.UltrafastMode = a.EditorUltrafastMode

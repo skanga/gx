@@ -637,7 +637,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return fail(1, "UltrafastUnavailable", err)
 		}
 	}
-	defaultFast, _, err := profile.BoolSetting(storage, profile.FastSetting)
+	defaultFast, _, err := profile.FastDefault(storage, cwd, "")
 	if err != nil {
 		return fail(1, "ConfigError", err)
 	}

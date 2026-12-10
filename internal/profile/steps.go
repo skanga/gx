@@ -77,15 +77,19 @@ func legacyLimit(root, key string) (uint64, bool, error) {
 	return 0, false, fmt.Errorf("invalid saved setting %s", key)
 }
 
-var agentSettingKeys = [...]string{"context", StepSetting, ToolBytesSetting, CompactSetting}
+var agentSettingKeys = [...]string{"context", "fast_mode", StepSetting, ToolBytesSetting, CompactSetting}
 
 func legacyAgentSetting(root, key string) (json.RawMessage, string, error) {
-	if key == "context" {
-		v, set, err := BoolSetting(root, ContextSetting)
-		if !set || err != nil {
-			return nil, ContextSetting, err
+	if key == "context" || key == "fast_mode" {
+		file := ContextSetting
+		if key == "fast_mode" {
+			file = FastSetting
 		}
-		return json.RawMessage(strconv.FormatBool(v)), ContextSetting, nil
+		v, set, err := BoolSetting(root, file)
+		if !set || err != nil {
+			return nil, file, err
+		}
+		return json.RawMessage(strconv.FormatBool(v)), file, nil
 	}
 	n, set, err := legacyLimit(root, key)
 	if !set || err != nil {
@@ -95,7 +99,7 @@ func legacyAgentSetting(root, key string) (json.RawMessage, string, error) {
 }
 
 func validAgentSetting(key, raw string) bool {
-	if key == "context" {
+	if key == "context" || key == "fast_mode" {
 		return raw == "true" || raw == "false"
 	}
 	_, ok := ParseLimit(key, raw)
@@ -129,6 +133,10 @@ func AgentSettingEntries(root, repo, key string, effective bool) ([]AgentSetting
 	if err != nil {
 		return nil, err
 	}
+	return agentSettingEntries(root, repo, key, raw)
+}
+
+func agentSettingEntries(root, repo, key string, raw json.RawMessage) ([]AgentSettingEntry, error) {
 	var doc struct{ Workspaces map[string]json.RawMessage }
 	if len(raw) != 0 {
 		if err := json.Unmarshal(raw, &doc); err != nil {
@@ -147,7 +155,7 @@ func AgentSettingEntries(root, repo, key string, effective bool) ([]AgentSetting
 		seen := map[string]bool{}
 		valid := true
 		for k, v := range jsonwire.ObjectFields(layer.raw) {
-			if k != "context" && !NumericSetting(k) {
+			if k != "context" && k != "fast_mode" && !NumericSetting(k) {
 				continue
 			}
 			seen[k] = true
@@ -188,11 +196,11 @@ func SaveLimit(root, key string, value *uint64) (bool, error) {
 	return saveAgentSetting(root, key, json.Number(strconv.FormatUint(*value, 10)))
 }
 
-func SaveContext(root string, value *bool) (bool, error) {
+func SaveAgentSwitch(root, key string, value *bool) (bool, error) {
 	if value == nil {
-		return saveAgentSetting(root, "context", nil)
+		return saveAgentSetting(root, key, nil)
 	}
-	return saveAgentSetting(root, "context", *value)
+	return saveAgentSetting(root, key, *value)
 }
 
 func saveAgentSetting(root, key string, value any) (bool, error) {
@@ -221,7 +229,11 @@ func saveAgentSetting(root, key string, value any) (bool, error) {
 	}
 	changed, err := editSettings(root, nil, value != nil, func(doc map[string]any) (bool, error) {
 		old, exists := doc[key]
-		migrated := removeWorkspaceOverrides(key, doc)
+		migrated := false
+		if key == "fast_mode" {
+			migrated = clearFastBindings(doc, value != nil)
+		}
+		migrated = removeWorkspaceOverrides(key, doc) || migrated
 		changed := exists || migrated
 		if value == nil {
 			delete(doc, key)

@@ -697,10 +697,17 @@ func (t *Terminal) commitModel(client *provider.Client, id, effort string, fast 
 		t.publishSpeedDefaults()
 	}
 	t.refreshContextLabel()
-	if err := profile.SaveModelWithEffort(t.Storage, client.ConnectionID(), id, effort); err != nil {
+	savedFast := fast
+	if id == t.launchModel {
+		savedFast = nil
+	}
+	if err := profile.SaveModelSelection(t.Storage, client.ConnectionID(), id, effort, savedFast); err != nil {
 		t.print("Could not save the default model: " + err.Error() + "\n")
 	} else {
 		t.profileModel = id
+		if savedFast != nil {
+			t.applySavedFast(*savedFast)
+		}
 	}
 	if selectedUltra != nil {
 		if err := t.saveUltrafastDefault(ultra, false); err != nil {
@@ -708,7 +715,8 @@ func (t *Terminal) commitModel(client *provider.Client, id, effort string, fast 
 		}
 	}
 	if fast != nil {
-		t.saveFastDefault(*fast, false)
+		t.FastOverride = nil
+		t.publishSpeedDefaults()
 	}
 	if err := t.Agent.Session.TrackLive(id); err != nil {
 		t.print(err.Error() + "\n")

@@ -707,26 +707,15 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		if op == "list" && !global && !workspace && profile.AutoUpgradeDisabledByEnv() {
 			entries = append(entries, configEntry{Key: profile.AutoUpgrade, Value: false, Origin: "env", Variable: "GX_AUTO_UPGRADE"})
 		}
-		if !workspace {
-			for _, k := range []string{"fast_mode", historyKey} {
-				if key != "" && key != k && !(key == "prompt_history" && k == historyKey) {
-					continue
-				}
-				name := settingFile(k)
-				value, set, err := profile.BoolSetting(root, name)
-				if err != nil {
-					return err
-				}
-				if set {
-					entry := configEntry{k, value, "global", filepath.Join(root, name), "", ""}
-					if k == historyKey {
-						if !slices.ContainsFunc(entries, func(e configEntry) bool { return e.Key == k && e.Origin == "global" }) {
-							entries = append([]configEntry{entry}, entries...)
-						}
-					} else {
-						entries = append(entries, entry)
-					}
-				}
+		if !workspace && (key == "" || key == historyKey || key == "prompt_history") {
+			name := settingFile(historyKey)
+			value, set, err := profile.BoolSetting(root, name)
+			if err != nil {
+				return err
+			}
+			if set && !slices.ContainsFunc(entries, func(e configEntry) bool { return e.Key == historyKey && e.Origin == "global" }) {
+				entry := configEntry{historyKey, value, "global", filepath.Join(root, name), "", ""}
+				entries = append([]configEntry{entry}, entries...)
 			}
 		}
 		if !workspace && (key == "" || modelKey || key == "provider") {
@@ -752,7 +741,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		if key == "" || key == "context" || profile.NumericSetting(key) {
+		if key == "" || key == "context" || key == "fast_mode" || profile.NumericSetting(key) {
 			repo, err := configLaunchDir()
 			if err != nil {
 				return err
@@ -916,7 +905,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 			entries = effectivePlacementEntries(key, entries, values)
 		}
-		agentSetting := key == "context" || profile.NumericSetting(key)
+		agentSetting := key == "context" || key == "fast_mode" || profile.NumericSetting(key)
 		if op == "get" {
 			if len(entries) == 0 || agentSetting && !global && !workspace && !slices.ContainsFunc(entries, func(e configEntry) bool { return e.Key == key }) {
 				if key == "theme" || inspected || savedExperiment(key) || workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
@@ -1182,9 +1171,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			enabled = &v
 			value = v
 		}
-		if key == "context" {
+		if key == "context" || key == "fast_mode" {
 			file = configSettingsPath(root)
-			changed, err = profile.SaveContext(root, enabled)
+			changed, err = profile.SaveAgentSwitch(root, key, enabled)
 		} else if soundKey {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetSoundField(root, strings.TrimPrefix(key, "sound."), enabled)

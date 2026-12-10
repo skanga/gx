@@ -1143,21 +1143,29 @@ func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
 	defer t.publishSpeedDefaults()
 	t.FastOverride = nil
 	if t.Model != "" && (includeLaunch || t.Model != t.launchModel) {
-		if enabled {
-			t.UltrafastOverride = nil
-			if previous, err := profile.UltrafastDefault(t.Storage, t.Repo); err == nil && previous {
-				if err = profile.SetUltrafastDefault(t.Storage, t.Repo, false); err != nil {
-					t.print(err.Error() + "\n")
-				}
+		client, ok := t.Agent.Provider.(*provider.Client)
+		if !ok {
+			return
+		}
+		if err := profile.SaveModelSelection(t.Storage, client.ConnectionID(), t.Model, "", &enabled); err != nil {
+			t.print("Could not save the fast mode default: " + err.Error() + "\n")
+			return
+		}
+		t.applySavedFast(enabled)
+	}
+}
+
+func (t *Terminal) applySavedFast(enabled bool) {
+	if enabled {
+		t.UltrafastOverride = nil
+		if previous, err := profile.UltrafastDefault(t.Storage, t.Repo); err == nil && previous {
+			if err := profile.SetUltrafastDefault(t.Storage, t.Repo, false); err != nil {
+				t.print(err.Error() + "\n")
 			}
 		}
-		if err := profile.SaveFast(t.Storage, enabled, t.fastBinding()); err != nil {
-			t.print("Could not save the fast mode default: " + err.Error() + "\n")
-		} else {
-			t.fastDefault = enabled
-			t.defaultBinding = t.fastBinding()
-		}
 	}
+	t.fastDefault = enabled
+	t.defaultBinding = t.fastBinding()
 }
 
 func isSpeedCommand(command string) bool {
@@ -1590,7 +1598,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}()
 	if client, ok := t.Agent.Provider.(*provider.Client); ok {
 		var err error
-		t.fastDefault, t.defaultBinding, err = profile.FastDefault(t.Storage)
+		repo := t.Repo
+		if t.Agent.Workspace != nil && t.Agent.Workspace.LaunchDirectory != "" {
+			repo = t.Agent.Workspace.LaunchDirectory
+		}
+		t.fastDefault, t.defaultBinding, err = profile.FastDefault(t.Storage, repo, client.ConnectionID())
 		if err != nil {
 			return err
 		}
