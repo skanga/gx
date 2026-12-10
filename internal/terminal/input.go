@@ -13,6 +13,7 @@ import (
 type screenPoint struct{ row, column int }
 
 type inputEvent struct {
+	readAt              time.Time
 	click, cursorReport *screenPoint
 	pageRows            int
 	agentID             string
@@ -56,6 +57,10 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 	}
 	source := &terminalInputReader{Reader: in}
 	reader := bufio.NewReader(source)
+	sendKey := func(ev inputEvent) bool {
+		ev.readAt = source.readAt
+		return send(ev)
+	}
 	esc := ""
 	var escapeTimer *time.Timer
 	var delivered chan struct{}
@@ -177,7 +182,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 					}
 				} else if k, ok := escapeKeys[esc]; ok {
 					chord, _ := shortcutReport(esc)
-					if !send(inputEvent{key: k, chord: chord}) {
+					if !sendKey(inputEvent{key: k, chord: chord}) {
 						return
 					}
 				} else {
@@ -190,7 +195,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 					} else if !ok && chord != "" {
 						ev.ignoredKey = true
 					}
-					if (ok || chord != "") && !send(ev) {
+					if (ok || chord != "") && !sendKey(ev) {
 						return
 					}
 				}
@@ -202,7 +207,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 		if r >= 1 && r <= 26 && r != 8 && r != 9 && r != 10 && r != 13 {
 			ev.chord = "ctrl+" + string('a'+r-1)
 		}
-		if !send(ev) {
+		if !sendKey(ev) {
 			return
 		}
 	}
@@ -211,7 +216,8 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 // Apply an inactivity timeout while reading a framed paste or terminal reply.
 type terminalInputReader struct {
 	io.Reader
-	timed bool
+	timed  bool
+	readAt time.Time
 }
 
 func (r *terminalInputReader) Read(data []byte) (int, error) {
@@ -220,7 +226,9 @@ func (r *terminalInputReader) Read(data []byte) (int, error) {
 			return 0, err
 		}
 	}
-	return r.Reader.Read(data)
+	n, err := r.Reader.Read(data)
+	r.readAt = time.Now()
+	return n, err
 }
 
 const pasteLimit = 8 << 20

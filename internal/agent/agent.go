@@ -76,15 +76,17 @@ type FileApproval struct {
 }
 
 type ApprovalPrompt struct {
-	Observer     TurnObserver `json:"-"`
-	AgentName    string
-	Call         model.Call
-	Explanation  string
-	Text         string
-	Label        string
-	SessionScope string
-	RevealOnly   bool
-	FileReview   *FileApproval `json:"-"`
+	Observer      TurnObserver `json:"-"`
+	AgentName     string
+	Call          model.Call
+	Explanation   string
+	Text          string
+	Label         string
+	SessionScope  string
+	RevealOnly    bool
+	CommandTarget string        `json:"-"`
+	CommandRunner string        `json:"-"`
+	FileReview    *FileApproval `json:"-"`
 }
 
 // UpdateRestart coordinates an interactive reload with a foreground agent.
@@ -554,6 +556,10 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		Explanation: reason,
 		Label:       action.Call.Name + " " + label,
 		Text:        fmt.Sprintf("%s\nTarget: %s\n%s %s", reason, action.Target, action.Call.Name, action.Call.Arguments),
+	}
+	if action.Call.Name == "shell" {
+		prompt.CommandTarget = action.Target
+		prompt.CommandRunner = action.SandboxPlacement()
 	}
 	if target := action.SandboxPlacement(); target != "" {
 		prompt.Label += " (" + target + " runner)"

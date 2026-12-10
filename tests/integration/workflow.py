@@ -3103,27 +3103,30 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
     t.expect(b"Reasoning effort: minimal")
     initial_id = t.status(0, False)
     t.send(b"Fix the failing test and verify the change.")
-    def approve_tool(name):
+    def approve_tool(name, command=None):
         if name == "edit_file":
             t.expect(b"+       return a + b")
             t.expect(b"Permission needed")
+            t.expect(b"Apply this change?")
+            assert "return a - b" in (repo / "add.go").read_text()
+        elif name == "shell":
+            t.expect(b"Would you like to run the following command?")
+            t.expect(b"  $ " + command)
         else:
             t.expect(name.encode() + b" {")
-        t.expect(b"Apply this change?" if name == "edit_file" else b"Allow? [y/N]")
-        if name == "edit_file":
-            assert "return a - b" in (repo / "add.go").read_text()
+            t.expect(b"Allow? [y/N]")
         t.send(b"y")
 
     if ask:
-        approve_tool("shell")
+        approve_tool("shell", b"go test ./...")
     t.expect(b"want 5")
     if ask:
         approve_tool("read_file")
         approve_tool("edit_file")
     t.expect(b"Edited add.go +1/-1")
     if ask:
-        approve_tool("shell")
-        approve_tool("shell")
+        approve_tool("shell", b"go test ./...")
+        approve_tool("shell", b"echo invoked >> count")
     else:
         t.expect(b"Running echo")
     deadline = time.monotonic() + 5
@@ -5223,7 +5226,7 @@ check_dns_cancellation()
 steps = [("shell", {"command": 'test -t 0 && printf "Name? " && read -r name && printf "Welcome, %s" "$name"', "tty": True, "profile": "clean", "yield_time_ms": 0})]
 t = Terminal(extra_env={"GX_HOME": str(tmp / "tty-state")}, flags=("--ask",))
 t.send(b"Start the terminal program.")
-t.expect(b"Allow? [y/N]")
+t.expect(b"Would you like to run the following command?")
 t.send(b"y")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
@@ -5323,8 +5326,9 @@ t = Terminal(flags=("--ask",), extra_env={"GX_HOME": str(monitor_home)})
 for prompt, choice in [(b"Watch the job.", b"n"), (b"Try the job again.", b"y")]:
     requests.clear()
     t.send(prompt)
+    t.expect(b"Would you like to run the following command?")
     t.expect(watch_command.encode())
-    t.expect(b"Allow? [y/N] ")
+    t.expect(b"Esc cancel")
     assert not monitor_pid.exists()
     t.send(choice)
     t.expect(b"Session continued.")
@@ -5450,7 +5454,7 @@ steps = [("monitor", {"action": "start", "label": "heartbeat", "command":
     "while [ ! -f monitor-series ]; do sleep 0.05; done; "
     "i=1; while [ $i -le 32 ]; do echo tick-$i; sleep 0.22; i=$((i+1)); done"})]
 t.send(b"Watch the heartbeat.")
-t.expect(b"Allow? [y/N] ")
+t.expect(b"Would you like to run the following command?")
 t.send(b"y")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
@@ -5466,7 +5470,7 @@ assert len(requests) == 3
 requests.clear()
 steps = [("shell", {"command": "echo unblocked"})]
 t.send(b"Block on a shell approval.")
-t.expect(b"Allow? [y/N] ")
+t.expect(b"Would you like to run the following command?")
 series_gate.touch()
 t.wait_for(lambda: "tick-32\n" in log.read_text(), "last tick logged during approval")
 assert len(requests) == 1
@@ -6606,7 +6610,7 @@ steps = [("shell", {"command":"\n".join(["# resize review"] * 12 + ["pwd"])})]
 t = Terminal(flags=("--ask",))
 try:
     t.send(b"Review a command while resizing.")
-    t.expect(b"Allow? [y/N]")
+    t.expect(b"Would you like to run the following command?")
     assert b"\x1b[?1049h" not in t.output
     fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 40, 0, 0))
     t.expect(b"\x1b[?1049h")
@@ -6614,10 +6618,35 @@ try:
     t.expect(b"Esc cancel")
     fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
     t.expect(b"\x1b[?1049l")
-    t.expect(b"Allow? [y/N]")
+    t.expect(b"Would you like to run the following command?")
     t.send(b"n")
     t.expect(b"Session continued.")
     assert "user_denied" in requests[-1]["messages"][-1]["content"]
+finally:
+    t.close(terminate=True)
+
+# A command decision applies once. The next command still needs its own decision.
+inline_target = repo / "inline-command-count"
+requests.clear()
+steps = [("shell", {"command":"echo first >> inline-command-count"}),
+         ("shell", {"command":"echo second >> inline-command-count"}),
+         ("shell", {"command":"echo third >> inline-command-count"})]
+t = Terminal(flags=("--ask",))
+try:
+    t.send(b"Review three short commands.")
+    for label, keys, previous in [(b"first", b"1\r", ""), (b"second", b"3", "first\n"),
+                                  (b"third", b"\r", "first\n")]:
+        t.expect(b"Would you like to run the following command?")
+        t.expect(b"  $ echo " + label)
+        t.expect("❯ [1] Yes".encode())
+        t.expect(b"Esc cancel")
+        assert b"\x1b[?1049h" not in t.output
+        assert (inline_target.read_text() if inline_target.exists() else "") == previous
+        os.write(t.fd,keys)
+    t.expect(b"Session continued.")
+    assert inline_target.read_text() == "first\nthird\n"
+    results = [m["content"] for m in requests[-1]["messages"] if m["role"]=="tool"]
+    assert len(results)==3 and "user_denied" in results[1]
 finally:
     t.close(terminate=True)
 

@@ -543,9 +543,18 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		title = row.Name
 		if list.showingApproval() {
 			q := list.approval
-			if cmd := q.approval.command; cmd != nil && cmd.needsScreen(w, h) {
-				t.paintCommandReview(q.approval, w, h, "", "Approval for "+title, p.palette)
-				p.lastFrame = ""
+			if cmd := q.approval.command; cmd != nil {
+				if cmd.needsScreen(w, h) {
+					t.paintCommandReview(q.approval, w, h, "", "Approval for "+title, p.palette)
+					p.lastFrame = ""
+				} else {
+					rows := q.approval.inlineCommandRows(w, h, "", "Approval for "+title, p.palette)
+					frame := "\x1b[H\x1b[2J" + strings.Join(rows, "\r\n")
+					if frame != p.lastFrame {
+						_ = t.writeControl(frame)
+						p.lastFrame = frame
+					}
+				}
 				return
 			}
 			if r := q.approval.review; r != nil {

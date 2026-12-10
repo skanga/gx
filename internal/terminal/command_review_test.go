@@ -27,7 +27,7 @@ func TestCommandReviewPreservesShellLines(t *testing.T) {
 
 func TestCommandReviewHintFitsNarrowTerminal(t *testing.T) {
 	for _, width := range []int{40, 60, 100} {
-		hint := commandReviewHint(width, 3)
+		hint := commandDecisionHint(width, 3, true)
 		if blockWidth(hint) > width || !strings.Contains(hint, "Enter confirm") || !strings.Contains(hint, "Esc cancel") || strings.Contains(hint, "wheel scroll") != (width >= 60) {
 			t.Errorf("width %d: %q", width, hint)
 		}

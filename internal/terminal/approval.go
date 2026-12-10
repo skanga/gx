@@ -35,6 +35,12 @@ func toolApprovalMenu(p agent.ApprovalPrompt) *approvalMenu {
 	menu := newApprovalMenu(p.SessionScope)
 	if p.Call.Name == "shell" {
 		menu.command = newCommandReview(p)
+		if menu.command != nil {
+			menu.selected = 0
+			if p.SessionScope != "" {
+				menu.choices[1].label = "Yes, and don't ask again for this exact command"
+			}
+		}
 	}
 	if p.Call.Name != "write_file" && p.Call.Name != "edit_file" {
 		return menu
@@ -68,7 +74,7 @@ func toolApprovalMenu(p agent.ApprovalPrompt) *approvalMenu {
 func (m *approvalMenu) moveChoice(k key) bool {
 	switch k {
 	case left, wordLeft, right, wordRight:
-		if m.review == nil {
+		if m.review == nil && m.command == nil {
 			return false
 		}
 	case up, down:
@@ -132,6 +138,9 @@ func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Pale
 	}
 	if len(rows) < height {
 		hint := []string{"↑↓ choose · Enter confirm · Esc cancel"}
+		if m.command != nil {
+			hint[0] = commandDecisionHint(width, len(m.choices), false)
+		}
 		clipPanelLines(hint, width)
 		rows = append(rows, palette.Paint("dim", hint[0]))
 	}
@@ -273,7 +282,7 @@ func (t *Terminal) drawApprovalScreen(c *composer) {
 		w, h = 80, 24
 	}
 	if m.command != nil {
-		t.paintCommandReview(m, max(1, w), max(1, h), string(c.text), "Permission needed", t.currentPalette(t.colorEnabled()))
+		t.paintCommandReview(m, max(1, w), max(1, h), string(c.text), m.command.title, t.currentPalette(t.colorEnabled()))
 		return
 	}
 	t.paintFileReview(m, max(1, w), max(1, h), string(c.text), "Permission needed · Review change", t.currentPalette(t.colorEnabled()))

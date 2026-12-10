@@ -102,6 +102,7 @@ On Unix, Alt+Backspace and Alt+D delete backward and forward by word. Ctrl-Y res
 `
 
 type question struct {
+	openedAt     time.Time
 	showOnParent bool
 	modelPicker  *sessionPicker
 	returnChild  string
@@ -412,13 +413,12 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 	}
 	if t.approvalScreenOpen && c.approval != nil && c.approval.command != nil {
 		t.closeTranscript()
-		t.print(c.approval.command.inline + "\n")
 	}
 	width, height, err := term.GetSize(t.fd)
 	if err != nil || width < 1 {
 		width, height = 80, 24
 	}
-	if m := c.approval; m != nil && m.selected != len(m.choices)-1 {
+	if m := c.approval; m != nil && (m.command != nil || m.selected != len(m.choices)-1) {
 		prefix = "Allow? "
 	}
 	isDraft := prefix == "gx> "
@@ -545,7 +545,9 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 			rows = c.inline.rows(width-1, menuHeight, palette)
 		}
 	}
-	if c.approval != nil {
+	if c.approval != nil && c.approval.command != nil {
+		rows = c.approval.inlineCommandRows(width, height-1, string(c.text), c.approval.command.title, palette)
+	} else if c.approval != nil {
 		rows = c.approval.rows(width-1, height-1, string(c.text), palette)
 	}
 	if len(c.slash.items) > 0 {
@@ -2081,7 +2083,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var recoveryDone <-chan struct{}
 	var waiting *question
 	var guardRecoveryEnter bool
-	var digitEnterDeadline time.Time
+	var digitChoiceAt time.Time
 	var savedDraft composer
 	leaveAgentView := func() {
 		childApproval := pager.agents.approval
@@ -2090,7 +2092,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			savedDraft = input
 			input = composer{approval: waiting.approval}
 			prefix = "Allow? [y/N] "
-			if !waiting.approval.fullScreen(t.fd) {
+			if waiting.approval != nil && waiting.approval.command != nil {
+				prefix = "Allow? "
+			}
+			if !waiting.approval.hasReview() {
 				t.print(waiting.text + "\n")
 			}
 		}
@@ -2932,6 +2937,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		})
 		if waiting == nil && t.settingCheck.childReply == nil && readyQuestion >= 0 {
 			q := pendingQuestions[readyQuestion]
+			q.openedAt = time.Now()
 			pendingQuestions = slices.Delete(pendingQuestions, readyQuestion, readyQuestion+1)
 			if q.childRecoveryCard() && pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == q.childID {
 				savedDraft, input = input, composer{}
@@ -3005,7 +3011,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if prefix == "" {
 				prefix = "Allow? [y/N] "
 			}
-			if !input.approval.fullScreen(t.fd) {
+			if input.approval != nil && input.approval.command != nil {
+				prefix = "Allow? "
+			}
+			if !input.approval.hasReview() {
 				t.print(q.text + "\n")
 			}
 			t.draw(prefix, &input)
@@ -3793,11 +3802,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
-			// Older gx versions required Enter after a numbered file choice.
+			// Older gx versions required Enter after a numbered choice.
 			// Consume a trailing Enter so it cannot confirm a second request.
-			if (ev.key != 0 || ev.submit || ev.pasted) && !digitEnterDeadline.IsZero() {
-				trailing := time.Now().Before(digitEnterDeadline) && (ev.key == '\r' || ev.key == '\n')
-				digitEnterDeadline = time.Time{}
+			if (ev.key != 0 || ev.submit || ev.pasted) && !digitChoiceAt.IsZero() {
+				// A fresh Enter read after the next question opened belongs to that question.
+				newQuestion := waiting != nil && waiting.openedAt.After(digitChoiceAt) && ev.readAt.After(waiting.openedAt)
+				readAt := ev.readAt
+				if readAt.IsZero() {
+					readAt = time.Now()
+				}
+				trailing := !newQuestion && readAt.Sub(digitChoiceAt) < 200*time.Millisecond && (ev.key == '\r' || ev.key == '\n')
+				digitChoiceAt = time.Time{}
 				if trailing {
 					continue
 				}
@@ -3811,10 +3826,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 				}
 				index := int(ev.key - '1')
-				if menu.fullScreen(t.fd) && index < len(menu.choices) && (pager != nil || len(input.text) == 0) {
+				if menu.hasReview() && index < len(menu.choices) && (pager != nil || len(input.text) == 0) {
 					menu.selected = index
 					ev = inputEvent{key: '\r'}
-					digitEnterDeadline = time.Now().Add(200 * time.Millisecond)
+					digitChoiceAt = time.Now()
 				}
 			}
 			if t.approvalScreenOpen && input.approval != nil && input.approval.scroll(ev.key) {
@@ -4079,6 +4094,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							continue
 						}
 						confirm := func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
+							p.AgentName = row.Name
 							return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: toolApprovalMenu(p), text: "Request from " + row.Name + "\n" + p.Text, status: permissionStatus(p), response: make(chan string, 1)})
 						}
 						if done != nil {

@@ -13,10 +13,10 @@ import (
 )
 
 type commandReview struct {
-	command, reason, inline, options string
-	width, offset, page              int
-	inlineWidth, inlineRows          int
-	rows                             []string
+	title, command, reason, target, options string
+	width, offset, page                     int
+	inlineWidth, inlineRows                 int
+	rows                                    []string
 }
 
 func newCommandReview(p agent.ApprovalPrompt) *commandReview {
@@ -30,7 +30,14 @@ func newCommandReview(p agent.ApprovalPrompt) *commandReview {
 	}
 	delete(args, "command")
 	delete(args, "action")
-	r := &commandReview{command: projectCommand(command), reason: statusLine(p.Explanation, 512), inline: p.Text}
+	r := &commandReview{command: projectCommand(command), reason: statusLine(p.Explanation, 512), target: projectCommand(p.CommandTarget)}
+	r.title = "Permission needed"
+	if p.AgentName != "" {
+		r.title = "Approval for " + statusLine(p.AgentName, 160)
+	}
+	if p.CommandRunner != "" {
+		r.target += " (" + projectCommand(p.CommandRunner) + " runner)"
+	}
 	if len(args) > 0 {
 		raw, _ := json.Marshal(args)
 		r.options = string(raw)
@@ -67,6 +74,9 @@ func (r *commandReview) layout(contentWidth int) {
 		b.writeWords(line)
 		r.rows = append(r.rows, strings.Split(b.out.String(), "\n")...)
 	}
+	if r.target != "" {
+		r.rows = append(r.rows, wrapRows("Target: "+strings.ReplaceAll(r.target, "\n", "\\n"), width)...)
+	}
 	if r.options != "" {
 		r.rows = append(r.rows, wrapRows("Arguments: "+projectCommand(r.options), width)...)
 	}
@@ -83,6 +93,24 @@ func (r *commandReview) needsScreen(w, h int) bool {
 		overhead = 12
 	}
 	return w <= 4 || r.inlineRows+overhead > h
+}
+
+const commandQuestion = "Would you like to run the following command?"
+
+func (m *approvalMenu) hasReview() bool { return m != nil && (m.review != nil || m.command != nil) }
+
+func (m *approvalMenu) inlineCommandRows(w, h int, typed, title string, palette syntax.Palette) []string {
+	r := m.command
+	r.layout(w - 4)
+	rows := []string{clipPanelText(title+" · Choose one", w), clipPanelText(commandQuestion, w), clipPanelText(r.reason, w)}
+	for i, line := range r.rows {
+		prefix := "    "
+		if i == 0 {
+			prefix = "  $ "
+		}
+		rows = append(rows, clipPanelText(prefix+line, w))
+	}
+	return append(rows, m.rows(w, h-len(rows), typed, palette)...)
 }
 
 func (m *approvalMenu) fullScreen(fd uintptr) bool {
@@ -129,9 +157,9 @@ func (t *Terminal) paintCommandReview(m *approvalMenu, w, h int, typed, title st
 	var rows []string
 	if h >= 13 {
 		divider := strings.Repeat("─", w)
-		rows = []string{divider, clipPanelText(title+" · Choose one", w), clipPanelText("Would you like to run the following command?", w), clipPanelText(r.reason, w), ""}
+		rows = []string{divider, clipPanelText(title+" · Choose one", w), clipPanelText(commandQuestion, w), clipPanelText(r.reason, w), ""}
 		controls = append(controls, "", divider)
-		hint := commandReviewHint(w, len(m.choices))
+		hint := commandDecisionHint(w, len(m.choices), true)
 		controls = append(controls, hint)
 	}
 	r.page = max(0, h-len(rows)-len(controls))
@@ -151,10 +179,14 @@ func (t *Terminal) paintCommandReview(m *approvalMenu, w, h int, typed, title st
 	_ = t.writeControl("\x1b[?2026h\x1b[H\x1b[2J" + strings.Join(rows, "\r\n") + "\x1b[?2026l")
 }
 
-func commandReviewHint(width, choices int) string {
+func commandDecisionHint(width, choices int, scroll bool) string {
 	keys := fmt.Sprintf("1–%d choose · ", choices)
 	const confirm = "Enter confirm · Esc cancel"
-	for _, hint := range []string{keys + "↑↓ options · wheel scroll · " + confirm, keys + "wheel scroll · " + confirm, confirm} {
+	wheel := ""
+	if scroll {
+		wheel = "wheel scroll · "
+	}
+	for _, hint := range []string{keys + "↑↓ options · " + wheel + confirm, keys + wheel + confirm, confirm} {
 		if blockWidth(hint) <= width {
 			return hint
 		}
