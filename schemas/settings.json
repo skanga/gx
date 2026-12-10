@@ -150,6 +150,7 @@
         "startup_scrollback": {"$ref":"#/properties/startup_scrollback"},
         "trusted": {"$ref":"#/properties/trusted"},
         "web_fetch_worker_model": {"$ref":"#/properties/web_fetch_worker_model"},
+        "session_titles": {"$ref":"#/properties/session_titles"},
         "first_call_tool_choice": {"$ref":"#/properties/first_call_tool_choice"},
         "permission_mode": {"$ref":"#/properties/permission_mode"},
         "permission": {"$ref":"#/$defs/permission_rules"},

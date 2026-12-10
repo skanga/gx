@@ -74,6 +74,43 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	if got := run(2, "config", "set", "first_call_tool_choice", "none", "--json"); !strings.Contains(got, "RefusedConfigSetting") {
 		t.Fatal(got)
 	}
+	{
+		repoKey, _ := json.Marshal(repo)
+		titleDoc := `{"session_titles":true,"workspaces":{` + string(repoKey) + `:{"session_titles":false,"theme":"light"},"other":{"session_titles":true}}}`
+		settingsPath := filepath.Join(home, "settings.json")
+		if err := os.WriteFile(settingsPath, []byte(titleDoc), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out := run(0, "config", "get", "session_titles", "--json"); !strings.Contains(out, `"origin":"workspace"`) || !strings.Contains(out, `"value":false`) {
+			t.Fatal(out)
+		}
+		// A failed backup must leave every workspace preference intact.
+		backupDir := filepath.Join(home, "backups")
+		if err := os.WriteFile(backupDir, []byte("occupied"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		run(1, "config", "set", "session_titles", "true")
+		original, err := os.ReadFile(settingsPath)
+		if err != nil || string(original) != titleDoc {
+			t.Fatal(string(original), err)
+		}
+		if err := os.Remove(backupDir); err != nil {
+			t.Fatal(err)
+		}
+		if out := run(0, "config", "set", "session_titles", "true", "--json"); !strings.Contains(out, `"changed":true`) {
+			t.Fatal(out)
+		}
+		backup, err := os.ReadFile(filepath.Join(home, "backups", "settings.json.preference-migration.session_titles.json"))
+		if err != nil || string(backup) != titleDoc {
+			t.Fatal(string(backup), err)
+		}
+		docAfter, err := os.ReadFile(settingsPath)
+		if err != nil || strings.Count(string(docAfter), "session_titles") != 1 || strings.Contains(string(docAfter), `"other"`) || !strings.Contains(string(docAfter), `"theme"`) {
+			t.Fatal(string(docAfter), err)
+		}
+		run(1, "config", "get", "session_titles", "--workspace", "--json")
+		run(0, "config", "unset", "session_titles")
+	}
 	for _, key := range []string{"sandbox_team", "sandbox_project"} {
 		run(1, "config", "get", key)
 		run(0, "config", "set", key, "--", "--Team.Name_3")

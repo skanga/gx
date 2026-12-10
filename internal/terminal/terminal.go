@@ -1685,7 +1685,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	t.refreshWorkspaceLabel()
 	t.refreshContextLabel()
-	t.sessionTitles, _, err = profile.JSONBoolSetting(t.Storage, profile.SessionTitles)
+	t.sessionTitles, err = profile.SessionTitlesEnabled(t.Storage, t.Repo)
 	if err != nil {
 		t.print("Session title generation disabled: " + err.Error() + "\n")
 		t.sessionTitles = false

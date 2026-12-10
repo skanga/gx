@@ -553,7 +553,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 			entries = append(entries, flags...)
 		}
-		for _, name := range []string{profile.AutoUpgrade, profile.RexResumeRule, profile.RexSessionRename, profile.SessionTitles, profile.SlashMenuCategories, profile.MessageBackground, profile.CollapseToolCalls} {
+		for _, name := range []string{profile.AutoUpgrade, profile.RexResumeRule, profile.RexSessionRename, profile.SlashMenuCategories, profile.MessageBackground, profile.CollapseToolCalls} {
 			if workspace || key != "" && key != name {
 				continue
 			}
@@ -623,7 +623,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		if key == "" || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || statusKey || soundKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+		if key == "" || key == profile.SessionTitles || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || statusKey || soundKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return err
@@ -643,6 +643,20 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				entry := configEntry{Origin: layer.Origin, File: filepath.Join(root, profile.SettingsFile)}
 				if layer.Origin == "workspace" {
 					entry.Workspace = repo
+				}
+				if (key == "" || key == profile.SessionTitles) && layer.SessionTitles != nil {
+					raw := layer.SessionTitles
+					if op == "list" || global || workspace || string(raw) == "true" || string(raw) == "false" {
+						title := entry
+						title.Key, title.File, title.Value = profile.SessionTitles, configSettingsPath(root), raw
+						if raw[0] == '"' {
+							var value string
+							if json.Unmarshal(raw, &value) == nil {
+								title.Value = value
+							}
+						}
+						entries = append(entries, title)
+					}
 				}
 				if (key == "" || key == profile.ReviewModelSetting) && layer.ReviewModel != nil {
 					review := entry
@@ -1024,7 +1038,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			changed, err = profile.SetStatusLine(root, strings.TrimPrefix(key, "status_line."), enabled)
 		} else if key == "provider_strict" || experimentalKey || key == profile.AutoUpgrade || key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
 			file = filepath.Join(root, profile.SettingsFile)
-			if experimentalKey {
+			if experimentalKey || key == profile.SessionTitles {
 				file = configSettingsPath(root)
 			}
 			changed, err = profile.SetJSONBoolSetting(root, key, enabled)

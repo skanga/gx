@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,11 +18,21 @@ import (
 )
 
 func TestConfiguredSessionTitle(t *testing.T) {
-	for _, tc := range []string{"generate", "manual rename", "disabled", "override on", "override off", "slow"} {
+	for _, tc := range []string{"generate", "manual rename", "disabled", "override on", "override off", "workspace off", "workspace on", "slow"} {
 		t.Run(tc, func(t *testing.T) {
 			a, store := newTestAgent(t, "auto")
 			a.Profile = store
-			disabled := tc == "disabled" || tc == "override off"
+			disabled := tc == "disabled" || tc == "override off" || tc == "workspace off"
+			if tc == "workspace off" || tc == "workspace on" {
+				enabled := tc == "workspace on"
+				doc, err := json.Marshal(map[string]any{"session_titles": !enabled, "workspaces": map[string]any{a.Workspace.Root: map[string]bool{"session_titles": enabled}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(store, profile.SettingsFile), doc, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc == "override on" || tc == "override off" {
 				enabled := tc == "override on"
 				a.SessionTitles = &enabled
@@ -91,7 +103,7 @@ func TestConfiguredSessionTitle(t *testing.T) {
 			switch tc {
 			case "manual rename":
 				want = "My title"
-			case "slow", "disabled", "override off":
+			case "slow", "disabled", "override off", "workspace off":
 				want = a.Session.CurrentTitle()
 				if !strings.HasPrefix(want, "Fix the renderer ") {
 					t.Fatal(want)
