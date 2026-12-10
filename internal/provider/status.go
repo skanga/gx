@@ -38,13 +38,7 @@ func (c *Client) Status(newClient func(string) *Client) ConnectionStatus {
 	var labels []string
 	if c.Connection != nil {
 		// Extra request headers are checked when sending, independently of auth.
-		s.Auth = AuthStatus{Source: "configured provider"}
-		for _, header := range c.Connection.Sends {
-			if header.Header == "Authorization" && strings.TrimSpace(os.Getenv(header.Env)) == "" {
-				s.Auth = AuthStatus{Source: "missing", Help: "The configured provider credential is unavailable. Check the connection's auth in ~/.gx/settings.json; no other provider was selected."}
-				break
-			}
-		}
+		s.Auth = c.configuredAuthStatus()
 		if s.Auth.Help == "" {
 			s.Connected = append(s.Connected, c.Protocol)
 			labels = append(labels, c.Protocol)
@@ -79,4 +73,11 @@ func (c *Client) Status(newClient func(string) *Client) ConnectionStatus {
 		s.ConnectedLabel = "none"
 	}
 	return s
+}
+
+func (c *Client) configuredAuthStatus() AuthStatus {
+	if name := c.bearerEnvironment(); name != "" && strings.TrimSpace(os.Getenv(name)) == "" {
+		return AuthStatus{Source: "missing", Help: "The configured provider credential is unavailable. Check the connection's auth in ~/.gx/settings.json; no other provider was selected."}
+	}
+	return AuthStatus{Source: "configured provider"}
 }

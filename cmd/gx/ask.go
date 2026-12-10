@@ -466,6 +466,17 @@ func (o askOptions) inputFailure(code int, label, message string) error {
 	return errors.Join(errReported, &askFailure{code, errors.New(message)})
 }
 
+func (o askOptions) checkCredentials(client *provider.Client, storage string) error {
+	message := client.MissingCredentialHelp(storage)
+	if message == "" {
+		return nil
+	}
+	if o.json {
+		fmt.Fprintln(os.Stderr, "gx ask:", message)
+	}
+	return o.inputFailure(1, "MissingCredentials", message)
+}
+
 func (o askOptions) run(args []string, storage string, client *provider.Client, names []string, newClient func(string) *provider.Client, mode, effort string, fast, ultra *bool) error {
 	result := askResult{Calls: []askCall{}, Notices: []askNotice{}}
 	recordNotice := func(topic, tone, text string) {
@@ -546,6 +557,11 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	maps.Copy(w.Placement, o.placement)
 	w.ContextLimits.Apply(o.contextLimits)
+	if o.resume == "" {
+		if err := o.checkCredentials(client, storage); err != nil {
+			return err
+		}
+	}
 	var s *session.Session
 	switch {
 	case o.noSave:
@@ -596,11 +612,6 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if effort == "" && o.resume == "" {
 		effort = w.DefaultEffort
 	}
-	if effort != "" {
-		if err = s.SetEffort(effort); err != nil {
-			return fail(1, "SessionError", err)
-		}
-	}
 	ctx, stop := askContext()
 	defer func() { stop(); client.WaitGatewayCheck() }()
 	persistModel := client.Protocol == "gateway" || client.Protocol == "grok" || provider.OverridesSessionConnection(s.SavedConnection(), o.explicitProvider)
@@ -619,6 +630,16 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	if missing := client.MissingModel(storage, client.Model); missing != nil {
 		return o.inputFailure(1, missing.Code, missing.Error())
+	}
+	if o.resume != "" {
+		if err := o.checkCredentials(client, storage); err != nil {
+			return err
+		}
+	}
+	if effort != "" {
+		if err = s.SetEffort(effort); err != nil {
+			return fail(1, "SessionError", err)
+		}
 	}
 	if client.Model == "" && client.Protocol == "google" && client.Connection == nil {
 		client.Model = provider.GoogleDefaultModel

@@ -1,10 +1,15 @@
 package provider
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"gx/internal/gateway"
+	"gx/internal/googleauth"
 	"gx/internal/profile"
 )
 
@@ -54,4 +59,49 @@ func (c *Client) CheckStartupModel(storage string) error {
 		return missing
 	}
 	return nil
+}
+
+// MissingCredentialHelp reports an absent local credential before ask records a
+// turn. Damaged stores and failed refreshes retain their own error handling.
+func (c *Client) MissingCredentialHelp(storage string) string {
+	if c.Connection != nil {
+		return c.configuredAuthStatus().Help
+	}
+	switch c.Protocol {
+	case "codex":
+		if c.APIKey == "" && c.LocalAuth().Source == "missing" {
+			return "gx needs a Codex subscription login for this model. Run gx login codex."
+		}
+	case "grok":
+		if _, err := gateway.LocalGrokCredential(); errors.Is(err, gateway.ErrGrokLoginRequired) {
+			return "gx needs a Grok subscription login for this model. Run gx login grok."
+		}
+	case "google":
+		has, err := googleauth.PlanStatus(c.GoogleCredentialSource)
+		if errors.Is(err, googleauth.ErrPlanUnavailable) {
+			return "Google AI Ultra plan is not signed in; no other credential was selected."
+		}
+		if err == nil && !has && c.APIKey == "" {
+			source, err := gateway.GeminiKeyStatus(context.Background())
+			if err == nil && source == "missing" {
+				return "Gemini API key is unavailable. Set GEMINI_API_KEY; no other credential was selected."
+			}
+		}
+	case "gateway":
+		if c.LocalAuth().Source != "missing" {
+			return ""
+		}
+		source, _ := profile.SavedCredentialSource(storage)
+		switch source {
+		case "vercel_oidc_token", "ai_gateway_api_key":
+			name := strings.ToUpper(source)
+			return fmt.Sprintf("%s is selected but unavailable. Set %s before starting gx; no other credential was selected.", name, name)
+		case "fx_login":
+			return "gx login is selected but unavailable. Run gx login to reconnect; no other credential was selected."
+		case "stored_key":
+			return "A stored API key is selected but unavailable. Start gx and open /provider to choose an available credential; no other credential was selected."
+		}
+		return "gx needs access to Vercel AI Gateway. Run gx login to sign in, gx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY."
+	}
+	return ""
 }

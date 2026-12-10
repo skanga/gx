@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/session"
 )
@@ -212,6 +213,89 @@ func TestAskProcess(t *testing.T) {
 	main()
 	os.Exit(0)
 }
+func TestAskMissingCredentialsBeforeSession(t *testing.T) {
+	for _, tc := range []struct{ provider, format, help string }{
+		{"gateway", "--json", "AI_GATEWAY_API_KEY"},
+		{"codex", "--stream-events", "gx login codex"},
+		{"grok", "--quiet", "gx login grok"},
+		{"google", "--json", "GEMINI_API_KEY"},
+		{"local", "--json", "configured provider credential"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			repo, home := t.TempDir(), t.TempDir()
+			settings := `{"experimental":{"google":true},"providers":{"local":{"protocol":"openai-chat-completions","base_url":"https://example.invalid/v1","auth":{"type":"bearer","env":"GX_ABSENT_FIXTURE_KEY"}}}}`
+			if err := os.WriteFile(filepath.Join(home, profile.SettingsFile), []byte(settings), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--provider", tc.provider, "--model", "fixture", tc.format, "hello")
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_HOME="+home, "HOME="+filepath.Dir(home),
+				"GX_DISABLE_KEYCHAIN=1", "GX_MODE=auto", "GX_API_KEY=", "GX_BASE_URL=", "AI_GATEWAY_API_KEY=", "VERCEL_OIDC_TOKEN=", "GEMINI_API_KEY=", "GX_ABSENT_FIXTURE_KEY=")
+			var diag bytes.Buffer
+			cmd.Stderr = &diag
+			raw, err := cmd.Output()
+			if err == nil || cmd.ProcessState.ExitCode() != 1 || !strings.Contains(diag.String(), tc.help) {
+				t.Fatalf("exit %v, stderr %q, stdout %s", err, diag.String(), raw)
+			}
+			if tc.format == "--quiet" {
+				if len(raw) != 0 {
+					t.Fatalf("unexpected stdout %s", raw)
+				}
+			} else {
+				var result struct {
+					askResult
+					Type string
+				}
+				if err := json.Unmarshal(raw, &result); err != nil || result.Error != "MissingCredentials" || result.Exit != 1 || result.Session != "" || result.Model != "" || result.Steps != 0 || (tc.format == "--stream-events" && result.Type != "result") {
+					t.Fatalf("unexpected result %s (%v)", raw, err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(home, "sessions")); !os.IsNotExist(err) {
+				t.Fatalf("session storage touched: %v", err)
+			}
+		})
+	}
+}
+
+func TestAskResumeMissingCredentialsPreservesSession(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := session.Open(home, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetModelOptions("gateway", "fixture", "low", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []model.Message{{Role: "user", Content: "first"}, {Role: "assistant", Content: "answer"}} {
+		if err := s.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := s.ID()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--effort", "high", "--json", "hello")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_MODE=auto", "GX_PROVIDER=", "GX_MODEL=", "GX_DISABLE_KEYCHAIN=1", "GX_TEST_NO_HTTP=1", "AI_GATEWAY_API_KEY=", "VERCEL_OIDC_TOKEN=")
+	raw, err := cmd.Output()
+	var reply askResult
+	if err == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal(raw, &reply) != nil || reply.Error != "MissingCredentials" || reply.Session != "" {
+		t.Fatalf("resume: %s (%v)", raw, err)
+	}
+	s, err = session.OpenID(home, repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := s.SavedEffort(); got != "low" || len(s.Messages()) != 2 {
+		t.Fatalf("effort %q, messages %d", got, len(s.Messages()))
+	}
+}
+
 func TestAskCLI(t *testing.T) {
 	repo, home := t.TempDir(), filepath.Join(t.TempDir(), "gx")
 	if err := os.Mkdir(filepath.Join(repo, ".git"), 0755); err != nil {

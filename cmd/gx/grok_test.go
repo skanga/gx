@@ -200,7 +200,7 @@ func TestImportedGrokSessionRestoresProvider(t *testing.T) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	var result askResult
-	if err == nil || json.Unmarshal(out, &result) != nil || result.Model != "imported-model" || !strings.Contains(stderr.String(), "run gx login grok") {
+	if err == nil || json.Unmarshal(out, &result) != nil || result.Error != "MissingCredentials" || result.Model != "" || result.Session != "" || !strings.Contains(stderr.String(), "Run gx login grok") {
 		t.Fatalf("resume: %v\n%s\n%s", err, out, stderr.String())
 	}
 }

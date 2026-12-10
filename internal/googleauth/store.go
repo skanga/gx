@@ -232,6 +232,8 @@ func HasSession() (bool, error) {
 	return true, nil
 }
 
+var ErrPlanUnavailable = errors.New("selected Google AI Ultra plan is unavailable; run gx login google")
+
 // UsePlan resolves the profile's Google credential preference without refreshing it.
 func UsePlan(source string) (bool, error) {
 	if source == "" {
@@ -249,7 +251,7 @@ func UsePlan(source string) (bool, error) {
 	}
 	has, err := HasSession()
 	if err == nil && !has && source == profile.GoogleSubscription {
-		return false, errors.New("selected Google AI Ultra plan is unavailable; run gx login google")
+		return false, ErrPlanUnavailable
 	}
 	return has, err
 }
