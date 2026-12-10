@@ -9487,6 +9487,9 @@ t.close(terminate=True)
 assert configure("get", "fast_mode")["entries"][0]["value"] is True
 assert configure("unset", "fast_mode")["changed"]
 
+# Establish the saved Codex choice before testing launches without GX_MODEL.
+repair = Terminal(model="", flags=("provider", "codex"), first_output=b"Provider set to codex.")
+repair.close(finished=True)
 t = Terminal(model="")
 t.send(b"/model")
 t.expect(b"Model [1/2]> ")
