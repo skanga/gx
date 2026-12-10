@@ -210,10 +210,10 @@ func (c *Client) requestBody(name, endpointHash string, history []model.Message,
 }
 
 func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool, effortLevels []string) (object, error) {
-	return c.buildRequestWithIDs(name, endpointHash, effort, history, tools, effortLevels, nil)
+	return c.buildRequestWithIDs(name, endpointHash, effort, history, tools, effortLevels, nil, true)
 }
 
-func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history []model.Message, tools []model.Tool, effortLevels []string, requestIDs *map[string]string) (object, error) {
+func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history []model.Message, tools []model.Tool, effortLevels []string, requestIDs *map[string]string, cachePrompt bool) (object, error) {
 	projected := false
 	for i, m := range history {
 		if m.CompactionHandoff && (m.Gateway == nil || c.Protocol != "gateway" || m.Gateway.Model != name) {
@@ -255,7 +255,7 @@ func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history 
 		return googleBody(name, effort, history, tools)
 	}
 	if c.Protocol == "gateway" {
-		return gatewayBody(name, history, tools, effortLevels), nil
+		return gatewayBody(name, history, tools, effortLevels, cachePrompt), nil
 	}
 	if c.anthropic() {
 		body, err = c.anthropicBody(name, history, tools)
@@ -393,6 +393,10 @@ const (
 	titleRequest
 )
 
+func (p requestPurpose) cachePrompt() bool {
+	return p == conversationRequest || p == checkpointRequest
+}
+
 func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, purpose requestPurpose, ultra bool) (reply model.Message, resultErr error) {
 	history = model.WithholdDroppedImages(history)
 	title := purpose == titleRequest
@@ -464,7 +468,6 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		if err := c.CheckUltrafast(ctx); err != nil {
 			return zero, err
 		}
-		options["providerOptions"] = object{"gateway": object{"only": []string{"openai"}}, "openai": object{"serviceTier": "ultrafast"}}
 	}
 	updatesSupported := c.Protocol == "gateway" && model.GatewayCompactionVendor(name) == "openai"
 	if purpose == conversationRequest && updatesSupported {
@@ -534,7 +537,18 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			options["maxOutputTokens"] = limit
 			delete(options, "max_tokens")
 		}
+		providerOptions := object{}
 		gatewayOptions := object{}
+		if purpose.cachePrompt() {
+			gatewayOptions["caching"] = "auto"
+		}
+		if ultra {
+			gatewayOptions["only"] = []string{"openai"}
+			providerOptions["openai"] = object{"serviceTier": "ultrafast"}
+		}
+		if purpose == reviewRequest && model.GatewayCacheFamily(name) == "openai" {
+			providerOptions["openai"] = object{"promptCacheOptions": object{"mode": "explicit"}}
+		}
 		if !ultra && len(c.Routing.Order) > 0 {
 			field := "order"
 			if c.Routing.Strict != nil && *c.Routing.Strict {
@@ -555,19 +569,22 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			}
 		}
 		if len(gatewayOptions) > 0 {
-			options["providerOptions"] = object{"gateway": gatewayOptions}
+			providerOptions["gateway"] = gatewayOptions
 		}
 		if vendor, ok := ctx.Value(gatewayCompactionKey{}).(string); ok {
-			opts, _ := options["providerOptions"].(object)
+			opts, _ := providerOptions[vendor].(object)
 			if opts == nil {
 				opts = object{}
-				options["providerOptions"] = opts
+				providerOptions[vendor] = opts
 			}
 			if vendor == "openai" {
-				opts[vendor] = object{"compactionTrigger": true}
+				opts["compactionTrigger"] = true
 			} else {
-				opts[vendor] = object{"compaction": object{"type": "summarize"}}
+				opts["compaction"] = object{"type": "summarize"}
 			}
+		}
+		if len(providerOptions) > 0 {
+			options["providerOptions"] = providerOptions
 		}
 	} else if c.grok() && fast && !hasEffort {
 		options["service_tier"] = "priority"
@@ -592,7 +609,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	var sentEffort string
 	var requestIDs map[string]string
 	build := func(messages []model.Message) ([]byte, error) {
-		request, err := c.buildRequestWithIDs(name, endpointHash, effort, messages, tools, effortLevels, &requestIDs)
+		request, err := c.buildRequestWithIDs(name, endpointHash, effort, messages, tools, effortLevels, &requestIDs, purpose.cachePrompt())
 		if err != nil {
 			return nil, err
 		}

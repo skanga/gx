@@ -1194,7 +1194,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 return
             if self.headers.get("Authorization") == "Bearer startup-fixture":
                 assert self.headers.get("ai-language-model-id") == "deepseek/deepseek-v4.1-flash"
-                assert "providerOptions" not in request
+                assert request["providerOptions"] == {"gateway":{"caching":"auto"}}
                 self.mcp_reply(200, b'data: {"type":"text-delta","delta":"Startup fixture answered."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n', "text/event-stream")
                 return
             assert self.headers.get("ai-language-model-id") == "native-model"
@@ -9460,7 +9460,8 @@ ultra_file = ultra_home / "settings.json"
 ultra_file.write_text(json.dumps({"session_titles":False,"ultrafast_mode":False}))
 ultra_env = {"GX_PROVIDER":"gateway", "GX_HOME":str(ultra_home), "VERCEL_OIDC_TOKEN":"",
              "AI_GATEWAY_API_KEY":"ultra-fixture", "GX_GATEWAY_BASE_URL":f"http://127.0.0.1:{server.server_port if server else 80}"}
-ultra_options = {"gateway":{"only":["openai"]},"openai":{"serviceTier":"ultrafast"}}
+normal_options = {"gateway":{"caching":"auto"}}
+ultra_options = {"gateway":{"only":["openai"],"caching":"auto"},"openai":{"serviceTier":"ultrafast"}}
 # The hook decides a speed change before it reaches the profile or the provider.
 ultra_env["AI_AGENT"] = ""
 ultra_settings = json.loads(ultra_file.read_text())
@@ -9504,7 +9505,7 @@ speed_turn(t,ultra_options)
 t.send(b"/fast on")
 t.expect(b"Fast mode: on")
 t.expect(b"gx> ")
-speed_turn(t,{"gateway":{"speed":"fast"}})
+speed_turn(t,{"gateway":{"speed":"fast","caching":"auto"}})
 t.send(b"/ultrafast on")
 t.expect(b"requested on")
 t.expect(b"gx> ")
@@ -9512,7 +9513,7 @@ speed_turn(t,ultra_options)
 t.send(b"/ultrafast off")
 t.expect(b"requested off")
 t.expect(b"gx> ")
-speed_turn(t,None)
+speed_turn(t,normal_options)
 t.send(b"/ultrafast off")
 t.expect(b"requested off")
 speed_events = [json.loads(line) for line in (ultra_home / "events").read_text().splitlines()]
@@ -9534,10 +9535,10 @@ assert ultrafast_requests[-1]["providerOptions"] == ultra_options
 t.send(b"/model openai/plain")
 t.expect(b"Model: openai/plain")
 t.expect(b"gx> ")
-speed_turn(t,None)
+speed_turn(t,normal_options)
 t.close()
 assert not json.loads(ultra_file.read_text())["ultrafast_mode"]
-for override,flags,want in [("yes",[],ultra_options),("1",["--ultrafast","--no-ultrafast"],None),("off",["--ultrafast"],ultra_options)]:
+for override,flags,want in [("yes",[],ultra_options),("1",["--ultrafast","--no-ultrafast"],normal_options),("off",["--ultrafast"],ultra_options)]:
     t = Terminal(model="openai/fixture",extra_env=dict(ultra_env,GX_ULTRAFAST=override),
                  flags=("ask","--no-save","--json",*flags,"Check launch speed."),first_output=b"Fixture speed reply.")
     t.close(finished=True)
@@ -10906,7 +10907,9 @@ def check_scheduled_checkpoint():
     switch(claude)
     exchange(t, "Remember checkpoint turn 9.")
     switched = checkpoint_requests[-1]["prompt"]
-    assert "model: openai/gpt-6.1-sol" in switched[0]["content"]
+    cached_system = [m["content"] for m in switched if m.get("providerOptions", {}).get("anthropic", {}).get("cacheControl") == {"type":"ephemeral"}]
+    assert cached_system and all("model: openai/gpt-6.1-sol" not in text for text in cached_system)
+    assert any("model: openai/gpt-6.1-sol" in m["content"] for m in switched if m["role"] == "system" and "providerOptions" not in m)
     assert switched[-1]["role"] == "user"
     switched_text = switched[-1]["content"][0]["text"]
     assert switched_text.startswith("Remember checkpoint turn 9.\n\n<fx-context-update>") and f"model: {claude}" in switched_text
@@ -10932,7 +10935,8 @@ def check_scheduled_checkpoint():
     requests_after_switch = checkpoint_requests[before:]
     assert any("compaction" in r.get("providerOptions", {}).get("anthropic", {}) for r in requests_after_switch)
     local_prompt = requests_after_switch[-1]["prompt"]
-    assert f"model: {claude}" in local_prompt[0]["content"] and "model: openai/gpt-6.1-sol" not in local_prompt[0]["content"]
+    local_context = "\n".join(m["content"] for m in local_prompt if m["role"] == "system")
+    assert f"model: {claude}" in local_context and "model: openai/gpt-6.1-sol" not in local_context
     handoff = next(m for m in local_prompt if m["role"] != "system")
     assert handoff["role"] == "user" and "<compacted_conversation>" in json.dumps(handoff)
     assert "scheduled-cmp" not in json.dumps(local_prompt) and "checkpoint-sig" not in json.dumps(local_prompt)
@@ -10945,7 +10949,7 @@ def check_scheduled_checkpoint():
     t = Terminal(model="openai/gpt-6.1-sol", workdir=checkout, extra_env=env, flags=("--full-access",))
     exchange(t, "Switch to the context-test branch.")
     after_tool = checkpoint_requests[-1]["prompt"]
-    assert "git_branch: main" in after_tool[0]["content"]
+    assert any("git_branch: main" in m["content"] for m in after_tool if m["role"] == "system")
     assert after_tool[-1]["role"] == "tool"
     assert "git_branch: context-test" in after_tool[-1]["content"][0]["output"]["value"]
     t.close(terminate=True)

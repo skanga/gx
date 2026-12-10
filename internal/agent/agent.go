@@ -1004,7 +1004,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if inventory == nil {
 		menu = turnWorkspace.SkillInstructions(contextWindow, catalog)
 	}
-	basePrompt += visionInstructions + menu
+	sharedInstructions := basePrompt + visionInstructions
+	basePrompt = sharedInstructions + menu
 	system := basePrompt + "\n" + instructions
 	if prompt := a.Session.ClientPrompt(); prompt != "" {
 		system += "\n\n<client_instructions>\n" + prompt + "\n</client_instructions>"
@@ -1053,7 +1054,14 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		} else if access := turnWorkspace.AccessContext(); access != "" {
 			instructions += "\n\n" + access
 		}
-		history := []model.Message{{Role: "system", Content: instructions}}
+		// Keep cross-workspace instructions and project rules reusable while
+		// the per-turn context changes. A restored checkpoint can have a
+		// different base prompt from the current installation.
+		breaks := [2]int{0, len(strings.TrimRight(system, "\n"))}
+		if strings.HasPrefix(system, sharedInstructions) {
+			breaks[0] = len(sharedInstructions)
+		}
+		history := []model.Message{{Role: "system", Content: instructions, CacheBreaks: breaks}}
 		if startNote != "" {
 			history = append(history, model.Message{Role: "system", Content: startNote})
 		}

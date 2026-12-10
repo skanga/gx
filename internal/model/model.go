@@ -145,6 +145,8 @@ type ToolboxNoted struct {
 }
 
 type Message struct {
+	// Byte offsets ending stable instruction blocks in an outbound system message.
+	CacheBreaks   [2]int         `json:"-"`
 	ToolboxMenu   *ToolboxMenu   `json:",omitempty"`
 	ToolboxNoted  *ToolboxNoted  `json:",omitempty"`
 	BoundaryNotes []BoundaryNote `json:",omitempty"`

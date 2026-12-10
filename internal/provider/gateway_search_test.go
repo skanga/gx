@@ -33,7 +33,7 @@ func TestGatewaySearchReplay(t *testing.T) {
 	if err = json.Unmarshal(saved, &restored); err != nil {
 		t.Fatal(err)
 	}
-	prompt, err := json.Marshal(gatewayBody("m", []model.Message{restored}, nil, nil)["prompt"])
+	prompt, err := json.Marshal(gatewayBody("m", []model.Message{restored}, nil, nil, true)["prompt"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestGatewayMessageReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"m", "different"} {
-		wire, _ := json.Marshal(gatewayBody(name, []model.Message{restored}, nil, nil))
+		wire, _ := json.Marshal(gatewayBody(name, []model.Message{restored}, nil, nil, true))
 		if strings.Contains(string(wire), "opaque") != (name == "m") || !strings.Contains(string(wire), "Found.") {
 			t.Fatal(string(wire))
 		}
@@ -354,7 +354,7 @@ func TestGatewayRecoveryKeepsNovelResultsAndSignatures(t *testing.T) {
 		t.Fatalf("unexpected evidence %+v", history)
 	}
 	for _, name := range []string{"native", "different"} {
-		prompt, _ := json.Marshal(gatewayBody(name, history, nil, nil)["prompt"])
+		prompt, _ := json.Marshal(gatewayBody(name, history, nil, nil, true)["prompt"])
 		wire := string(prompt)
 		if strings.Contains(wire, "discarded draft") || strings.Contains(wire, "repeated answer") ||
 			!strings.Contains(wire, "current") || !strings.Contains(wire, `"role":"tool"`) ||

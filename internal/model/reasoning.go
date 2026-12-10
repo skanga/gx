@@ -57,6 +57,31 @@ func GatewayCompactionVendor(name string) string {
 	return ""
 }
 
+// GatewayCacheFamily names the explicit prompt marker supported by the route.
+func GatewayCacheFamily(name string) string {
+	if strings.HasPrefix(name, "anthropic/") {
+		return "anthropic"
+	}
+	if version, ok := strings.CutPrefix(name, "openai/gpt-"); ok {
+		major := leadingDigits(version)
+		n, err := strconv.ParseUint(major, 10, 32)
+		if err == nil && n > 5 {
+			return "openai"
+		}
+		if err == nil && n == 5 {
+			_, minor, valid := reasoningVersion(version)
+			if valid && minor >= 6 {
+				return "openai"
+			}
+		}
+	}
+	switch name {
+	case "amazon/nova-micro", "amazon/nova-lite", "amazon/nova-pro", "amazon/nova-2-lite":
+		return "bedrock"
+	}
+	return ""
+}
+
 func leadingDigits(s string) string {
 	i := 0
 	for i < len(s) && s[i] >= '0' && s[i] <= '9' {

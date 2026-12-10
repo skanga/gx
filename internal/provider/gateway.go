@@ -23,7 +23,37 @@ func gatewayFiles(images []model.Image) []object {
 	return parts
 }
 
-func gatewayBody(name string, history []model.Message, tools []model.Tool, effortLevels []string) object {
+func appendGatewaySystem(prompt []object, m model.Message, family string) []object {
+	start := 0
+	if family != "" && !m.RuntimeNote && m.ContextNote == "" {
+		for _, end := range m.CacheBreaks {
+			if end <= start || end > len(m.Content) {
+				continue
+			}
+			var marker object
+			switch family {
+			case "anthropic":
+				marker = object{"cacheControl": object{"type": "ephemeral"}}
+			case "openai":
+				marker = object{"promptCacheBreakpoint": object{"mode": "explicit"}}
+			case "bedrock":
+				marker = object{"cachePoint": object{"type": "default"}}
+			}
+			prompt = append(prompt, object{"role": "system", "content": m.Content[start:end], "providerOptions": object{family: marker}})
+			start = end
+		}
+	}
+	if start == 0 || strings.TrimSpace(m.Content[start:]) != "" {
+		prompt = append(prompt, object{"role": "system", "content": m.Content[start:]})
+	}
+	return prompt
+}
+
+func gatewayBody(name string, history []model.Message, tools []model.Tool, effortLevels []string, cachePrompt bool) object {
+	cacheFamily := ""
+	if cachePrompt {
+		cacheFamily = model.GatewayCacheFamily(name)
+	}
 	prompt := make([]object, 0, len(history))
 	updates := model.GatewayCompactionVendor(name) == "openai" && len(effortLevels) > 0
 	calls := map[string]model.Call{}
@@ -54,7 +84,7 @@ func gatewayBody(name string, history []model.Message, tools []model.Tool, effor
 			continue
 		}
 		if m.Role == "system" || m.Role == "developer" {
-			prompt = append(prompt, object{"role": "system", "content": m.Content})
+			prompt = appendGatewaySystem(prompt, m, cacheFamily)
 			continue
 		}
 		if m.Role != "user" && m.Role != "assistant" {
