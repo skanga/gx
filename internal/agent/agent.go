@@ -1637,7 +1637,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			reply, err = projectCallIDs(reply, a.Session.Messages())
 			for i, call := range reply.Calls {
 				if call.Name == "shell" && call.ArgumentError == "" {
-					reply.Calls[i].Arguments = workspace.NormalizeShellArguments(call.Arguments)
+					reply.Calls[i] = workspace.NormalizeShellCall(call)
 				}
 			}
 		}
@@ -1909,7 +1909,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			case "deny":
 				return false, permissions.PolicyDenied(action.Call.Name), nil
 			case "allow":
-				if grantable && (action.Edit != nil || fileDecision != "ask") && (configured.Action != "ask" || sessionTool || action.Call.Name == "monitor") && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
+				if grantable && (action.Edit != nil || fileDecision != "ask") && (configured.Action != "ask" || sessionTool || tool == "terminal") && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
 					if legacy != nil {
 						*action = *legacy
 					}
@@ -2014,7 +2014,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	if call.ArgumentError == "" {
 		call = workspace.CarriedTool(call)
 		if outerName == "toolbox" && call.Name == "shell" {
-			call.Arguments = workspace.NormalizeShellArguments(call.Arguments)
+			call = workspace.NormalizeShellCall(call)
 		}
 		*effective = call
 	}
@@ -2091,7 +2091,8 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	if raw, ok := pre.UpdatedInput.(json.RawMessage); ok {
 		call.Arguments = string(raw)
-		effective.Arguments = call.Arguments
+		call.OriginalControlArgs = ""
+		*effective = call
 	}
 	if call.Name == "subagent" && a.children != nil {
 		return a.sendChildMessage(ctx, call, lifecycle)
@@ -2128,6 +2129,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 				return a.recordSkipped(call, "error", err.Error())
 			}
 			var unknown *workspace.UnknownShellSession
+			if errors.As(err, &unknown) && (mode != "full-access" || pre.Decision == "ask") && a.Session.RuleDecision(permissions.ShellControlKey(call)) == "deny" {
+				return a.recordSkipped(call, "denied", permissions.PolicyDenied(call.Name))
+			}
 			if errors.As(err, &unknown) && slices.Contains(a.EndedTerminals(), unknown.ID) {
 				envelope, _ := json.Marshal(map[string]any{"error": map[string]any{"tool": "shell", "code": "TerminalEnded", "session_id": unknown.ID, "retryable": false, "message": "This terminal ended with its gx session owner. Start a new terminal with shell action run and tty true."}})
 				return a.recordSkipped(call, "error", string(envelope))

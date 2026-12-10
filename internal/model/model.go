@@ -355,6 +355,7 @@ func (m Message) Clone() Message {
 
 type Call struct {
 	ID, Name, Arguments string
+	OriginalControlArgs string `json:",omitempty"` // Submitted shell-control arguments before action inference or unwrapping.
 	GatewayRepeatOf     string `json:",omitempty"` // Prior call ID sent back to the provider; ID identifies this ledger entry.
 	HostedName          string `json:"-"`
 	ArgumentError       string `json:",omitempty"`

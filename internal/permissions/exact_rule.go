@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"runtime"
 
+	"gx/internal/model"
 	"gx/internal/workspace"
 )
 
@@ -65,6 +66,15 @@ func IsFileQuery(name string) bool {
 	return name == "read_file" || name == "glob_files" || name == "grep_files"
 }
 
+// ShellControlKey binds a terminal control to the exact request, including the job ID.
+func ShellControlKey(call model.Call) ExactKey {
+	args := call.Arguments
+	if raw := call.OriginalControlArgs; raw != "" && workspace.NormalizeShellArguments(raw) == args {
+		args = raw
+	}
+	return encodeKey("structured_tool", "fx-permission-state-v1", "shell", args, "target", "shell")
+}
+
 // For structured tools fx includes the original JSON bytes, even whitespace.
 func ExactActionKey(a *workspace.Action) (ExactKey, bool) {
 	if a.Edit != nil {
@@ -80,6 +90,9 @@ func ExactActionKey(a *workspace.Action) (ExactKey, bool) {
 			fields = append(fields, target.Role, target.Path)
 		}
 		return encodeKey("structured_tool", fields...), true
+	}
+	if a.Call.Name == "shell" && a.PermissionTool() == "terminal" {
+		return ShellControlKey(a.Call), true
 	}
 	if IsFileQuery(a.Call.Name) || a.Call.Name == "monitor" || a.Call.Name == "install_skill" || a.Call.Name == "web_fetch" || a.ResultRead != nil || a.Call.Name == "ask_user_question" {
 		target := a.Target
@@ -129,7 +142,7 @@ func (key ExactKey) Supported() bool {
 			return false
 		}
 		role := next()
-		if tool == "monitor" || tool == "read_tool_result" || tool == "ask_user_question" {
+		if tool == "shell" || tool == "monitor" || tool == "read_tool_result" || tool == "ask_user_question" {
 			return role == "target" && next() == tool && data == ""
 		}
 		if tool != "vision" {

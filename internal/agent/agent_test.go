@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -414,6 +416,56 @@ func TestRememberedWorkspaceApproval(t *testing.T) {
 	ops := a.Session.Operations()
 	if len(ops) != 4 || prompts != 3 || len(a.SessionGrants()) != 1 || ops[1].Approval != "Approved session grant" || ops[1].Status != "completed" || ops[2].Status != "denied" || ops[3].Status != "denied" {
 		t.Fatalf("%d prompts, operations %+v", prompts, ops)
+	}
+}
+
+func TestExactShellControlsMatchSubmittedArgumentsForLiveJob(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX sleep")
+	}
+	a, _ := newTestAgent(t, "ask")
+	t.Cleanup(a.Workspace.TerminateShellJobs)
+	ctx := context.Background()
+	start, err := a.Workspace.Prepare(ctx, model.Call{Name: "shell", Arguments: `{"command":"sleep 60","yield_time_ms":1}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := start.Execute(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var job struct {
+		ID string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(out), &job); err != nil || job.ID == "" {
+		t.Fatalf("start returned %q: %v", out, err)
+	}
+	poll := model.Call{ID: "poll", Name: "shell", Arguments: fmt.Sprintf(`{"session_id":%q,"yield_time_ms":1}`, job.ID)}
+	stop := model.Call{ID: "stop", Name: "shell", Arguments: fmt.Sprintf(`{"request":{"action":"stop","session_id":%q}}`, job.ID)}
+	for _, tc := range []struct {
+		call     model.Call
+		decision string
+	}{{poll, "allow"}, {stop, "deny"}} {
+		action, err := a.Workspace.PrepareShellPermission(ctx, tc.call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, _ := permissions.ExactActionKey(action)
+		change, err := a.Session.PrepareRule(key, "shell", tc.decision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := change.Apply(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.Provider = scripted(t, []model.Call{poll, stop}, nil)
+	if err := a.Run(ctx, "Check the job."); err != nil {
+		t.Fatal(err)
+	}
+	ops := a.Session.Operations()
+	if len(ops) != 2 || ops[0].Status != "completed" || ops[1].Status != "denied" || !a.Workspace.RunningShellJobs() {
+		t.Fatalf("operations %+v, running %v", ops, a.Workspace.RunningShellJobs())
 	}
 }
 

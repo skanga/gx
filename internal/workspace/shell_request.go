@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gx/internal/model"
 )
 
 // ShellRun contains the execution inputs shared by planning and retry matching.
@@ -80,6 +83,31 @@ func NormalizeShellArguments(arguments string) string {
 		}
 	}
 	return object
+}
+
+// NormalizeShellCall retains the submitted bytes used by exact terminal-control rules.
+func NormalizeShellCall(call model.Call) model.Call {
+	normalized := NormalizeShellArguments(call.Arguments)
+	if normalized != call.Arguments {
+		if run, err := ParseShellRun(normalized); err == nil && run.SessionID != "" {
+			call.OriginalControlArgs = call.Arguments
+		}
+		call.Arguments = normalized
+	}
+	return call
+}
+
+// PrepareShellPermission previews job controls independently of a live job.
+// Command runs still resolve their directory and execution environment.
+func (w *Workspace) PrepareShellPermission(ctx context.Context, call model.Call) (*Action, error) {
+	run, err := ParseShellRun(call.Arguments)
+	if err != nil {
+		return nil, err
+	}
+	if run.SessionID != "" {
+		return &Action{Call: call, workspace: w, Target: call.Name, shell: run}, nil
+	}
+	return w.Prepare(ctx, call)
 }
 
 func knownShellField(name string) bool {

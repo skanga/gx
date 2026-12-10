@@ -54,6 +54,8 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		var e error
 		if tool == "vision" {
 			action, e = t.Agent.Workspace.PrepareVisionPermission(call)
+		} else if tool == "shell" {
+			action, e = t.Agent.Workspace.PrepareShellPermission(ctx, call)
 		} else if tool == "monitor" {
 			action, e = t.Agent.Workspace.PrepareMonitorPermission(ctx, call)
 		} else {
@@ -73,6 +75,13 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		} else if action.Edit != nil {
 			display = action.MutationPermissionLabel()
 			scope = "\nTarget: " + gateway.SafeLine(action.Target) + "\nArguments: " + gateway.SafeLine(args)
+		} else if tool == "shell" && action.PermissionTool() == "terminal" {
+			var label struct{ Action string }
+			if err := json.Unmarshal([]byte(args), &label); err != nil {
+				return err
+			}
+			display = strings.TrimSpace("shell " + label.Action)
+			scope = "\nTarget: shell\nArguments: " + gateway.SafeLine(args)
 		} else if action.Call.Name == "shell" {
 			_, execution, _ := action.PermissionCommand()
 			display = "shell.run " + action.ShellCommand()
