@@ -8,6 +8,7 @@ export interface JournalRecord { cursor: string; data: Uint8Array }
 export interface Persistence {
   load(): Promise<{ checkpoint?: { through: string; data: ArrayBuffer | ArrayBufferView }; journal?: Iterable<JournalRecord> | AsyncIterable<JournalRecord>; head?: string | null }>;
   append(input: { expected: string | null; idempotencyKey: string; data: Uint8Array; barrier: boolean; marks?: Record<string, string | boolean>[] }): Promise<{ cursor: string }>;
+  saveCheckpoint?(input: { through: string; data: Uint8Array }): Promise<void>;
   marks?: boolean;
 }
 export interface MemoryPersistence extends Persistence {
@@ -58,6 +59,7 @@ export type GxHostTool =
 
 export interface GxEngineOptions extends GxCoreOptions {
   persistence?: Persistence;
+  checkpointAfterBytes?: number;
   instructions?: string | readonly string[];
   tools?: readonly (GxHostTool & { name: string })[] | Record<string, GxHostTool & { name?: string }>;
   toolContext?: unknown;
@@ -67,7 +69,7 @@ export interface GxEngineOptions extends GxCoreOptions {
   checkpoint?: ArrayBuffer | ArrayBufferView;
   journalRecords?: Iterable<JournalInput> | AsyncIterable<JournalInput>;
   journalSnapshot?: ArrayBuffer | ArrayBufferView;
-  onEvent?(event: { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown } | { type: 'output.backpressure'; timestamp: number; bufferedBytes: number; bufferedEvents: number } | { type: 'output.discarded'; timestamp: number; reason: 'cancelled'; bytes: number } | { type: 'checkpoint.mismatch'; timestamp: number; sessionId: string; changed: (keyof GxCheckpointMeta)[]; saved: GxCheckpointMeta; current: GxCheckpointMeta }): void;
+  onEvent?(event: { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown } | { type: 'output.backpressure'; timestamp: number; bufferedBytes: number; bufferedEvents: number } | { type: 'output.discarded'; timestamp: number; reason: 'cancelled'; bytes: number } | { type: 'checkpoint.save'; timestamp: number; through: string; bytes: number } | { type: 'checkpoint.error'; timestamp: number; error: string; message: string } | { type: 'checkpoint.mismatch'; timestamp: number; sessionId: string; changed: (keyof GxCheckpointMeta)[]; saved: GxCheckpointMeta; current: GxCheckpointMeta }): void;
   confirm?(params: {
     sessionId: string;
     toolCall: { toolCallId: string; title: string; [key: string]: unknown };

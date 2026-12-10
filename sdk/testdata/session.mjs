@@ -48,6 +48,10 @@ const memory = createMemoryPersistence();
 const journalEvents = () => memory.records.flatMap(r => JSON.parse(Buffer.from(r.data)).events);
 const persistence = {
   load: async () => {
+    if (scenario === 'restoreAutoYield') {
+      const {cursor} = await memory.append({expected:null, idempotencyKey:'prefix', data:Buffer.alloc(0)});
+      await memory.saveCheckpoint({through:cursor, data:await readFile(join(workspace,'yielded.fxsn'))});
+    }
     if (scenario === 'resumeWrites') {
       const prior = JSON.parse(await readFile(join(workspace, 'gx-journal.json')));
       prior.events = prior.events.slice(0, prior.events.findLastIndex(e => e.type === 'tool_result') + 1);
@@ -56,6 +60,7 @@ const persistence = {
     if (scenario === 'reopenWrites') return {journal: [{cursor: 'prior', data: await readFile(join(workspace, 'gx-journal.json'))}]};
     return memory.load();
   },
+  saveCheckpoint: input => memory.saveCheckpoint(input),
   append: async input => {
     const events = JSON.parse(Buffer.from(input.data)).events;
     if (['fencedWrite', 'fencedFile'].includes(scenario) && events.some(e => e.type === 'tool_intent')) throw new FxFencedError('writer lost its lease');
@@ -64,8 +69,9 @@ const persistence = {
 };
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
   ...await journalOptions(),
+  ...(['hostTools','autoYield'].includes(scenario) && { checkpointAfterBytes: 0 }),
   ...(scenario === 'fencedFile' && { persistence }),
-  ...(['hostTools','fencedWrite','reopenWrites','resumeWrites'].includes(scenario) && { persistence,
+  ...(['hostTools','fencedWrite','reopenWrites','resumeWrites','autoYield','restoreAutoYield'].includes(scenario) && { persistence,
     tools: {
       read: { description: 'Concurrent reads', inputSchema: { type: 'object' }, idempotent: true,
         async execute({ index }) {
@@ -80,6 +86,7 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
         async execute() {
           assert.deepEqual(hostTrace, [1, 0]);
           await new Promise(resolve => setImmediate(resolve));
+          if (scenario === 'autoYield') await turn.yield();
           hostTrace.push('write-end');
           return 'written';
         } },
@@ -492,6 +499,19 @@ try {
   } else if (scenario === 'reopenWrites') {
     assert.equal((await engine.prompt('duplicate', {turnId:'host-write'}).result).stopReason, 'end_turn');
     assert.equal(engine.resume(), null);
+  } else if (scenario === 'autoYield') {
+    turn = engine.prompt('Pause after the saved tools.', {turnId:'save-yield'});
+    for await (const _ of turn) {}
+    assert.equal((await turn.result).stopReason, 'yielded');
+    await engine.close();
+    assert.equal(memory.checkpoint.through, memory.records.at(-1).cursor);
+    await writeFile(join(workspace,'yielded.fxsn'), memory.checkpoint.data);
+  } else if (scenario === 'restoreAutoYield') {
+    const resumed = engine.resume({onAmbiguous() {assert.fail('completed tool reported as running');}});
+    assert.equal(resumed.id,'save-yield');
+    for await (const _ of resumed) {}
+    assert.equal((await resumed.result).stopReason,'end_turn');
+    assert.deepEqual(hostTrace,[]);
   } else if (scenario === 'hostTools') {
     const turn = engine.prompt('Call the host function.', {turnId:'host-write'});
     const events = [];
@@ -505,6 +525,10 @@ try {
     assert.equal(records[0].turnId, 'host-write');
     assert.equal(records.at(-1).type, 'turn_committed');
     assert.equal(records.filter(e => e.type === 'tool_result').length, 5);
+    await engine.close();
+    assert.equal(memory.checkpoint.through, memory.records.at(-1).cursor);
+    assert.equal(memory.checkpoint.data[4], 1);
+    await writeFile(join(workspace,'completed.fxsn'),memory.checkpoint.data);
     await writeFile(join(workspace,'gx-journal.json'), JSON.stringify({format:'libfx-journal-v1',events:records}));
     assert.equal(approvals, 0);
   } else if (scenario === 'pressure') await testOutputPressure();

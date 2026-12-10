@@ -113,6 +113,7 @@ function tooLarge() {
 // Load the host's cursor independently of the engine's event sequence. Host
 // cursors can name non-journal entries and need not be numbers.
 export async function openJournal(store) {
+  if (store?.saveCheckpoint !== undefined && typeof store.saveCheckpoint !== 'function') throw new TypeError('saveCheckpoint must be a function');
   if (typeof store?.load !== 'function' || typeof store?.append !== 'function') throw new TypeError('persistence requires load and append');
   const saved = await store.load();
   if (!saved || typeof saved !== 'object') throw new TypeError('invalid persistence load result');
@@ -120,9 +121,11 @@ export async function openJournal(store) {
   const validCursor = value => typeof value === 'string' && value.length > 0 && value.length <= 1024;
   let head = saved.checkpoint?.through ?? null;
   if (saved.checkpoint != null && (!validCursor(head) || snapshot == null)) throw new TypeError('invalid persistence checkpoint');
+  let tailBytes = 0;
   async function* pages() {
     for await (const record of saved.journal ?? []) {
       if (!validCursor(record?.cursor)) throw new TypeError('invalid journal cursor');
+      tailBytes += bytes(record.data).byteLength;
       head = record.cursor;
       yield record;
     }
@@ -145,10 +148,21 @@ export async function openJournal(store) {
   }
   const writer = randomUUID();
   let chain = Promise.resolve();
+  let boundary, lastClosedId, journalModel;
   return {
     snapshot, records,
     settled: () => chain,
-    append(type, data, extra = {}) {
+    async checkpoint(threshold, capture) {
+      if (!boundary || !store.saveCheckpoint || !tailBytes || tailBytes < threshold) return;
+      const covered = tailBytes;
+      const through = head;
+      const data = await capture({ journalSeq: seq, journalTurn: turn, yielded: boundary === 'turn_yielded', journalModel, lastTurnId: lastClosedId });
+      if (!data) return;
+      await store.saveCheckpoint({ through, data });
+      tailBytes -= covered;
+      return { through, bytes: data.byteLength };
+    },
+    append(type, data, extra = {}, turnId) {
       chain = chain.then(async () => {
         const event = { v: type === 'tool_result' ? 2 : type === 'turn_resumed' ? 5 : 1, seq: seq + 1, turn, type, ...extra };
         if (data != null) event.data = data;
@@ -172,7 +186,11 @@ export async function openJournal(store) {
         if (!validCursor(result?.cursor)) throw new TypeError('invalid persistence append cursor');
         head = result.cursor;
         seq++;
+        if (type === 'turn_progress') journalModel = data.route_model ?? data.authority?.model;
+        if (type === 'turn_committed' || type === 'turn_progress_cleared') lastClosedId = turnId ?? '';
         if (type === 'turn_committed') turn++;
+        tailBytes += payload.byteLength;
+        boundary = ['turn_committed', 'turn_progress_cleared', 'turn_yielded'].includes(type) ? type : undefined;
       });
       return chain;
     },

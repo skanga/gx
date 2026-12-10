@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createMemoryPersistence, FxFencedError, FxJournalVersionError } from './node.mjs';
-import { encodeRestoreRecords } from './journal.mjs';
+import { encodeRestoreRecords, openJournal } from './journal.mjs';
 
 test('retries return the original cursor and concurrent writers are fenced', async () => {
   const store = createMemoryPersistence();
@@ -52,4 +52,32 @@ test('superseded progress does not count against the restore budget', async () =
   const [encoded] = await encodeRestoreRecords([record([progress]), record([replacement])]);
   assert.deepEqual(JSON.parse(Buffer.from(encoded, 'base64')).events, [{ ...progress, data: null }, replacement]);
   await assert.rejects(encodeRestoreRecords([record([progress])]), { code: 'FX_JOURNAL_TOO_LARGE' });
+});
+
+test('checkpoint saves preserve the suffix and retry failed writes', async () => {
+  const store = createMemoryPersistence();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let attempts = 0;
+  const journal = await openJournal({ ...store, async saveCheckpoint(input) {
+    if (++attempts === 1) throw new Error('unavailable');
+    if (attempts === 2) { entered.resolve(); await release.promise; }
+    await store.saveCheckpoint(input);
+  }});
+  const capture = async pos => Uint8Array.of(pos.journalSeq);
+  await journal.append('turn_committed', {}, {}, 'first');
+  await journal.checkpoint(1024, capture);
+  assert.equal(attempts, 0);
+  await assert.rejects(journal.checkpoint(0, capture), /unavailable/);
+  assert.equal(store.checkpoint, null);
+  const slow = journal.checkpoint(0, capture);
+  await entered.promise;
+  await journal.append('turn_committed', {}, {}, 'second');
+  release.resolve();
+  assert.deepEqual(await slow, {through:'1', bytes:1});
+  assert.deepEqual((await store.load()).journal.map(row => row.cursor), ['2']);
+  assert.deepEqual(await journal.checkpoint(0, capture), {through:'2', bytes:1});
+  assert.deepEqual([...store.checkpoint.data], [2]);
+  await journal.checkpoint(0, capture);
+  assert.equal(attempts, 3);
 });

@@ -432,6 +432,9 @@ To restore an fx session, pass the FXSN bytes as `journalSnapshot` and any later
 
 Pass a host store as `persistence` to `createGxEngine` to record a live turn. gx loads the saved journal when the engine opens and waits for each append before proceeding. A tool runs only after the host accepts the intent record. If another writer takes over, reject the append with `FxFencedError`. A later engine can reopen the store and use `resume()` to inspect and resolve an interrupted turn.
 
+A store can also implement `saveCheckpoint({ through, data })`. By default gx saves a snapshot after at least 1 MiB of journal records, when a turn ends or yields with no input waiting. Set `checkpointAfterBytes: 0` to save at every eligible turn boundary. `through` is the last journal cursor covered by the snapshot. Return the snapshot and any records after that cursor from `load()`. A failed checkpoint save emits `checkpoint.error` and gx retries at a later boundary.
+
+
 The Node SDK exports `createMemoryPersistence()` for tests and interchange with fx. The store copies each append, rejects a competing writer with `FxFencedError`, and returns the original cursor for a retried write. To import a host store into gx, pass the bytes and records returned by its `load()` method. The journal can be an async iterable of `{ cursor, data }` records.
 
 ```js

@@ -77,11 +77,12 @@ func (s *Session) engineCheckpoint(meta CheckpointMeta, namedImages bool) ([]byt
 		return nil, unsupportedHistory
 	}
 
-	return s.encodeEngineTurns(s.state.Messages, meta, namedImages, false)
+	return s.encodeEngineTurns(s.state, meta, namedImages, false)
 }
 
 // encodeEngineTurns is called with the session lock held. A journal record carries its images inline.
-func (s *Session) encodeEngineTurns(msgs []model.Message, meta CheckpointMeta, namedImages, journal bool) ([]byte, error) {
+func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedImages, journal bool) ([]byte, error) {
+	msgs := state.Messages
 	h := engineHistory{History: []checkpointTurn{}, Usage: new(model.Usage)}
 	if !meta.valid() {
 		return nil, errCheckpointMeta
@@ -89,19 +90,19 @@ func (s *Session) encodeEngineTurns(msgs []model.Message, meta CheckpointMeta, n
 	if meta != (CheckpointMeta{}) {
 		h.Meta, _ = json.Marshal(meta)
 	}
-	h.Usage.Add(s.state.ImportedUsage)
+	h.Usage.Add(state.ImportedUsage)
 	for _, m := range msgs {
 		h.Usage.Add(m.Usage)
 	}
-	if !journal && len(s.state.Checkpoints) > 0 {
-		summary, retained, err := portableCompaction(s.state)
+	if !journal && len(state.Checkpoints) > 0 {
+		summary, retained, err := portableCompaction(state)
 		if err != nil {
 			return nil, err
 		}
 		h.History = append(h.History, checkpointTurn{Kind: "compacted_summary", CompactedSummary: summary})
 		msgs = retained
 	}
-	if namedImages {
+	if namedImages && !journal {
 		window := s.imageWindow
 		if window.Images == 0 {
 			window = DefaultImageWindow()
@@ -121,8 +122,8 @@ func (s *Session) encodeEngineTurns(msgs []model.Message, meta CheckpointMeta, n
 	version := uint16(2)
 	var blobs [][]byte
 	size := checkpointHeader + 8
-	ops := s.state.operationIndex()
-	msgs, err := splitStoppedBatches(msgs, ops, s.state.Interrupted)
+	ops := state.operationIndex()
+	msgs, err := splitStoppedBatches(msgs, ops, state.Interrupted)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +238,7 @@ func (s *Session) encodeEngineTurns(msgs []model.Message, meta CheckpointMeta, n
 		}
 		turn := checkpointTurn{Kind: "assistant", Execution: &execution}
 		if i == len(msgs) || msgs[i].Role == "user" {
-			if i == len(msgs) && !s.state.Interrupted {
+			if i == len(msgs) && !state.Interrupted {
 				return nil, unsupportedHistory
 			}
 			last := msgs[i-1]

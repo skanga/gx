@@ -241,3 +241,48 @@ func TestJournalFollowUpPlacementAfterReopen(t *testing.T) {
 		requireOK(t, reopened.Close())
 	}
 }
+
+func TestJournalSnapshotWritesNamedOpenImagesAndClosedPrefix(t *testing.T) {
+	data, err := os.ReadFile("testdata/journal-open-image.fxsn")
+	requireOK(t, err)
+	pixels, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=")
+	requireOK(t, err)
+	source := NewEphemeral(t.TempDir())
+	read := func(string) ([]byte, error) { return pixels, nil }
+	requireOK(t, source.RestoreJournalSnapshot(data, read))
+	open, pending, last := source.ClientTurns()
+	if !pending {
+		t.Fatal("expected a yielded turn")
+	}
+	seq, turn := binary.LittleEndian.Uint64(data[5:]), binary.LittleEndian.Uint64(data[13:])
+	encoded, err := source.JournalSnapshot(seq, turn, last, true, CheckpointMeta{}, "snapshot/model", true)
+	requireOK(t, err)
+	if len(encoded) == 0 || encoded[4] != 3 {
+		t.Fatal("expected a named-image snapshot")
+	}
+	restored := NewEphemeral(t.TempDir())
+	reads := 0
+	requireOK(t, restored.RestoreJournalSnapshot(encoded, func(string) ([]byte, error) { reads++; return pixels, nil }))
+	id, held, closed := restored.ClientTurns()
+	if id != open || held != pending || closed != last || reads != 1 {
+		t.Fatalf("open=%q held=%v closed=%q image reads=%d", id, held, closed, reads)
+	}
+	var count int
+	for _, m := range restored.Messages() {
+		for _, img := range m.Images {
+			if img.Base64 == "" {
+				t.Fatal("missing pixels")
+			}
+			count++
+		}
+	}
+	if count != 2 {
+		t.Fatalf("expected both closed and open images, got %d", count)
+	}
+	requireOK(t, source.QueueFollowUp(FollowUp{ID: "later", Text: "Do the next task"}))
+	encoded, err = source.JournalSnapshot(seq, turn, last, true, CheckpointMeta{}, "snapshot/model", true)
+	requireOK(t, err)
+	if encoded != nil {
+		t.Fatal("snapshot covered pending input")
+	}
+}

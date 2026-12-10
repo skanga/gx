@@ -112,7 +112,7 @@ function steeringText(input) {
 }
 
 // Use the same client over a native stream or an editor transport.
-export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot, journalRecords, persistence }) {
+export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes }) {
   let registry, journal, journalFailure;
 
   const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '', model: model ?? '' };
@@ -222,7 +222,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
           active.firstProgress = false;
           if (active.placedInputs.length) extra.inputs = active.placedInputs.splice(0);
         }
-        journal.append(type, data, extra).then(
+        journal.append(type, data, extra, active.id).then(
           () => send({ id: msg.id, result: true }),
           error => {
             journalFailure = error;
@@ -264,12 +264,31 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     fail(new Error('gx core closed its output'));
   }
   receive().catch(err => { fail(err); stream.destroy(err); });
+  let checkpointing;
+  function maybeCheckpoint() {
+    if (!journal || closing || handedOff || journalFailure || active || nextFollowUp) return;
+    if (checkpointing) {
+      // The next turn may finish while its predecessor is still being saved.
+      checkpointing.then(() => { if (!checkpointing) maybeCheckpoint(); });
+      return;
+    }
+    checkpointing = journal.checkpoint(checkpointAfterBytes ?? 1024 * 1024, async position => {
+      const response = await request('libfx/snapshot', { sessionId, ...position, lastTurnId: position.lastTurnId ?? lastTurnId ?? '',
+        checkpointMeta, namedImages: writeCheckpointImage !== undefined });
+      return response.snapshot ? new Uint8Array(Buffer.from(response.snapshot, 'base64')) : null;
+    }).then(saved => {
+      if (saved) emit('checkpoint.save', saved);
+    }, error => {
+      emit('checkpoint.error', { error: error?.name ?? 'Error', message: error?.message ?? String(error) });
+    }).finally(() => { checkpointing = undefined; });
+  }
   function close() {
     if (!closing) {
       closing = closed;
       rejectWaiting(new Error('gx engine closed'));
       active?.controller.abort();
-      stream.end();
+      if (checkpointing) checkpointing.finally(() => stream.end());
+      else stream.end();
     }
     return closing.then(() => journal?.settled()).catch(error => { if (error !== journalFailure) throw error; });
   }
@@ -278,6 +297,10 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     if (writeCheckpointImage !== undefined && typeof writeCheckpointImage !== 'function') throw new TypeError('writeCheckpointImage must be a function');
     if (initialCheckpoint !== undefined && journalSnapshot !== undefined) throw new TypeError('specify either checkpoint or journalSnapshot');
     let records;
+    if (checkpointAfterBytes !== undefined) {
+      if (persistence === undefined) throw new TypeError('checkpointAfterBytes needs persistence');
+      if (!Number.isSafeInteger(checkpointAfterBytes) || checkpointAfterBytes < 0) throw new RangeError('checkpointAfterBytes must be a non-negative integer');
+    }
     if (persistence !== undefined) {
       if (sessionId || initialCheckpoint !== undefined || journalSnapshot !== undefined || journalRecords !== undefined) throw new TypeError('persistence requires a fresh local session');
       journal = await openJournal(persistence);
@@ -484,6 +507,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
           signal?.removeEventListener('abort', cancel);
           controller.abort();
           events.push(null);
+          maybeCheckpoint();
           advance();
         });
       result.catch(() => {});

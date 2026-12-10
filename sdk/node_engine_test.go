@@ -35,7 +35,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 28; run++ {
+	for run := 0; run < 30; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -74,6 +74,12 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 24 {
 			scenario = "fencedWrite"
+		}
+		if run == 28 {
+			scenario = "autoYield"
+		}
+		if run == 29 {
+			scenario = "restoreAutoYield"
 		}
 		if run == 27 {
 			scenario = "fencedFile"
@@ -182,7 +188,7 @@ func TestNodeEngineTurns(t *testing.T) {
 			if scenario == "fencedFile" {
 				return response(r, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"write","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"fenced.txt\",\"content\":\"unexpected\"}"}}]},"finish_reason":"tool_calls"}]}`), nil
 			}
-			if scenario == "hostTools" || scenario == "fencedWrite" || scenario == "resumeWrites" {
+			if scenario == "hostTools" || scenario == "fencedWrite" || scenario == "resumeWrites" || scenario == "autoYield" || scenario == "restoreAutoYield" {
 				var req struct {
 					Tools    []struct{ Function struct{ Name string } }
 					Messages []struct {
@@ -197,7 +203,7 @@ func TestNodeEngineTurns(t *testing.T) {
 				if len(req.Tools) != 3 || req.Tools[0].Function.Name != "read" || req.Tools[1].Function.Name != "write" || req.Tools[2].Function.Name != "read_file" {
 					t.Errorf("wrong tools: %+v", req.Tools)
 				}
-				if requests == 1 && scenario != "resumeWrites" {
+				if requests == 1 && scenario != "resumeWrites" && scenario != "restoreAutoYield" {
 					calls := []string{
 						`{"index":0,"id":"r0","type":"function","function":{"name":"read","arguments":"{\"index\":0}"}}`,
 						`{"index":1,"id":"r1","type":"function","function":{"name":"read","arguments":"{\"index\":1}"}}`,

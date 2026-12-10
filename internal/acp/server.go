@@ -506,6 +506,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	var a struct {
 		ImageWindow                    json.RawMessage
 		NamedImages                    bool
+		JournalSeq, JournalTurn        uint64
+		JournalModel                   string
+		LastTurnID                     string
+		Yielded                        bool
 		JournalRecords                 [][]byte
 		Checkpoint                     []byte
 		CheckpointMeta                 json.RawMessage
@@ -736,7 +740,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			result["sessionId"] = id
 		}
 		return result, nil
-	case "libfx/checkpoint", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
+	case "libfx/checkpoint", "libfx/snapshot", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
 	default:
 		return nil, &rpcError{-32601, "Method not found"}
 	}
@@ -750,7 +754,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	if v.a.Session.ID() != a.SessionID {
 		return nil, &rpcError{-32602, "Session is not active"}
 	}
-	if p.Method == "libfx/checkpoint" || p.Method == "libfx/restore" || p.Method == "libfx/restore_snapshot" {
+	if p.Method == "libfx/checkpoint" || p.Method == "libfx/snapshot" || p.Method == "libfx/restore" || p.Method == "libfx/restore_snapshot" {
 		if !s.embeddedClient {
 			return nil, &rpcError{-32601, "Method not found"}
 		}
@@ -784,6 +788,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		meta, err := session.ParseCheckpointMeta(a.CheckpointMeta)
 		if err != nil {
 			return nil, &rpcError{-32602, "Invalid libfx checkpoint meta"}
+		}
+		if p.Method == "libfx/snapshot" {
+			data, err := v.a.Session.JournalSnapshot(a.JournalSeq, a.JournalTurn, a.LastTurnID, a.Yielded, meta, a.JournalModel, a.NamedImages)
+			if err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
+			return object{"snapshot": data}, nil
 		}
 		encode := v.a.Session.EngineCheckpointWithMeta
 		if a.NamedImages {

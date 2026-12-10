@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"slices"
 
@@ -12,6 +13,10 @@ import (
 func (s *Session) JournalTurn(progress bool, modelName string, step uint64) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.journalTurn(progress, modelName, step, false)
+}
+
+func (s *Session) journalTurn(progress bool, modelName string, step uint64, namedImages bool) (json.RawMessage, error) {
 	start := len(s.state.Messages) - 1
 	for start >= 0 && s.state.Messages[start].Role != "user" {
 		start--
@@ -32,7 +37,9 @@ func (s *Session) JournalTurn(progress bool, modelName string, step uint64) (jso
 		}
 		msgs = append(msgs, model.Message{Role: "assistant"})
 	}
-	raw, err := s.encodeEngineTurns(msgs, CheckpointMeta{}, false, true)
+	view := s.state
+	view.Messages = msgs
+	raw, err := s.encodeEngineTurns(view, CheckpointMeta{}, namedImages, true)
 	if err != nil || !progress {
 		return raw, err
 	}
@@ -64,4 +71,107 @@ func JournalToolResult(call model.Call, status string, record ToolResultRecord) 
 		result["images"] = storedToolImages(record.Images)
 	}
 	return result
+}
+
+// JournalSnapshot returns nil when pending input or an active turn still
+// needs the journal. The SDK owns the cursor and requests the bytes between
+// turns, after the append for the end or yield has been acknowledged.
+func (s *Session) JournalSnapshot(seq, turn uint64, lastID string, yielded bool, meta CheckpointMeta, modelName string, namedImages bool) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if seq == 0 || seq >= 1<<53 || turn == 0 || turn >= 1<<53 || len(lastID) > 128 {
+		return nil, invalidJournalSnapshot
+	}
+	view := s.state
+	if len(view.PendingFollowUps)+len(view.PendingHostSteers)+len(view.PendingEditorInputs)+len(view.PendingSteering) > 0 {
+		return nil, nil
+	}
+	if (view.SuspendedSystem != nil) != yielded || yielded && (!view.TurnYielded || len(s.ambiguousCalls()) != 0) {
+		return nil, nil
+	}
+	version := byte(1)
+	var open []byte
+	if yielded {
+		start := len(view.Messages) - 1
+		for start >= 0 && view.Messages[start].Role != "user" {
+			start--
+		}
+		if start < 0 {
+			return nil, invalidJournalSnapshot
+		}
+		if n := len(view.Checkpoints); n > 0 && view.Checkpoints[n-1].End > start {
+			return nil, nil
+		}
+		var step uint64
+		if view.UpdateTurn != nil {
+			step = view.UpdateTurn.Step
+		}
+		if modelName == "" {
+			modelName = "default"
+		}
+		progress, err := s.journalTurn(true, modelName, step, namedImages)
+		if err != nil {
+			return nil, err
+		}
+		envelope := struct {
+			TurnID   string          `json:"turnId,omitempty"`
+			Crashes  uint8           `json:"crashes,omitempty"`
+			Progress json.RawMessage `json:"progress"`
+		}{view.Messages[start].ClientTurnID, view.TurnCrashes, progress}
+		open, err = json.Marshal(envelope)
+		if err != nil {
+			return nil, err
+		}
+		var payload struct {
+			User      checkpointUser
+			Execution checkpointExecution
+		}
+		if err = json.Unmarshal(progress, &payload); err != nil {
+			return nil, err
+		}
+		version = 2
+		for _, im := range payload.User.Images {
+			if im.Ref != "" || im.Dropped {
+				version = 3
+			}
+		}
+		for _, step := range payload.Execution.Steps {
+			for _, r := range step.Results {
+				for _, im := range r.Images {
+					if im.Ref != "" || im.Dropped {
+						version = 3
+					}
+				}
+			}
+		}
+		if payload.Execution.Version >= 11 {
+			version = 4
+		}
+		view.Messages = view.Messages[:start]
+		n := len(view.TurnSeals)
+		view.Interrupted = n > 0 && view.TurnSeals[n-1].End == start && view.TurnSeals[n-1].Interrupted
+	}
+	history, err := s.encodeEngineTurns(view, meta, namedImages, false)
+	if err != nil {
+		return nil, err
+	}
+	size := 22 + len(lastID) + len(history)
+	if yielded {
+		size += 4 + len(open)
+	}
+	if size > maxEngineCheckpoint {
+		return nil, invalidJournalSnapshot
+	}
+	out := make([]byte, 0, size)
+	out = append(out, "FXSN"...)
+	out = append(out, version)
+	out = binary.LittleEndian.AppendUint64(out, seq)
+	out = binary.LittleEndian.AppendUint64(out, turn)
+	out = append(out, byte(len(lastID)))
+	out = append(out, lastID...)
+	if yielded {
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(open)))
+		out = append(out, open...)
+	}
+	return append(out, history...), nil
 }
