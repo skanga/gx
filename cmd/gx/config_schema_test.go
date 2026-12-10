@@ -279,6 +279,32 @@ func TestUnknownSettingsCLI(t *testing.T) {
 	if _, stderr = run("status", "--json"); stderr != "" {
 		t.Fatal(stderr)
 	}
+	// Switch typos have a dotted key and a leaf-only JSON suggestion.
+	settings := `{"fast_mode":false,"experimental":{"mods":true},"startup_scrollback":42,"workspaces":{` + string(workspaceKey) + `:{"prompt_history":{"enabld":false},"status_line":{"sesion":true},"sound":{"turn_ed":true},"maxxing_mode":{}}}}`
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gx.json"), []byte(`{"trusted":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, stderr = run("config", "list", "--json")
+	var switches struct{ Unknown []unknownSetting }
+	if err := json.Unmarshal([]byte(raw), &switches); err != nil || stderr != "" || len(switches.Unknown) != 3 {
+		t.Fatal(raw, stderr, err)
+	}
+	for i, pair := range [][2]string{{"prompt_history.enabld", "enabled"}, {"status_line.sesion", "session"}, {"sound.turn_ed", "turn_end"}} {
+		u := switches.Unknown[i]
+		if u.Key != pair[0] || u.Suggestion == nil || *u.Suggestion != pair[1] || u.Workspace == nil || *u.Workspace != repo {
+			t.Fatal(u)
+		}
+	}
+	_, stderr = run("config", "list")
+	if !strings.Contains(stderr, "did you mean sound.turn_end?") {
+		t.Fatal(stderr)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
 	// The legacy project filename is supported when .gx.json is absent.
 	for _, file := range []string{".gx.json", ".fx.json"} {
 		if file == ".fx.json" {

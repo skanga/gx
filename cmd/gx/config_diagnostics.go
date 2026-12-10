@@ -36,7 +36,11 @@ func (u unknownSetting) String() string {
 		msg += " for workspace " + printableSetting(*u.Workspace)
 	}
 	if u.Suggestion != nil {
-		msg += " (did you mean " + *u.Suggestion + "?)"
+		suggestion := *u.Suggestion
+		if parent, _, ok := strings.Cut(u.Key, "."); ok {
+			suggestion = parent + "." + suggestion
+		}
+		msg += " (did you mean " + suggestion + "?)"
 	}
 	return msg
 }
@@ -103,33 +107,38 @@ func warnProjectSettings(prefix string) {
 func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorkspaces bool) ([]unknownSetting, []ignoredProjectSetting) {
 	var ignored []ignoredProjectSetting
 	found := []unknownSetting{}
-	limits := schemas.PropertyNames(false, "context_limits")
+	children := map[string][]string{
+		"experimental":   {"hooks", "monitor", "sandbox_execution", "workspace_capture"},
+		"prompt_history": {"enabled"},
+		"sound":          {"attention_required", "max", "turn_end"},
+		"status_line":    {"context", "session", "workspace"},
+	}
 	check := func(name, prefix, file string, workspace *string, known []string) {
 		if slices.Contains(known, name) {
 			return
 		}
 		u := unknownSetting{Key: prefix + name, File: file, Workspace: workspace}
 		if candidate := nearestName(name, known, 2); candidate != "" {
-			s := prefix + candidate
-			if prefix == "experimental." {
-				s = candidate
-			}
-			u.Suggestion = &s
+			u.Suggestion = &candidate
 		}
 		found = append(found, u)
 	}
-	scan := func(raw json.RawMessage, file string, workspace *string, names []string) {
+	// fx recognizes setting names independently of the layer where they occur.
+	// The profile loader handles scope and value validation separately.
+	names := append(schemas.PropertyNames(false, ""), schemas.PropertyNames(false, "workspace")...)
+	names = append(names, schemas.PropertyNames(true, "")...)
+	scan := func(raw json.RawMessage, file string, workspace *string) {
 		for key, value := range objectFields(raw) {
 			check(key, "", file, workspace, names)
-			if key == "experimental" && slices.Contains(names, key) {
-				for sub := range objectFields(value) {
-					check(sub, "experimental.", file, workspace, []string{"hooks", "monitor", "sandbox_execution", "workspace_capture"})
-				}
+			fields := children[key]
+			if fields == nil {
+				continue
 			}
-			if key == "context_limits" && slices.Contains(names, key) {
-				for sub := range objectFields(value) {
-					check(sub, key+".", file, workspace, limits)
+			for sub := range objectFields(value) {
+				if key == "experimental" && (sub == "google" || sub == "mods") {
+					continue
 				}
+				check(sub, key+".", file, workspace, fields)
 			}
 		}
 	}
@@ -140,31 +149,28 @@ func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorks
 	raw, _ := profile.SettingsJSON(storage)
 	if json.Valid(raw) {
 		if !workspaceOnly {
-			scan(raw, file, nil, append(schemas.PropertyNames(false, ""), "experimental"))
+			scan(raw, file, nil)
 		}
 		if !globalOnly {
 			var layers struct{ Workspaces json.RawMessage }
 			_ = json.Unmarshal(raw, &layers)
-			names := schemas.PropertyNames(false, "workspace")
 			root := repositoryRoot(cwd)
 			if canonical, err := filepath.EvalSymlinks(root); err == nil {
 				root = canonical
 			}
 			for path, local := range objectFields(layers.Workspaces) {
 				if allWorkspaces || path == root {
-					scan(local, file, &path, names)
+					scan(local, file, &path)
 				}
 			}
 		}
 	}
 	if !globalOnly && !workspaceOnly {
 		project, name, _ := profile.ProjectSettingsJSON(cwd)
-		known := schemas.PropertyNames(true, "")
+		scan(project, name, nil)
 		for key := range objectFields(project) {
 			if fix := projectSettingFix(key, name); fix != "" {
 				ignored = append(ignored, ignoredProjectSetting{name, key, fix})
-			} else {
-				check(key, "", name, nil, known)
 			}
 		}
 	}
