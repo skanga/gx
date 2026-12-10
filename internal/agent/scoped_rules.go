@@ -62,3 +62,24 @@ func (d scopedDelivery) notes(rules []workspace.ScopedRule) []model.BoundaryNote
 	}
 	return notes
 }
+
+func (d scopedDelivery) attachmentNotes(w *workspace.Workspace, uris []string, images []model.Image) ([]model.BoundaryNote, error) {
+	var paths []string
+	for _, im := range images {
+		if im.LocalPath != "" {
+			paths = append(paths, im.LocalPath)
+		}
+	}
+	if len(paths) == 0 && len(uris) == 0 {
+		return nil, nil
+	}
+	rules, omissions, err := w.AttachmentRules(uris, paths)
+	if err != nil {
+		return nil, err
+	}
+	notes := d.notes(rules)
+	if omissions != "" {
+		notes = append(notes, model.BoundaryNote{Text: omissions, Sources: []model.NoteSource{}})
+	}
+	return notes, nil
+}

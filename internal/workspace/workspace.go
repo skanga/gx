@@ -438,7 +438,12 @@ func (w *Workspace) instructions(path string, scoped *[]ScopedRule) (string, err
 			dirs = append(dirs, filepath.Join(dirs[len(dirs)-1], part))
 		}
 	}
-	return w.collectInstructionBlocks(dirs, scoped)
+	text, markers, err := w.collectInstructionBlocks(dirs, scoped, false)
+	if scoped != nil && len(*scoped) > 0 && markers != "" {
+		last := &(*scoped)[len(*scoped)-1]
+		last.Content += "\n\n" + markers
+	}
+	return strings.TrimSpace(text + "\n\n" + markers), err
 }
 
 type Action struct {

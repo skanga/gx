@@ -33,8 +33,7 @@ func localResourcePath(raw string) string {
 
 // collectResourceFolders records each ancestor's shortest distance to an
 // attachment. An absolute file outside the workspace has no applicable rules.
-func (w *Workspace) collectResourceFolders(uri string, distances map[string]int) bool {
-	path := localResourcePath(uri)
+func (w *Workspace) collectResourceFolders(path string, distances map[string]int) bool {
 	if path == "" {
 		return false
 	}
@@ -58,6 +57,18 @@ func (w *Workspace) collectResourceFolders(uri string, distances map[string]int)
 // ResourceInstructions selects folder rules for editor attachments. The editor
 // supplies the attachment text. Only AGENTS.md files are opened here.
 func (w *Workspace) ResourceInstructions(uris []string) (string, error) {
+	return w.resourceInstructions(uris, nil, nil)
+}
+
+// AttachmentRules returns the local rule files and any omissions for this prompt.
+// Image paths come from local file selection. Editor source references are opaque.
+func (w *Workspace) AttachmentRules(uris, imagePaths []string) ([]ScopedRule, string, error) {
+	var rules []ScopedRule
+	notices, err := w.resourceInstructions(uris, imagePaths, &rules)
+	return rules, notices, err
+}
+
+func (w *Workspace) resourceInstructions(uris, imagePaths []string, rules *[]ScopedRule) (string, error) {
 	if w.OmitInstructions {
 		return "", nil
 	}
@@ -71,8 +82,13 @@ func (w *Workspace) ResourceInstructions(uris []string) (string, error) {
 			w.ContextNotice(text)
 		}
 	}
+	for _, path := range imagePaths {
+		if filepath.IsAbs(path) {
+			w.collectResourceFolders(path, distances)
+		}
+	}
 	for _, uri := range uris {
-		if w.collectResourceFolders(uri, distances) {
+		if w.collectResourceFolders(localResourcePath(uri), distances) {
 			continue
 		}
 		if omissions[uri] {
@@ -155,12 +171,15 @@ func (w *Workspace) ResourceInstructions(uris []string) (string, error) {
 		notes = append(notes, w.instructionOmission(file, file, "selection cap", "reduce applicable AGENTS.md files"))
 	}
 	slices.SortFunc(selected, func(a, b string) int { return cmp.Or(cmp.Compare(depth(a), depth(b)), strings.Compare(a, b)) })
-	scoped, err := w.instructionBlocks(selected)
+	scoped, markers, err := w.collectInstructionBlocks(selected, rules, true)
 	if err != nil {
 		return "", err
 	}
-	if scoped != "" {
+	if rules == nil && scoped != "" {
 		notes = append(notes, scoped)
+	}
+	if markers != "" {
+		notes = append(notes, markers)
 	}
 	return strings.Join(notes, "\n\n"), nil
 }

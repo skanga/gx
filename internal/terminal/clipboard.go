@@ -164,6 +164,7 @@ end run`
 		return nil, err
 	}
 	img, err := attachment.LoadImage(dir, "clipboard.png")
+	img.LocalPath = "" // Clipboard images have no source folder.
 	return &img, err
 }
 

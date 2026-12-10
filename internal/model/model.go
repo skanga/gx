@@ -23,6 +23,7 @@ type Usage struct {
 // Image holds a snapshot so resumed turns do not depend on the original file.
 type Image struct {
 	Name, MediaType, Base64 string
+	LocalPath               string `json:",omitempty"` // A user-selected file whose folder supplies project rules.
 	DroppedDigest           string `json:",omitempty"` // SHA-256 of an image fx removed from its retained window.
 	SourceRef               string `json:",omitempty"` // Opaque editor reference for retrieving the original image.
 	SavedPath               string `json:"-"`          // Absolute location on the outbound request copy.
@@ -146,14 +147,15 @@ type ToolboxNoted struct {
 
 type Message struct {
 	// Byte offsets ending stable instruction blocks in an outbound system message.
-	CacheBreaks   [2]int         `json:"-"`
-	ToolboxMenu   *ToolboxMenu   `json:",omitempty"`
-	ToolboxNoted  *ToolboxNoted  `json:",omitempty"`
-	BoundaryNotes []BoundaryNote `json:",omitempty"`
-	RuntimeBlocks []string       `json:",omitempty"` // Original fx system-message boundaries.
-	RuntimeBase   string         `json:",omitempty"` // Frozen instructions captured at this boundary.
-	RuntimeUpdate string         `json:",omitempty"` // Later instructions applied after this boundary.
-	RuntimeNote   bool           `json:"-"`          // In-conversation system note projected for the provider.
+	CacheBreaks          [2]int         `json:"-"`
+	ToolboxMenu          *ToolboxMenu   `json:",omitempty"`
+	ToolboxNoted         *ToolboxNoted  `json:",omitempty"`
+	BoundaryNotes        []BoundaryNote `json:",omitempty"`
+	SteeringRulesChecked bool           `json:",omitempty"`
+	RuntimeBlocks        []string       `json:",omitempty"` // Original fx system-message boundaries.
+	RuntimeBase          string         `json:",omitempty"` // Frozen instructions captured at this boundary.
+	RuntimeUpdate        string         `json:",omitempty"` // Later instructions applied after this boundary.
+	RuntimeNote          bool           `json:"-"`          // In-conversation system note projected for the provider.
 	// Gateway GPT turns retain their effort decision across retries and resume.
 	ClientTurnID   string `json:",omitempty"`
 	TurnEffort     string `json:",omitempty"`

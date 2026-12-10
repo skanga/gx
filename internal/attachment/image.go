@@ -107,7 +107,11 @@ func LoadImagePath(root, path string) (model.Image, error) {
 	if err != nil {
 		return img, err
 	}
-	return ImageFromBytes(filepath.Base(path), data)
+	img, err = ImageFromBytes(filepath.Base(path), data)
+	if err == nil {
+		img.LocalPath, err = filepath.Abs(path)
+	}
+	return img, err
 }
 
 func ImageFromBytes(name string, data []byte) (model.Image, error) {

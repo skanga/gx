@@ -2511,6 +2511,86 @@ def editor_resource_context():
             assert "reason=oversized rule file" in notices and "reason=selection cap" in notices
 
 
+def editor_attachment_rule_history():
+    workspace = tmp / "editor-attachment-history"
+    state = tmp / "editor-attachment-state"
+    docs, other = workspace / "docs", workspace / "other"
+    docs.mkdir(parents=True)
+    other.mkdir()
+    (workspace / "AGENTS.md").write_text("ROOT_ATTACHMENT_RULE")
+    rules = docs / "AGENTS.md"
+    rules.write_text("DOCS_ATTACHMENT_RULE\n")
+    (other / "AGENTS.md").write_text("OTHER_ATTACHMENT_RULE\n")
+
+    def attach(folder, name):
+        return {"type": "resource", "resource": {
+            "uri": (folder / name).as_uri(), "text": "Unsaved " + name}}
+
+    def prompt(blocks):
+        requests.clear()
+        send("session/prompt", {"sessionId": sid, "prompt": blocks}, "prompt")
+        reply, _ = receive("prompt")
+        assert reply["result"]["stopReason"] == "end_turn", reply
+        return requests[0]["messages"]
+
+    steps.clear()
+    with editor_process(workspace, state, server.server_port if server else 80) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        opening = prompt([{"type": "text", "text": "Hello."}])
+        first = prompt([attach(docs, "one.md"), attach(docs, "two.md")])
+        block = '<scoped-rules from="docs/AGENTS.md" scope="docs">\nDOCS_ATTACHMENT_RULE\n</scoped-rules>'
+        assert first[:len(opening)] == opening
+        assert first[-1]["content"].endswith(block) and "Unsaved two.md" in first[-1]["content"]
+        assert str(first).count("DOCS_ATTACHMENT_RULE") == 1
+        again = prompt([attach(docs, "three.md")])
+        assert again[:len(first)] == first
+        assert "Unsaved three.md" in again[-1]["content"] and "<scoped-rules-reminder" in again[-1]["content"]
+        assert str(again).count("DOCS_ATTACHMENT_RULE") == 1
+
+    with editor_process(workspace, state, server.server_port if server else 80) as (_, send, receive):
+        send("session/load", {"cwd": str(workspace), "sessionId": sid}, "load")
+        assert "result" in receive("load")[0]
+        mixed = prompt([attach(docs, "four.md"), attach(other, "x.md")])
+        assert mixed[:len(again)] == again
+        text = mixed[-1]["content"]
+        assert text.index("Unsaved x.md") < text.index("OTHER_ATTACHMENT_RULE") < text.index("<scoped-rules-reminder")
+        rules.write_text("REVISED_ATTACHMENT_RULE\n")
+        changed = prompt([attach(docs, "five.md")])
+        assert changed[:len(mixed)] == mixed
+        assert "The rules below replace the earlier copy" in changed[-1]["content"]
+        assert changed[-1]["content"].endswith(block.replace("DOCS_ATTACHMENT_RULE", "REVISED_ATTACHMENT_RULE"))
+        (docs / "AGENTS.md").write_bytes(b"unreadable rule \xff")
+        invalid = prompt([attach(docs, "six.md")])
+        assert 'reason="unreadable rule file"' in invalid[-1]["content"] and "unreadable rule file" not in invalid[0]["content"]
+
+    gateway_state = tmp / "attachment-retry-state"
+    gateway_state.mkdir()
+    (gateway_state / "settings.json").write_text('{"session_titles":false}')
+    rules.write_text("RETRY_ATTACHMENT_RULE")
+    reply_frames = [{"type": "text-delta", "delta": "Read."},
+                    {"type": "finish", "finishReason": {"unified": "stop"}}]
+    port = server.server_port if server else 80
+    env = {"AI_GATEWAY_API_KEY": "other-fixture", "VERCEL_OIDC_TOKEN": "",
+           "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{port}"}
+    with editor_process(workspace, gateway_state, port,
+                        provider="gateway", model="native-model", extra_env=env) as (_, send, receive):
+        send("session/new", {"cwd": str(workspace)}, "new")
+        sid = receive("new")[0]["result"]["sessionId"]
+        start = len(other_requests)
+        other_replies.extend([(503, {}), reply_frames, reply_frames])
+        for name in ("retry-attachment.md", "next-attachment.md"):
+            send("session/prompt", {"sessionId": sid, "prompt": [attach(docs, name)]}, "prompt")
+            result, _ = receive("prompt")
+            assert result.get("result", {}).get("stopReason") == "end_turn", result
+        first, retried, following = other_requests[start:]
+        assert first == retried and str(retried).count("RETRY_ATTACHMENT_RULE") == 1
+        assert str(following).count("RETRY_ATTACHMENT_RULE") == 1
+        assert "<scoped-rules-reminder" in str(following[-1])
+        del other_requests[start:]
+        del other_choices[start:]
+
+
 def editor_parallel_approvals():
     workspace = tmp / "parallel-approvals"
     workspace.mkdir()
@@ -3014,6 +3094,7 @@ editor_context_notice(False)
 editor_instruction_notice(False)
 editor_instruction_notice(True)
 editor_resource_context()
+editor_attachment_rule_history()
 editor_system_prompt()
 editor_image_references()
 editor_durable_recovery(1)
@@ -4928,16 +5009,21 @@ t.send(b"Run the held command.")
 t.expect(b"Running touch")
 t.wait_for((repo / "steer-start").exists, "steer-start shell marker")
 pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="
-(repo / "steer.png").write_bytes(base64.b64decode(pixel))
-t.send(b"/image steer.png")
+steer_dir = repo / "steer-images"
+steer_dir.mkdir()
+steer_rules = steer_dir / "AGENTS.md"
+steer_rules.write_text("RULE_BEFORE_STEERING")
+(steer_dir / "steer.png").write_bytes(base64.b64decode(pixel))
+t.send(b"/image steer-images/steer.png")
 t.expect(b"attached image: steer.png")
-(repo / "steer.png").unlink()
+(steer_dir / "steer.png").unlink()
 t.send(b"Use the updated result")
 t.expect("┃ \x1b[1mUse the updated result".encode())
 os.write(t.fd, b"\x1b[A")
 t.expect(b"gx> Use the updated result")
 t.send(b" in the summary.")
 t.expect("┃ \x1b[1mUse the updated result in the summary.".encode())
+steer_rules.write_text("RULE_AT_STEERING_DELIVERY")
 (repo / "steer-release").touch()
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
@@ -4951,6 +5037,8 @@ assert suffix[1]["role"] == "user", suffix
 steer_text, steer_image = suffix[1]["content"]
 assert "<user_steering>" in steer_text["text"] and "in the summary." in steer_text["text"], suffix
 assert steer_image["image_url"]["url"] == "data:image/png;base64," + pixel
+assert 'from="steer-images/AGENTS.md"' in steer_text["text"] and steer_text["text"].count("RULE_AT_STEERING_DELIVERY") == 1
+assert "RULE_BEFORE_STEERING" not in str(requests)
 detail = subprocess.check_output([binary, "session", sid, "--json"], env=dict(env, **steer_home), cwd=repo)
 saved_execution = json.loads(detail)["history"][0]["execution"]
 assert [(r["after_tool_step_count"], r["after_steering_count"]) for r in saved_execution["model_calls"]] == [(0, 0), (1, 1)]

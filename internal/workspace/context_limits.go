@@ -101,23 +101,29 @@ func loadProfileLimits(layers []profile.SettingsLayer) (ContextLimits, error) {
 }
 
 // Validate all input while retaining only the configured UTF-8 prefix.
-func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedRule) (text, marker string, err error) {
+func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedRule, attachment bool) (text, marker string, err error) {
 	limit, source := w.ContextLimits.Resolve(instructionFile, 64<<10)
+	readError := func(err error) (string, string, error) {
+		if attachment {
+			return "", w.instructionOmission(sourcePath, rel, "unreadable rule file", "make the rule file readable UTF-8"), nil
+		}
+		return "", "", err
+	}
 	f, err := w.openTextFile(file)
 	if err != nil {
-		return "", "", err
+		return readError(err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", "", err
+		return readError(err)
 	}
 	if info.Size() > emergencyContextBytes {
 		return "", w.instructionOmission(sourcePath, rel, "oversized rule file", fmt.Sprintf("keep the rule file smaller than %d bytes", emergencyContextBytes)), nil
 	}
 	content, err := boundedFileText(f, info, limit)
 	if err != nil {
-		return "", "", err
+		return readError(err)
 	}
 	if w.AllowInstruction != nil && strings.TrimSpace(content) != "" {
 		allow, err := w.AllowInstruction(sourcePath, info)
@@ -143,7 +149,7 @@ func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedR
 		for i, v := range []uint64{size, mtime, ctime, inode} {
 			binary.NativeEndian.PutUint64(data[i*8:], v)
 		}
-		*rule = ScopedRule{Source: model.NoteSource{Path: sourcePath, Stamp: (toolboxWyhash(data[:]) & ((1 << 53) - 1)) | 1}, Relative: filepath.ToSlash(rel), Content: model.EscapeCarriedTags(content)}
+		*rule = ScopedRule{Source: model.NoteSource{Path: sourcePath, Stamp: (toolboxWyhash(data[:]) & ((1 << 53) - 1)) | 1}, Relative: filepath.ToSlash(rel), Content: model.EscapeCarriedTags(strings.Trim(content, " \t\r\n"))}
 	}
 	return fmt.Sprintf("\n[%s]\n%s\n", model.ContextScalar(filepath.ToSlash(rel)), model.EscapeCarriedTags(content)), marker, nil
 }
@@ -155,16 +161,12 @@ func (w *Workspace) instructionOmission(path, rel, reason, repair string) string
 	return fmt.Sprintf("<project-rules-omitted from=\"%s\" reason=\"%s\" />", model.ContextScalar(filepath.ToSlash(rel)), reason)
 }
 
-func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
-	return w.collectInstructionBlocks(dirs, nil)
-}
-
 type ScopedRule struct {
 	Source            model.NoteSource
 	Relative, Content string
 }
 
-func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule) (string, error) {
+func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule, attachment bool) (string, string, error) {
 	var files []string
 	for _, dir := range dirs {
 		file := filepath.Join(dir, "AGENTS.md")
@@ -173,7 +175,7 @@ func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule
 			continue
 		}
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		files = append(files, file)
 	}
@@ -192,19 +194,19 @@ func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule
 		file := files[i]
 		resolved, err := w.resolve(file)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if root := w.containingRoot(file); root == "" || w.containingRoot(resolved) != root {
-			return "", fmt.Errorf("instruction file resolves outside workspace: %s", file)
+			return "", "", fmt.Errorf("instruction file resolves outside workspace: %s", file)
 		}
 		rel, _ := w.relative(file)
 		var rule *ScopedRule
 		if scoped != nil && filepath.Dir(file) != w.Root {
 			rule = &rules[i]
 		}
-		block, marker, err := w.instructionBlock(resolved, file, rel, rule)
+		block, marker, err := w.instructionBlock(resolved, file, rel, rule, attachment)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if marker != "" {
 			markers = append(markers, strings.TrimSpace(marker))
@@ -232,11 +234,7 @@ func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule
 			*scoped = append(*scoped, r)
 		}
 	}
-	if scoped != nil && len(*scoped) > 0 && len(markers) > 0 {
-		last := &(*scoped)[len(*scoped)-1]
-		last.Content += "\n\n" + strings.Join(markers, "\n\n")
-	}
-	return strings.TrimSpace(result + "\n\n" + strings.Join(markers, "\n\n")), nil
+	return result, strings.Join(markers, "\n\n"), nil
 }
 
 // Validate the resource through the safety ceiling and retain a line-safe

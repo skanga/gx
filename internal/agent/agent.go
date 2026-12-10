@@ -853,13 +853,17 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 	}
 	turnWorkspace.AllowInstruction = a.instructionFilter(ctx)
-	if len(uris) > 0 {
-		note, err := turnWorkspace.ResourceInstructions(uris)
+	var attachmentNotes []model.BoundaryNote
+	var attachedStamps map[string]uint64
+	if !resume && (len(uris) > 0 || len(images) > 0) {
+		prior, last := a.Session.ScopedRuleStamps()
+		maps.Copy(prior, last)
+		attachedStamps = make(map[string]uint64)
+		delivery := scopedDelivery{prior: prior, batch: attachedStamps}
+		var err error
+		attachmentNotes, err = delivery.attachmentNotes(&turnWorkspace, uris, images)
 		if err != nil {
 			return err
-		}
-		if note != "" {
-			promptContext = strings.TrimSpace(promptContext + "\n\n" + note)
 		}
 	}
 	instructions, err := turnWorkspace.Instructions(".")
@@ -950,7 +954,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			displaced = a.Session.InterruptedTurn()
 		}
 		fresh := a.Session.CanGenerateTitle()
-		m := model.Message{Role: "user", ClientTurnID: a.ClientTurnID, TurnEffort: gatewayEffort, ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, ContextNote: promptContext}
+		m := model.Message{Role: "user", ClientTurnID: a.ClientTurnID, TurnEffort: gatewayEffort, ChildWorkID: a.childWorkID, ChildMail: a.children != nil && a.children.delivering, Content: prompt, Images: images, SkillSpans: spans, ContextNote: promptContext, BoundaryNotes: attachmentNotes}
 		if a.children != nil && a.children.nextPrompt != nil {
 			accepted := a.children.nextPrompt
 			m.SkillContext, m.SkillLoad, m.SentAtMS = accepted.SkillContext, accepted.SkillLoad, accepted.SentAtMS
@@ -1134,6 +1138,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	seenInstructions := map[string]bool{instructions: true, "": true}
 	var delivery scopedDelivery
 	delivery.prior, delivery.current = a.Session.ScopedRuleStamps()
+	maps.Copy(delivery.current, attachedStamps)
 	refold := a.Session.NeedsReasoningRefold()
 	var silentSteps, stopContinuations int
 	var askedSummary, continuedText, emptyNudged bool
@@ -1212,6 +1217,17 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				requestErr = session.ErrSteered
 			}
 		}()
+		for _, input := range a.Session.UncheckedSteeringImages() {
+			steer := scopedDelivery{prior: delivery.prior, current: delivery.current, batch: make(map[string]uint64)}
+			notes, err := steer.attachmentNotes(&turnWorkspace, nil, input.Images)
+			if err != nil {
+				return model.Message{}, err
+			}
+			if err := a.Session.SaveSteeringRuleNotes(input.Index, notes); err != nil {
+				return model.Message{}, err
+			}
+			maps.Copy(delivery.current, steer.batch)
+		}
 		partial.Reset()
 		if refold {
 			rebuilt, err = compact(requestCtx, 0, nil)

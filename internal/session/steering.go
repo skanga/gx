@@ -523,3 +523,43 @@ func appendResultFeedback(messages []model.Message, callID string, comments []st
 	}
 	return messages
 }
+
+type SteeringImages struct {
+	Index  int
+	Images []model.Image
+}
+
+// UncheckedSteeringImages runs after StartRequest has placed pending input.
+// Taking input back before placement therefore never loads its folder rules.
+func (s *Session) UncheckedSteeringImages() []SteeringImages {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	msgs := s.state.Messages
+	var inputs []SteeringImages
+	for i := len(msgs) - 1; i >= 0 && msgs[i].Role == "steering"; i-- {
+		m := msgs[i]
+		if !m.SteeringRulesChecked && slices.ContainsFunc(m.Images, func(im model.Image) bool { return im.LocalPath != "" }) {
+			inputs = append(inputs, SteeringImages{Index: i, Images: slices.Clone(m.Images)})
+		}
+	}
+	slices.Reverse(inputs)
+	return inputs
+}
+
+// SaveSteeringRuleNotes freezes the selection before sending a provider request.
+func (s *Session) SaveSteeringRuleNotes(index int, notes []model.BoundaryNote) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	if index < 0 || index >= len(next.Messages) || next.Messages[index].Role != "steering" {
+		return errors.New("steering message is missing")
+	}
+	if next.Messages[index].SteeringRulesChecked {
+		return nil
+	}
+	next.Messages = slices.Clone(next.Messages)
+	m := &next.Messages[index]
+	m.BoundaryNotes = append(slices.Clip(m.BoundaryNotes), notes...)
+	m.SteeringRulesChecked = true
+	return s.saveMetadata(next)
+}
