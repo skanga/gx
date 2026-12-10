@@ -406,7 +406,7 @@ For storage across processes, `sdk/durable/world.mjs` accepts an application-sup
 
 For an xterm.js frontend connected to a gx process through a pseudoterminal, import `xtermAdapter` from `sdk/xterm.mjs`. Forward PTY output to `adapter.write(bytes)`, send both `adapter.onData(send)` and `adapter.onKeyData(send)` to the PTY, and use `adapter.onResize(({ cols, rows }) => resize(cols, rows))` to update its dimensions. Each subscription returns an unsubscribe function. The Node entry point also exports the adapter.
 
-To discover AI Gateway language model IDs before opening an engine, import `listModels` from `sdk/node.mjs` and call `await listModels({ apiKey })`. It returns the IDs in sorted order and accepts an optional `fetch` implementation.
+To discover AI Gateway language model IDs before opening an engine, import `listModels` from `sdk/browser.mjs` or `sdk/node.mjs` and call `await listModels({ apiKey })`. It returns the IDs in sorted order and accepts an optional `fetch` implementation. The browser module also exports in-memory persistence and the xterm adapter.
 
 A Node prompt accepts text, resources, and up to eight PNG, JPEG, GIF, or WebP images.
 For example, pass `[{ type: "text", text: "Explain this screenshot." }, { type: "image", data: pngBuffer, mimeType: "image/png" }]`.

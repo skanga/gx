@@ -30,9 +30,14 @@ jobs:
         with:
           node-version: 22
       - run: node --test sdk/durable.test.mjs sdk/journal.test.mjs sdk/chatgpt.test.mjs sdk/grok.test.mjs sdk/mcp.test.mjs sdk/models.test.mjs sdk/model-choice.test.mjs sdk/skills.test.mjs sdk/subscription.test.mjs sdk/xterm.test.mjs
+      - name: Exercise the browser SDK in Chrome
+        if: runner.os == 'Linux'
+        run: |
+          google-chrome --headless --allow-file-access-from-files --dump-dom "file://$PWD/sdk/testdata/browser-models.html" > "$RUNNER_TEMP/browser-models.out"
+          grep -F '<body data-result="passed">' "$RUNNER_TEMP/browser-models.out"
       - name: Check SDK adapter declarations
         if: runner.os == 'Linux'
-        run: npm exec --yes --package=typescript@5.9.3 -- tsc --noEmit --strict --module nodenext --target es2022 --exactOptionalPropertyTypes --noUncheckedIndexedAccess sdk/adapters.test.mts sdk/durable/*.d.mts
+        run: npm exec --yes --package=typescript@5.9.3 -- tsc --noEmit --strict --module nodenext --target es2022 --exactOptionalPropertyTypes --noUncheckedIndexedAccess sdk/adapters.test.mts sdk/browser.d.mts sdk/durable/*.d.mts
       - if: runner.os == 'Linux'
         run: node sdk/adapters.test.mts
       - run: go env GOOS GOARCH

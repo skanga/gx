@@ -7,33 +7,13 @@ export type { GxKeyEventLike, GxTerminalAdapter, GxXtermLike } from './xterm.mjs
 
 import type { Duplex } from 'node:stream';
 
-export class FxJournalVersionError extends Error { readonly code: 'FX_JOURNAL_VERSION' }
-
-export class FxFencedError extends Error { readonly code: 'FX_FENCED' }
-
-export interface JournalRecord { cursor: string; data: Uint8Array }
-export interface Persistence {
-  load(): Promise<{ checkpoint?: { through: string; data: ArrayBuffer | ArrayBufferView }; journal?: Iterable<JournalRecord> | AsyncIterable<JournalRecord>; head?: string | null }>;
-  append(input: { expected: string | null; idempotencyKey: string; data: Uint8Array; barrier: boolean; marks?: Record<string, string | boolean>[] }): Promise<{ cursor: string }>;
-  saveCheckpoint?(input: { through: string; data: Uint8Array }): Promise<void>;
-  marks?: boolean;
-}
-export interface MemoryPersistence extends Persistence {
-  readonly records: (JournalRecord & { idempotencyKey: string })[];
-  readonly checkpoint: { through: string; data: Uint8Array } | null;
-  load(): Promise<{ checkpoint?: { through: string; data: Uint8Array }; journal: JournalRecord[] }>;
-  append(input: { expected: string | null; idempotencyKey: string; data: Uint8Array; barrier: boolean }): Promise<{ cursor: string }>;
-  saveCheckpoint(input: { through: string; data: Uint8Array }): Promise<void>;
-}
-export function createMemoryPersistence(): MemoryPersistence;
+import type { Persistence } from './memory-persistence.mjs';
+export { createMemoryPersistence, FxFencedError, FxJournalVersionError } from './memory-persistence.mjs';
+export type { Persistence, MemoryPersistence, JournalRecord } from './memory-persistence.mjs';
+export { listModels } from './models.mjs';
+export type { GxListModelsOptions } from './models.mjs';
 
 type JournalInput = ArrayBuffer | ArrayBufferView | { cursor: string; data: ArrayBuffer | ArrayBufferView };
-export interface GxListModelsOptions {
-  apiKey: string;
-  fetch?: typeof globalThis.fetch;
-}
-export function listModels(options: GxListModelsOptions): Promise<string[]>;
-
 type ModelTuning = { effort?: string; fast?: boolean; ultrafast?: boolean };
 export type GxModelChoice = string | ({ id: string } & ModelTuning);
 type ModelOptions =
