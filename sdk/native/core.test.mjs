@@ -237,16 +237,25 @@ test('a withdrawn editor permission aborts only its own confirmation', { timeout
   }
 });
 
-test('a slow turn reader bounds unread output and cancellation releases the pipe', { timeout: 10000 }, async () => {
+async function editorFixture(t, options = {}) {
   const requests = new PassThrough();
   const responses = new PassThrough();
+  t.after(() => { responses.end(); requests.end(); });
   const frames = createInterface({ input: requests })[Symbol.asyncIterator]();
   const next = async () => JSON.parse((await frames.next()).value);
   const wire = frame => JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n';
   const send = frame => responses.write(wire(frame));
-  let pressure, discarded, cancelOnPressure, turn, confirmations = 0;
   const connected = connectEngine(Duplex.from({ writable: requests, readable: responses }), {
-    workspace: process.cwd(),
+    workspace: process.cwd(), ...options,
+  });
+  send({ id: (await next()).id, result: { agentInfo: {} } });
+  send({ id: (await next()).id, result: { sessionId: 'fixture' } });
+  return { engine: await connected, next, send, wire, responses };
+}
+
+test('a slow turn reader bounds unread output and cancellation releases the pipe', { timeout: 10000 }, async t => {
+  let pressure, discarded, cancelOnPressure, turn, confirmations = 0;
+  const { engine, next, send, wire, responses } = await editorFixture(t, {
     confirm() { confirmations++; return true; },
     onEvent(event) {
       if (event.type === 'output.backpressure') {
@@ -256,88 +265,102 @@ test('a slow turn reader bounds unread output and cancellation releases the pipe
       if (event.type === 'output.discarded') discarded = event.bytes;
     },
   });
-  try {
-    send({ id: (await next()).id, result: { agentInfo: {} } });
-    send({ id: (await next()).id, result: { sessionId: 'pressure' } });
-    const engine = await connected;
-    const delta = text => wire({ method: 'session/update', params: { sessionId: 'pressure',
-      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
-    for (const [part, count, cancel] of [['界', 300, false], ['😀'.repeat(4096), 80, true]]) {
-      pressure = Promise.withResolvers();
-      cancelOnPressure = cancel;
-      turn = engine.prompt('stream');
-      const prompt = await next();
-      const payload = Array.from({ length: count }, (_, i) => part + i);
-      const permission = cancel ? wire({ id: 41, method: 'session/request_permission', params: {
-        sessionId: 'pressure', toolCall: { toolCallId: 'late' }, options: [{ optionId: 'allow_once' }],
-      } }) : '';
-      responses.write(payload.map(delta).join('') + permission +
-        wire({ id: prompt.id, result: { stopReason: 'end_turn', usage: {} } }));
-      const { bufferedBytes, bufferedEvents } = await pressure.promise;
-      assert.ok(bufferedBytes <= 1024 * 1024);
-      if (cancel) {
-        assert.ok(bufferedEvents > 0 && bufferedEvents < 80);
-        assert.equal((await next()).method, 'session/cancel');
-        assert.equal((await turn.result).stopReason, 'cancelled');
-        assert.ok(discarded > 0);
-        assert.equal(confirmations, 0);
-      } else {
-        assert.equal(bufferedEvents, 256);
-        const received = [];
-        for await (const event of turn) received.push(event.delta);
-        assert.deepEqual(received, payload);
-        assert.equal((await turn.result).stopReason, 'end_turn');
-      }
-    }
-    // One frame may exceed the unread-byte budget. Split it inside a UTF-8
-    // character to exercise framing independently from the event limit.
-    turn = engine.prompt('one large frame');
-    const largePrompt = await next();
-    const text = '界'.repeat(400000);
-    const bytes = Buffer.from(delta(text));
-    const split = bytes.indexOf(Buffer.from('界')) + 1;
-    responses.write(bytes.subarray(0, split));
-    await new Promise(resolve => setImmediate(resolve));
-    responses.write(bytes.subarray(split));
-    send({ id: largePrompt.id, result: { stopReason: 'end_turn', usage: {} } });
-    const largeReader = turn[Symbol.asyncIterator]();
-    assert.equal((await largeReader.next()).value.delta, text);
-    assert.equal((await largeReader.next()).done, true);
-    turn = engine.prompt('tool previews');
-    const previewPrompt = await next();
-    const exact = { v: 'x'.repeat(65536 - Buffer.byteLength(JSON.stringify({ v: '' }))) };
-    const inputs = [exact, { v: exact.v + 'x' }, { v: '😀'.repeat(40000) }, null];
-    for (const [index, rawInput] of inputs.entries()) {
-      send({ method: 'session/update', params: { sessionId: 'pressure', update: {
-        sessionUpdate: 'tool_call', toolCallId: String(index), toolName: 'probe', rawInput,
-      } } });
-    }
-    send({ id: previewPrompt.id, result: { stopReason: 'end_turn', usage: {} } });
-    const previews = [];
-    for await (const event of turn) previews.push(event);
-    assert.equal(previews.length, inputs.length);
-    assert.deepEqual(previews[0], { type: 'tool_start', id: '0', name: 'probe', input: exact });
-    assert.deepEqual(previews[3], { type: 'tool_start', id: '3', name: 'probe' });
-    for (const index of [1, 2]) {
-      const preview = previews[index];
-      assert.equal(preview.inputTruncated, true);
-      assert.equal('input' in preview, false);
-      assert.ok(JSON.stringify(inputs[index]).startsWith(preview.inputPreview));
-      assert.ok(Buffer.byteLength(preview.inputPreview) <= 65536);
-      assert.ok(Buffer.byteLength(preview.inputPreview) > 65532);
-    }
-    // Throwing into an iterator cancels even with a read already pending.
-    turn = engine.prompt('wait');
+  const delta = text => wire({ method: 'session/update', params: { sessionId: 'fixture',
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+  for (const [part, count, cancel] of [['界', 300, false], ['😀'.repeat(4096), 80, true]]) {
+    pressure = Promise.withResolvers();
+    cancelOnPressure = cancel;
+    turn = engine.prompt('stream');
     const prompt = await next();
-    const reader = turn[Symbol.asyncIterator]();
-    const pending = reader.next();
-    const reason = new Error('stop reading');
-    await assert.rejects(reader.throw(reason), err => err === reason);
-    assert.equal((await next()).method, 'session/cancel');
-    send({ id: prompt.id, result: { stopReason: 'cancelled', usage: {} } });
-    assert.equal((await pending).done, true);
-  } finally {
-    responses.end();
-    requests.end();
+    const payload = Array.from({ length: count }, (_, i) => part + i);
+    const permission = cancel ? wire({ id: 41, method: 'session/request_permission', params: {
+      sessionId: 'fixture', toolCall: { toolCallId: 'late' }, options: [{ optionId: 'allow_once' }],
+    } }) : '';
+    responses.write(payload.map(delta).join('') + permission +
+      wire({ id: prompt.id, result: { stopReason: 'end_turn', usage: {} } }));
+    const { bufferedBytes, bufferedEvents } = await pressure.promise;
+    assert.ok(bufferedBytes <= 1024 * 1024);
+    if (cancel) {
+      assert.ok(bufferedEvents > 0 && bufferedEvents < 80);
+      assert.equal((await next()).method, 'session/cancel');
+      assert.equal((await turn.result).stopReason, 'cancelled');
+      assert.ok(discarded > 0);
+      assert.equal(confirmations, 0);
+    } else {
+      assert.equal(bufferedEvents, 256);
+      const received = [];
+      for await (const event of turn) received.push(event.delta);
+      assert.deepEqual(received, payload);
+      assert.equal((await turn.result).stopReason, 'end_turn');
+    }
+  }
+  // One frame may exceed the unread-byte budget. Split it inside a UTF-8
+  // character to exercise framing independently from the event limit.
+  turn = engine.prompt('one large frame');
+  const largePrompt = await next();
+  const text = '界'.repeat(400000);
+  const bytes = Buffer.from(delta(text));
+  const split = bytes.indexOf(Buffer.from('界')) + 1;
+  responses.write(bytes.subarray(0, split));
+  await new Promise(resolve => setImmediate(resolve));
+  responses.write(bytes.subarray(split));
+  send({ id: largePrompt.id, result: { stopReason: 'end_turn', usage: {} } });
+  const largeReader = turn[Symbol.asyncIterator]();
+  assert.equal((await largeReader.next()).value.delta, text);
+  assert.equal((await largeReader.next()).done, true);
+});
+
+test('tool starts carry either full arguments or a UTF-8 preview', async t => {
+  const { engine, next, send } = await editorFixture(t);
+  const turn = engine.prompt('tool previews');
+  const previewPrompt = await next();
+  const exact = { v: 'x'.repeat(65536 - Buffer.byteLength(JSON.stringify({ v: '' }))) };
+  const inputs = [exact, { v: exact.v + 'x' }, { v: '😀'.repeat(40000) }, null];
+  for (const [index, rawInput] of inputs.entries()) {
+    send({ method: 'session/update', params: { sessionId: 'fixture', update: {
+      sessionUpdate: 'tool_call', toolCallId: String(index), toolName: 'probe', rawInput,
+    } } });
+  }
+  send({ id: previewPrompt.id, result: { stopReason: 'end_turn', usage: {} } });
+  const previews = [];
+  for await (const event of turn) previews.push(event);
+  assert.equal(previews.length, inputs.length);
+  assert.deepEqual(previews[0], { type: 'tool_start', id: '0', name: 'probe', input: exact });
+  assert.deepEqual(previews[3], { type: 'tool_start', id: '3', name: 'probe' });
+  for (const index of [1, 2]) {
+    const preview = previews[index];
+    assert.equal(preview.inputTruncated, true);
+    assert.equal('input' in preview, false);
+    assert.ok(JSON.stringify(inputs[index]).startsWith(preview.inputPreview));
+    assert.ok(Buffer.byteLength(preview.inputPreview) <= 65536);
+    assert.ok(Buffer.byteLength(preview.inputPreview) > 65532);
+  }
+});
+
+test('throwing into the event iterator cancels a pending read', async t => {
+  const { engine, next, send } = await editorFixture(t);
+  const turn = engine.prompt('wait');
+  const prompt = await next();
+  const reader = turn[Symbol.asyncIterator]();
+  const pending = reader.next();
+  const reason = new Error('stop reading');
+  await assert.rejects(reader.throw(reason), err => err === reason);
+  assert.equal((await next()).method, 'session/cancel');
+  send({ id: prompt.id, result: { stopReason: 'cancelled', usage: {} } });
+  assert.equal((await pending).done, true);
+});
+
+test('the SDK reports fx stop reasons and optional usage counters', async t => {
+  const { engine, next, send } = await editorFixture(t);
+  for (const [wireName, sdkName] of [
+    ['end_turn', 'end_turn'], ['max_tokens', 'max_output_tokens'],
+    ['max_turn_requests', 'max_model_turns'], ['refusal', 'refused'],
+    ['cancelled', 'cancelled'], ['yielded', 'yielded'],
+  ]) {
+    const turn = engine.prompt('check the outcome');
+    const { id } = await next();
+    send({ id, result: { stopReason: wireName, usage: { inputTokens: 0, outputTokens: 23,
+      cacheReadTokens: null, reasoningTokens: 1.5, total: 23 } } });
+    assert.deepEqual(await turn.result, { stopReason: sdkName, usage: { inputTokens: 0, outputTokens: 23 } });
   }
 });

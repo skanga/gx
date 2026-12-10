@@ -34,9 +34,18 @@ export type GxTurnEvent =
   | { type: 'tool_start'; id: string; name: string; input?: undefined; inputTruncated: true; inputPreview: string }
   | { type: 'tool_end'; id: string; name: string; content?: string; isError: boolean };
 
+export type GxStopReason = 'end_turn' | 'max_output_tokens' | 'max_model_turns' | 'refused' | 'cancelled' | 'yielded';
+export interface GxUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+}
+
 export interface GxTurn extends AsyncIterable<GxTurnEvent> {
   readonly id: string | null;
-  result: Promise<{ stopReason: string; usage: Record<string, number> }>;
+  result: Promise<{ stopReason: GxStopReason; usage: GxUsage }>;
   yield(): Promise<void>;
   steer(input: string | readonly { type: 'text'; text: string }[], id?: string): Promise<{ id: string }> & { readonly id: string };
   withdraw(id: string): Promise<'withdrawn' | 'already_placed'>;

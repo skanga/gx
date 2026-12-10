@@ -66,6 +66,9 @@ async function testOutputPressure() {
   assert.equal('input' in starts[0], false);
   assert.ok(Buffer.byteLength(starts[0].inputPreview) <= 65536);
   assert.equal(await readFile(join(workspace, 'preview.txt'), 'utf8'), '界'.repeat(24000));
+  const limited = await engine.prompt('Keep reaching the output limit.').result;
+  assert.equal(limited.stopReason, 'max_output_tokens');
+  assert.equal(limited.usage.outputTokens, 21);
 }
 
 async function testYield() {

@@ -77,6 +77,9 @@ func TestNodeEngineTurns(t *testing.T) {
 			}
 			requests++
 			if scenario == "pressure" {
+				if requests >= 6 {
+					return response(r, `{"choices":[{"delta":{"content":"Part."},"finish_reason":"length"}],"usage":{"prompt_tokens":5,"completion_tokens":7}}`), nil
+				}
 				if requests == 3 || requests == 5 {
 					return response(r, `{"choices":[{"delta":{"content":"Reused."},"finish_reason":"stop"}]}`), nil
 				}
@@ -201,7 +204,7 @@ func TestNodeEngineTurns(t *testing.T) {
 		if (run == 5 && requests != 2) || (run == 6 && requests != 1) {
 			t.Fatalf("checkpoint scenario %d made %d requests", run, requests)
 		}
-		if run == 7 && requests != 5 {
+		if run == 7 && requests != 8 {
 			t.Fatalf("output pressure scenario made %d requests", requests)
 		}
 		if run == 1 && requests != 5 {

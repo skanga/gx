@@ -79,6 +79,19 @@ function turnEvent(update, tools) {
   }
 }
 
+const sdkStopReasons = new Map([
+  ['max_tokens', 'max_output_tokens'], ['max_turn_requests', 'max_model_turns'], ['refusal', 'refused'],
+]);
+
+function turnResult(reply, cancelled) {
+  const usage = {};
+  for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']) {
+    if (Number.isSafeInteger(reply.usage?.[key])) usage[key] = reply.usage[key];
+  }
+  const stopReason = cancelled ? 'cancelled' : sdkStopReasons.get(reply.stopReason) ?? reply.stopReason;
+  return { stopReason, usage };
+}
+
 function steeringText(input) {
   const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
   if (!Array.isArray(blocks) || blocks.some(b => b?.type !== 'text' || typeof b.text !== 'string')) {
@@ -333,7 +346,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
         submitted = !controller.signal.aborted;
         return submitted;
       })
-        .then(reply => controller.signal.aborted ? { ...reply, stopReason: 'cancelled' } : reply)
+        .then(reply => turnResult(reply, controller.signal.aborted))
         .finally(() => {
           active = undefined;
           if (discardedBytes) emit('output.discarded', { reason: 'cancelled', bytes: discardedBytes });
