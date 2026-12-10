@@ -12386,6 +12386,15 @@ if sys.platform.startswith("linux"):
     assert b"gemini-paste-fixture" not in login.output
     assert gemini_key.read_bytes() == b"gemini-paste-fixture" and gemini_key.stat().st_mode & 0o777 == 0o600
     picker = Terminal(extra_env=gemini_env)
+    os.write(picker.fd, b"/login google api-key")
+    picker.expect(b"gx> /login google api-key")
+    picker.expect("❯ api-key".encode())
+    os.write(picker.fd, b"\x1b")
+    picker.expect(b"gx> /login google api-key")
+    os.write(picker.fd, b" x")
+    picker.expect(b"gx> /login google api-key x")
+    os.write(picker.fd, b"\x15")
+    picker.expect(b"gx> ")
     for action in ("cancel", "invalid", "inline"):
         if action == "inline":
             os.write(picker.fd, b"\x1b[200~/login google\tapi\x1b[201~")
@@ -12443,7 +12452,7 @@ if sys.platform.startswith("linux"):
     os.write(keys.fd, b"api\t ")
     keys.expect(b"gx> /provider gateway api-key ")
     keys.expect(b"AI_GATEWAY_API_KEY")
-    os.write(keys.fd, b"\x1b")
+    os.write(keys.fd, b"\x1b[D")
     keys.expect(b"gx> /provider gateway ")
     os.write(keys.fd, b"\r")
     keys.expect(b"gx> /provider gateway api-key ")

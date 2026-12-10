@@ -305,6 +305,33 @@ func TestProviderColumnArrows(t *testing.T) {
 	}
 }
 
+func TestProviderEscapePreservesDraftUntilTriggerChanges(t *testing.T) {
+	c := composer{
+		providerOptions: func() ([]string, string) { return []string{"chat", "google"}, "chat" },
+		googleMethods:   true,
+	}
+	for _, draft := range []string{"/provider goo", "/login google api-key", "/login google unknown"} {
+		c.set(draft)
+		c.slash.update(&c)
+		if !c.slashKey(27) || !c.slash.dismissed || len(c.slash.items) != 0 || string(c.text) != draft || c.atKeyMethod() {
+			t.Fatalf("Escape failed to dismiss picker for %q", draft)
+		}
+		c.edit(' ')
+		c.slash.update(&c)
+		if !c.slash.dismissed || len(c.slash.items) != 0 || c.slashKey(27) {
+			t.Fatal("editing the same provider query should leave it dismissed")
+		}
+		c.edit(21)
+		for _, r := range "/provider" {
+			c.edit(key(r))
+		}
+		c.slash.update(&c)
+		if c.slash.dismissed || len(c.slash.items) == 0 {
+			t.Fatal("returning to the slash command should reopen its picker")
+		}
+	}
+}
+
 func TestConfiguredVercelKeepsItsOwnProviderEntry(t *testing.T) {
 	c := composer{gatewayMethods: true, providerOptions: func() ([]string, string) { return []string{"gateway", "vercel"}, "vercel" }}
 	c.set("/login vercel")
@@ -333,7 +360,7 @@ func TestGoogleProviderMethods(t *testing.T) {
 		if string(c.text) != command+" google api-key" || !c.atKeyMethod() {
 			t.Fatal(string(c.text))
 		}
-		c.slashKey(27)
+		c.slashKey(c.providerArrow(left))
 		if string(c.text) != command+" " || c.slash.items[c.slash.selected].name != "google" {
 			t.Fatal("return to provider column", string(c.text), c.slash)
 		}

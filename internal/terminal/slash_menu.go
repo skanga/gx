@@ -141,6 +141,11 @@ func (m *slashMenu) update(c *composer) {
 		spelling, arg, hasArg = "/allowlist", strings.TrimLeft(rest, " \t"), true
 	}
 	name := canonicalSlashName(spelling)
+	providerMenu := hasArg && (name == "/provider" || name == "/login") && c.providerOptions != nil
+	previous, _, _ := strings.Cut(m.command, " ")
+	if (previous == "/provider" || previous == "/login") != providerMenu {
+		m.dismissed = false
+	}
 	copyMenu := name == "/copy" && c.copyReplies != nil
 	if (m.command == "/copy") != copyMenu {
 		m.dismissed = false
@@ -202,7 +207,6 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	providerMenu := hasArg && (name == "/provider" || name == "/login") && c.providerOptions != nil
 	argumentMenu := modelMenu || effortMenu || copyMenu || hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
@@ -215,7 +219,7 @@ func (m *slashMenu) update(c *composer) {
 			m.copyLabels = nil
 		}
 	}
-	if effortMenu || modelMenu {
+	if effortMenu || modelMenu || providerMenu {
 		m.command = spelling
 	}
 	if m.dismissed || !copyMenu && !modelMenu && !effortMenu && !providerMenu && c.cursor != len(c.text) {
@@ -598,7 +602,7 @@ func pickerArgument(text string) (token, rest string, separated bool) {
 }
 
 func (c *composer) atKeyMethod() bool {
-	if c.cursor != len(c.text) {
+	if c.slash.dismissed || c.cursor != len(c.text) {
 		return false
 	}
 	fields := strings.Fields(string(c.text))
@@ -622,7 +626,7 @@ func (c *composer) providerArrow(k key) key {
 		return k
 	}
 	if k == left && nested {
-		return 27
+		return backProviderColumn
 	}
 	if k == right && c.cursor == len(c.text) && len(c.slash.items) > 0 {
 		return '\r'
@@ -632,7 +636,7 @@ func (c *composer) providerArrow(k key) key {
 
 func (c *composer) slashKey(k key) bool {
 	m := &c.slash
-	if k == 27 && (strings.HasPrefix(m.command, "/provider ") || strings.HasPrefix(m.command, "/login ")) {
+	if k == backProviderColumn {
 		pos := strings.LastIndexByte(m.command, ' ')
 		parent, selected := m.command[:pos+1], m.command[pos+1:]
 		c.set(parent)
@@ -665,7 +669,8 @@ func (c *composer) slashKey(k key) bool {
 			return true
 		}
 	}
-	if k == 27 && (m.command == "/effort" || m.command == "/model") && !m.dismissed {
+	command, _, _ := strings.Cut(m.command, " ")
+	if k == 27 && (command == "/effort" || command == "/model" || command == "/provider" || command == "/login") && !m.dismissed {
 		m.dismissed = true
 		m.keepModelEffort = false
 		m.items = nil
