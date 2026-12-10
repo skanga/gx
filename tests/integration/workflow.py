@@ -6566,6 +6566,61 @@ try:
 finally:
     t.close(terminate=True)
 
+# Long shell commands open at the first line, with decisions pinned while scrolling.
+command_target = repo / "command-review-count"
+script = "\n".join([f"# review-shell-{i:03}" for i in range(80)] +
+                   ["echo ran >> command-review-count"])
+for approve in (False, True):
+    requests.clear()
+    steps = [("shell", {"command":script})]
+    t = Terminal(flags=("--ask",))
+    try:
+        t.send(b"Review the long shell script.")
+        t.expect(b"\x1b[?1049h")
+        t.expect(b"Would you like to run the following command?")
+        t.expect(b"  $ # review-shell-000")
+        t.expect(b"Esc cancel")
+        os.write(t.fd,b"\x1b[<65;4;4M")
+        t.expect(b"    # review-shell-003")
+        t.expect(b"Esc cancel")
+        fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 80, 0, 0))
+        t.expect(b"    # review-shell-003")
+        for _ in range(10):
+            os.write(t.fd,b"\x1b[6~")
+            t.expect(b"Esc cancel")
+        assert b"echo ran >> command-review-count" in t.output.rsplit(b"\x1b[2J",1)[1]
+        assert not command_target.exists()
+        os.write(t.fd,b"1" if approve else b"\x1b")
+        t.expect(b"\x1b[?1049l")
+        t.expect(b"Session continued." if approve else b"Interrupted.")
+    finally:
+        t.close(terminate=True)
+    if approve:
+        assert command_target.read_text() == "ran\n"
+    else:
+        assert not command_target.exists()
+
+# Resizing can move a pending command between inline and full-screen review.
+requests.clear()
+steps = [("shell", {"command":"\n".join(["# resize review"] * 12 + ["pwd"])})]
+t = Terminal(flags=("--ask",))
+try:
+    t.send(b"Review a command while resizing.")
+    t.expect(b"Allow? [y/N]")
+    assert b"\x1b[?1049h" not in t.output
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 40, 0, 0))
+    t.expect(b"\x1b[?1049h")
+    t.expect(b"Enter confirm")
+    t.expect(b"Esc cancel")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
+    t.expect(b"\x1b[?1049l")
+    t.expect(b"Allow? [y/N]")
+    t.send(b"n")
+    t.expect(b"Session continued.")
+    assert "user_denied" in requests[-1]["messages"][-1]["content"]
+finally:
+    t.close(terminate=True)
+
 # The OSC permission choices and the interactive menu share their numbering.
 # Enter confirms the highlighted choice. A digit chooses immediately.
 menu_home = tmp / "approval-prompt-theme"

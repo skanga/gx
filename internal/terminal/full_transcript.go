@@ -543,6 +543,11 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		title = row.Name
 		if list.showingApproval() {
 			q := list.approval
+			if cmd := q.approval.command; cmd != nil && cmd.needsScreen(w, h) {
+				t.paintCommandReview(q.approval, w, h, "", "Approval for "+title, p.palette)
+				p.lastFrame = ""
+				return
+			}
 			if r := q.approval.review; r != nil {
 				if r.history == nil {
 					_, messages, operations, err := row.Transcript(nil)
@@ -663,7 +668,7 @@ func (t *Terminal) openTranscript() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.flushGroupLocked()
-	t.fileReviewOpen = false
+	t.approvalScreenOpen = false
 	if !t.viewerOpen {
 		t.viewerOpen = true
 		fmt.Fprint(t.Out, enterTranscriptScreen)
@@ -678,7 +683,7 @@ func (t *Terminal) closeTranscript() {
 	}
 	t.flushGroupLocked()
 	t.viewerOpen = false
-	t.fileReviewOpen = false
+	t.approvalScreenOpen = false
 	fmt.Fprint(t.Out, leaveTranscriptScreen)
 	t.printLocked(t.viewerOutput.String())
 	t.viewerOutput.Reset()

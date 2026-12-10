@@ -2,6 +2,8 @@
 
 gx defaults to **auto**. In **ask**, each tool call requires approval unless a grant or rule covers it. The prompt includes the arguments and a diff for a file change. **Full access** skips routine approval prompts. A matching saved deny for a file mutation still blocks it. An interrupted operation with an unknown outcome still requires a fresh decision before a repeat.
 
+Short shell commands use the inline approval prompt. A command that exceeds the terminal height opens in a full-screen review at its first line. Use the wheel or Page Up and Page Down to read it. The choices stay visible while you scroll. Escape interrupts the request.
+
 A file edit opens a review screen at the end of the proposed diff. Use the wheel or Page Up and Page Down to inspect changes and earlier turns. Scroll back to the file name and choices to approve. Enter confirms the highlighted choice, initially **Apply once** or **Reveal once**. Pressing a numbered key chooses that option immediately. Escape cancels the request.
 
 At an inline tool prompt, use the arrow keys to highlight an approval choice and press Enter, or type its number and press Enter. The initial selection is **No**. **Yes** approves one call. When gx offers **Yes, for this session**, the prompt shows the scope of the grant. You can also type `y`, `n`, or `session` and press Enter.

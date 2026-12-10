@@ -348,8 +348,8 @@ func (l *agentList) showingApproval() bool {
 
 func (l *agentList) approvalInput(k key, fd uintptr) (string, bool) {
 	m := l.approval.approval
-	if m.review != nil {
-		if m.review.scroll(k) || m.moveChoice(k) {
+	if m.fullScreen(fd) {
+		if m.scroll(k) || m.moveChoice(k) {
 			return "", false
 		}
 	}

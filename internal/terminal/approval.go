@@ -19,6 +19,7 @@ type approvalMenu struct {
 	choices  []approvalChoice
 	selected int
 	review   *fileReview
+	command  *commandReview
 }
 
 func newApprovalMenu(scope string) *approvalMenu {
@@ -32,6 +33,9 @@ func newApprovalMenu(scope string) *approvalMenu {
 
 func toolApprovalMenu(p agent.ApprovalPrompt) *approvalMenu {
 	menu := newApprovalMenu(p.SessionScope)
+	if p.Call.Name == "shell" {
+		menu.command = newCommandReview(p)
+	}
 	if p.Call.Name != "write_file" && p.Call.Name != "edit_file" {
 		return menu
 	}
@@ -254,12 +258,12 @@ func (t *Terminal) paintFileReview(m *approvalMenu, width, height int, typed, he
 	r.ready = r.observed && start <= len(r.rows) && end >= choicesEnd
 }
 
-func (t *Terminal) drawFileReview(c *composer) {
+func (t *Terminal) drawApprovalScreen(c *composer) {
 	m := c.approval
-	if !t.fileReviewOpen {
+	if !t.approvalScreenOpen {
 		t.openTranscript()
-		t.fileReviewOpen = true
-		if m.review.history == nil && t.Agent != nil {
+		t.approvalScreenOpen = true
+		if m.review != nil && m.review.history == nil && t.Agent != nil {
 			_, msgs, ops := t.Agent.Session.TranscriptSince(0)
 			m.review.history = transcriptEntries(msgs, ops)
 		}
@@ -267,6 +271,10 @@ func (t *Terminal) drawFileReview(c *composer) {
 	w, h, err := term.GetSize(t.fd)
 	if err != nil {
 		w, h = 80, 24
+	}
+	if m.command != nil {
+		t.paintCommandReview(m, max(1, w), max(1, h), string(c.text), "Permission needed", t.currentPalette(t.colorEnabled()))
+		return
 	}
 	t.paintFileReview(m, max(1, w), max(1, h), string(c.text), "Permission needed · Review change", t.currentPalette(t.colorEnabled()))
 }
