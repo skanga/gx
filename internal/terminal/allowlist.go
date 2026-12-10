@@ -2,7 +2,6 @@ package terminal
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -134,26 +133,18 @@ func (t *Terminal) allowlist(line string) error {
 		op, rest = nextWord(rest)
 		op = strings.ToLower(op)
 	}
-	var edit func([]profile.Rule) []profile.Rule
+	var rule profile.Rule
+	var group string
 	switch op {
 	case "add", "remove":
 		kind, pattern := nextWord(rest)
-		rule, err := parseAllowlistRule(kind, pattern)
+		var err error
+		rule, err = parseAllowlistRule(kind, pattern)
 		if err != nil {
 			return err
 		}
-		edit = func(rules []profile.Rule) []profile.Rule {
-			index := slices.Index(rules, rule)
-			if op == "add" && index < 0 {
-				return append(rules, rule)
-			}
-			if op == "remove" && index >= 0 {
-				return slices.Delete(rules, index, index+1)
-			}
-			return rules
-		}
 	case "reset":
-		group := strings.ToLower(rest)
+		group = strings.ToLower(rest)
 		switch group {
 		case "commands", "tools", "urls", "web-fetch-domains":
 			group = strings.TrimSuffix(group, "s")
@@ -161,27 +152,10 @@ func (t *Terminal) allowlist(line string) error {
 		default:
 			return fmt.Errorf("usage: /allowlist reset commands|tools|urls|web-fetch-domains|all")
 		}
-		edit = func(rules []profile.Rule) []profile.Rule {
-			return slices.DeleteFunc(rules, func(r profile.Rule) bool {
-				if group == "all" {
-					return true
-				}
-				switch r.Permission {
-				case "bash":
-					return group == "command"
-				case "web_fetch":
-					return group == "web-fetch-domain"
-				case "url":
-					return group == "url"
-				default:
-					return group == "tool"
-				}
-			})
-		}
 	default:
 		return fmt.Errorf("usage: /allowlist [view [effective|workspace|global]|[workspace|global] add|remove|reset ...]")
 	}
-	if err := profile.UpdateRules(t.Storage, t.Repo, scope, edit); err != nil {
+	if err := profile.EditAllowlist(t.Storage, t.Repo, scope, op, rule, group); err != nil {
 		return err
 	}
 	return t.showAllowlist(scope)

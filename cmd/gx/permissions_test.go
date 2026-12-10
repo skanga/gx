@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,6 +76,12 @@ func TestPermissionModeAcrossLaunches(t *testing.T) {
 		t.Fatal(out)
 	}
 	result("/allowlist remove tool read_file\n/quit\n", "")
+	if out := result("", "", "permissions", "--json"); !strings.Contains(out, `"rules":[]`) {
+		t.Fatal(out)
+	}
+	// Removing the last rule leaves an empty workspace override. Resetting
+	// the last allow removes the override and exposes the global rules.
+	result("/allowlist add command echo test\n/allowlist reset commands\n/quit\n", "")
 	if out := result("", "", "permissions", "--json"); !strings.Contains(out, `"pattern":"pwd -*"`) {
 		t.Fatal(out)
 	}
@@ -177,4 +184,20 @@ func TestPermissionInspectionUsesWorkspaceSettings(t *testing.T) {
 	if !strings.Contains(out, "read: workspace") || strings.Contains(out, "echo one") {
 		t.Fatal(out)
 	}
+	run("/allowlist add command echo one\n/allowlist add command echo three\n/allowlist remove command echo two\n/allowlist reset web-fetch-domains\n/quit\n")
+	out = run("", "permissions", "--json")
+	want := []profile.Rule{
+		{Permission: "bash", Pattern: "echo one", Action: "allow"},
+		{Permission: "bash", Pattern: "echo three", Action: "allow"},
+		{Permission: "edit", Pattern: "*", Action: "deny"},
+		{Permission: "web_fetch", Pattern: "bad", Action: "ask"},
+		{Permission: "mcp_\x1btest", Pattern: "*", Action: "allow"},
+	}
+	if err := json.Unmarshal([]byte(out), &snapshot); err != nil || !slices.Equal(snapshot.Rules, want) {
+		t.Fatal(out, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, profile.RulesFile)); !os.IsNotExist(err) {
+		t.Fatal("unexpected legacy allowlist", err)
+	}
+
 }

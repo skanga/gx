@@ -1836,17 +1836,20 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			return false, permissions.PolicyDenied(action.Call.Name), nil
 		}
 	}
-	shellAsk := false
-	if action.PermissionTool() == "shell" && mode != "full-access" && a.Profile != "" {
+	var configured profile.Rule
+	tool := action.PermissionTool()
+	if (tool == "shell" || tool == "skill" || tool == "terminal") && mode != "full-access" && a.Profile != "" {
 		rules, err := profile.EffectivePermissionRules(a.Profile, a.Workspace.Root)
 		if err != nil {
 			return false, "Cannot read configured permission rules: " + err.Error(), nil
 		}
-		switch rules.Decision("bash", action.ShellCommand()) {
-		case "deny":
-			return false, permissions.PolicyDenied("shell"), nil
-		case "ask":
-			shellAsk = true
+		category, target := tool, action.Target
+		if tool == "shell" {
+			category, target = "bash", action.ShellCommand()
+		}
+		configured = rules.MatchingRule(tool, category, target)
+		if configured.Action == "deny" {
+			return false, permissions.PolicyDenied(tool), nil
 		}
 	}
 	if action.Call.Name == "web_fetch" && (mode != "full-access" || hookDecision == "ask") {
@@ -1910,7 +1913,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			case "deny":
 				return false, permissions.PolicyDenied(action.Call.Name), nil
 			case "allow":
-				if grantable && (action.Edit != nil || fileDecision != "ask") && !shellAsk && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
+				if grantable && (action.Edit != nil || fileDecision != "ask") && configured.Action != "ask" && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
 					if legacy != nil {
 						*action = *legacy
 					}
@@ -1919,7 +1922,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			}
 		}
 	}
-	if shellAsk || fileDecision == "ask" || hookDecision == "ask" {
+	if configured.Action == "ask" || fileDecision == "ask" || hookDecision == "ask" {
 		return decide("ask", nil, action.Edit != nil && retry == "" && hookDecision != "ask")
 	}
 	if fileDecision == "allow" && retry == "" {
@@ -1948,18 +1951,9 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	if retry == "" && mcpDecision == "allow" {
 		allowed, reason = true, "Configured MCP allow rule"
 	}
-	if !allowed && retry == "" && a.Profile != "" && mode != "full-access" && !strings.HasPrefix(action.Call.Name, "mcp_") {
-		rules, err := profile.Rules(a.Profile, a.Workspace.Root, "effective")
-		if err != nil {
-			return false, "Cannot read configured permission rules: " + err.Error(), nil
-		}
-		for _, r := range rules {
-			if permissions.RuleAllows(r, a.Workspace.Root, action) {
-				allowed = true
-				reason = "Configured allow rule: " + permissions.RuleText(r)
-				break
-			}
-		}
+	if !allowed && retry == "" && permissions.RuleAllows(configured, a.Workspace.Root, action) {
+		allowed = true
+		reason = "Configured allow rule: " + permissions.RuleText(configured)
 	}
 	if !allowed && retry == "" && hookDecision == "allow" && mcpDecision != "ask" {
 		return true, "Approved by PreToolUse hook", nil

@@ -31,10 +31,11 @@ type PermissionRules []Rule
 
 // Decision returns the last rule that matches both the tool and target.
 func (rules PermissionRules) Decision(tool, target string) string {
-	return rules.decisionFor(tool, tool, target)
+	return rules.MatchingRule(tool, tool, target).Action
 }
 
-func (rules PermissionRules) decisionFor(tool, permission, target string) string {
+// MatchingRule returns the last applicable rule, or the zero value.
+func (rules PermissionRules) MatchingRule(tool, permission, target string) Rule {
 	for i := len(rules) - 1; i >= 0; i-- {
 		r := rules[i]
 		if !ruleNamesTool(r.Permission, tool, permission) {
@@ -43,10 +44,10 @@ func (rules PermissionRules) decisionFor(tool, permission, target string) string
 		// A literal directory tree pattern also matches the directory itself.
 		dir, tree := strings.CutSuffix(r.Pattern, "/**")
 		if matchPermission(r.Pattern, target) || (tree && dir != "" && target == dir) {
-			return r.Action
+			return r
 		}
 	}
-	return ""
+	return Rule{}
 }
 
 // WebFetchDecision restricts reusable allows to one canonical domain.
@@ -112,7 +113,7 @@ func builtinRuleNames(tool string) (string, string) {
 
 func (rules PermissionRules) BuiltinDecision(tool, target string) string {
 	name, permission := builtinRuleNames(tool)
-	return rules.decisionFor(name, permission, target)
+	return rules.MatchingRule(name, permission, target).Action
 }
 
 func (rules PermissionRules) denyAllFor(tool, permission string) bool {
@@ -125,7 +126,7 @@ func (rules PermissionRules) denyAllFor(tool, permission string) bool {
 			return false
 		}
 		for _, later := range rules[i+1:] {
-			if later.Action != "deny" && ruleNamesTool(later.Permission, tool, permission) && rules.decisionFor(tool, permission, later.Pattern) != "deny" {
+			if later.Action != "deny" && ruleNamesTool(later.Permission, tool, permission) && rules.MatchingRule(tool, permission, later.Pattern).Action != "deny" {
 				return false
 			}
 		}
