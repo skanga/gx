@@ -260,6 +260,9 @@ func TestNodeEngineTurns(t *testing.T) {
 				for _, m := range req.Messages {
 					if m.Role == "tool" {
 						ids = append(ids, m.ToolCallID)
+						if scenario == "hostTools" && m.ToolCallID == "r3" && !bytes.Contains(m.Content, []byte("Tool read failed without a message")) {
+							t.Errorf("provider received empty-error result %s", m.Content)
+						}
 					}
 					if m.Role == "tool" && bytes.Contains(m.Content, []byte("Host saw 7")) {
 						sawResult = true

@@ -1174,3 +1174,45 @@ test('steering queued during image preparation enforces count and UTF-8 byte lim
     assert.equal((await turn.result).stopReason, 'cancelled');
   }
 });
+
+test('failed host tools preserve rich errors and provide text for empty failures', async t => {
+  let failure;
+  const {engine, next, send} = await editorFixture(t, {tools: {
+    probe: {description: 'Probe', inputSchema: {}, execute() { throw failure; }},
+  }});
+  const turn = engine.prompt('probe');
+  const prompt = await next();
+  const rich = {type: 'libfx.tool-result', text: '', images: []};
+  for (const [name, thrown, expected] of [
+    ['probe', new Error(''), {content: 'Tool probe failed without a message'}],
+    ['probe', {toString: () => 'host failure', message: 'ignored'}, {content: 'host failure'}],
+    ['probe', Object.assign(new Error(''), {toolResult: rich}), {content: '{"text":"","images":[]}', contentType: 'rich'}],
+    ['probe', Object.assign(new Error('original failure'), {toolResult: {...rich, images: null}}), {content: 'original failure'}],
+    ['missing', null, {content: 'unknown host tool: missing'}],
+  ]) {
+    failure = thrown;
+    send({id: 98, method: 'libfx/tool_call', params: {sessionId: engine.sessionId, toolCallId: 'call', name, input: {}}});
+    assert.deepEqual((await next()).result, {...expected, isError: true});
+  }
+  send({id: prompt.id, result: {stopReason: 'end_turn'}});
+  await turn.result;
+});
+
+test('host tool registration identifies invalid schemas and ignores host flags on provider tools', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-tool-registration-'));
+  t.after(() => rm(workspace, {recursive: true, force: true}));
+  const options = {nativeAddon: process.env.GX_NATIVE_ADDON, workspace, stateDir: join(workspace, 'state'),
+    apiKey: 'fixture', model: 'fixture'};
+  const circular = {};
+  circular.properties = circular;
+  for (const inputSchema of [circular, {value: 1n}]) {
+    await assert.rejects(createGxEngine({...options, tools: {
+      lookup: {description: 'Lookup', inputSchema, execute() {}},
+    }}), {name: 'TypeError', message: 'tool lookup inputSchema must be JSON-serializable'});
+  }
+  await assert.rejects(createGxEngine({...options, tools: Array(1)}), /tool 0 must be an object/);
+  const engine = await createGxEngine({...options, tools: {
+    web_search: {providerExecuted: true, writes: 'unused', idempotent: null},
+  }});
+  await engine.close();
+});

@@ -97,6 +97,7 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
           if (index === 0) await secondRead.promise;
           hostTrace.push(index);
           if (index === 1) secondRead.resolve();
+          if (index === 3 && scenario === 'hostTools') throw new Error('');
           return 'read-' + index;
         } },
       write: { description: 'Writer', inputSchema: { type: 'object' }, idempotent: true, writes: true,

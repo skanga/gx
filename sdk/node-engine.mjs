@@ -168,7 +168,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
   }
   async function executeTool({ id, params }, owner) {
     const execute = registry?.executors.get(params?.name);
-    if (!execute || !owner || params.sessionId !== sessionId || owner.controller.signal.aborted) {
+    if (!owner || params.sessionId !== sessionId || owner.controller.signal.aborted) {
       send({ id, result: { content: 'Host tool is unavailable', isError: true } });
       return;
     }
@@ -179,13 +179,14 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     const stopped = new Promise(resolve => { onAbort = () => resolve(); });
     signal.addEventListener('abort', onAbort, { once: true });
     try {
+      if (!execute) throw new Error(`unknown host tool: ${params.name}`);
       const options = { signal, sessionId: durableId ?? sessionId, executionId: params.toolCallId, ...(toolContext !== undefined && { context: toolContext }) };
       const scope = observation?.tool(params.toolCallId, signal);
       if (scope) options.observation = scope;
       const value = await Promise.race([execute(params.input, options), stopped]);
       if (!signal.aborted) result = await hostResult(value, signal, writeCheckpointImage);
     } catch (err) {
-      result = { text: String(err?.message ?? err), isError: true };
+      result = { text: err instanceof Error ? err.message : String(err), isError: true };
       if (err?.toolResult?.type === 'libfx.tool-result' && !signal.aborted) {
         try { result = { ...await hostResult(err.toolResult, signal, writeCheckpointImage), isError: true }; } catch {}
       }
@@ -194,6 +195,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
       owner.permissions.delete(id);
     }
     if (signal.aborted || active !== owner || ended || closing) return;
+    if (result.isError && result.text === '' && !result.images) result.text = `Tool ${params.name} failed without a message`;
     send({ id, result: hostReply(id, result) });
   }
   function rejectWaiting(error) {
