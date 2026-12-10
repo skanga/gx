@@ -1513,9 +1513,19 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if prompt not in ("Ask while I view the reviewer.", "Wait while I use the second instance."):
                     self.close_connection = True
                     return
+        if self.path == "/v1/responses":
+            last_input = json.dumps(request.get("input", [])[-1:])
+            if "Stream until interrupted." in last_input:
+                prompt = "Stream until interrupted."
+            elif "Report the resumed reasoning effort." in last_input:
+                answer = "Received effort " + request["reasoning"]["effort"]
+                self.mcp_reply(200, stream("codex", len(steps), answer), "text/event-stream")
+                return
         if prompt in ("Stream until interrupted.", "Cancel the unfinished Markdown."):
             partial = "Streaming now" if prompt == "Stream until interrupted." else "Partial **unfinished"
-            chunk = ("data: " + json.dumps({"choices": [{"delta": {"content": partial}}]}) + "\n\n").encode()
+            frame = ({"type": "response.output_text.delta", "delta": partial} if self.path == "/v1/responses"
+                     else {"choices": [{"delta": {"content": partial}}]})
+            chunk = ("data: " + json.dumps(frame) + "\n\n").encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(chunk) + 100))
@@ -8924,7 +8934,7 @@ assert configure("unset", "shortcuts.ctrl+f")["changed"]
 def check_shortcut_routes():
     state = tmp / "shortcut-routes"
     state.mkdir()
-    keys = {"f5": "/stats", "f6": "/sound off", "f7": "/ultrafast always", "ctrl+j": "/stats", "f8": "/help", "f9": "/status", "f10": "/usage"}
+    keys = {"f5": "/stats", "f6": "/sound off", "f7": "/ultrafast always", "ctrl+j": "/stats", "f8": "/help", "f9": "/status", "f10": "/usage", "f11": "/effort high"}
     (state / "settings.json").write_text(json.dumps({"shortcuts": keys}))
     t = Terminal(extra_env={"GX_HOME": str(state)})
     os.write(t.fd, b"kept draft\x1b[15~")
@@ -8943,13 +8953,22 @@ def check_shortcut_routes():
     t.close(terminate=True)
 
     stream_interrupted.clear()
-    t = Terminal(extra_env={"GX_HOME": str(state), "GX_PROVIDER": "chat"})
+    t = Terminal(extra_env={"GX_HOME": str(state), "GX_PROVIDER": "codex"}, second_http=True)
     try:
         t.send(b"Stream until interrupted.")
         t.expect(b"Streaming now")
         os.write(t.fd, b"pending draft\x1b[19~")
         t.expect(b"Show commands and keys")
         os.write(t.fd, b"\x1b")
+        t.expect(b"gx> pending draft")
+        os.write(t.fd, b"\x1b[23~")
+        t.expect(b"Reasoning effort: high")
+        t.expect(b"gx> pending draft")
+        os.write(t.fd, b"\x14")
+        t.expect(b"Reasoning effort: default")
+        t.expect(b"gx> pending draft")
+        os.write(t.fd, b"\x1b[23~")
+        t.expect(b"Reasoning effort: high")
         t.expect(b"gx> pending draft")
         for chord, panel in [(b"\x1b[20~", b"Status\r\n"), (b"\x1b[21~", b"tab period")]:
             os.write(t.fd, chord)
@@ -8966,14 +8985,16 @@ def check_shortcut_routes():
     finally:
         stream_interrupted.set()
         t.close(terminate=True)
-    t = Terminal(resume=True, extra_env={"GX_HOME": str(state), "GX_PROVIDER": "chat"})
+    t = Terminal(resume=True, extra_env={"GX_HOME": str(state), "GX_PROVIDER": "codex"})
     assert b"Stream until interrupted." in t.output
     saved, = state.glob("sessions/*/*.json")
     session = json.loads(saved.read_text())
-    assert session["Interrupted"]
+    assert session["Interrupted"] and session["Effort"] == "high"
     assert [m["Content"] for m in session["Messages"] if m.get("Role") == "user"] == ["Stream until interrupted."]
     os.write(t.fd, b"\x1b[15~")
     t.expect(b"* stats: ansi_bytes=")
+    t.send(b"Report the resumed reasoning effort.")
+    t.expect(b"Received effort high")
     t.close(terminate=True)
 
 check_shortcut_routes()

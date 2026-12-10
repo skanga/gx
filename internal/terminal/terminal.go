@@ -2253,7 +2253,45 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			result <- err
 		}(done)
 	}
+	// A catalog lookup from a shortcut has its own lifetime. The foreground
+	// request keeps its cancellation handle while the user chooses an effort.
+	type catalogReply struct {
+		models []provider.CatalogModel
+		err    error
+	}
+	var shortcutCatalog chan catalogReply
+	var cancelShortcutCatalog context.CancelFunc
+	var pendingEfforts []string
+	var effortSession *session.Session
+	var effortProvider *provider.Client
+	var effortModel string
+	stopShortcutCatalog := func() {
+		if cancelShortcutCatalog != nil {
+			cancelShortcutCatalog()
+		}
+		cancelShortcutCatalog, shortcutCatalog = nil, nil
+	}
+	defer stopShortcutCatalog()
 	loadCatalog := func(command string) {
+		if workingTurn && (command == "Ctrl-T" || strings.HasPrefix(command, "/effort ")) {
+			if shortcutCatalog != nil && effortSession == t.Agent.Session && effortProvider == client && effortModel == t.Model {
+				pendingEfforts = append(pendingEfforts, command)
+				return
+			}
+			stopShortcutCatalog()
+			ctx, stop := context.WithCancel(turns)
+			reply := make(chan catalogReply, 1)
+			shortcutCatalog, cancelShortcutCatalog = reply, stop
+			effortSession, effortProvider, effortModel = t.Agent.Session, client, t.Model
+			pendingEfforts = []string{command}
+			t.print("Loading models…\n")
+			go func(target *provider.Client) {
+				models, err := target.PickerModels(ctx)
+				reply <- catalogReply{models, err}
+			}(client)
+			return
+		}
+		stopShortcutCatalog()
 		ctx, stop := context.WithCancel(turns)
 		cancel = stop
 		done = make(chan error, 1)
@@ -3273,6 +3311,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			childFinished = nil
 		case visit := <-modelAccess:
 			visit(done != nil)
+		case reply := <-shortcutCatalog:
+			stopShortcutCatalog()
+			if effortSession != t.Agent.Session || effortProvider != client || effortModel != t.Model {
+				continue
+			}
+			if reply.err != nil {
+				t.print("Could not load models: " + gateway.SafeLine(reply.err.Error()) + "\n")
+			} else {
+				catalog, catalogLoaded = reply.models, time.Now()
+				for _, command := range pendingEfforts {
+					t.effortPicker(catalog, strings.Fields(command)[1:], command == "Ctrl-T")
+				}
+			}
+			redraw()
 		case err := <-modelCommandDone:
 			cancelModelCommand()
 			if err != nil && !errors.Is(err, context.Canceled) {
@@ -3291,6 +3343,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			modelCommandNotice = ""
 			redraw()
 		case err := <-done:
+			if errors.Is(err, context.Canceled) {
+				stopShortcutCatalog()
+			}
 			if catalogCommand != "" && catalogResult != nil {
 				catalog = *catalogResult
 			}
@@ -4002,7 +4057,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			composerFocused := waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 && !usage.open &&
 				input.files == nil && input.inline == nil && len(input.slash.items) == 0 && len(input.workspaceActions) == 0
 			command, _ := action.(string)
-			turnShortcut := profile.ShortcutCommandRoute(command) == profile.ShortcutPreview || slices.Contains([]string{"/help", "/status", "/stats", "/usage", "/version"}, command)
+			effortShortcut := strings.HasPrefix(command, "/effort ")
+			turnShortcut := effortShortcut || profile.ShortcutCommandRoute(command) == profile.ShortcutPreview || slices.Contains([]string{"/help", "/status", "/stats", "/usage", "/version"}, command)
 			canDispatch := client != nil && clipboard.result == nil && wireClipboard.timer == nil && (done == nil || workingTurn && turnShortcut)
 			if action != nil && composerFocused && canDispatch {
 				disarmExit()
@@ -4429,7 +4485,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
-			if ev.key == 20 && done == nil && waiting == nil && client != nil && (picker == nil || picker.label == "Effort") {
+			if ev.key == 20 && (done == nil || workingTurn) && waiting == nil && client != nil && (picker == nil || picker.label == "Effort") && (composerFocused || picker != nil) {
 				t.hide()
 				if (client.Protocol == "codex" || client.Protocol == "gateway" || client.Protocol == "grok" || client.Connection != nil) && catalog == nil {
 					loadCatalog("Ctrl-T")
@@ -4828,8 +4884,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			switchWhileDelegating := workingTurn && len(fieldsForSwitch) > 0 &&
 				(fieldsForSwitch[0] == "/fork" || fieldsForSwitch[0] == "/resume") &&
 				!t.Agent.Session.HasPendingTurn() && t.Agent.Session.HasPendingForegroundWork()
-			helpShortcut := shortcutCommand && line == "/help"
-			if done != nil && waiting == nil && !freshSession && !switchWhileDelegating && !helpShortcut {
+			runDuringTurn := shortcutCommand && (line == "/help" || effortShortcut)
+			if done != nil && waiting == nil && !freshSession && !switchWhileDelegating && !runDuringTurn {
 				fields := fieldsForSwitch
 				if workingTurn && len(fields) > 0 && (fields[0] == "/image" || fields[0] == "/images" || fields[0] == "/diff") {
 					t.hide()
