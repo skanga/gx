@@ -64,7 +64,7 @@ func permissionLaunchFlags(cli *flag.FlagSet, fast, ultra, strict *bool) error {
 }
 
 func showPermissions(asJSON bool, mode, storage string, out io.Writer) error {
-	cwd, err := configLaunchDir()
+	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}

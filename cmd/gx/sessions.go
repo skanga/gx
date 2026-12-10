@@ -46,7 +46,7 @@ func listSessions(storage string, args []string, out io.Writer) error {
 	if err != nil {
 		return sessionUsageFailure(out, asJSON, "sessions", "InvalidLocalSurfaceArgs", sessionsUsage, err)
 	}
-	dir, err := os.Getwd()
+	dir, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}

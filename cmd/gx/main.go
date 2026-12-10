@@ -491,7 +491,7 @@ func run() error {
 		if subcommand == "call" {
 			return mcpCallCommand(command[2:])
 		}
-		cwd, err := os.Getwd()
+		cwd, err := canonicalLaunchDirectory()
 		if err != nil {
 			return err
 		}
@@ -588,7 +588,7 @@ func run() error {
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
 		if workflow || verb == "" || verb == "acp" && storage != "" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
-			dir, err := configLaunchDir()
+			dir, err := canonicalLaunchDirectory()
 			if err != nil {
 				return err
 			}
@@ -805,7 +805,7 @@ func run() error {
 	default:
 		return fmt.Errorf("unknown command %q (use gx -h)", verb)
 	}
-	cwd, err := os.Getwd()
+	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}
@@ -834,7 +834,7 @@ func run() error {
 		maps.Copy(w.Placement, placement)
 		w.ContextLimits.Apply(limits)
 		if launch.remembered {
-			resumeID, err = session.RememberedSession(storage, w.Root)
+			resumeID, err = session.RememberedSession(storage, w.RepositoryRoot)
 			if err != nil {
 				return nil, err
 			}
@@ -891,7 +891,7 @@ func run() error {
 		storedGroupProfile := resumeID != "" && !launch.resume && ap.Name == agentName
 		loadProfile := agentName != "" && !storedGroupProfile
 		if loadProfile {
-			ap, err = profile.LoadAgent(storage, repo, agentName)
+			ap, err = profile.LoadAgent(storage, w.Root, agentName)
 			if err == nil {
 				err = s.SetAgentProfile(ap)
 			}
@@ -922,7 +922,7 @@ func run() error {
 		a := &agent.Agent{HookSurface: "interactive", RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
 		client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
 		a.ChildProvider = childProvider(newClient)
-		term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), Build: currentBuild(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
+		term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), Build: currentBuild(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, Agent: a, Model: client.Model, Storage: storage, Repo: w.RepositoryRoot, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
 		term.ConfigWarnings = warnings
 		term.LaunchDefaults = launchDefaults
 		if profile.ModsEnabled(storage) {

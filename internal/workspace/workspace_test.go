@@ -62,6 +62,38 @@ func TestExactEdit(t *testing.T) {
 		t.Fatal(string(p))
 	}
 }
+func TestToolsUseNestedLaunchDirectory(t *testing.T) {
+	repo, storage := t.TempDir(), t.TempDir()
+	nested := filepath.Join(repo, "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	w, err := OpenConfigured(repo, filepath.Join(storage, "auth.json"), storage, nested, profile.DirectoryLaunch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{repo, nested} {
+		if err := os.WriteFile(filepath.Join(dir, "example"), []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit := prep(t, w, "edit_file", map[string]string{"path": "example", "old_string": "original", "new_string": "updated"})
+	if _, err := edit.Execute(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]string{repo: "original", nested: "updated"} {
+		got, err := os.ReadFile(filepath.Join(dir, "example"))
+		if err != nil || string(got) != want {
+			t.Fatalf("file in %s: %q, %v", dir, got, err)
+		}
+	}
+	shell := prep(t, w, "shell", map[string]string{"command": "pwd"})
+	want, err := filepath.EvalSymlinks(nested)
+	if err != nil || shell.Target != want {
+		t.Fatalf("shell cwd = %q, want %q (%v)", shell.Target, want, err)
+	}
+}
+
 func TestNestedInstructions(t *testing.T) {
 	w := testWorkspace(t)
 	put(t, w, "AGENTS.md", "root rule")

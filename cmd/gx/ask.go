@@ -516,7 +516,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		return fail(1, err.Error(), err)
 	}
-	cwd, err := os.Getwd()
+	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return fail(1, "WorkspaceError", err)
 	}

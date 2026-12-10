@@ -46,7 +46,7 @@ var inspectedSettings = map[string]string{
 	"yolo_acknowledged":          "gx manages it",
 }
 
-func configLaunchDir() (string, error) {
+func canonicalLaunchDirectory() (string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", err
@@ -67,7 +67,7 @@ func storedConfigEntries(root, key string, global, workspace, effective bool) ([
 	if err := json.Unmarshal(raw, &layers); err != nil {
 		return nil, err
 	}
-	repo, err := configLaunchDir()
+	repo, err := canonicalLaunchDirectory()
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +235,7 @@ func configSettingsPath(root string) string {
 // Preserve the order and values from the settings file for scoped reads.
 // Effective reads replace malformed switches with their boolean defaults.
 func experimentalConfigEntries(root, key string, effective, global, workspace bool) ([]configEntry, error) {
-	repo, err := configLaunchDir()
+	repo, err := canonicalLaunchDirectory()
 	if err != nil {
 		return nil, err
 	}
@@ -525,7 +525,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			entries = append(entries, rawEntries...)
 		}
 		if key == "" || key == "permission_mode" {
-			dir, err := configLaunchDir()
+			dir, err := canonicalLaunchDirectory()
 			if err != nil {
 				return err
 			}
@@ -719,7 +719,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 		}
 		if key == "" || modelKey || key == "provider" {
-			dir, err := configLaunchDir()
+			dir, err := canonicalLaunchDirectory()
 			if err != nil {
 				return err
 			}
@@ -756,7 +756,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 		}
 		if key == "" || key == "context" || key == "fast_mode" || profile.NumericSetting(key) {
-			repo, err := configLaunchDir()
+			repo, err := canonicalLaunchDirectory()
 			if err != nil {
 				return err
 			}
@@ -786,7 +786,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 		}
 		if key == "" || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || soundKey || limitKey || key == "skill_symlink_authorities" {
-			repo, err := configLaunchDir()
+			repo, err := canonicalLaunchDirectory()
 			if err != nil {
 				return err
 			}
@@ -875,7 +875,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 		}
 		if op == "get" && !global && !workspace && (statusKey || key == historyKey || key == "prompt_history") {
-			repo, err := configLaunchDir()
+			repo, err := canonicalLaunchDirectory()
 			if err != nil {
 				return err
 			}
@@ -900,7 +900,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 		}
 		if op == "get" && placementKey && !global && !workspace {
-			dir, err := configLaunchDir()
+			dir, err := canonicalLaunchDirectory()
 			if err != nil {
 				return err
 			}

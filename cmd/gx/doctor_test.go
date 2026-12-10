@@ -169,6 +169,14 @@ func TestDoctorCLI(t *testing.T) {
 	if report := run(1, "--deep", "--json"); !strings.Contains(report, "gx session recover "+sess.ID()) {
 		t.Fatal(report)
 	}
+	repo = filepath.Join(repo, "nested")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	d = check(1)
+	if d.Workspace != filepath.Join(absRepo, "nested") {
+		t.Fatal(d.Workspace)
+	}
 	if raw := run(2, "--jsno", "--json"); !strings.Contains(raw, "InvalidLocalSurfaceArgs") {
 		t.Fatal(raw)
 	}

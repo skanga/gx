@@ -20,7 +20,7 @@ func nextWord(line string) (string, string) {
 }
 
 func (t *Terminal) printRules() error {
-	rules, err := profile.EffectivePermissionRules(t.Storage, t.preferenceDirectory(), t.Repo)
+	rules, err := profile.EffectivePermissionRules(t.Storage, t.launchDirectory(), t.Repo)
 	if err != nil {
 		return err
 	}
@@ -36,7 +36,7 @@ func (t *Terminal) printRules() error {
 }
 
 func (t *Terminal) showAllowlist(scope string) error {
-	rules, shadowed, err := profile.AllowlistView(t.Storage, t.preferenceDirectory(), t.Repo, scope)
+	rules, shadowed, err := profile.AllowlistView(t.Storage, t.launchDirectory(), t.Repo, scope)
 	if err != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func (t *Terminal) allowlist(line string) error {
 	default:
 		return fmt.Errorf("usage: /allowlist [view [effective|workspace|global]|[workspace|global] add|remove|reset ...]")
 	}
-	if err := profile.EditAllowlist(t.Storage, t.preferenceDirectory(), t.Repo, scope, op, rule, group); err != nil {
+	if err := profile.EditAllowlist(t.Storage, t.launchDirectory(), t.Repo, scope, op, rule, group); err != nil {
 		return err
 	}
 	return t.showAllowlist(scope)

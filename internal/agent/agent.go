@@ -1841,7 +1841,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	sessionTool := tool == "read_tool_result" || tool == "ask_user_question"
 	skillTarget, skillAction := action.SkillPermissionTarget()
 	if (tool == "shell" || skillAction || tool == "terminal" || sessionTool) && mode != "full-access" && a.Profile != "" {
-		rules, err := profile.EffectivePermissionRules(a.Profile, a.Workspace.LaunchDirectory, a.Workspace.Root)
+		rules, err := profile.EffectivePermissionRules(a.Profile, a.Workspace.LaunchDirectory, a.Workspace.RepositoryRoot)
 		if err != nil {
 			return false, "Cannot read configured permission rules: " + err.Error(), nil
 		}
@@ -1863,7 +1863,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	if checkFetch {
 		var rules profile.PermissionRules
 		if a.Profile != "" {
-			rules, err = profile.EffectivePermissionRules(a.Profile, a.Workspace.LaunchDirectory, a.Workspace.Root)
+			rules, err = profile.EffectivePermissionRules(a.Profile, a.Workspace.LaunchDirectory, a.Workspace.RepositoryRoot)
 			if err != nil {
 				return false, "Cannot read configured permission rules: " + err.Error(), nil
 			}
@@ -1879,7 +1879,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	if action.Call.Name == "vision" && (mode != "full-access" || hookDecision == "ask") {
 		var rules profile.PermissionRules
 		if a.Profile != "" {
-			rules, err = profile.EffectivePermissionRules(a.Profile, a.Workspace.LaunchDirectory, a.Workspace.Root)
+			rules, err = profile.EffectivePermissionRules(a.Profile, a.Workspace.LaunchDirectory, a.Workspace.RepositoryRoot)
 			if err != nil {
 				return false, "Cannot read configured permission rules: " + err.Error(), nil
 			}
@@ -2004,7 +2004,7 @@ func (a *Agent) permissionRules(w *workspace.Workspace, mode string) (profile.Pe
 	if a.Profile == "" || mode == "full-access" {
 		return nil, nil
 	}
-	return profile.EffectivePermissionRules(a.Profile, w.LaunchDirectory, w.Root)
+	return profile.EffectivePermissionRules(a.Profile, w.LaunchDirectory, w.RepositoryRoot)
 }
 
 func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *model.Call, catalog []workspace.Skill, seen, learned map[string]bool, delivery scopedDelivery, permissionTurn *permissions.Turn, lifecycle *toolHooks) error {

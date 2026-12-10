@@ -53,6 +53,7 @@ type Workspace struct {
 	SettingsWarnings      []string
 	Placement             ToolPlacement
 	ContextLimits         ContextLimits
+	RepositoryRoot        string // Storage key for repository-scoped gx profiles and sessions.
 	Root                  string
 	OmitInstructions      bool
 	startupRulesLoaded    bool
@@ -98,7 +99,7 @@ func Open(root, authPath string) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Workspace{fetchCache: new(webfetch.Cache), jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: profilePathSpelling(authPath), hookTrustPath: filepath.Join(filepath.Dir(authPath), profile.HooksTrustFile), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
+	return &Workspace{fetchCache: new(webfetch.Cache), jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, RepositoryRoot: path, authPath: profilePathSpelling(authPath), hookTrustPath: filepath.Join(filepath.Dir(authPath), profile.HooksTrustFile), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
 }
 
 // ConfigureSandbox selects the runner policy for this launch and its children.
@@ -117,16 +118,16 @@ func (w *Workspace) ConfigureSandbox(enabled bool) {
 
 // OpenConfigured applies the profile and project defaults once at session startup.
 func OpenConfigured(root, authPath, storage, cwd string, launch profile.DirectoryLaunch) (*Workspace, error) {
-	w, err := Open(root, authPath)
+	w, err := Open(cwd, authPath)
 	if err != nil {
 		return nil, err
 	}
 	w.hookTrustPath = filepath.Join(storage, profile.HooksTrustFile)
-	w.LaunchDirectory = cwd
-	primary, err := filepath.EvalSymlinks(cwd)
+	w.RepositoryRoot, err = filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, err
 	}
+	primary := w.Root
 	enabled, settingErr := profile.ExperimentalEnabled(storage, primary, profile.SandboxExecution)
 	if settingErr != nil {
 		w.sandboxErr = settingErr
@@ -139,7 +140,6 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	} else if err != nil {
 		return nil, err
 	}
-	w.LaunchDirectory = primary
 	w.DirectoryLaunch, err = launch.Canonical(primary)
 	if err != nil {
 		return nil, err

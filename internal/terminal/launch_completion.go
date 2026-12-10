@@ -23,7 +23,7 @@ func (t *Terminal) launchOptions() []slashCommand {
 	if defaultModel == "" {
 		defaultModel, _ = profile.Model(t.Storage, d.Connection)
 	}
-	profiles, limited := profile.AgentCompletions(t.Storage, t.Repo)
+	profiles, limited := profile.AgentCompletions(t.Storage, t.launchDirectory())
 	var widths [4]int
 	var cells [][4]string
 	var items []slashCommand

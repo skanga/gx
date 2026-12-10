@@ -279,10 +279,10 @@ func (t *Terminal) refreshWorkspaceLabel() {
 	if !t.statusItems["workspace"] {
 		return
 	}
-	t.workspaceLabel = t.Repo
+	t.workspaceLabel = t.launchDirectory()
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", t.Repo, "symbolic-ref", "--short", "--quiet", "HEAD")
+	cmd := exec.CommandContext(ctx, "git", "-C", t.launchDirectory(), "symbolic-ref", "--short", "--quiet", "HEAD")
 	if data, err := cmd.Output(); err == nil {
 		t.workspaceLabel += " (" + strings.TrimSpace(string(data)) + ")"
 	}
@@ -325,9 +325,9 @@ func (t *Terminal) statusSegments(width int) string {
 	if t.workspaceLabel != "" {
 		label := t.workspaceLabel
 		if uniseg.StringWidth(strings.Join(append(parts, label), " · ")) >= width {
-			full := statusLine(t.Repo, 2048)
+			full := statusLine(t.launchDirectory(), 2048)
 			if tail, ok := strings.CutPrefix(label, full); ok {
-				label = statusLine(filepath.Base(t.Repo), 256) + tail
+				label = statusLine(filepath.Base(t.launchDirectory()), 256) + tail
 			}
 		}
 		parts = append(parts, label)

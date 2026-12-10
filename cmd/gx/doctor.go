@@ -81,11 +81,11 @@ func (d *diagnosis) skillCheck(issue workspace.SkillDiagnostic) {
 }
 
 func doctor(parent context.Context, storage, mode string, c *provider.Client, configErr error, args []string, out io.Writer) error {
-	cwd, err := os.Getwd()
+	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}
-	d := diagnosis{Kind: "doctor", Workspace: repositoryRoot(cwd), Mode: mode, Model: c.Model, Version: "(devel)"}
+	d := diagnosis{Kind: "doctor", Workspace: cwd, Mode: mode, Model: c.Model, Version: "(devel)"}
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
 		d.Version = info.Main.Version
 	}
@@ -93,7 +93,7 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		d.Model, err = profile.Model(storage, c.ConnectionID())
 		configErr = errors.Join(configErr, err)
 	}
-	w, err := workspace.OpenConfigured(d.Workspace, c.AuthPath, storage, cwd, profile.DirectoryLaunch{})
+	w, err := workspace.OpenConfigured(repositoryRoot(cwd), c.AuthPath, storage, cwd, profile.DirectoryLaunch{})
 	configErr = errors.Join(configErr, err)
 	if w != nil {
 		d.Workspace, d.Limit = w.Root, w.MaxAgentSteps
@@ -200,7 +200,7 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	if deep {
 		scanCtx = parent
 	}
-	d.sessions(scanCtx, storage, deep)
+	d.sessions(scanCtx, storage, repositoryRoot(cwd), deep)
 	sweep, sweepErr := session.SweepOrphans(scanCtx, storage, slices.Contains(args, "--fix"))
 	if sweep.Removable > 0 {
 		d.add("Sessions", "session", "warn", fmt.Sprintf("%d old terminal or side folder(s) whose session is gone can be removed", sweep.Removable), "gx doctor --fix")
@@ -250,10 +250,10 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	return nil
 }
 
-func (d *diagnosis) sessions(ctx context.Context, storage string, deep bool) {
+func (d *diagnosis) sessions(ctx context.Context, storage, repo string, deep bool) {
 	cursor, count := "", 0
 	for {
-		page, err := session.SavedPage(storage, d.Workspace, false, 100, cursor)
+		page, err := session.SavedPage(storage, repo, false, 100, cursor)
 		if err != nil {
 			d.add("Sessions", "state", "fail", err.Error(), "check GX_HOME and its permissions")
 			return
@@ -268,7 +268,7 @@ func (d *diagnosis) sessions(ctx context.Context, storage string, deep bool) {
 			}
 			count++
 			if deep {
-				if _, err := session.Inspect(storage, d.Workspace, s.ID, 1); err != nil {
+				if _, err := session.Inspect(storage, repo, s.ID, 1); err != nil {
 					d.add("Sessions", "sessions", "fail", s.ID+": "+err.Error(), "gx session recover "+s.ID)
 				}
 			}

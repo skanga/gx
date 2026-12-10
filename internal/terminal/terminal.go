@@ -1075,7 +1075,7 @@ func (t *Terminal) bindRequestSpeed(client *provider.Client, owner *session.Sess
 	client.UltrafastMode = func() bool { return owner.UltrafastMode(t.requestSpeed.Load().ultra) }
 }
 
-func (t *Terminal) preferenceDirectory() string {
+func (t *Terminal) launchDirectory() string {
 	if t.Agent != nil && t.Agent.Workspace != nil && t.Agent.Workspace.LaunchDirectory != "" {
 		return t.Agent.Workspace.LaunchDirectory
 	}
@@ -1116,7 +1116,7 @@ func (t *Terminal) saveUltrafastDefault(enabled, fromSettings bool) error {
 		t.FastOverride = nil
 	}
 	if fromSettings || t.Model != "" && t.Model != t.launchModel {
-		if err := profile.SetUltrafastDefault(t.Storage, t.preferenceDirectory(), enabled); err != nil {
+		if err := profile.SetUltrafastDefault(t.Storage, t.launchDirectory(), enabled); err != nil {
 			return err
 		}
 	}
@@ -1167,8 +1167,8 @@ func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
 func (t *Terminal) applySavedFast(enabled bool) {
 	if enabled {
 		t.UltrafastOverride = nil
-		if previous, err := profile.UltrafastDefault(t.Storage, t.preferenceDirectory()); err == nil && previous {
-			if err := profile.SetUltrafastDefault(t.Storage, t.preferenceDirectory(), false); err != nil {
+		if previous, err := profile.UltrafastDefault(t.Storage, t.launchDirectory()); err == nil && previous {
+			if err := profile.SetUltrafastDefault(t.Storage, t.launchDirectory(), false); err != nil {
 				t.print(err.Error() + "\n")
 			}
 		}
@@ -1388,7 +1388,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			t.print("usage: /image <path>\n")
 			break
 		}
-		img, err := attachment.LoadImage(t.Repo, path)
+		img, err := attachment.LoadImage(t.launchDirectory(), path)
 		if err != nil {
 			t.print("Could not attach image: " + err.Error() + "\n")
 			break
@@ -1607,7 +1607,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}()
 	if client, ok := t.Agent.Provider.(*provider.Client); ok {
 		var err error
-		dir := t.preferenceDirectory()
+		dir := t.launchDirectory()
 		t.fastDefault, t.defaultBinding, err = profile.FastDefault(t.Storage, dir, client.ConnectionID())
 		if err != nil {
 			return err
@@ -1717,20 +1717,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), cooked))
 		}()
 	}
-	t.sound, runErr = profile.SoundPreferences(t.Storage, t.preferenceDirectory())
+	t.sound, runErr = profile.SoundPreferences(t.Storage, t.launchDirectory())
 	if runErr != nil {
 		t.print("Sound settings: " + runErr.Error() + "\n")
 	}
 	t.playSound("bloom")
-	t.messageBackground, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.preferenceDirectory(), profile.MessageBackground)
+	t.messageBackground, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.launchDirectory(), profile.MessageBackground)
 	if runErr != nil {
 		t.print("Message background: " + runErr.Error() + "\n")
 	}
-	t.slashMenuCategories, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.preferenceDirectory(), profile.SlashMenuCategories)
+	t.slashMenuCategories, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.launchDirectory(), profile.SlashMenuCategories)
 	if runErr != nil {
 		t.print("Slash menu categories: " + runErr.Error() + "\n")
 	}
-	t.collapseTools, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.preferenceDirectory(), profile.CollapseToolCalls)
+	t.collapseTools, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.launchDirectory(), profile.CollapseToolCalls)
 	if runErr != nil {
 		t.print("Collapse tool calls: " + runErr.Error() + "\n")
 		runErr = nil
@@ -1850,23 +1850,23 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer files.close()
 	refreshFiles := func() { files.update(&input, t.Agent.Workspace) }
 	var err error
-	t.statusItems, err = profile.StatusLine(t.Storage, t.preferenceDirectory())
+	t.statusItems, err = profile.StatusLine(t.Storage, t.launchDirectory())
 	if err != nil {
 		t.print("Status line: " + err.Error() + "\n")
 	}
 	t.refreshWorkspaceLabel()
 	t.refreshContextLabel()
-	t.sessionTitles, err = profile.WorkspacePreferenceEnabled(t.Storage, t.preferenceDirectory(), profile.SessionTitles)
+	t.sessionTitles, err = profile.WorkspacePreferenceEnabled(t.Storage, t.launchDirectory(), profile.SessionTitles)
 	if err != nil {
 		t.print("Session title generation disabled: " + err.Error() + "\n")
 		t.sessionTitles = false
 	}
-	t.rexSessionRename, err = profile.WorkspacePreferenceEnabled(t.Storage, t.preferenceDirectory(), profile.RexSessionRename)
+	t.rexSessionRename, err = profile.WorkspacePreferenceEnabled(t.Storage, t.launchDirectory(), profile.RexSessionRename)
 	if err != nil {
 		t.print("Rex session naming disabled: " + err.Error() + "\n")
 		t.rexSessionRename = false
 	}
-	historyEnabled, err := profile.PromptHistoryEnabled(t.Storage, t.preferenceDirectory())
+	historyEnabled, err := profile.PromptHistoryEnabled(t.Storage, t.launchDirectory())
 	if err != nil {
 		t.print("Prompt history disabled: " + err.Error() + "\n")
 	}
@@ -3473,7 +3473,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if result.text != "" {
 				start, end := input.selectedRange()
 				input.autoSpaceCursor = 0
-				if err := input.pasteWithImagePaths(t.Repo, result.text); err != nil {
+				if err := input.pasteWithImagePaths(t.launchDirectory(), result.text); err != nil {
 					t.print("Could not paste image: " + err.Error() + "\n")
 				}
 				refreshFiles()
@@ -5166,7 +5166,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						if waiting != nil {
 							ev.line = strings.NewReplacer("\n", " ", "\t", " ").Replace(ev.line)
 							input.insertPaste(ev.line, false)
-						} else if err := input.pasteWithImagePaths(t.Repo, ev.line); err != nil {
+						} else if err := input.pasteWithImagePaths(t.launchDirectory(), ev.line); err != nil {
 							t.print("Could not paste image: " + err.Error() + "\n")
 						}
 					} else {
@@ -5208,7 +5208,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if directLine {
 					input.setDraft(line)
 				}
-				if err := input.promoteTypedImagePaths(t.Repo); err != nil {
+				if err := input.promoteTypedImagePaths(t.launchDirectory()); err != nil {
 					t.print("Could not attach image: " + err.Error() + "\n")
 					t.draw(prefix, &input)
 					continue

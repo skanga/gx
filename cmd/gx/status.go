@@ -55,7 +55,7 @@ func statusText(value string) string {
 }
 
 func showStatus(storage, mode, effort string, ultra *bool, client *provider.Client, newClient func(string) *provider.Client, modelFlag, asJSON bool, out io.Writer) error {
-	cwd, err := os.Getwd()
+	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}

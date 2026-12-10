@@ -231,7 +231,10 @@ func TestPermissionInspectionUsesWorkspaceSettings(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &snapshot); err != nil || !slices.Equal(snapshot.Rules, []profile.Rule{{Permission: "read", Pattern: "*", Action: "allow"}}) {
 		t.Fatal(out, err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "sample.txt"), []byte("from fixture"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "sample.txt"), []byte("wrong workspace"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("from fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if out := run("", "ask", "--ask", "--no-save", "inspect file"); !strings.Contains(out, "Verified.") {
