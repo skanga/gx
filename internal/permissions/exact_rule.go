@@ -81,8 +81,15 @@ func ExactActionKey(a *workspace.Action) (ExactKey, bool) {
 		}
 		return encodeKey("structured_tool", fields...), true
 	}
-	if IsFileQuery(a.Call.Name) {
-		return encodeKey("structured_tool", "fx-permission-state-v1", a.Call.Name, a.Call.Arguments, "target", a.Target), true
+	if IsFileQuery(a.Call.Name) || a.Call.Name == "install_skill" {
+		target := a.Target
+		if a.Call.Name == "install_skill" {
+			var ok bool
+			if target, ok = a.SkillPermissionTarget(); !ok {
+				return ExactKey{}, false
+			}
+		}
+		return encodeKey("structured_tool", "fx-permission-state-v1", a.Call.Name, a.Call.Arguments, "target", target), true
 	}
 	command, execution, grantable := a.PermissionCommand()
 	if command == "" {
@@ -123,7 +130,7 @@ func (key ExactKey) Supported() bool {
 		}
 		role := next()
 		if tool != "vision" {
-			return IsFileQuery(tool) && role == "target" && next() != "" && data == ""
+			return (IsFileQuery(tool) || tool == "install_skill") && role == "target" && next() != "" && data == ""
 		}
 		if role == "target" {
 			return next() == "vision" && data == ""

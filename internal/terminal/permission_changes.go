@@ -42,7 +42,7 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		if (decision != "allow" && decision != "deny") || tool == "" || args == "" {
 			return errors.New(permissionUsage)
 		}
-		if tool != "vision" && tool != "shell" && tool != "edit_file" && tool != "write_file" && !permissions.IsFileQuery(tool) {
+		if tool != "vision" && tool != "install_skill" && tool != "shell" && tool != "edit_file" && tool != "write_file" && !permissions.IsFileQuery(tool) {
 			return errors.New("could not prepare that exact permission action without executing it")
 		}
 		call := model.Call{Name: tool, Arguments: args}
@@ -72,7 +72,10 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			display = "shell.run " + action.ShellCommand()
 			scope = "\nDirectory: " + gateway.SafeLine(action.Target) + "\nExecution: " + execution
 		} else {
-			if _, e := os.Stat(action.Target); e != nil {
+			target := action.Target
+			if installTarget, ok := action.SkillPermissionTarget(); ok {
+				target = installTarget
+			} else if _, e := os.Stat(target); e != nil {
 				return fmt.Errorf("could not prepare exact permission action: %s", gateway.SafeLine(e.Error()))
 			}
 			var fields map[string]json.RawMessage
@@ -82,13 +85,15 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			field := "pattern"
 			if tool == "read_file" {
 				field = "path"
+			} else if tool == "install_skill" {
+				field = "source"
 			}
 			var label string
 			if err := json.Unmarshal(fields[field], &label); err != nil {
 				return err
 			}
 			display = tool + " " + label
-			scope = "\nTarget: " + gateway.SafeLine(action.Target) + "\nArguments: " + gateway.SafeLine(args)
+			scope = "\nTarget: " + gateway.SafeLine(target) + "\nArguments: " + gateway.SafeLine(args)
 		}
 		change, err = s.PrepareRule(key, display, decision)
 		title = "Remember " + decision + " for this saved session"

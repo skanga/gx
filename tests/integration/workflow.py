@@ -15952,6 +15952,52 @@ asset_marker = "INSTALLED_ASSET_SENTINEL"
 second = pack / "fallback-workflow"
 second.mkdir()
 (second / "SKILL.md").write_text("# Instructions without frontmatter")
+
+# A grant covers one selected skill while the session is open. Resuming its
+# transcript in a new gx process requires approval for both selections.
+skill_approval_home = tmp / "skill-approval-profile"
+skill_approval_env = {"GX_HOME": str(skill_approval_home), "GX_MODE": "ask"}
+for resumed in (False, True):
+    requests.clear()
+    install_first = ("install_skill", {"source": str(pack), "skill": "gx-installed-workflow"})
+    install_second = ("install_skill", {"source": str(pack), "skill": "fallback-workflow"})
+    steps = [install_first, install_second] if resumed else [install_first, install_first, install_second]
+    t = Terminal(resume=resumed, extra_env=skill_approval_env)
+    t.send(b"Check the selected skills in the local package.")
+    t.expect(b"Allow? [y/N]")
+    t.send(b"n" if resumed else b"session")
+    t.expect(b"#fallback-workflow")
+    t.expect(b"Allow? [y/N]")
+    t.send(b"n")
+    t.expect(b"Session continued.")
+    tool_results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"][-len(steps):]
+    assert len(tool_results) == len(steps)
+    assert ["user_denied" in result for result in tool_results] == (
+        [True, True] if resumed else [False, False, True]), tool_results
+    t.close()
+assert (skill_approval_home / "skills/installed-folder/SKILL.md").is_file()
+assert not (skill_approval_home / "skills/fallback-workflow").exists()
+
+# Saving a rule prepares the installation without running it.
+t = Terminal(resume=True, extra_env=skill_approval_env)
+for decision, install in (("allow", install_first), ("deny", install_second)):
+    t.send(f"/permissions remember {decision} install_skill {json.dumps(install[1])}".encode())
+    t.expect(f"Remember {decision} for this saved session".encode())
+    t.expect(b"#" + install[1]["skill"].encode())
+    t.send(b"y")
+    t.expect(b"Saved-session permission rule updated.")
+t.close()
+requests.clear()
+steps = [install_first, install_second]
+t = Terminal(resume=True, extra_env=skill_approval_env)
+t.send(b"Apply the saved skill decisions.")
+t.expect(b"Session continued.")
+saved_results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"][-2:]
+assert "Installed 1 skill" in saved_results[0], saved_results
+assert "denied" in saved_results[1].lower(), saved_results
+assert not (skill_approval_home / "skills/fallback-workflow").exists()
+t.close()
+
 requests.clear()
 steps = [("install_skill", {"source": str(pack), "skill": "gx-installed-workflow"}),
          ("toolbox", {"open": "gx-installed-workflow", "resource": "assets/notes.txt"})]
