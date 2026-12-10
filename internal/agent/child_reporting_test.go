@@ -223,6 +223,11 @@ func TestNewChildReceiptListsIdleSiblingsAfterResume(t *testing.T) {
 func checkChildRosterAfterResume(t *testing.T, surface string) {
 	a, store := newTestAgent(t, "auto")
 	a.HookSurface = surface
+	if surface == "acp" {
+		if err := a.Workspace.Placement.Set("subagent=toolbox"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for i := 1; i <= 22; i++ {
 		name := fmt.Sprintf("reader%d", i)
 		c, err := a.Session.OpenChild(name)
@@ -260,7 +265,7 @@ func checkChildRosterAfterResume(t *testing.T, surface string) {
 		}), "fixture"
 	}
 	var existing, created, firstNote, lastNote, refused string
-	a.Provider = turnFunc(func(_ context.Context, msgs []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
+	a.Provider = turnFunc(func(_ context.Context, msgs []model.Message, tools []model.Tool, _ func(string)) (model.Message, error) {
 		last := msgs[len(msgs)-1]
 		var note string
 		for _, m := range msgs {
@@ -270,6 +275,15 @@ func checkChildRosterAfterResume(t *testing.T, surface string) {
 		}
 		if last.Content == "Delegate." {
 			firstNote = note
+			direct := false
+			for _, spec := range tools {
+				if spec.Name == "subagent" {
+					direct = true
+				}
+			}
+			if direct != (surface != "acp") {
+				t.Fatalf("direct subagent on %s: %t", surface, direct)
+			}
 		}
 		if last.ToolCallID == "new" {
 			lastNote = note
@@ -284,7 +298,12 @@ func checkChildRosterAfterResume(t *testing.T, surface string) {
 				refused = last.Content
 				call, name, prompt = "new", "tester", "Test the change."
 			}
-			return model.Message{Role: "assistant", Calls: []model.Call{toolCall(call, "subagent", map[string]string{"action": "message", "agent": name, "message": prompt, "report": "never"})}}, nil
+			request := toolCall(call, "subagent", map[string]string{"action": "message", "agent": name, "message": prompt, "report": "never"})
+			if surface == "acp" {
+				request.Name = "toolbox"
+				request.Arguments = `{"run":"subagent","arguments":` + request.Arguments + "}"
+			}
+			return model.Message{Role: "assistant", Calls: []model.Call{request}}, nil
 		}
 		if last.ToolCallID == "new" {
 			created = last.Content

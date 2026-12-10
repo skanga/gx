@@ -139,6 +139,7 @@ type Agent struct {
 	childWorkID             string
 	children                *askChildren
 	parentApproval          func(context.Context, *workspace.Action, string) (bool, string, error)
+	SessionTitles           *bool // Optional one-run override for generated titles.
 	HookActivation          profile.HookActivation
 	modeMu                  sync.RWMutex
 	heldHookNotices         map[string][2]string
@@ -960,10 +961,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	if err != nil {
 		return err
 	}
-	tools, behind := turnWorkspace.ToolCatalog()
-	if a.children != nil && turnWorkspace.AllowsAgentTool("subagent") {
-		tools = append(tools, subagentTool)
+	if a.children != nil {
+		turnWorkspace.SubagentTool = &subagentTool
 	}
+	tools, behind := turnWorkspace.ToolCatalog()
 	slices.SortStableFunc(tools, func(a, b model.Tool) int { return cmp.Compare(toolRank(a), toolRank(b)) })
 	textOnlyVision := turnWorkspace.InspectImages != nil
 	contextMessages := a.Session.ContextMessages

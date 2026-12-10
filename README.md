@@ -191,6 +191,8 @@ With experimental mods enabled, install a local folder containing `mod.json` wit
 
 Set `"first_call_tool_choice": "none"` in your profile’s `settings.json` to ask the model to answer without tools on the first unrestricted request of each turn. Later requests in that turn use `auto`. If an attachment requires the vision tool, the setting applies after that call. You can also set it under a workspace entry or inspect it with `gx config get first_call_tool_choice --show-origin`.
 
+For a single request, `gx ask --config tool_placement.read_file=toolbox "Inspect go.mod"` offers file reads through the toolbox. Use `--config session_titles=off` to skip the background title request for that run.
+
 To put a built-in behind toolbox for one launch, use `gx --tool-placement read_file=toolbox`. The model can find it with `toolbox search`, inspect its arguments with `toolbox open`, and execute it with `toolbox run`. The underlying tool keeps its usual permission checks. Save the choice for the current repository with `gx config set tool_placement.read_file toolbox --workspace`. Use `gx config unset tool_placement.read_file --workspace` to restore the inherited placement.
 
 Turn on **Message background** in `/settings` to shade your sent and queued prompts in the terminal and full transcript.

@@ -23,7 +23,11 @@ func (a *Agent) startTitle(ctx context.Context, prompt string, hasImages bool) f
 	if name == "" {
 		return nil
 	}
-	if a.Profile != "" {
+	if a.SessionTitles != nil {
+		if !*a.SessionTitles {
+			return nil
+		}
+	} else if a.Profile != "" {
 		enabled, _, err := profile.JSONBoolSetting(a.Profile, profile.SessionTitles)
 		if !enabled || err != nil {
 			return nil

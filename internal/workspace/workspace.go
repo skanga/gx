@@ -23,6 +23,7 @@ import (
 )
 
 type Workspace struct {
+	SubagentTool          *model.Tool // Supplied by the host when the session can delegate.
 	Monitors              *Monitors
 	sandbox               *runner.Config
 	sandboxErr            error

@@ -16,11 +16,16 @@ import (
 )
 
 func TestConfiguredSessionTitle(t *testing.T) {
-	for _, tc := range []string{"generate", "manual rename", "disabled", "slow"} {
+	for _, tc := range []string{"generate", "manual rename", "disabled", "override on", "override off", "slow"} {
 		t.Run(tc, func(t *testing.T) {
 			a, store := newTestAgent(t, "auto")
 			a.Profile = store
-			if tc == "disabled" {
+			disabled := tc == "disabled" || tc == "override off"
+			if tc == "override on" || tc == "override off" {
+				enabled := tc == "override on"
+				a.SessionTitles = &enabled
+			}
+			if tc == "disabled" || tc == "override on" {
 				off := false
 				if _, err := profile.SetJSONBoolSetting(store, profile.SessionTitles, &off); err != nil {
 					t.Fatal(err)
@@ -59,7 +64,7 @@ func TestConfiguredSessionTitle(t *testing.T) {
 					}
 					return chatReply(" \"Fix renderer crash\"\nMore text", nil), nil
 				}
-				if tc != "disabled" {
+				if !disabled {
 					select {
 					case <-started:
 					case <-ctx.Done():
@@ -86,7 +91,7 @@ func TestConfiguredSessionTitle(t *testing.T) {
 			switch tc {
 			case "manual rename":
 				want = "My title"
-			case "slow", "disabled":
+			case "slow", "disabled", "override off":
 				want = a.Session.CurrentTitle()
 				if !strings.HasPrefix(want, "Fix the renderer ") {
 					t.Fatal(want)
@@ -95,7 +100,7 @@ func TestConfiguredSessionTitle(t *testing.T) {
 			if err := a.Run(ctx, "second prompt"); err != nil {
 				t.Fatal(err)
 			}
-			if calls.Load() != 1 && tc != "disabled" || calls.Load() != 0 && tc == "disabled" {
+			if calls.Load() != 1 && !disabled || calls.Load() != 0 && disabled {
 				t.Fatal(calls.Load())
 			}
 			page, err := session.SavedPage(store, a.Workspace.Root, false, 10, "")

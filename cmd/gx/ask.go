@@ -33,6 +33,8 @@ import (
 )
 
 type askOverrides struct {
+	placement                    workspace.ToolPlacement
+	sessionTitles                *bool
 	theme                        string
 	hooks                        *bool
 	effort                       string
@@ -44,6 +46,15 @@ func (o *askOverrides) set(raw string) error {
 	key, value, ok := strings.Cut(raw, "=")
 	if !ok || key == "" {
 		return errors.New("--config needs key=value, such as --config fast_mode=on")
+	}
+	if tool, ok := strings.CutPrefix(key, "tool_placement."); ok {
+		if !strings.EqualFold(value, "direct") && !strings.EqualFold(value, "toolbox") {
+			return fmt.Errorf("invalid value for %s: %s (use toolbox or direct)", key, value)
+		}
+		return o.placement.Set(tool + "=" + value)
+	}
+	if strings.HasPrefix(key, "shortcuts.") {
+		return fmt.Errorf("can't change %s with --config; shortcuts are saved with gx config set, never for one run", key)
 	}
 	switch key {
 	case "effort":
@@ -66,12 +77,14 @@ func (o *askOverrides) set(raw string) error {
 			return fmt.Errorf("invalid value for theme: %s", value)
 		}
 		o.theme = value
-	case "fast_mode", "ultrafast_mode", "provider_strict", "context", "experimental.hooks":
+	case profile.SessionTitles, "fast_mode", "ultrafast_mode", "provider_strict", "context", "experimental.hooks":
 		enabled := value == "on" || value == "true"
 		if !enabled && value != "off" && value != "false" {
 			return fmt.Errorf("invalid value for %s: %s (use true or false)", key, value)
 		}
 		switch key {
+		case profile.SessionTitles:
+			o.sessionTitles = &enabled
 		case "experimental.hooks":
 			o.hooks = &enabled
 		case "fast_mode":
@@ -86,7 +99,7 @@ func (o *askOverrides) set(raw string) error {
 	case "experimental.google", "experimental.mods":
 		return fmt.Errorf("can't change %s with --config; this setting is saved with gx config set, never for one run", key)
 	case "sandbox_team", "sandbox_project":
-		return errors.New("the sandbox destination is saved with gx config set, never for one run")
+		return fmt.Errorf("can't change %s with --config; the sandbox destination is saved with gx config set, never for one run", key)
 	default:
 		return fmt.Errorf("unsupported one-run setting %s", key)
 	}
@@ -94,6 +107,7 @@ func (o *askOverrides) set(raw string) error {
 }
 
 func (o askOverrides) apply(w *workspace.Workspace) {
+	maps.Copy(w.Placement, o.placement)
 	if o.context != nil {
 		w.OmitInstructions = !*o.context
 	}
@@ -575,7 +589,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		defer display.finishLine()
 	}
-	a := agent.Agent{HookActivation: profile.HookActivation{Override: o.overrides.hooks}, HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}
+	a := agent.Agent{SessionTitles: o.overrides.sessionTitles, HookActivation: profile.HookActivation{Override: o.overrides.hooks}, HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}
 	var sessionHooks agent.SessionHooks
 	defer sessionHooks.End(&a, "exit")
 	defer sessionHooks.Close()

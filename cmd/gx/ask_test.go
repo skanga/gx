@@ -52,9 +52,21 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	var in struct {
 		Messages []struct{ Role, Content string }
+		Tools    []struct{ Function struct{ Name string } }
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		return nil, err
+	}
+	if placement := os.Getenv("GX_TEST_READ_PLACEMENT"); placement != "" {
+		direct := false
+		for _, tool := range in.Tools {
+			if tool.Function.Name == "read_file" {
+				direct = true
+			}
+		}
+		if direct != (placement == "direct") {
+			return nil, fmt.Errorf("unexpected read_file placement, want %s", placement)
+		}
 	}
 	if expected := os.Getenv("GX_TEST_PRIOR_ASSISTANT"); expected != "" {
 		found := false
@@ -213,6 +225,12 @@ func TestAskCLI(t *testing.T) {
 	}
 	const markdown = "# Heading\nA **bold** word, `code`, and [docs](https://example.com).\n"
 	t.Setenv("GX_TEST_FINAL_REPLY", markdown)
+	t.Setenv("GX_TEST_READ_PLACEMENT", "toolbox")
+	invoke("", 0, "--no-save", "--config", "tool_placement.read_file=TOOLBOX", "render")
+	t.Setenv("GX_TEST_READ_PLACEMENT", "direct")
+	invoke("", 0, "--no-save", "--config", "tool_placement.read_file=toolbox", "--config", "tool_placement.read_file=direct", "render")
+	invoke("", 0, "--no-save", "render")
+	t.Setenv("GX_TEST_READ_PLACEMENT", "")
 	if raw := invoke("", 0, "--no-save", "render"); raw != markdown {
 		t.Fatal(raw)
 	}

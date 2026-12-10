@@ -271,6 +271,8 @@
           "grep_files",
           "web_fetch",
           "web_search",
+          "monitor",
+          "subagent",
           "install_skill",
           "read_file",
           "edit_file",
