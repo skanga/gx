@@ -87,6 +87,7 @@ type composer struct {
 	launchOptions     func() []slashCommand
 	themeOptions      func() []slashCommand
 	providerOptions   func() ([]string, string)
+	googleMethods     bool
 	copyReplies       func() []string
 	loadServers       func() []mcp.ServerCompletion
 	bound             []boundSkill

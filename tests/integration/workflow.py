@@ -11048,6 +11048,12 @@ def check_google_daily_limit():
         return Terminal(resume=resume, model="gemini-4-neon", extra_env=env, second_http=True)
     prompt = b"Continue the Gemini task."
     t = launch()
+    os.write(t.fd, b"/provider google pla\t")
+    t.expect(b"gx> /provider google plan")
+    t.send(b"")
+    t.expect(b"Provider: google")
+    t.expect(b"gx> ")
+    assert b"sign in with Google" not in t.output and not google_daily_calls
     t.send(prompt)
     t.expect(b"resets in 5 h 18 min")
     t.expect(b"[2] Use a Gemini API key")
@@ -12104,14 +12110,19 @@ if sys.platform.startswith("linux"):
     assert b"gemini-paste-fixture" not in login.output
     assert gemini_key.read_bytes() == b"gemini-paste-fixture" and gemini_key.stat().st_mode & 0o777 == 0o600
     picker = Terminal(extra_env=gemini_env)
-    for action in ("cancel", "invalid"):
-        picker.send(b"/provider")
-        picker.expect(b"Choose a provider")
-        picker.send(b"google")
-        picker.expect(b"Paste Gemini API key")
-        picker.send(b"paste")
+    for action in ("cancel", "invalid", "inline"):
+        if action == "inline":
+            os.write(picker.fd, b"/login google api\t")
+            picker.expect(b"gx> /login google api-key")
+            os.write(picker.fd, b" ")
+        else:
+            picker.send(b"/provider")
+            picker.expect(b"Choose a provider")
+            picker.send(b"google")
+            picker.expect(b"Paste Gemini API key")
+            picker.send(b"paste")
         picker.expect(b"Gemini API key (hidden)> ")
-        if action == "cancel":
+        if action in ("cancel", "inline"):
             os.write(picker.fd, b"cancel-fixture-key\x03")
         else:
             picker.send(b"   ")

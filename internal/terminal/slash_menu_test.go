@@ -226,6 +226,33 @@ func TestProviderArgumentCompletion(t *testing.T) {
 	}
 }
 
+func TestGoogleProviderMethods(t *testing.T) {
+	c := composer{providerOptions: func() ([]string, string) { return []string{"chat", "google"}, "chat" }}
+	for _, command := range []string{"/login", "/provider"} {
+		c.googleMethods = true
+		c.set(command + " google ")
+		c.slash.update(&c)
+		if len(c.slash.items) != 2 || c.slash.items[0].name != "plan" || c.slash.items[1].name != "api-key" {
+			t.Fatal(c.slash.items)
+		}
+		c.slashKey(down)
+		c.slashKey('\t')
+		if string(c.text) != command+" google api-key" || !c.atGoogleKeyMethod() {
+			t.Fatal(string(c.text))
+		}
+		c.slashKey(27)
+		if string(c.text) != command+" " || c.slash.items[c.slash.selected].name != "google" {
+			t.Fatal("return to provider column", string(c.text), c.slash)
+		}
+		c.googleMethods = false // A configured connection can also be named google.
+		c.set(command + " google api")
+		c.slash.update(&c)
+		if len(c.slash.items) != 0 || c.atGoogleKeyMethod() {
+			t.Fatal("configured connection offered Google sign-in", c.slash.items)
+		}
+	}
+}
+
 func TestSlashAliases(t *testing.T) {
 	for primary, alias := range slashAliases {
 		var c composer

@@ -133,6 +133,12 @@ func (m *slashMenu) update(c *composer) {
 		if providerMenu {
 			filter := strings.TrimSpace(arg)
 			names, current := c.providerOptions()
+			if rest, method := strings.CutPrefix(strings.TrimLeft(arg, " "), "google "); method && c.googleMethods {
+				names = []string{"plan", "api-key"}
+				m.command += " google"
+				current = ""
+				filter = strings.TrimSpace(rest)
+			}
 			for _, provider := range names {
 				score := menuMatch(filter, 1, provider)
 				if score > 0 {
@@ -411,8 +417,27 @@ func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata boo
 	return rows
 }
 
+func (c *composer) atGoogleKeyMethod() bool {
+	if c.cursor != len(c.text) || (c.slash.command != "/provider google" && c.slash.command != "/login google") {
+		return false
+	}
+	fields := strings.Fields(string(c.text))
+	return len(fields) == 3 && strings.EqualFold(fields[2], "api-key")
+}
+
 func (c *composer) slashKey(k key) bool {
 	m := &c.slash
+	if k == 27 && (m.command == "/provider google" || m.command == "/login google") {
+		c.set(strings.TrimSuffix(m.command, "google"))
+		c.slash.update(c)
+		for i, row := range c.slash.items {
+			if row.name == "google" {
+				c.slash.selected = i
+				break
+			}
+		}
+		return true
+	}
 	if m.suffixVisible {
 		switch k {
 		case 27:

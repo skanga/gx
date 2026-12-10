@@ -1924,6 +1924,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	client, _ := t.Agent.Provider.(*provider.Client)
 	if t.NewProvider != nil && client != nil {
 		input.providerOptions = func() ([]string, string) { return t.providerNames(), client.Protocol }
+		if slices.Contains(t.providerNames(), "google") {
+			input.googleMethods = t.NewProvider("google").Connection == nil
+		}
 	}
 	var done chan error
 	var feedbackExpiry <-chan time.Time
@@ -2384,7 +2387,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}(done)
 	}
 	chooseProvider := func(target string, login, showMethods bool) {
-		if showMethods && !login && target == "google" {
+		if showMethods && target == "google" {
 			candidate := t.NewProvider(target)
 			if candidate.Connection == nil {
 				picker = t.googleCredentialPicker(candidate, client)
@@ -4927,6 +4930,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if ev.submit && line == "" && len(input.text) > 0 {
 				line = input.expandedDraft()
 			}
+			if t.raw && done == nil && waiting == nil && !ev.pasted && !ev.submit && ev.key == ' ' && input.atGoogleKeyMethod() {
+				line, ev.submit = string(input.text), true
+			}
 			if !ev.submit {
 				if m := input.approval; m != nil && len(input.text) == 0 && !ev.pasted && m.moveChoice(ev.key) {
 					t.draw(prefix, &input)
@@ -5414,8 +5420,28 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.drawPicker(picker, prefix)
 				case len(fields) == 2 && fields[0] == "/login" && (fields[1] == "gateway" || fields[1] == "vercel"):
 					startTeams("")
+				case len(fields) == 2 && fields[1] == "google" && input.googleMethods && t.raw && !directLine:
+					input.set(fields[0] + " google ")
+					input.slash.update(&input)
+					t.draw(prefix, &input)
 				case len(fields) == 2 && slices.Contains(t.providerNames(), fields[1]):
 					chooseProvider(fields[1], fields[0] == "/login", t.raw && !directLine)
+				case len(fields) == 3 && fields[1] == "google" && input.googleMethods:
+					switch strings.ToLower(fields[2]) {
+					case "api-key":
+						startSwitch("google", true, profile.GeminiAPIKey)
+					case "plan":
+						saved, err := googleauth.HasSession()
+						if err != nil {
+							t.print(err.Error() + "\n")
+							t.draw(prefix, &input)
+							break
+						}
+						startSwitch("google", !saved, profile.GoogleSubscription)
+					default:
+						t.print("usage: " + fields[0] + " google [plan|api-key]\n")
+						t.draw(prefix, &input)
+					}
 				default:
 					t.print("usage: " + fields[0] + " [" + strings.Join(t.providerNames(), "|") + "]\n")
 					t.draw(prefix, &input)
