@@ -16,6 +16,7 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/safepath"
 )
 
 const emergencyContextBytes = 64 << 20
@@ -109,7 +110,7 @@ func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedR
 		}
 		return "", "", err
 	}
-	f, err := w.openTextFile(file)
+	f, err := safepath.Open(file, false)
 	if err != nil {
 		return readError(err)
 	}
@@ -117,6 +118,16 @@ func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedR
 	info, err := f.Stat()
 	if err != nil {
 		return readError(err)
+	}
+	private, err := w.credential()
+	if err != nil {
+		return readError(err)
+	}
+	if !info.Mode().IsRegular() {
+		return readError(errNotRegular)
+	}
+	if private.matches(file, info) {
+		return readError(errPrivateFile)
 	}
 	if info.Size() > emergencyContextBytes {
 		return "", w.instructionOmission(sourcePath, rel, "oversized rule file", fmt.Sprintf("keep the rule file smaller than %d bytes", emergencyContextBytes)), nil
@@ -169,24 +180,50 @@ type ScopedRule struct {
 	Relative, Content string
 }
 
+// A project rule may link to another regular file within its own folder.
+func linkedInstruction(file string) (string, os.FileInfo, bool) {
+	resolved, err := filepath.EvalSymlinks(file)
+	if err != nil {
+		return "", nil, false
+	}
+	if _, inside := relativeTo(filepath.Dir(file), resolved); !inside {
+		return "", nil, false
+	}
+	info, err := os.Lstat(resolved)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", nil, false
+	}
+	return resolved, info, true
+}
+
 func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule, attachment bool) (string, string, error) {
-	var files []string
+	type rulePath struct{ logical, resolved string }
+	var files []rulePath
+	var omitted, markers []string
 	for _, dir := range dirs {
 		file := filepath.Join(dir, "AGENTS.md")
-		_, err := os.Lstat(file)
+		info, err := os.Lstat(file)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return "", "", err
 		}
-		files = append(files, file)
+		resolved := file
+		if info.Mode()&os.ModeSymlink != 0 {
+			var ok bool
+			resolved, _, ok = linkedInstruction(file)
+			if !ok {
+				markers = append(markers, w.instructionOmission(file, file, "symlinked rule file", "replace the symlink with a regular file"))
+				continue
+			}
+		}
+		files = append(files, rulePath{file, resolved})
 	}
 	blocks := make([]string, len(files))
 	rules := make([]ScopedRule, len(files))
 	total, source := w.ContextLimits.Resolve(instructionTotal, 128<<10)
 	used, observed := 0, 0
-	var omitted, markers []string
 	// Select the closest applicable source first. Emit the retained blocks in
 	// ancestor order so that child instructions keep their usual precedence.
 	for visit := range files {
@@ -194,14 +231,7 @@ func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule
 		if visit == 0 {
 			i = len(files) - 1
 		}
-		file := files[i]
-		resolved, err := w.resolve(file)
-		if err != nil {
-			return "", "", err
-		}
-		if root := w.containingRoot(file); root == "" || w.containingRoot(resolved) != root {
-			return "", "", fmt.Errorf("instruction file resolves outside workspace: %s", file)
-		}
+		file, resolved := files[i].logical, files[i].resolved
 		rel, _ := w.relative(file)
 		var rule *ScopedRule
 		if scoped != nil && filepath.Dir(file) != w.Root {

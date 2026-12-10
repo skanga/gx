@@ -2564,6 +2564,19 @@ def editor_attachment_rule_history():
         invalid = prompt([attach(docs, "six.md")])
         assert 'reason="unreadable rule file"' in invalid[-1]["content"] and "unreadable rule file" not in invalid[0]["content"]
 
+        rules.unlink()
+        shared = docs / "shared.md"
+        shared.write_text("LINKED_ATTACHMENT_RULE")
+        rules.symlink_to(shared.name)
+        linked = prompt([attach(docs, "linked.md")])
+        assert linked[-1]["content"].endswith(block.replace("DOCS_ATTACHMENT_RULE", "LINKED_ATTACHMENT_RULE"))
+        rules.unlink()
+        rules.symlink_to(other / "AGENTS.md")
+        outside = prompt([attach(docs, "outside.md")])
+        assert 'reason="symlinked rule file"' in outside[-1]["content"]
+        assert "OTHER_ATTACHMENT_RULE" not in outside[-1]["content"]
+        rules.unlink()
+
     gateway_state = tmp / "attachment-retry-state"
     gateway_state.mkdir()
     (gateway_state / "settings.json").write_text('{"session_titles":false}')

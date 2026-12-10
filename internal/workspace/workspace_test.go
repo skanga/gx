@@ -266,7 +266,7 @@ func TestExternalRulesAndAliases(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside.Root, "AGENTS.md"), filepath.Join(w.Root, "nested", "AGENTS.md")); err != nil {
 		t.Fatal(err)
 	}
-	if ins, err := w.Instructions("nested/deep/new"); err == nil || strings.Contains(ins, "external instruction") {
+	if ins, err := w.Instructions("nested/deep/new"); err != nil || strings.Contains(ins, "external instruction") || !strings.Contains(ins, "symlinked rule file") {
 		t.Fatal(ins, err)
 	}
 }
@@ -709,5 +709,33 @@ func TestInstructionContentBeyondPrefix(t *testing.T) {
 				t.Fatalf("rule=%+v", rules[0])
 			}
 		})
+	}
+}
+
+func TestAttachedRuleLinkUsesOwningFolder(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "docs/shared/rules.md", "shared documentation rule")
+	put(t, w, "sibling/rules.md", "sibling rule")
+	source := filepath.Join(w.Root, "docs", "AGENTS.md")
+	target := filepath.Join(w.Root, "docs", "shared", "rules.md")
+	if err := os.Symlink(target, source); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	attached := []string{filepath.Join(w.Root, "docs", "draft.png")}
+	rules, notices, err := w.AttachmentRules(nil, attached)
+	if err != nil || notices != "" || len(rules) != 1 || rules[0].Content != "shared documentation rule" || rules[0].Source.Path != source {
+		t.Fatalf("contained link: %v %q %v", rules, notices, err)
+	}
+	for _, dest := range []string{filepath.Join(w.Root, "sibling", "rules.md"), filepath.Join(w.Root, "docs", "absent")} {
+		if err := os.Remove(source); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dest, source); err != nil {
+			t.Fatal(err)
+		}
+		rules, notices, err = w.AttachmentRules(nil, attached)
+		if err != nil || len(rules) != 0 || !strings.Contains(notices, "symlinked rule file") {
+			t.Fatalf("unavailable link: %v %q %v", rules, notices, err)
+		}
 	}
 }
