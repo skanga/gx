@@ -267,6 +267,15 @@ while True: time.sleep(0.05)
             assert process.wait(timeout=10) == 0
             assert console.modes() == before, "console modes changed after exit"
             signal.signal(signal.SIGINT, signal.default_int_handler)
+            listing = json.loads(subprocess.check_output(
+                [binary, "sessions", "--json"], cwd=repo, env=env))
+            session, = listing["sessions"]
+            detail = json.loads(subprocess.check_output(
+                [binary, "session", session["id"], "--tail", "1", "--json"], cwd=repo, env=env))
+            turn, = detail["history"]
+            assert turn["kind"] == "interrupted", turn
+            stopped, = turn["execution"]["tool_steps"][-1]["tool_results"]
+            assert (stopped["tool_call_id"], stopped["status"]) == ("w4-shell", "cancelled"), stopped
             process = launch("-resume")
             console.expect("want 5", process)
             console.line("/diff")
