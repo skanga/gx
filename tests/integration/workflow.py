@@ -2466,10 +2466,10 @@ def editor_resource_context():
     with root_rule.open("wb") as f:
         f.truncate(64 * 1024 * 1024 + 1)
     scope = workspace
-    for level in range(33):
+    for level in range(34):
         scope = scope / f"layer {level}"
         scope.mkdir()
-        (scope / "AGENTS.md").write_text(f"SCOPED_LAYER_{level}!")
+        (scope / "AGENTS.md").write_text(" \n" if level == 33 else f"SCOPED_LAYER_{level}!")
     target = scope / "unsaved document"
     target.write_text("DISK_CONTENT_SENTINEL")
     remote = "https://example.test/" + "a" * (256 * 1024) + "/REMOTE_TAIL"
@@ -2505,6 +2505,7 @@ def editor_resource_context():
             assert 'omitted_count="96" reasons="unsafe target:96"' in note
             assert 'reason="selection cap"' in note and 'reason="oversized rule file"' in messages[0]["content"]
             assert ("SCOPED_LAYER_32!" in note) == (limit is None) and "SCOPED_LAYER_0!" not in note
+            assert ("SCOPED_LAYER_1!" in note) == (limit is None) and note.count('reason="selection cap"') == 1
             assert "https://example.test/" not in messages[0]["content"]
             notices = json.dumps(updates)
             assert "96 additional records" in notices and remote_hash in notices and "REMOTE_TAIL" not in notices

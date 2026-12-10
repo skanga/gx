@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -135,49 +134,12 @@ func (w *Workspace) resourceInstructions(uris, imagePaths []string, rules *[]Sco
 		notes = append(notes, fmt.Sprintf("<project-rules-omitted-summary omitted_count=\"%d\" reasons=\"unsafe target:%d\" records_sha256=\"%x\" />", extra, extra, sum))
 		notice(fmt.Sprintf("[context] project instructions action=omitted summary: %d additional records; reasons=\"unsafe target:%d\" records_sha256=%x; repair=review the listed omission reasons", extra, extra, sum))
 	}
-	var candidates []string
+	candidates := slices.Collect(maps.Keys(distances))
 	depth := func(path string) int { return strings.Count(path, string(filepath.Separator)) }
-	for _, dir := range slices.Sorted(maps.Keys(distances)) {
-		file := filepath.Join(dir, "AGENTS.md")
-		info, err := os.Lstat(file)
-		if os.IsNotExist(err) {
-			continue
-		}
-		reason, repair := "", ""
-		if err == nil && info.Mode()&os.ModeSymlink != 0 {
-			var ok bool
-			_, info, ok = linkedInstruction(file, "")
-			if !ok {
-				notes = append(notes, w.instructionOmission(file, file, "symlinked rule file", "replace the symlink with a regular file"))
-				continue
-			}
-		}
-		switch {
-		case err != nil:
-			reason, repair = "unreadable rule file", "make the rule file readable UTF-8"
-		case !info.Mode().IsRegular():
-			reason, repair = "non-regular rule file", "replace the source with a regular file"
-		case info.Size() == 0:
-			continue
-		case info.Size() > emergencyContextBytes:
-			reason, repair = "oversized rule file", fmt.Sprintf("keep the rule file smaller than %d bytes", emergencyContextBytes)
-		}
-		if reason != "" {
-			notes = append(notes, w.instructionOmission(file, file, reason, repair))
-			continue
-		}
-		candidates = append(candidates, dir)
-	}
 	slices.SortFunc(candidates, func(a, b string) int {
 		return cmp.Or(cmp.Compare(distances[a], distances[b]), cmp.Compare(depth(b), depth(a)), strings.Compare(a, b))
 	})
-	selected := candidates[:min(len(candidates), 32)]
-	for _, dir := range candidates[len(selected):] {
-		file := filepath.Join(dir, "AGENTS.md")
-		notes = append(notes, w.instructionOmission(file, file, "selection cap", "reduce applicable AGENTS.md files"))
-	}
-	slices.SortFunc(selected, func(a, b string) int { return cmp.Or(cmp.Compare(depth(a), depth(b)), strings.Compare(a, b)) })
-	scoped, markers, err := w.collectInstructionBlocks(selected, rules, true)
+	scoped, markers, err := w.collectInstructionBlocks(candidates, rules, true)
 	if err != nil {
 		return "", err
 	}

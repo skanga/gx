@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,5 +63,51 @@ func TestStartupRuleSources(t *testing.T) {
 	snapshot, err = w.LoadStartupInstructions(repo)
 	if err != nil || strings.Count(snapshot, "changed root") != 1 || !strings.Contains(snapshot, `<global-rules from="AGENTS.md">`) {
 		t.Fatalf("overlapping sources: %q, %v", snapshot, err)
+	}
+}
+
+func TestNearestReadableScopedRules(t *testing.T) {
+	w := testWorkspace(t)
+	dir := w.Root
+	for level := 0; level < 36; level++ {
+		dir = filepath.Join(dir, fmt.Sprintf("level-%02d", level))
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf("RULE_%02d", level)
+		switch level {
+		case 33:
+			body = "  \n"
+		case 35:
+			body = "\xff"
+		}
+		if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.AllowInstruction = func(path string, _ os.FileInfo) (bool, error) {
+		return filepath.Base(filepath.Dir(path)) != "level-34", nil
+	}
+	rules, notes, err := w.AttachmentRules(nil, []string{filepath.Join(dir, "draft.png")})
+	if err != nil || len(rules) != 32 || rules[0].Content != "RULE_01" || rules[31].Content != "RULE_32" {
+		t.Fatalf("retained %d rules: %v", len(rules), err)
+	}
+	for _, reason := range []string{"selection cap", "a hook left it out", "unreadable rule file"} {
+		if strings.Count(notes, reason) != 1 {
+			t.Fatalf("missing or repeated omission %q: %s", reason, notes)
+		}
+	}
+	var toolRules []ScopedRule
+	toolContext, err := w.instructions(dir, &toolRules)
+	if err != nil || len(toolRules) != len(rules) {
+		t.Fatalf("tool selected %d rules: %v", len(toolRules), err)
+	}
+	for i, rule := range rules {
+		if toolRules[i].Source != rule.Source {
+			t.Fatalf("tool source %v differs from attached source %v", toolRules[i].Source, rule.Source)
+		}
+	}
+	if !strings.Contains(toolContext, "selection cap") || !strings.Contains(toolContext, "unreadable rule file") {
+		t.Fatal(toolContext)
 	}
 }

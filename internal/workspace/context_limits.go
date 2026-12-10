@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -202,61 +204,100 @@ func linkedInstruction(file, extraAuthority string) (string, os.FileInfo, bool) 
 }
 
 func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule, attachment bool) (string, string, error) {
-	type rulePath struct{ logical, resolved string }
-	var files []rulePath
+	type instruction struct {
+		file, block string
+		bytes       int
+		rule        ScopedRule
+	}
+	total, source := w.ContextLimits.Resolve(instructionTotal, 128<<10)
+	var files []instruction
 	var omitted, markers []string
-	for _, dir := range dirs {
+	applicable := 0
+	for visit := range dirs {
+		dir := dirs[visit]
+		if !attachment {
+			// Tool targets have a single ancestor chain, ordered from its root.
+			dir = dirs[len(dirs)-1-visit]
+		}
 		file := filepath.Join(dir, "AGENTS.md")
 		info, err := os.Lstat(file)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
+			if attachment || scoped != nil {
+				markers = append(markers, w.instructionOmission(file, file, "unreadable rule file", "make the rule file readable UTF-8"))
+				continue
+			}
 			return "", "", err
 		}
 		resolved := file
 		if info.Mode()&os.ModeSymlink != 0 {
 			var ok bool
-			resolved, _, ok = linkedInstruction(file, "")
+			resolved, info, ok = linkedInstruction(file, "")
 			if !ok {
 				markers = append(markers, w.instructionOmission(file, file, "symlinked rule file", "replace the symlink with a regular file"))
 				continue
 			}
 		}
-		files = append(files, rulePath{file, resolved})
+		if !info.Mode().IsRegular() && (attachment || scoped != nil) {
+			markers = append(markers, w.instructionOmission(file, file, "non-regular rule file", "replace the source with a regular file"))
+			continue
+		}
+		if info.Size() == 0 && info.Mode().IsRegular() {
+			continue
+		}
+		rel, _ := w.relative(file)
+		entry := instruction{file: file}
+		var rule *ScopedRule
+		if scoped != nil && dir != w.Root {
+			rule = &entry.rule
+		}
+		block, marker, err := w.instructionBlock(resolved, file, rel, rule, attachment || scoped != nil)
+		if err != nil {
+			return "", "", err
+		}
+		// Only readable, nonblank rules accepted by the hook consume a slot.
+		if block != "" && dir != w.Root {
+			applicable++
+			if applicable > 32 {
+				markers = append(markers, w.instructionOmission(file, rel, "selection cap", "reduce applicable AGENTS.md files"))
+				continue
+			}
+		}
+		if marker != "" {
+			markers = append(markers, strings.TrimSpace(marker))
+		}
+		if block != "" {
+			entry.bytes = len(block)
+			if entry.bytes <= total {
+				entry.block = block
+			} else {
+				entry.rule = ScopedRule{}
+			}
+			files = append(files, entry)
+		}
 	}
-	blocks := make([]string, len(files))
-	rules := make([]ScopedRule, len(files))
-	total, source := w.ContextLimits.Resolve(instructionTotal, 128<<10)
+	depth := func(path string) int { return strings.Count(path, string(filepath.Separator)) }
+	slices.SortFunc(files, func(a, b instruction) int {
+		return cmp.Or(cmp.Compare(depth(a.file), depth(b.file)), strings.Compare(a.file, b.file))
+	})
 	used, observed := 0, 0
-	// Select the closest applicable source first. Emit the retained blocks in
-	// ancestor order so that child instructions keep their usual precedence.
+	blocks := make([]string, len(files))
 	for visit := range files {
 		i := visit - 1
 		if visit == 0 {
 			i = len(files) - 1
 		}
-		file, resolved := files[i].logical, files[i].resolved
-		rel, _ := w.relative(file)
-		var rule *ScopedRule
-		if scoped != nil && filepath.Dir(file) != w.Root {
-			rule = &rules[i]
-		}
-		block, marker, err := w.instructionBlock(resolved, file, rel, rule, attachment)
-		if err != nil {
-			return "", "", err
-		}
-		if marker != "" {
-			markers = append(markers, strings.TrimSpace(marker))
-		}
-		observed += len(block)
-		if len(block) > total-used {
-			rules[i] = ScopedRule{}
-			omitted = append(omitted, model.ContextScalar(file))
+		entry := &files[i]
+		observed += entry.bytes
+		if entry.bytes > total-used {
+			entry.rule = ScopedRule{}
+			omitted = append(omitted, model.ContextScalar(entry.file))
 			continue
 		}
-		blocks[i] = block
-		used += len(block)
+		blocks[i] = entry.block
+		used += entry.bytes
 	}
 
 	result := strings.TrimSpace(strings.Join(blocks, ""))
@@ -267,9 +308,9 @@ func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule
 			w.ContextNotice(fmt.Sprintf("[context] project instructions omitted %d source(s) (%s): observed=%d bytes effective=%d bytes source=%s; override with --context-limit %s=BYTES|off", len(omitted), strings.Join(omitted, ", "), observed, total, source, instructionTotal))
 		}
 	}
-	for _, r := range rules {
-		if r.Source.Path != "" {
-			*scoped = append(*scoped, r)
+	for _, entry := range files {
+		if entry.rule.Source.Path != "" {
+			*scoped = append(*scoped, entry.rule)
 		}
 	}
 	return result, strings.Join(markers, "\n\n"), nil
