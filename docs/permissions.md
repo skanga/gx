@@ -60,6 +60,8 @@ At an approval prompt, `session` grants access to each listed image path for the
 
 ## MCP tool rules
 
+When gx asks to run an MCP tool, the terminal shows its prefixed name and JSON arguments. An ellipsis marks arguments that extend past the edge of the terminal. Choose **Allow once**, **Allow this MCP tool for this session**, or **Deny**. A session approval also covers calls to the same tool with different arguments. Other tools on that server still need their own approval.
+
 Use `/allowlist workspace add mcp deny mcp_fixture_*` to hide and deny every tool on the fixture server. To permit one tool, add `/allowlist workspace add mcp allow mcp_fixture_read` afterward. Replace `workspace` with `global` for a profile-wide rule, or `add` with `remove` to delete the same rule.
 
 Each rule takes an action (`allow`, `ask`, or `deny`), a tool pattern and an optional target pattern. Both patterns match the prefixed MCP tool name, such as `mcp_fixture_read`. A star matches any number of bytes and a question mark matches one byte. The target defaults to `*`. The last matching rule controls the call. A rule denying all targets also hides the tool from search and schema lookup unless a later rule permits a target. Full-access mode bypasses saved MCP rules.

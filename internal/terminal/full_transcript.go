@@ -568,6 +568,11 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 				p.lastFrame = ""
 				return
 			}
+			if q.approval.mcp != nil {
+				t.paintMCPReview(q.approval, w, h, "", "Approval for "+title, p.palette)
+				p.lastFrame = ""
+				return
+			}
 			var rows []string
 			for _, line := range strings.Split(clean(q.text), "\n") {
 				rows = append(rows, wrapRows(line, w)...)

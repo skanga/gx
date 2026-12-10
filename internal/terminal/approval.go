@@ -1,9 +1,12 @@
 package terminal
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/term"
 
@@ -15,11 +18,16 @@ type approvalChoice struct {
 	label, answer string
 }
 
+type mcpReview struct {
+	name, target, reason, arguments, agentName string
+}
+
 type approvalMenu struct {
 	choices     []approvalChoice
 	selected    int
 	review      *fileReview
 	command     *commandReview
+	mcp         *mcpReview
 	setFeedback func(string)
 	drafts      map[string]*composer
 	editing     bool
@@ -37,6 +45,33 @@ func newApprovalMenu(scope string) *approvalMenu {
 func toolApprovalMenu(p agent.ApprovalPrompt) *approvalMenu {
 	menu := newApprovalMenu(p.SessionScope)
 	menu.setFeedback = p.SetFeedback
+	if p.MCPCall {
+		var compact bytes.Buffer
+		args := p.Call.Arguments
+		if json.Compact(&compact, []byte(args)) == nil {
+			args = compact.String()
+		}
+		const maxPreview = 4096
+		preview := projectCommand(strings.ReplaceAll(args, "\n", `\x0a`))
+		if len(preview) > maxPreview {
+			end := maxPreview - len("…")
+			for !utf8.RuneStart(preview[end]) {
+				end--
+			}
+			preview = preview[:end] + "…"
+		}
+		menu.mcp = &mcpReview{
+			name: clean(p.Call.Name), target: statusLine(strings.TrimPrefix(p.Label, p.Call.Name+" "), 4096),
+			reason:    strings.Join(strings.Fields(clean(p.Explanation)), " "),
+			arguments: preview, agentName: statusLine(p.AgentName, 160),
+		}
+		menu.choices[0].label = "Allow once"
+		if p.SessionScope != "" {
+			menu.choices[1].label = "Allow this MCP tool for this session"
+		}
+		menu.choices[len(menu.choices)-1].label = "Deny"
+		return menu
+	}
 	if p.Call.Name == "shell" {
 		menu.command = newCommandReview(p)
 		if menu.command != nil {
@@ -122,6 +157,34 @@ func (m *approvalMenu) answer(text string) string {
 	return text
 }
 
+func (t *Terminal) paintMCPReview(m *approvalMenu, width, height int, typed, heading string, palette syntax.Palette) {
+	r := m.mcp
+	reason := r.reason
+	if reason == "" || reason == "Approval requested in ask mode" {
+		reason = "This MCP tool needs approval before gx can send the request."
+	}
+	if heading == "" && r.agentName != "" {
+		heading = "Approval for " + r.agentName
+	}
+	prefix := r.name + " · "
+	if width >= blockWidth(prefix+"Arguments for this request: ")+16 {
+		prefix += "Arguments for this request: "
+	}
+	rows := []string{"MCP tool · " + r.name, "Allow this MCP tool call?", reason, r.target, prefix + r.arguments}
+	if heading != "" {
+		rows = append([]string{heading}, rows...)
+	}
+	for i, line := range rows {
+		if clipped := clipPanelText(line, width); len(clipped) < len(line) && width > 0 {
+			rows[i] = clipPanelText(clipped, width-1) + "…"
+		}
+	}
+	controls := m.rows(width, height, typed, palette)
+	rows = rows[:min(len(rows), max(0, height-len(controls)))]
+	rows = append(rows, controls...)
+	_ = t.writeControl("\x1b[?2026h\x1b[H\x1b[2J" + strings.Join(rows, "\r\n") + "\x1b[?2026l")
+}
+
 func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Palette) []string {
 	selected := m.selected
 	if typed != "" {
@@ -145,7 +208,7 @@ func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Pale
 		if m.setFeedback != nil {
 			hint[0] = "↑↓ choose · " + m.feedbackHint() + "Enter confirm · Esc cancel"
 		}
-		if m.command != nil {
+		if m.command != nil || m.mcp != nil {
 			hint[0] = commandDecisionHint(width, len(m.choices), false, m.feedbackHint())
 		}
 		clipPanelLines(hint, width)
@@ -287,6 +350,10 @@ func (t *Terminal) drawApprovalScreen(c *composer) {
 	w, h, err := term.GetSize(t.fd)
 	if err != nil {
 		w, h = 80, 24
+	}
+	if m.mcp != nil {
+		t.paintMCPReview(m, max(1, w), max(1, h), string(c.text), "", t.currentPalette(t.colorEnabled()))
+		return
 	}
 	if m.command != nil {
 		t.paintCommandReview(m, max(1, w), max(1, h), string(c.text), m.command.title, t.currentPalette(t.colorEnabled()))

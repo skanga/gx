@@ -97,7 +97,9 @@ func (r *commandReview) needsScreen(w, h int) bool {
 
 const commandQuestion = "Would you like to run the following command?"
 
-func (m *approvalMenu) hasReview() bool { return m != nil && (m.review != nil || m.command != nil) }
+func (m *approvalMenu) hasReview() bool {
+	return m != nil && (m.review != nil || m.command != nil || m.mcp != nil)
+}
 
 func (m *approvalMenu) inlineCommandRows(w, h int, typed, title string, palette syntax.Palette) []string {
 	r := m.command
@@ -117,7 +119,7 @@ func (m *approvalMenu) fullScreen(fd uintptr) bool {
 	if m == nil {
 		return false
 	}
-	if m.review != nil {
+	if m.review != nil || m.mcp != nil {
 		return true
 	}
 	if m.command == nil {

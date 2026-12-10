@@ -87,6 +87,7 @@ type ApprovalPrompt struct {
 	RevealOnly    bool
 	CommandTarget string        `json:"-"`
 	CommandRunner string        `json:"-"`
+	MCPCall       bool          `json:"-"`
 	FileReview    *FileApproval `json:"-"`
 }
 
@@ -558,6 +559,7 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 	}
 	prompt := ApprovalPrompt{
 		Observer:    a.Observer,
+		MCPCall:     action.IsMCPCall(),
 		Call:        action.Call,
 		Explanation: reason,
 		Label:       action.Call.Name + " " + label,

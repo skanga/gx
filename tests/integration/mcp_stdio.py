@@ -218,6 +218,12 @@ for line in sys.stdin:
                 continue
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
+        if mode == "approval":
+            assert msg["params"]["name"] == "echo"
+            with Path(os.environ["CALLS"]).open("a") as calls:
+                print(json.dumps(msg["params"]["arguments"]), file=calls)
+            send(dict(id=msg["id"], result={"content": [{"type": "text", "text": "approved"}]}))
+            continue
         if mode in ("timed-progress", "timed-stale"):
             token = msg["params"]["_meta"]["progressToken"]
             for step in range(5):

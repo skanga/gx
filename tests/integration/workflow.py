@@ -3343,6 +3343,66 @@ repo = tmp / "history" / "repo"
 repo.mkdir(parents=True)
 subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
 env = dict(os.environ, GX_HOME=str(repo.parent / "state"))
+# A real MCP server records exactly which calls make it through the terminal approval.
+for decision in ("deny", "once", "session", "narrow"):
+    state = tmp / ("mcp-approval-" + decision)
+    state.mkdir()
+    wire = state / "wire"
+    wire.touch()
+    calls = state / "calls"
+    (state / "mcp.json").write_text(json.dumps({"mcpServers": {"fixture": {
+        "command": sys.executable, "args": [str(root / "tests/integration/mcp_stdio.py")],
+        "cwd": str(repo), "env": {"MODE": "approval", "WIRE": str(wire), "CALLS": str(calls),
+                                  "EXPECTED_DIR": str(repo)}}}}))
+    first = "review-first" if decision != "narrow" else "review-first" + "x" * 5000 + "\x1b[31mhidden-tail"
+    steps = [("toolbox", {"open": "mcp_fixture_echo"}),
+             ("toolbox", {"run": "mcp_fixture_echo", "arguments": {"text": first}})]
+    if decision in ("once", "session"):
+        steps.append(("toolbox", {"run": "mcp_fixture_echo", "arguments": {"text": "review-second"}}))
+    if decision == "session":
+        steps.append(("toolbox", {"run": "mcp_fixture_second", "arguments": {"text": "different-tool"}}))
+    requests, reviews = [], []
+    t = Terminal(flags=("--ask",), extra_env={"GX_HOME": str(state)})
+    try:
+        if decision == "narrow":
+            fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 44, 0, 0))
+        t.send(b"Review the MCP fixture.")
+        t.expect(b"Allow? [y/N]")
+        t.send(b"y")
+        t.expect(b"MCP tool")
+        t.expect(b"mcp_fixture_echo")
+        t.expect(b"Allow this MCP tool call?")
+        t.expect(b"This MCP tool needs approval")
+        t.expect(b"MCP server fixture")
+        if decision != "narrow":
+            t.expect(b"Arguments for this request: ")
+        t.expect(b'{"text":"review-first')
+        if decision == "narrow":
+            t.expect("…".encode())
+        t.expect(b"Allow once")
+        t.expect(b"Allow this MCP tool for this session")
+        t.expect(b"Deny")
+        assert not calls.exists()
+        if decision == "narrow":
+            panel = t.output.rsplit(b"\x1b[2J", 1)[-1].split(b"\x1b[?2026l", 1)[0]
+            assert b"hidden-tail" not in panel
+            assert all(len(line.decode()) <= 44 for line in panel.split(b"\r\n"))
+        os.write(t.fd, {"deny": b"3", "narrow": b"3", "once": b"1", "session": b"2"}[decision])
+        if decision == "once":
+            t.expect(b'{"text":"review-second"}')
+            os.write(t.fd, b"3")
+        if decision == "session":
+            t.expect(b'{"text":"different-tool"}')
+            os.write(t.fd, b"3")
+        t.expect(b"Session continued.")
+        actual = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+        expected = [{"text": first}] if decision in ("once", "session") else []
+        if decision == "session":
+            expected.append({"text": "review-second"})
+        assert actual == expected, (decision, actual)
+    finally:
+        t.close(terminate=True)
+
 def configure(*args):
     output = subprocess.check_output([binary, "config", *args, "--json"], cwd=repo, env=env)
     return json.loads(output)
@@ -13836,8 +13896,8 @@ for selected in (True, False):
         t.expect(b"Allow? [y/N]")
         t.send(b"y")  # open the tool definition
         t.expect(b"[mcp_fixture_echo]")
+        t.expect(b"Allow this MCP tool call?")
         t.expect(b'"count":9007199254740993')
-        t.expect(b"Allow? [y/N]")
         assert "tools/call" not in wire.read_text()
         t.send(b"y")
         t.expect(b"Session continued.")
@@ -14351,7 +14411,7 @@ t.send(b"Find echo, call it, then call fresh.")
 t.expect(b"Allow? [y/N]")
 t.send(b"y")  # approve the initial toolbox search
 t.expect(b"[mcp_fixture_echo]")
-t.expect(b"Allow? [y/N]")
+t.expect(b"Allow this MCP tool call?")
 trigger.touch()
 deadline = time.monotonic() + 5
 while not Path(str(trigger) + ".observed").exists():
@@ -14359,7 +14419,7 @@ while not Path(str(trigger) + ".observed").exists():
     time.sleep(.01)
 t.send(b"y")
 t.expect(b"[mcp_fixture_fresh]")
-t.expect(b"Allow? [y/N]")
+t.expect(b"Allow this MCP tool call?")
 assert "no longer available" in requests[-1]["messages"][-1]["content"]
 assert "tools/call" not in wire.read_text()
 t.send(b"y")
@@ -14376,7 +14436,7 @@ steps = [("toolbox", {"run": alias, "arguments": typed})]
 t = Terminal(flags=("--ask",))
 t.send(b"Try the fixture echo tool.")
 t.expect(b"[mcp_fixture_echo]")
-t.expect(b"Allow? [y/N]")
+t.expect(b"Allow this MCP tool call?")
 t.send(b"n")
 t.expect(b"Session continued.")
 assert wire.read_text() == ""
@@ -14386,7 +14446,7 @@ wire.write_text("")
 requests.clear()
 t = Terminal(flags=("--ask",))
 t.send(b"Try the fixture tool once more.")
-t.expect(b"Allow? [y/N]")
+t.expect(b"Allow this MCP tool call?")
 cfg["env"]["CHANGED"] = "new configuration"
 mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
 t.send(b"y")
@@ -15142,7 +15202,7 @@ for wire_mode in ("json", "sse", "legacy", "redirect"):
         t.expect(b"1 tool")
         steps = [("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
         t.send(b"Call the web echo tool.")
-        t.expect(b"Allow? [y/N]")
+        t.expect(b"Allow this MCP tool call?")
         assert "tools/call" not in mcp_http_methods
         mcp_reject_saved_access = wire_mode == "json"
         t.send(b"y")
