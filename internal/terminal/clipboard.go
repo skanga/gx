@@ -168,6 +168,28 @@ end run`
 	return &img, err
 }
 
+// macOS applications accept either a file URL or the older filename list
+// when pasting an attachment. Materialize and verify both before reporting success.
+func copyClipboardFile(ctx context.Context, path string) bool {
+	const script = `function run(args) {
+		ObjC.import("AppKit");
+		const path = args[0];
+		const url = ObjC.unwrap($.NSURL.fileURLWithPath(path).standardizedURL.absoluteString);
+		const pb = $.NSPasteboard.generalPasteboard;
+		pb.clearContents;
+		if (!pb.setStringForType(url, "public.file-url") ||
+		    !pb.setPropertyListForType($.NSArray.arrayWithObject(path), "NSFilenamesPboardType"))
+			throw new Error("Could not publish file");
+		const files = ObjC.deepUnwrap(pb.propertyListForType("NSFilenamesPboardType"));
+		if (ObjC.unwrap(pb.stringForType("public.file-url")) !== url ||
+		    !files || files.length !== 1 || files[0] !== path)
+			throw new Error("Could not verify file");
+	}`
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", script, path).Run() == nil
+}
+
 func writeClipboard(text string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

@@ -5621,8 +5621,7 @@ def check_dns_cancellation():
     failure=json.loads(requests[-1]["messages"][-1]["content"])["error"]
     assert failure["details"]["error"]=="Timeout" and "private-trace-fixture" not in json.dumps(failure)
     t.send(b"/trace")
-    t.expect(b"Trace saved at ")
-    t.expect(b".jsonl")
+    t.expect(b"Review and redact it before sharing.")
     t.close()
     report,=reports.glob("gx-trace-*.jsonl")
     text=report.read_text()
@@ -6731,8 +6730,7 @@ t = Terminal(flags=("--auto",), extra_env={**question_home, "TMPDIR": str(trace_
 t.send(b"Update the external fixture.")
 t.expect(b"Session continued.")
 t.send(b"/trace")
-t.expect(b"Trace saved at ")
-t.expect(b".jsonl")
+t.expect(b"Review and redact it before sharing.")
 t.close()
 record_dir = Path(question_home["GX_HOME"]) / "review-records"
 record_file, = record_dir.glob("*.jsonl")
@@ -15193,8 +15191,7 @@ trace_dir.mkdir()
 t = Terminal(extra_env={"GX_HOME": str(login_home), "TMPDIR": str(trace_dir)})
 t.expect("web refused the saved login · /mcp".encode())
 t.send(b"/trace")
-t.expect(b"Trace saved at ")
-t.expect(b".jsonl")
+t.expect(b"Review and redact it before sharing.")
 trace_file, = trace_dir.glob("gx-trace-*.jsonl")
 assert trace_file.stat().st_mode & 0o777 == 0o600
 trace_text = trace_file.read_text()
@@ -15227,8 +15224,7 @@ t.expect(b"/mcp login web")
 os.write(t.fd,b"\x03")
 t.expect(b"gx> ")
 t.send(b"/trace")
-t.expect(b"Trace saved at ")
-t.expect(b".jsonl")
+t.expect(b"Review and redact it before sharing.")
 failed_trace, = set(trace_dir.glob("gx-trace-*.jsonl")) - {trace_file}
 failed_records = [json.loads(line) for line in failed_trace.read_text().splitlines()]
 outcomes = [r for r in failed_records if r["type"] == "mcp_sign_in_event"]
@@ -15469,8 +15465,7 @@ def check_interrupted_login(command, keep_other):
         login_check_hold.clear()
     term.expect(b"gx> ")
     term.send(b"/trace")
-    term.expect(b"Trace saved at ")
-    term.expect(b".jsonl")
+    term.expect(b"Review and redact it before sharing.")
     report, = home.glob("gx-trace-*.jsonl")
     records = [json.loads(line) for line in report.read_text().splitlines()]
     failed, = [r for r in records if r["type"] == "mcp_sign_in_event" and r["kind"] == "sign_in_failed"]
@@ -15678,8 +15673,7 @@ def check_unreadable_login_reload():
         term.expect(b"credentials-v3.json couldn't be read")
         term.expect(b"gx> ")
         term.send(b"/trace")
-        term.expect(b"Trace saved at ")
-        term.expect(b".jsonl")
+        term.expect(b"Review and redact it before sharing.")
         report, = home.glob("gx-trace-*.jsonl")
         records = [json.loads(line) for line in report.read_text().splitlines()]
         assert any(r["type"] == "mcp_sign_in_event" and r["server"] == "web" and

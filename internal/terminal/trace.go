@@ -1,16 +1,19 @@
 package terminal
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"time"
 
 	"gx/internal/agent"
 	"gx/internal/mcp"
 )
 
-func (t *Terminal) saveTrace() {
+func (t *Terminal) saveTrace(ctx context.Context) {
+	t.print("Preparing trace…\n")
 	cwd, err := os.Getwd()
 	if err == nil {
 		var servers []mcp.ServerDiagnostic
@@ -20,12 +23,24 @@ func (t *Terminal) saveTrace() {
 			counts, recent, held := t.Agent.ReviewTraces()
 			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held)
 			if err == nil {
-				t.print("Trace saved at " + clean(path) + ". Review and redact it before sharing.\n")
+				t.print(traceNotice(ctx, runtime.GOOS, path) + "\n")
 				return
 			}
 		}
 	}
 	t.print("Could not create trace: " + clean(err.Error()) + "\n")
+}
+
+func traceNotice(ctx context.Context, platform, path string) string {
+	const review = ". Review and redact it before sharing."
+	saved := "Trace saved at " + clean(path) + review
+	if platform != "darwin" {
+		return saved
+	}
+	if copyClipboardFile(ctx, path) {
+		return "Trace copied to clipboard" + review
+	}
+	return "Clipboard copy failed. " + saved
 }
 
 func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace) (string, error) {

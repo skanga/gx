@@ -51,7 +51,7 @@ const help = `/help                 Show commands and keys
 /theme [name]         Show or change the terminal theme
 /statusline [context|session|workspace]  Choose which status line items appear
 /feedback             Open the gx feedback form
-/trace                Save a diagnostic report
+/trace                Save a diagnostic report and copy the file on macOS
 /version              Show the gx build version
 /stats                Show terminal rendering counters
 /status               Show current session and connection details
@@ -5253,7 +5253,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if !shortcutCommand {
 					input.clear()
 				}
-				t.saveTrace()
+				t.saveTrace(turns)
 				t.draw(prefix, &input)
 				continue
 			}

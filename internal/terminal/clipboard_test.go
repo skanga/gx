@@ -39,3 +39,30 @@ func TestLocalClipboardImage(t *testing.T) {
 		t.Fatal("remote session accessed native clipboard")
 	}
 }
+
+func TestTraceFileClipboard(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	path := filepath.Join(dir, "trace with a ' quote.jsonl")
+	t.Setenv("GX_TEST_TRACE", path)
+	helper := filepath.Join(dir, "osascript")
+	const stub = `#!/bin/sh
+[ "$#" = 5 ] && [ "$1" = "-l" ] && [ "$2" = "JavaScript" ] && [ "$3" = "-e" ] && [ "$5" = "$GX_TEST_TRACE" ] || exit 1
+case "$4" in *public.file-url*NSFilenamesPboardType*) ;; *) exit 1 ;; esac
+exit "$GX_TEST_COPY_STATUS"
+`
+	if err := os.WriteFile(helper, []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const review = ". Review and redact it before sharing."
+	for _, tc := range []struct{ platform, status, want string }{
+		{"darwin", "0", "Trace copied to clipboard" + review},
+		{"darwin", "1", "Clipboard copy failed. Trace saved at " + path + review},
+		{"linux", "0", "Trace saved at " + path + review},
+	} {
+		t.Setenv("GX_TEST_COPY_STATUS", tc.status)
+		if got := traceNotice(context.Background(), tc.platform, path); got != tc.want {
+			t.Errorf("traceNotice = %q, want %q", got, tc.want)
+		}
+	}
+}
