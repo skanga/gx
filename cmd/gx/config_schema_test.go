@@ -653,3 +653,68 @@ func TestConfigProviderEntriesAndWorkspaceMetadata(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// fx rejects the affected settings layer. The other layer can still supply
+// preferences, and config inspection continues to show what the user saved.
+func TestRetiredSkillSetting(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	file := filepath.Join(home, "settings.json")
+	run := func(code int, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_DISABLE_KEYCHAIN=1")
+		out, _ := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code {
+			t.Fatalf("%v: %v %s", args, cmd.ProcessState, out)
+		}
+		return string(out)
+	}
+	write := func(global, local string) {
+		t.Helper()
+		doc := fmt.Sprintf(`{%s,"workspaces":{%q:{%s}}}`, global, repo, local)
+		if err := os.WriteFile(file, []byte(doc), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const diagnostic = "retired_skill_match_fuzzy; remove skill_match_fuzzy"
+	write(`"skill_match_fuzzy":null,"theme":"retired-theme","cache_warming":false`, `"session_titles":false`)
+	for key, want := range map[string]string{"cache_warming": "true", "session_titles": "false", "skill_match_fuzzy": "null"} {
+		out := run(0, "config", "get", key)
+		if !strings.Contains(out, diagnostic) || !strings.HasSuffix(out, want+"\n") {
+			t.Fatal(out)
+		}
+	}
+	if out := run(0, "config", "get", "theme", "--global"); strings.TrimSpace(out) != "retired-theme" {
+		t.Fatal(out)
+	}
+	if out := run(0, "config", "list", "--json"); !strings.Contains(out, "retired-theme") || !strings.Contains(out, `"unknown":[]`) {
+		t.Fatal(out)
+	}
+	if out := run(2, "config", "unset", "skill_match_fuzzy", "--json"); !strings.Contains(out, "RefusedConfigSetting") {
+		t.Fatal(out)
+	}
+	if out := run(1, "config", "set", "theme", "light", "--json"); !strings.Contains(out, "InvalidSettingsFormat") {
+		t.Fatal(out)
+	}
+	write(`"cache_warming":false`, `"skill_match_fuzzy":false,"session_titles":false`)
+	if out := run(0, "config", "set", "theme", "light", "--json"); !strings.Contains(out, `"changed":true`) {
+		t.Fatal(out)
+	}
+	if out := run(0, "config", "get", "session_titles"); !strings.Contains(out, diagnostic) || !strings.HasSuffix(out, "true\n") {
+		t.Fatal(out)
+	}
+	if out := run(0, "config", "get", "cache_warming"); !strings.HasSuffix(out, "false\n") {
+		t.Fatal(out)
+	}
+	if out := run(1, "doctor", "--json"); !strings.Contains(out, "is ignored: "+diagnostic) {
+		t.Fatal(out)
+	}
+	write(`"session_titles":false`, "")
+	if err := os.WriteFile(filepath.Join(repo, ".gx.json"), []byte(`{"skill_match_fuzzy":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(0, "config", "get", "session_titles"); !strings.Contains(out, "ignored_project_user_only_setting; key=skill_match_fuzzy") || strings.Contains(out, diagnostic) || !strings.HasSuffix(out, "false\n") {
+		t.Fatal(out)
+	}
+}

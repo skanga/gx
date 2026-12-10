@@ -96,3 +96,86 @@ func InspectSettings(storage, dir string, includeProject bool) (malformed []stri
 	}
 	return malformed, "", nil
 }
+
+const RetiredSkillMatch = "skill_match_fuzzy"
+const RetiredSkillDiagnostic = "retired_skill_match_fuzzy; remove skill_match_fuzzy; skills now load only through explicit invocation or toolbox open"
+
+func mayContainRetiredSkill(raw json.RawMessage) bool {
+	return bytes.Contains(raw, []byte(RetiredSkillMatch)) || bytes.Contains(raw, []byte(`\u`))
+}
+
+// HasRetiredSkillMatch checks the keys of a single settings layer.
+func HasRetiredSkillMatch(raw json.RawMessage) bool {
+	if !mayContainRetiredSkill(raw) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	return json.Unmarshal(raw, &fields) == nil && fields[RetiredSkillMatch] != nil
+}
+
+// Each workspace override is parsed separately from the profile's own settings.
+func effectiveSettingsDocument(raw json.RawMessage) json.RawMessage {
+	if !mayContainRetiredSkill(raw) {
+		return raw
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw
+	}
+	changed := false
+	if fields[RetiredSkillMatch] != nil {
+		workspaces := fields["workspaces"]
+		fields = map[string]json.RawMessage{}
+		if workspaces != nil {
+			fields["workspaces"] = workspaces
+		}
+		changed = true
+	}
+	var workspaces map[string]json.RawMessage
+	if json.Unmarshal(fields["workspaces"], &workspaces) == nil {
+		pruned := false
+		for path, layer := range workspaces {
+			if HasRetiredSkillMatch(layer) {
+				delete(workspaces, path)
+				pruned = true
+			}
+		}
+		if pruned {
+			fields["workspaces"], _ = json.Marshal(workspaces)
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	filtered, _ := json.Marshal(fields)
+	return filtered
+}
+
+func RetiredSkillSettingActive(storage, cwd string) bool {
+	raw, _ := StoredSettingsJSON(storage)
+	if !mayContainRetiredSkill(raw) {
+		return false
+	}
+	if HasRetiredSkillMatch(raw) {
+		return true
+	}
+	path, err := filepath.Abs(cwd)
+	if err != nil {
+		return false
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	var settings struct{ Workspaces map[string]json.RawMessage }
+	return json.Unmarshal(raw, &settings) == nil && HasRetiredSkillMatch(settings.Workspaces[path])
+}
+
+// The settings writer preserves legacy boolean values so another preference
+// can still be edited while the owner removes the retired setting.
+func validStoredSkillMatch(doc map[string]any) bool {
+	value, present := doc[RetiredSkillMatch]
+	_, boolean := value.(bool)
+	return !present || boolean
+}

@@ -245,6 +245,12 @@ type settingsLayer struct {
 }
 
 func SettingsJSON(storage string) (json.RawMessage, error) {
+	raw, err := StoredSettingsJSON(storage)
+	return effectiveSettingsDocument(raw), err
+}
+
+// StoredSettingsJSON preserves refused layers for inspection and backups.
+func StoredSettingsJSON(storage string) (json.RawMessage, error) {
 	data, err := readSettingsDocument(filepath.Join(storage, SettingsFile))
 	return settingsObject(data), err
 }
@@ -557,7 +563,7 @@ func migrateWorkspaceBool(storage, key string, doc map[string]any) (bool, error)
 func backupMigratedPreference(storage, key string) error {
 	// editSettings still holds the profile writer lock. Keep the original
 	// bytes recoverable before committing any removals.
-	original, err := SettingsJSON(storage)
+	original, err := StoredSettingsJSON(storage)
 	if err != nil {
 		return err
 	}
@@ -704,7 +710,7 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 		original = data
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.UseNumber()
-		if err := dec.Decode(&obj); err != nil || obj == nil {
+		if err := dec.Decode(&obj); err != nil || obj == nil || !validStoredSkillMatch(obj) {
 			_ = copySettings(root, "corrupt", data, 3)
 			return false, fmt.Errorf("invalid settings file %s: %w", path, ErrInvalidSettingsFormat)
 		}

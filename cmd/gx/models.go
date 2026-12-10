@@ -13,7 +13,7 @@ import (
 	"gx/internal/provider"
 )
 
-func listModels(ctx context.Context, client *provider.Client, connections []profile.ModProvider, args []string, out io.Writer) error {
+func listModels(ctx context.Context, storage string, client *provider.Client, connections []profile.ModProvider, args []string, out io.Writer) error {
 	if len(args) > 0 && args[0] == "ls" {
 		args = args[1:]
 	}
@@ -32,7 +32,7 @@ func listModels(ctx context.Context, client *provider.Client, connections []prof
 			return fmt.Errorf("unexpected models argument %q", arg)
 		}
 	}
-	warnProjectSettings("gx:")
+	warnSettings("gx:", storage)
 	var ids []string
 	var details any
 	var rows []provider.CatalogModel

@@ -71,7 +71,7 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	if err != nil {
 		return err
 	}
-	warnProjectSettings("gx:")
+	warnSettings("gx:", storage)
 	for _, warning := range w.SettingsWarnings {
 		fmt.Fprintln(os.Stderr, "gx:", warning)
 	}

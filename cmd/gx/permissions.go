@@ -24,7 +24,7 @@ func showPermissions(args []string, mode, storage string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	warnProjectSettings("gx:")
+	warnSettings("gx:", storage)
 	repo, err := filepath.EvalSymlinks(repositoryRoot(cwd))
 	if err != nil {
 		return err

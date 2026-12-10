@@ -30,6 +30,7 @@ func savedExperiment(key string) bool {
 // These settings are inspected through config and changed by their owning command.
 var inspectedSettings = map[string]string{
 	"$schema":                    "",
+	profile.RetiredSkillMatch:    "gx manages it",
 	"providers":                  "",
 	"workspaces":                 "use gx workspace",
 	profile.FirstCallToolChoice:  "",
@@ -51,8 +52,12 @@ func configLaunchDir() (string, error) {
 	return filepath.EvalSymlinks(cwd)
 }
 
-func storedConfigEntries(root, key string, global, workspace bool) ([]configEntry, error) {
-	raw, err := profile.SettingsJSON(root)
+func storedConfigEntries(root, key string, global, workspace, effective bool) ([]configEntry, error) {
+	read := profile.StoredSettingsJSON
+	if effective && key != profile.RetiredSkillMatch {
+		read = profile.SettingsJSON
+	}
+	raw, err := read(root)
 	if err != nil || raw == nil {
 		return nil, err
 	}
@@ -97,11 +102,19 @@ func storedConfigEntries(root, key string, global, workspace bool) ([]configEntr
 			}
 			entries = append(entries, configEntry{Key: name, Value: v, Origin: layer.origin, Workspace: layer.workspace, File: configSettingsPath(root)})
 		}
+		var refusedKeys []string
+		if !effective && profile.HasRetiredSkillMatch(layer.raw) {
+			refusedKeys = configKeys(false)
+		}
 		for name, value := range objectFields(layer.raw) {
 			if name == "$schema" || name == "workspaces" {
 				continue
 			}
 
+			if slices.Contains(refusedKeys, name) {
+				add(name, value)
+				continue
+			}
 			if _, ok := inspectedSettings[name]; (ok || profile.WorkspaceBoolPreference(name) || name == "status_line" || name == "prompt_history" || name == "tool_placement") && name != "permission_mode" && (key == "" || name == key || strings.HasPrefix(key, name+".")) {
 				add(name, value)
 			}
@@ -370,6 +383,10 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			return errReported
 		}
 		var failure error = &usageError{msg}
+		if !asJSON && code == "RefusedConfigSetting" {
+			fmt.Fprintln(os.Stderr, "gx config:", msg)
+			return errors.Join(failure, errReported)
+		}
 		if asJSON {
 			return errors.Join(failure, errReported)
 		}
@@ -483,13 +500,13 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			for _, layer := range malformed {
 				fmt.Fprintln(os.Stderr, "gx: config "+layer+": malformed_settings")
 			}
-			warnProjectSettings("gx:")
+			warnSettings("gx:", root)
 		}
 	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
-		if key == "" || inspected || placementKey || statusKey || key == "prompt_history" || key == historyKey || profile.WorkspaceBoolPreference(key) {
-			rawEntries, err := storedConfigEntries(root, key, global, workspace)
+		if key == "" || global || workspace || inspected || placementKey || statusKey || key == "prompt_history" || key == historyKey || profile.WorkspaceBoolPreference(key) {
+			rawEntries, err := storedConfigEntries(root, key, global, workspace, op == "get" && !global && !workspace)
 			if err != nil {
 				return err
 			}
@@ -1076,7 +1093,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		}
 		var saved string
 		saved, changed, err = profile.SetTheme(root, raw)
-		if err != nil {
+		if err != nil && !errors.Is(err, profile.ErrInvalidSettingsFormat) {
 			return fail("InvalidConfigValue", gateway.SafeLine(err.Error()))
 		}
 		if op == "set" {

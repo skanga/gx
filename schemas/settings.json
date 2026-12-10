@@ -11,6 +11,7 @@
     "max_agent_steps": {"type":"integer","minimum":0},
     "max_tool_result_bytes": {"type":"integer","minimum":1024},
     "prompt_history": {"type":"object","properties":{"enabled":{"type":"boolean"}},"additionalProperties":false},
+    "skill_match_fuzzy": {"description":"Remove this retired setting. Load skills explicitly or through toolbox open.","not":{}},
     "input_appearance": {"description":"gx ignores this legacy setting.","deprecated":true},
     "maxxing_mode": {"description":"gx ignores this legacy setting.","deprecated":true},
     "sandbox": {"description":"gx ignores this legacy setting.","deprecated":true},
@@ -140,6 +141,7 @@
     "workspace": {
       "type": "object",
       "properties": {
+        "skill_match_fuzzy": {"$ref":"#/properties/skill_match_fuzzy"},
         "cache_warming": {"type":"boolean"},
         "context": {"$ref":"#/properties/context"},
         "fast_mode": {"$ref":"#/properties/fast_mode"},

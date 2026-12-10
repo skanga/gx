@@ -118,7 +118,10 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 			}
 		}
 	}
-	if configErr != nil {
+	if profile.RetiredSkillSettingActive(storage, cwd) {
+		file := configSettingsPath(storage)
+		d.add("Config", "config", "fail", file+" is ignored: "+profile.RetiredSkillDiagnostic, "fix or remove "+file+", then run gx doctor again")
+	} else if configErr != nil {
 		d.add("Config", "config", "fail", configErr.Error(), "check the profile and workspace settings")
 	} else {
 		d.add("Config", "config", "ok", "configuration loaded", "")

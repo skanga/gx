@@ -730,7 +730,7 @@ func run() error {
 	if verb == "models" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		return listModels(ctx, client, connections, command[1:], os.Stdout)
+		return listModels(ctx, storage, client, connections, command[1:], os.Stdout)
 	}
 	ultra, err := launchUltrafast(ultra)
 	if err != nil {
@@ -814,7 +814,7 @@ func run() error {
 		if err != nil {
 			return nil, err
 		}
-		warnProjectSettings("gx:")
+		warnSettings("gx:", storage)
 		for _, warning := range w.SettingsWarnings {
 			fmt.Fprintln(os.Stderr, "gx:", warning)
 		}

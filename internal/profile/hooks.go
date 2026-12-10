@@ -157,7 +157,7 @@ func (h HookActivation) Enabled(root, workspace string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	layers, err := decodeExperimentalLayers(data, workspace)
+	layers, err := decodeExperimentalLayers(effectiveSettingsDocument(data), workspace)
 	return experimentalEnabled(layers, HooksSetting), err
 }
 

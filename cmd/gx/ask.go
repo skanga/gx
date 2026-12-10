@@ -446,7 +446,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		return fail(1, "WorkspaceError", err)
 	}
 	o.overrides.apply(w)
-	warnProjectSettings("gx ask:")
+	warnSettings("gx ask:", storage)
 	for _, warning := range w.SettingsWarnings {
 		fmt.Fprintln(os.Stderr, "gx:", warning)
 	}
