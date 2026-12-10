@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gx/internal/profile"
 )
 
 // Exercise the saved profile across real CLI launches, including a tool call
@@ -80,6 +82,20 @@ func TestPermissionModeAcrossLaunches(t *testing.T) {
 		t.Fatal(err, out)
 	}
 	result("/allowlist global reset commands\n/quit\n", "")
+	check("", "ask")
+
+	result("/allowlist GLOBAL ADD url https://*.example.com/*\n/allowlist global add web-fetch-domain Example.COM.\n/allowlist global add web-fetch-domain [2001:db8::1]\n/allowlist global add web-fetch-domain *.invalid\n/allowlist global reset tools\n/quit\n", "")
+	out := result("", "", "permissions", "--json")
+	var saved struct{ Rules profile.PermissionRules }
+	if err := json.Unmarshal([]byte(out), &saved); err != nil || len(saved.Rules) != 3 || saved.Rules.WebFetchDecision("domain:example.com") != "allow" || saved.Rules.WebFetchDecision("domain:[2001:db8::1]") != "allow" || saved.Rules.WebFetchDecision("domain:sub.example.com") != "" {
+		t.Fatal(out, err)
+	}
+	result("/allowlist global remove web-fetch-domain DOMAIN.invalid\n/allowlist global remove web-fetch-domain EXAMPLE.com\n/allowlist global reset URL\n/quit\n", "")
+	out = result("", "", "permissions", "--json")
+	if err := json.Unmarshal([]byte(out), &saved); err != nil || len(saved.Rules) != 1 || saved.Rules[0].Pattern != "domain:[2001:db8::1]" {
+		t.Fatal(out, err)
+	}
+	result("/allowlist global reset web-fetch-domains\n/quit\n", "")
 	check("", "ask")
 
 	canonical, err := filepath.EvalSymlinks(repo)

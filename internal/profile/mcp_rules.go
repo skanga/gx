@@ -54,8 +54,10 @@ func (rules PermissionRules) WebFetchDecision(target string) string {
 	for i := len(rules) - 1; i >= 0; i-- {
 		r := rules[i]
 		if r.Action == "allow" {
-			if r.Permission == "web_fetch" && len(target) <= 260 && r.Pattern == target {
-				return "allow"
+			if r.Permission == "web_fetch" && r.Pattern == target {
+				if canonical, ok := WebFetchDomainPattern(target); ok && canonical == target {
+					return "allow"
+				}
 			}
 			continue
 		}

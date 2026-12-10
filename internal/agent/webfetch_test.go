@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"gx/internal/model"
+	"gx/internal/permissions"
+	"gx/internal/profile"
 )
 
 func TestWebFetchValidatesAndAuthorizesBeforeExecution(t *testing.T) {
@@ -44,5 +46,39 @@ func TestWebFetchValidatesAndAuthorizesBeforeExecution(t *testing.T) {
 				t.Fatalf("operations=%+v prompt=%v", ops, prompted)
 			}
 		})
+	}
+}
+
+func TestFetchUsesSavedDomainAllowlist(t *testing.T) {
+	a, storage := newTestAgent(t, "ask")
+	a.Profile = storage
+	rule, err := permissions.AllowRule("web-fetch-domain", "Example.COM.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = profile.UpdateRules(storage, a.Workspace.Root, "workspace", func(rules []profile.Rule) []profile.Rule {
+		return append(rules, rule, profile.Rule{Permission: "url", Pattern: "https://*.example.com/*", Action: "allow"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		url     string
+		allowed bool
+	}{
+		{"https://EXAMPLE.com.:8080/path", true},
+		{"https://sub.example.com/path", false},
+	} {
+		called := false
+		a.Confirm = func(context.Context, ApprovalPrompt) (string, error) { called = true; return "no", nil }
+		ctx := context.Background()
+		action, err := a.Workspace.Prepare(ctx, toolCall("fetch", "web_fetch", map[string]string{"url": tc.url}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowed, reason, err := a.authorize(ctx, "ask", "", "", "", action, &permissions.Turn{}, true)
+		if err != nil || allowed != tc.allowed || called == tc.allowed {
+			t.Fatalf("%s: allowed=%v prompt=%v reason=%s err=%v", tc.url, allowed, called, reason, err)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,24 @@ type Rule struct {
 	Permission string `json:"permission"`
 	Pattern    string `json:"pattern"`
 	Action     string `json:"action"`
+}
+
+// WebFetchDomainPattern returns the exact domain identity used by web_fetch.
+func WebFetchDomainPattern(raw string) (string, bool) {
+	host := strings.TrimSuffix(strings.TrimPrefix(raw, "domain:"), ".")
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		ip, err := netip.ParseAddr(host[1 : len(host)-1])
+		if err != nil || !ip.Is6() || ip.Zone() != "" || host != strings.ToLower(host) {
+			return "", false
+		}
+	} else {
+		for _, label := range strings.Split(host, ".") {
+			if label == "" || strings.Trim(label, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != "" {
+				return "", false
+			}
+		}
+	}
+	return "domain:" + strings.ToLower(host), true
 }
 
 type ruleFile struct {
@@ -62,7 +81,7 @@ func Rules(root, repo, scope string) ([]Rule, error) {
 		}
 		valid := false
 		switch r.Permission {
-		case "bash":
+		case "bash", "url", "web_fetch":
 			valid = r.Pattern != ""
 		case "read", "edit", "glob", "grep", "skill", "terminal":
 			valid = r.Pattern == "*"

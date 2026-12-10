@@ -37,7 +37,9 @@ func (t *Terminal) printRules(scope string) error {
 
 func (t *Terminal) allowlist(line string) error {
 	op, rest := nextWord(line)
+	op = strings.ToLower(op)
 	if op == "" || op == "view" {
+		rest = strings.ToLower(rest)
 		if rest == "" {
 			rest = "effective"
 		}
@@ -50,6 +52,7 @@ func (t *Terminal) allowlist(line string) error {
 	if op == "workspace" || op == "global" {
 		scope = op
 		op, rest = nextWord(rest)
+		op = strings.ToLower(op)
 	}
 	var edit func([]profile.Rule) []profile.Rule
 	switch op {
@@ -70,12 +73,29 @@ func (t *Terminal) allowlist(line string) error {
 			return rules
 		}
 	case "reset":
-		if rest != "all" && rest != "tools" && rest != "commands" {
-			return fmt.Errorf("usage: /allowlist reset all|commands|tools")
+		group := strings.ToLower(rest)
+		switch group {
+		case "commands", "tools", "urls", "web-fetch-domains":
+			group = strings.TrimSuffix(group, "s")
+		case "command", "tool", "url", "web-fetch-domain", "all":
+		default:
+			return fmt.Errorf("usage: /allowlist reset commands|tools|urls|web-fetch-domains|all")
 		}
 		edit = func(rules []profile.Rule) []profile.Rule {
 			return slices.DeleteFunc(rules, func(r profile.Rule) bool {
-				return rest == "all" || (rest == "commands") == (r.Permission == "bash")
+				if group == "all" {
+					return true
+				}
+				switch r.Permission {
+				case "bash":
+					return group == "command"
+				case "web_fetch":
+					return group == "web-fetch-domain"
+				case "url":
+					return group == "url"
+				default:
+					return group == "tool"
+				}
 			})
 		}
 	default:
@@ -88,7 +108,7 @@ func (t *Terminal) allowlist(line string) error {
 }
 
 func parseAllowlistRule(kind, pattern string) (profile.Rule, error) {
-	if kind != "mcp" {
+	if !strings.EqualFold(kind, "mcp") {
 		return permissions.AllowRule(kind, pattern)
 	}
 	action, rest := nextWord(pattern)
@@ -106,7 +126,7 @@ func parseAllowlistRule(kind, pattern string) (profile.Rule, error) {
 // that is restored when a selection replaces the draft.
 func (m *slashMenu) allowlistArguments(query string) {
 	parent, prefix := "", strings.ToLower(query)
-	if i := strings.LastIndexByte(prefix, ' '); i >= 0 {
+	if i := strings.LastIndexAny(prefix, " \t"); i >= 0 {
 		parent = strings.Join(strings.Fields(prefix[:i]), " ")
 		prefix = prefix[i+1:]
 	}
@@ -131,7 +151,7 @@ func (m *slashMenu) allowlistArguments(query string) {
 			options = "effective workspace global"
 		}
 	case "add", "remove":
-		options = "command tool mcp"
+		options = "command tool url web-fetch-domain mcp"
 		m.moreArguments = true
 	case "add mcp", "remove mcp":
 		options = "allow ask deny"
@@ -139,7 +159,7 @@ func (m *slashMenu) allowlistArguments(query string) {
 	case "add tool", "remove tool":
 		options = "read_file write_file edit_file list_files search skill terminal"
 	case "reset":
-		options = "commands tools all"
+		options = "commands tools urls web-fetch-domains all"
 	}
 	for _, option := range strings.Fields(options) {
 		if strings.HasPrefix(option, prefix) {

@@ -135,6 +135,11 @@ func (m *slashMenu) update(c *composer) {
 	m.selected, m.first = 0, 0
 	query := strings.TrimLeft(string(c.text), " \t\r\n")
 	spelling, arg, hasArg := strings.Cut(query, " ")
+	// Allowlist subcommands accept a tab between words, including after the
+	// slash command when a complete draft is pasted into the composer.
+	if rest, ok := strings.CutPrefix(query, "/allowlist\t"); ok {
+		spelling, arg, hasArg = "/allowlist", strings.TrimLeft(rest, " \t"), true
+	}
 	name := canonicalSlashName(spelling)
 	copyMenu := name == "/copy" && c.copyReplies != nil
 	if (m.command == "/copy") != copyMenu {
