@@ -48,7 +48,7 @@ function imageBlock({ data, mimeType, sourceRef }, index, resize) {
   return { block, size, data };
 }
 
-export function promptBlocks(input, resize = false) {
+export function promptBlocks(input, resize = false, toolResult = false) {
   const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
   if (!Array.isArray(blocks)) throw new TypeError('expected prompt text or content blocks');
   const images = [];
@@ -72,13 +72,13 @@ export function promptBlocks(input, resize = false) {
     }
   });
   if (!images.length && !prompt.some(b => b.type === 'text' && b.text.length)) throw new TypeError('prompt is empty');
-  const frameBase = Buffer.byteLength(JSON.stringify({ sessionId: '', prompt })) + 128;
+  const frameBase = toolResult ? 0 : Buffer.byteLength(JSON.stringify({ sessionId: '', prompt })) + 128;
   const attachmentOverhead = Buffer.byteLength(',"_meta":{"fx":{"attachment":4294967295}}');
   function frameSize() {
     let total = frameBase;
     for (const image of images) {
       if (!image.size) continue;
-      total += attachmentOverhead;
+      if (!toolResult) total += attachmentOverhead;
       if (!resize) total += 4 * Math.ceil(image.size / 3);
     }
     return total;
@@ -87,7 +87,7 @@ export function promptBlocks(input, resize = false) {
     for (const image of images) {
       if (!resize && image.block.sourceRef !== undefined) image.size = 0;
     }
-    if (frameSize() > frameLimit) throw new RangeError(`prompt exceeds the ${frameLimit} byte frame limit`);
+    if (frameSize() > frameLimit) throw new RangeError(toolResult ? 'tool images exceed the result limit' : `prompt exceeds the ${frameLimit} byte frame limit`);
   }
   for (const { block, data, size } of images) {
     if (!size) continue;
@@ -169,7 +169,7 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
         if (imageBytes > frameLimit * 3 / 4) throw new RangeError('prompt images exceed the 6 MiB limit');
       }
     }
-    const prompt = promptBlocks(prepared);
+    const prompt = promptBlocks(prepared, false, toolResult);
     if (writeCheckpointImage) {
       // A tool has already run. Keep its pixels inline if the store refuses
       // them, and name every occurrence of pixels it did accept.

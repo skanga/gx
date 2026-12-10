@@ -65,6 +65,17 @@ export interface GxToolExecution {
   observation?: GxToolObservation;
 }
 
+export type GxToolImage =
+  | { type: 'image'; mimeType: string; data: string; sourceRef?: string }
+  | { type: 'image'; mimeType: string; data?: undefined; sourceRef: string };
+
+export interface GxToolResult {
+  type: 'libfx.tool-result';
+  text: string;
+  images: readonly GxToolImage[];
+  isError?: boolean;
+}
+
 export type GxHostTool =
   | { description: string; inputSchema: Record<string, unknown>; writes?: boolean; idempotent?: boolean;
       providerExecuted?: false; execute(input: any, execution: GxToolExecution): unknown }

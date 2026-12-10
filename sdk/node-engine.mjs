@@ -2,7 +2,7 @@ import { sessionObserver } from './observation.mjs';
 import { openJournal, encodeRestoreRecords, copyJournalSnapshot, FxJournalVersionError } from './journal.mjs';
 export { FxJournalVersionError };
 import { promptBlocks, preparePromptImages } from './prompt-input.mjs';
-import { hostTools, hostResult } from './host-tools.mjs';
+import { hostTools, hostResult, hostReply } from './host-tools.mjs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
@@ -194,12 +194,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
       owner.permissions.delete(id);
     }
     if (signal.aborted || active !== owner || ended || closing) return;
-    const reply = result.images
-      ? { content: JSON.stringify({ text: result.text, images: result.images }), contentType: 'rich', isError: !!result.isError }
-      : { content: result.text, isError: !!result.isError };
-    if (Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, result: reply })) + 1 > 8 * 1024 * 1024) {
-      send({ id, result: { content: 'Host tool result exceeded the response frame limit', isError: true } });
-    } else send({ id, result: reply });
+    send({ id, result: hostReply(id, result) });
   }
   function rejectWaiting(error) {
     for (const entry of following.splice(0)) entry.reject(error);

@@ -34,9 +34,58 @@ export function hostTools(value) {
   return { descriptors, executors, hash: (digest >>> 0).toString(16).padStart(8, '0') };
 }
 
+const resultLimit = 8 * 1024 * 1024;
+const imageDataLimit = 5 * 1024 * 1024;
+
+function omitReferencedPixels(images) {
+  return images.map(image => image.sourceRef !== undefined
+    ? {type: 'image', mimeType: image.mimeType, sourceRef: image.sourceRef} : image);
+}
+
+function boundedRichImages(text, images) {
+  if (Buffer.byteLength(JSON.stringify({text, images})) <= resultLimit) return images;
+  const reduced = omitReferencedPixels(images);
+  if (Buffer.byteLength(JSON.stringify({text, images: reduced})) > resultLimit) {
+    throw new RangeError('typed tool result exceeds the result limit');
+  }
+  return reduced;
+}
+
 export async function hostResult(value, signal, writeImage) {
   if (value?.type !== 'libfx.tool-result') return { text: typeof value === 'string' ? value : JSON.stringify(value) ?? 'null' };
-  if (typeof value.text !== 'string' || !Array.isArray(value.images) || value.images.some(image => image?.type !== 'image')) throw new TypeError('invalid typed tool result');
-  const images = value.images.length ? await preparePromptImages(promptBlocks(value.images), signal, undefined, writeImage, {toolResult: true}) : [];
-  return { text: value.text, images, isError: value.isError === true };
+  if (typeof value.text !== 'string' || !Array.isArray(value.images) || value.images.length > 8) throw new TypeError('invalid typed tool result');
+  let images = value.images.map(image => {
+    if (image?.type !== 'image' || (image.data === undefined && image.sourceRef === undefined)) throw new TypeError('invalid tool image');
+    if (typeof image.data === 'string' && image.data.length > imageDataLimit) {
+      if (image.sourceRef === undefined) throw new TypeError('invalid tool image');
+      return {type:'image', mimeType:image.mimeType, sourceRef:image.sourceRef};
+    }
+    return image;
+  });
+  if (images.length) images = promptBlocks(images, false, true);
+  // Check the complete content before storing pixels. Store metadata or loaded
+  // Blob bytes can change its size, so check again after preparing them.
+  images = boundedRichImages(value.text, images);
+  if (images.some(image => image.data instanceof Blob || (writeImage && image.data !== undefined))) {
+    images = await preparePromptImages(images, signal, undefined, writeImage, {toolResult: true});
+    if (!images) return null;
+    images = boundedRichImages(value.text, images);
+  }
+  return {text: value.text, images, isError: value.isError === true};
+}
+
+export function hostReply(id, result) {
+  function reply(images) {
+    return images
+      ? { content: JSON.stringify({text: result.text, images}), contentType: 'rich', isError: !!result.isError }
+      : { content: result.text, isError: !!result.isError };
+  }
+  const fits = value => Buffer.byteLength(JSON.stringify({jsonrpc: '2.0', id, result: value})) + 1 <= resultLimit;
+  const full = reply(result.images);
+  if (fits(full)) return full;
+  if (result.images?.some(image => image.data !== undefined && image.sourceRef !== undefined)) {
+    const reduced = reply(omitReferencedPixels(result.images));
+    if (fits(reduced)) return reduced;
+  }
+  return {content: 'Host tool result exceeded the response frame limit', isError: true};
 }

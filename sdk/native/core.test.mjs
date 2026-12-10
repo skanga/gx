@@ -858,3 +858,64 @@ test('cancelling parallel host tools ends each observation before the turn ends'
     assert.ok(!events.some(event => event.type === 'tool.result'));
   } finally { await engine.close(); }
 });
+
+test('a rich tool result retains source references when ACP escaping exceeds its frame', async t => {
+  const pixels = Buffer.alloc(3072);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(pixels);
+  let images, text;
+  const {engine, next, send} = await editorFixture(t, {tools:{
+    load_image:{description:'load image', inputSchema:{}, execute() {
+      return {type:'libfx.tool-result', text, images};
+    }},
+  }});
+  for (const referenced of [true, false]) {
+    images = [{type:'image', mimeType:'image/png', data:pixels.toString('base64'),
+      ...(referenced && {sourceRef:'host:outer-frame'})}];
+    text = 'x'.repeat(8 * 1024 * 1024 - Buffer.byteLength(JSON.stringify({text:'', images})) - 32);
+    const turn = engine.prompt('load');
+    const prompt = await next();
+    send({method:'libfx/tool_call', id:99, params:{sessionId:'fixture', name:'load_image', toolCallId:'img', input:{}}});
+    const {result} = await next();
+    if (referenced) {
+      assert.equal(result.isError, false);
+      const content = JSON.parse(result.content);
+      assert.equal(content.text.length, text.length);
+      assert.deepEqual(content.images, [{type:'image', mimeType:'image/png', sourceRef:'host:outer-frame'}]);
+    } else assert.deepEqual(result, {content:'Host tool result exceeded the response frame limit', isError:true});
+    send({id:prompt.id, result:{stopReason:'end_turn'}});
+    await turn.result;
+  }
+});
+
+test('rich result limits distinguish image bytes from JSON overhead', async t => {
+  let value;
+  const {engine, next, send} = await editorFixture(t, {tools:{
+    load_image:{description:'load image', inputSchema:{}, execute:() => value},
+  }});
+  const image = (length, sourceRef) => {
+    const bytes = Buffer.alloc(length * 3 / 4);
+    Buffer.from('89504e470d0a1a0a', 'hex').copy(bytes);
+    return {type:'image', mimeType:'image/png', data:bytes.toString('base64'), ...(sourceRef && {sourceRef})};
+  };
+  const mib = 1024 * 1024;
+  for (const [size, count, reason] of [
+    [5*mib+4, 1, 'invalid tool image'],
+    [4.25*mib, 2, 'tool images exceed the result limit'],
+    [4*mib, 2, 'typed tool result exceeds the result limit'],
+  ]) {
+    for (const referenced of [false, true]) {
+      const images = Array.from({length:count}, (_,i) => image(size, referenced && 'host:'+i));
+      value = {type:'libfx.tool-result', text:'images', images};
+      const turn = engine.prompt('load');
+      const prompt = await next();
+      send({method:'libfx/tool_call', id:99, params:{sessionId:'fixture', name:'load_image', toolCallId:'img', input:{}}});
+      const {result} = await next();
+      if (referenced) {
+        assert.equal(result.isError, false);
+        assert.deepEqual(JSON.parse(result.content).images, images.map(({data, ...metadata}) => metadata));
+      } else assert.deepEqual(result, {content:reason, isError:true});
+      send({id:prompt.id, result:{stopReason:'end_turn'}});
+      await turn.result;
+    }
+  }
+});
