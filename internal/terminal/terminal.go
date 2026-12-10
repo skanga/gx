@@ -464,6 +464,8 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 			continuation = "┃ "
 		}
 		active = draftRowAt(c.rows, c.cursor)
+		c.visibleFirst, c.visibleLast = active, active
+		c.firstPrefixCells = uniseg.StringWidth(firstPrefix)
 		row := c.rows[active]
 		if active > 0 {
 			prefix = continuation
@@ -617,6 +619,7 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 			below = append(below, continuation+c.displayRow(c.rows[bottom], palette))
 			spare--
 		}
+		c.visibleFirst, c.visibleLast = top, bottom
 		slices.Reverse(above)
 		if top > 0 && wrapped && width >= 3 {
 			hidden := palette.Paint("hint", "┃↑")
@@ -3766,6 +3769,27 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if ev.click != nil {
+				if pager != nil && pager.agents != nil {
+					list := pager.agents
+					if !list.browsing && !list.showingApproval() && (waiting == nil || !waiting.visibleIn(pager)) && pager.height > 2 && ev.click.row == pager.height {
+						draft := list.draft()
+						start, stop := draft.viewportBounds(draft.cursor, max(1, pager.width-4))
+						draft.clickRow(draftRow{start: start, last: stop}, ev.click.column, 2)
+						pager.render(t, 0)
+					}
+					continue
+				}
+				if t.raw && prefix == "gx> " && pager == nil && picker == nil && workspacePicker == nil && browser == nil && settingsMenu == nil && helpMenu == nil && statusOffset < 0 && !usage.open && waiting == nil && loginPaste == nil && len(input.rows) > 0 {
+					if caret := t.queryCursor(events, &initialEvent); caret != nil && input.placeCursor(*ev.click, *caret) {
+						t.draw(prefix, &input)
+					}
+				}
+				continue
+			}
+			if ev.cursorReport != nil {
+				continue
+			}
 			if (ev.key == wheelUp || ev.key == wheelDown) && (pager == nil || pager.agents != nil && pager.agents.browsing) {
 				continue
 			}

@@ -10,7 +10,10 @@ import (
 	"unicode/utf8"
 )
 
+type screenPoint struct{ row, column int }
+
 type inputEvent struct {
+	click, cursorReport *screenPoint
 	pageRows            int
 	agentID             string
 	background          *terminalBackground
@@ -165,7 +168,11 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 						return
 					}
 				} else if report, ok := strings.CutPrefix(esc, "\x1b[<"); ok {
-					if k := sgrWheelKey(report); k != 0 && !send(inputEvent{key: k}) {
+					if ev, ok := sgrMouse(report); ok && !send(ev) {
+						return
+					}
+				} else if point := cursorPositionReport(esc); point != nil {
+					if !send(inputEvent{cursorReport: point}) {
 						return
 					}
 				} else if k, ok := escapeKeys[esc]; ok {
@@ -300,7 +307,6 @@ func (ev inputEvent) pickerKey() key {
 	}
 }
 
-// A keyboard report with no binding still ends a pending double press.
 func wheelKey(button int) key {
 	if button&64 != 0 {
 		switch button & 3 {
@@ -313,33 +319,54 @@ func wheelKey(button int) key {
 	return 0
 }
 
-func sgrWheelKey(report string) key {
+func sgrMouse(report string) (inputEvent, bool) {
 	fields, press := strings.CutSuffix(report, "M")
 	if !press || len(report) > 18 {
-		return 0
+		return inputEvent{}, false
 	}
 	parts := strings.Split(fields, ";")
 	if len(parts) != 3 {
-		return 0
+		return inputEvent{}, false
 	}
-	var button int
+	var values [3]int
 	for i, field := range parts {
-		var value int
 		for _, digit := range field {
 			if digit < '0' || digit > '9' {
-				return 0
+				return inputEvent{}, false
 			}
-			value = min(65535, value*10+int(digit-'0'))
-		}
-		if i == 0 {
-			button = value
-		} else if value == 0 {
-			return 0
+			values[i] = min(65535, values[i]*10+int(digit-'0'))
 		}
 	}
-	return wheelKey(button)
+	button, column, row := values[0], values[1], values[2]
+	if column == 0 || row == 0 {
+		return inputEvent{}, false
+	}
+	if k := wheelKey(button); k != 0 {
+		return inputEvent{key: k}, true
+	}
+	if button&127 == 0 {
+		return inputEvent{click: &screenPoint{row, column}}, true
+	}
+	return inputEvent{}, false
 }
 
+func cursorPositionReport(sequence string) *screenPoint {
+	if !strings.HasSuffix(sequence, "R") || !strings.HasPrefix(sequence, "\x1b[") {
+		return nil
+	}
+	r, c, ok := strings.Cut(sequence[2:len(sequence)-1], ";")
+	if !ok {
+		return nil
+	}
+	row, e1 := strconv.ParseUint(r, 10, 16)
+	column, e2 := strconv.ParseUint(c, 10, 16)
+	if e1 != nil || e2 != nil || row == 0 || column == 0 {
+		return nil
+	}
+	return &screenPoint{int(row), int(column)}
+}
+
+// A keyboard report with no binding still ends a pending double press.
 func escapeKeyReport(sequence string) (inputEvent, bool) {
 	if len(sequence) == 2 && sequence[1] >= 32 && sequence[1] < 127 {
 		return inputEvent{ignoredKey: true}, true

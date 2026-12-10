@@ -4215,6 +4215,8 @@ os.write(t.fd, b"helpez\x7fr")
 t.expect(b"Search: helper")
 os.write(t.fd, b"\x1b[200~ plus paste\x1b[201~")
 t.expect(b"helper draft plus paste")
+os.write(t.fd, b"\x1b[<0;10;32M!\x1b[<0;3;31M?")
+t.expect(b"helper !?draft plus paste")
 os.write(t.fd, b"\x1b")
 t.expect(b"main draft")
 os.write(t.fd, b"\x15")
@@ -6271,6 +6273,46 @@ assert [a["result"] for a in review["attempts"]] == ["transient_failure", "answe
 assert review["attempts"][0]["http_status"] == 503 and all(a["elapsed_ms"] >= 0 for a in review["attempts"])
 steps = []
 requests.clear()
+
+# The emulator reports the caret's absolute row when gx queries it. Input
+# typed before that reply must reach the composer after the click.
+t = Terminal(extra_env={"GX_HOME": str(tmp / "pointer-profile")})
+steps = []
+try:
+    os.write(t.fd, b"alpha\x1b[97;9u")
+    t.expect(b"gx> ")
+    # With the fixture model, the single-line prefix is "fixture  gx> ".
+    os.write(t.fd, b"\x1b[<0;16;9M\x1b[<32;18;9M\x1b[<0;18;9mX")
+    t.expect(b"\x1b[6n")
+    os.write(t.fd, b"\x1b[9;19R\r")
+    t.expect(b"Session continued.")
+    assert requests[-1]["messages"][-1]["content"] == "alXpha"
+    t.expect(b"gx> ")
+    # Click on the second cell of a wide glyph one row above the caret.
+    os.write(t.fd, "\x1b[200~one🇺🇸two\nnext\x1b[201~".encode())
+    t.expect(b"next")
+    os.write(t.fd, b"\x1b[<0;7;13M")
+    t.expect(b"\x1b[6n")
+    os.write(t.fd, b"\x1b[14;7R!\r")
+    t.expect(b"Session continued.")
+    assert requests[-1]["messages"][-1]["content"] == "one!🇺🇸two\nnext"
+    t.expect(b"gx> ")
+    # At a soft wrap, a click past the right edge stays on the clicked row.
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 14, 0, 0))
+    os.write(t.fd, b"abcdefghijklmnop")
+    t.expect(b"mnop")
+    os.write(t.fd, b"\x1b[<0;14;8M")
+    t.expect(b"\x1b[6n")
+    os.write(t.fd, b"\x1b[9;7RX\r")
+    t.expect(b"Session continued.")
+    assert requests[-1]["messages"][-1]["content"] == "abcdefghijkXlmnop"
+    t.expect(b"gx> ")
+    # A terminal that omits the position report still delivers later keys.
+    os.write(t.fd, b"z\x1b[<0;1;1Mqueued\r")
+    t.expect(b"Session continued.")
+    assert requests[-1]["messages"][-1]["content"] == "zqueued"
+finally:
+    t.close(terminate=True)
 
 # Replace the native clipboard helper to verify the bytes delivered by the CLI.
 if sys.platform.startswith("linux") or sys.platform == "darwin":

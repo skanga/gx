@@ -27,20 +27,24 @@ func detectBackground(out io.Writer, events <-chan inputEvent, pending *chan inp
 			if ev.background != nil || ev.deviceAttributes {
 				return ev.background
 			}
-			// Reserve one additional slot for the launch prompt.
-			if len(*pending)+1 >= cap(*pending) {
-				queue := make(chan inputEvent, 2*cap(*pending))
-				for len(*pending) > 0 {
-					queue <- <-*pending
-				}
-				*pending = queue
-			}
-			*pending <- ev
+			queueTerminalInput(pending, ev)
 			if ev.eof {
 				return nil
 			}
 		}
 	}
+}
+
+func queueTerminalInput(pending *chan inputEvent, ev inputEvent) {
+	// Reserve one additional slot for the launch prompt.
+	if len(*pending)+1 >= cap(*pending) {
+		queue := make(chan inputEvent, 2*cap(*pending))
+		for len(*pending) > 0 {
+			queue <- <-*pending
+		}
+		*pending = queue
+	}
+	*pending <- ev
 }
 
 type terminalBackground struct {

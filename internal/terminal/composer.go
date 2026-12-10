@@ -99,6 +99,9 @@ type composer struct {
 	cursor            int
 	preferredColumn   int
 	movingVertically  bool
+	visibleFirst      int
+	visibleLast       int
+	firstPrefixCells  int
 	rows              []draftRow
 	pageRows          int
 	layoutCols        int
@@ -637,35 +640,40 @@ func (c *composer) moveToLine(source, target draftRow) {
 		c.preferredColumn = uniseg.StringWidth(c.rowSegment(source, c.cursor, syntax.Palette{}))
 		c.movingVertically = true
 	}
-	column := c.preferredColumn
+	c.cursor = c.offsetAtColumn(target, c.preferredColumn)
+}
+
+func (c *composer) offsetAtColumn(target draftRow, preferred int) int {
+	column := preferred
 	clusters := uniseg.NewGraphemes(string(c.text[target.start:target.last]))
-	c.cursor = target.start
+	offset := target.start
 	for clusters.Next() {
 		width := clusters.Width()
 		if clusters.Str() == "\t" {
-			width = draftTabWidth(target.prefix, c.preferredColumn-column, target.width)
+			width = draftTabWidth(target.prefix, preferred-column, target.width)
 		}
-		if c.hiddenSkillPrefix(c.cursor) {
+		if c.hiddenSkillPrefix(offset) {
 			width = 0
 		}
 		if width > column {
 			break
 		}
 		column -= width
-		c.cursor += utf8.RuneCountInString(clusters.Str())
+		offset += utf8.RuneCountInString(clusters.Str())
 	}
 	for _, b := range c.bound {
-		if c.cursor > b.start && c.cursor < b.end() {
-			c.cursor = b.start
+		if offset > b.start && offset < b.end() {
+			offset = b.start
 			break
 		}
 	}
 	for _, b := range c.pastes {
-		if c.cursor > b.start && c.cursor < b.end {
-			c.cursor = b.start
+		if offset > b.start && offset < b.end {
+			offset = b.start
 			break
 		}
 	}
+	return offset
 }
 
 func displayText(text []rune) string {
@@ -728,6 +736,11 @@ func (c *composer) renderDraftRange(start, stop int, palette syntax.Palette) str
 }
 
 func (c *composer) draftViewport(cursor, width int, palette syntax.Palette) (text string, back int) {
+	start, stop := c.viewportBounds(cursor, width)
+	return c.renderDraftRange(start, stop, palette), uniseg.StringWidth(c.renderDraftRange(cursor, stop, syntax.Palette{}))
+}
+
+func (c *composer) viewportBounds(cursor, width int) (int, int) {
 	// An ASCII-only viewport needs no scan of the rest of the draft. Index
 	// grapheme clusters on demand when a Unicode character reaches the window.
 	type cell struct{ start, end, width int }
@@ -777,7 +790,7 @@ func (c *composer) draftViewport(cursor, width int, palette syntax.Palette) (tex
 		cells += cell.width
 		stop = cell.end
 	}
-	return c.renderDraftRange(start, stop, palette), uniseg.StringWidth(c.renderDraftRange(cursor, stop, syntax.Palette{}))
+	return start, stop
 }
 
 func clean(s string) string {
