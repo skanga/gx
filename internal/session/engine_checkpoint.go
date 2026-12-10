@@ -592,10 +592,10 @@ func (s *Session) RestoreEngineCheckpointWithImages(data []byte, readImage func(
 	if err != nil {
 		return err
 	}
-	return s.installHistory(h, msgs, nil)
+	return s.installHistory(h, msgs, nil, nil)
 }
 
-func (s *Session) installHistory(h engineHistory, msgs []model.Message, open *journalOpenTurn) error {
+func (s *Session) installHistory(h engineHistory, msgs []model.Message, open *journalOpenTurn, inputs []journalInput) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
@@ -617,6 +617,16 @@ func (s *Session) installHistory(h engineHistory, msgs []model.Message, open *jo
 		next.TurnRunning = !open.yielded
 		next.SuspendedSystem = new(string)
 		next.TurnCrashes = open.crashes
+	}
+	for _, input := range inputs {
+		if input.consumed {
+			continue
+		}
+		if input.Kind == "follow_up" {
+			next.PendingFollowUps = append(next.PendingFollowUps, FollowUp{ID: input.ID, Text: input.Text})
+		} else if open != nil {
+			next.PendingHostSteers = append(next.PendingHostSteers, HostSteer{TurnID: open.messages[0].ClientTurnID, ID: input.ID, Text: input.Text})
+		}
 	}
 	return s.save(next)
 }

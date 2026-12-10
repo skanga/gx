@@ -3,12 +3,16 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"gx/internal/model"
 )
 
 type journalTail struct {
-	committed              []checkpointTurn
+	history                []journalHistoryEdit
+	inputs                 []journalInput
+	inputIndex             map[string]int
 	lastID                 *string
 	progressVersion        byte
 	seq, turn, progressSeq uint64
@@ -17,6 +21,11 @@ type journalTail struct {
 	results                map[string]checkpointResult
 	yielded, named         bool
 }
+type journalHistoryEdit struct {
+	turns   []checkpointTurn
+	replace bool
+}
+
 type journalEvent struct {
 	V, Seq, Turn         uint64
 	Type                 string
@@ -45,9 +54,6 @@ func (t *journalTail) replay(records [][]byte) error {
 			if e.V == 1 && (e.Base != nil || e.Type == "tool_result") || e.Base != nil && e.Type != "turn_progress" {
 				return invalidJournalSnapshot
 			}
-			if e.Inputs != nil {
-				return fmt.Errorf("journal input placement: %w", unsupportedHistory)
-			}
 			if err := t.apply(e); err != nil {
 				return err
 			}
@@ -60,20 +66,51 @@ func (t *journalTail) replay(records [][]byte) error {
 
 func (t *journalTail) apply(e journalEvent) error {
 	t.yielded = false
-	if e.Type != "turn_progress" && e.Type != "turn_committed" && e.Type != "turn_progress_cleared" && t.open.Progress == nil {
-		return invalidJournalSnapshot
+	switch e.Type {
+	case "tool_intent", "tool_result", "turn_resumed", "turn_yielded":
+		if t.open.Progress == nil {
+			return invalidJournalSnapshot
+		}
 	}
 	switch e.Type {
+	case "history_replaced":
+		var history []checkpointTurn
+		if json.Unmarshal(e.Data, &history) != nil || history == nil || len(history) > 1024 {
+			return invalidJournalSnapshot
+		}
+		t.history = append(t.history, journalHistoryEdit{turns: history, replace: true})
+	case "input_accepted":
+		kind := "steer"
+		wire := struct {
+			ID, Text string
+			Kind     *string
+		}{Kind: &kind}
+		if json.Unmarshal(e.Data, &wire) != nil || wire.Kind == nil || wire.ID == "" || wire.Text == "" || (kind != "steer" && kind != "follow_up") {
+			return invalidJournalSnapshot
+		}
+		input := journalInput{ID: wire.ID, Text: wire.Text, Kind: kind}
+		if _, ok := t.inputIndex[input.ID]; ok {
+			return invalidJournalSnapshot
+		}
+		if t.inputIndex == nil {
+			t.inputIndex = make(map[string]int)
+		}
+		t.inputIndex[input.ID] = len(t.inputs)
+		t.inputs = append(t.inputs, input)
+	case "input_withdrawn":
+		var input struct{ ID string }
+		if json.Unmarshal(e.Data, &input) != nil {
+			return invalidJournalSnapshot
+		}
+		return t.consumeInput(input.ID)
 	case "turn_committed", "turn_progress_cleared":
 		if e.Type == "turn_committed" {
 			var saved checkpointTurn
 			if json.Unmarshal(e.Data, &saved) != nil {
 				return invalidJournalSnapshot
 			}
-			if saved.Kind == "compacted_summary" {
-				return unsupportedHistory
-			}
-			t.committed = append(t.committed, saved)
+			replaces := saved.Kind == "compacted_summary" && saved.CompactedSummary != nil && (strings.HasPrefix(saved.Summary, "fx-compactor-v1\n") || strings.HasPrefix(saved.Summary, "<context_handoff>"))
+			t.history = append(t.history, journalHistoryEdit{turns: []checkpointTurn{saved}, replace: replaces})
 			t.turn++
 		} else if e.Data != nil {
 			return invalidJournalSnapshot
@@ -86,6 +123,11 @@ func (t *journalTail) apply(e journalEvent) error {
 		t.open = journalEnvelope{}
 		t.progressSeq = 0
 		t.progressVersion = 0
+		t.inputs = slices.DeleteFunc(t.inputs, func(input journalInput) bool { return input.Kind != "follow_up" || input.consumed })
+		clear(t.inputIndex)
+		for i, input := range t.inputs {
+			t.inputIndex[input.ID] = i
+		}
 		t.calls = nil
 		t.results = nil
 	case "turn_progress":
@@ -109,6 +151,17 @@ func (t *journalTail) apply(e journalEvent) error {
 		}
 		t.open.Progress = e.Data
 		t.progressSeq = e.Seq
+		if e.Inputs != nil {
+			var ids []string
+			if json.Unmarshal(e.Inputs, &ids) != nil || ids == nil {
+				return invalidJournalSnapshot
+			}
+			for _, id := range ids {
+				if err := t.consumeInput(id); err != nil {
+					return err
+				}
+			}
+		}
 	case "tool_intent":
 		var calls []checkpointCall
 		if json.Unmarshal(e.Data, &calls) != nil || len(calls) == 0 {
@@ -159,6 +212,20 @@ func (t *journalTail) apply(e journalEvent) error {
 	default:
 		return fmt.Errorf("journal event %q: %w", e.Type, unsupportedHistory)
 	}
+	return nil
+}
+
+type journalInput struct {
+	ID, Text, Kind string
+	consumed       bool
+}
+
+func (t *journalTail) consumeInput(id string) error {
+	i, ok := t.inputIndex[id]
+	if !ok || t.inputs[i].consumed {
+		return invalidJournalSnapshot
+	}
+	t.inputs[i].consumed = true
 	return nil
 }
 

@@ -20,6 +20,12 @@ async function journalOptions() {
   const fixture = name => readFile(new URL('../../internal/session/testdata/' + name, import.meta.url));
   const opts = {tools: {lookup: {description: 'Saved lookup', inputSchema: {type: 'object'},
     execute() { assert.fail('saved lookup ran again'); }}}};
+  const inputEnd = {journalAccepted: 5, journalPlaced: 6, journalFollowUp: 10}[scenario];
+  if (inputEnd) {
+    const events = JSON.parse(await fixture('journal-queued-inputs.json')).slice(0, inputEnd);
+    opts.journalRecords = [Buffer.from(JSON.stringify({format: 'libfx-journal-v1', events}))];
+    return opts;
+  }
   if (scenario !== 'journalFull') {
     opts.journalSnapshot = await fixture(scenario === 'journalSnapshot' ? 'journal-open-two.fxsn' : 'journal-closed-one.fxsn');
   }
@@ -422,6 +428,13 @@ try {
     assert.equal(other.length, 0);
     assert.equal(approvals, 0);
     await assert.rejects(readFile(join(workspace, 'unconfirmed.txt')), { code: 'ENOENT' });
+  } else if (['journalAccepted', 'journalPlaced', 'journalFollowUp'].includes(scenario)) {
+    const turn = engine.resume();
+    if (scenario === 'journalFollowUp') assert.match(turn.id, /^in_/);
+    else assert.equal(turn.id, 'queued-turn');
+    for await (const _ of turn) {}
+    assert.equal((await turn.result).stopReason, 'end_turn');
+    assert.equal(engine.resume(), null);
   } else if (scenario.startsWith('journal')) {
     assert.equal((await engine.prompt('duplicate', { turnId: 'closed-one' }).result).stopReason, 'end_turn');
     const ambiguous = [];

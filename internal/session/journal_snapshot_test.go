@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 
 	"gx/internal/model"
@@ -121,5 +122,122 @@ func TestInvalidJournalTailLeavesSessionFresh(t *testing.T) {
 		if s.RestoreJournal(snapshot, [][]byte{record}, nil) == nil || s.HasPendingTurn() || len(s.Messages()) != 0 || len(s.Operations()) != 0 {
 			t.Fatalf("damaged suffix accepted or partially applied: %s", suffix)
 		}
+	}
+}
+
+func journalRecord(t *testing.T, events ...map[string]any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"format": "libfx-journal-v1", "events": events})
+	requireOK(t, err)
+	return raw
+}
+
+func TestJournalInputLifetime(t *testing.T) {
+	data, err := os.ReadFile("testdata/journal-open-two.fxsn")
+	requireOK(t, err)
+	seq := binary.LittleEndian.Uint64(data[5:])
+	event := func(offset int, kind string, body any) map[string]any {
+		e := map[string]any{"v": 1, "seq": seq + uint64(offset), "turn": 2, "type": kind}
+		if body != nil {
+			e["data"] = body
+		}
+		return e
+	}
+	accepted := func(i int, id, kind string) map[string]any {
+		return event(i, "input_accepted", map[string]string{"id": id, "text": id + " text", "kind": kind})
+	}
+	records := []map[string]any{accepted(1, "later", "follow_up"), accepted(2, "drop", "steer"), event(3, "input_withdrawn", map[string]string{"id": "drop"}), accepted(4, "kept", "steer")}
+	for _, closed := range []bool{false, true} {
+		s := newSession(t, t.TempDir(), t.TempDir())
+		tail := slices.Clone(records)
+		if closed {
+			tail = append(tail, event(5, "turn_progress_cleared", nil))
+		}
+		requireOK(t, s.RestoreJournal(data, [][]byte{journalRecord(t, tail...)}, nil))
+		if s.NextFollowUp() != (FollowUp{ID: "later", Text: "later text"}) {
+			t.Fatal("lost queued follow-up")
+		}
+		var want []HostSteer
+		if !closed {
+			want = []HostSteer{{TurnID: "open-two", ID: "kept", Text: "kept text"}}
+		}
+		if !slices.Equal(s.HostSteers(), want) {
+			t.Fatalf("closed=%t steers=%v", closed, s.HostSteers())
+		}
+		requireOK(t, s.Close())
+	}
+	for _, bad := range []map[string]any{accepted(5, "later", "steer"), event(5, "input_withdrawn", map[string]string{"id": "drop"}), event(5, "input_withdrawn", map[string]string{"id": "unknown"}), accepted(5, "bad", "invalid")} {
+		s := NewEphemeral(t.TempDir())
+		if s.RestoreJournal(data, [][]byte{journalRecord(t, append(slices.Clone(records), bad)...)}, nil) == nil || len(s.Messages()) > 0 || s.NextFollowUp().ID != "" {
+			t.Fatalf("invalid event changed session: %v", bad)
+		}
+	}
+}
+
+func TestJournalCompactedHistory(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-v2-compacted.fxcp")
+	requireOK(t, err)
+	h, _, err := parseEngineHistory(data, &checkpointImageResolver{})
+	requireOK(t, err)
+	if len(h.History) < 2 || h.History[0].Kind != "compacted_summary" {
+		t.Fatal("expected an fx summary and retained history")
+	}
+	snapshot, err := os.ReadFile("testdata/journal-closed-one.fxsn")
+	requireOK(t, err)
+	for _, kind := range []string{"history_replaced", "turn_committed"} {
+		var events []map[string]any
+		if kind == "turn_committed" {
+			// fx recognizes this legacy handoff as a replacement when committed.
+			h.History[0].Summary = "<context_handoff>\n## Conversation summary\n> earlier\n</context_handoff>"
+			for i, turn := range h.History {
+				events = append(events, map[string]any{"v": 1, "seq": 5 + i, "turn": 2 + i, "type": kind, "data": turn})
+			}
+		} else {
+			events = []map[string]any{{"v": 1, "seq": 5, "turn": 2, "type": kind, "data": h.History}}
+		}
+		s := NewEphemeral(t.TempDir())
+		requireOK(t, s.RestoreJournal(snapshot, [][]byte{journalRecord(t, events...)}, nil))
+		exported, err := s.EngineCheckpoint()
+		requireOK(t, err)
+		restored, _, err := parseEngineHistory(exported, &checkpointImageResolver{})
+		requireOK(t, err)
+		if len(restored.History) != len(h.History) || restored.History[0].Summary != h.History[0].Summary || *restored.History[1].User.Text != *h.History[1].User.Text {
+			t.Fatalf("%s lost compacted or retained history", kind)
+		}
+	}
+}
+
+// The local fx WASM SDK accepted steering during a lookup and later ran the
+// queued follow-up. Restore the journal on either side of follow-up placement.
+func TestJournalFollowUpPlacementAfterReopen(t *testing.T) {
+	raw, err := os.ReadFile("testdata/journal-queued-inputs.json")
+	requireOK(t, err)
+	var events []map[string]any
+	requireOK(t, json.Unmarshal(raw, &events))
+	followID := events[9]["data"].(map[string]any)["id"].(string)
+	for _, end := range []int{10, 11, len(events)} {
+		root, repo := t.TempDir(), t.TempDir()
+		s := newSession(t, root, repo)
+		requireOK(t, s.RestoreJournal(nil, [][]byte{journalRecord(t, events[:end]...)}, nil))
+		id := s.ID()
+		requireOK(t, s.Close())
+		reopened, err := OpenID(root, repo, id)
+		requireOK(t, err)
+		open, pending, last := reopened.ClientTurns()
+		switch end {
+		case 10:
+			if pending || last != "queued-turn" || reopened.NextFollowUp().ID != followID {
+				t.Fatalf("before placement: open=%q pending=%t last=%q follow-up=%+v", open, pending, last, reopened.NextFollowUp())
+			}
+		case 11:
+			if !pending || open != followID || reopened.NextFollowUp().ID != "" {
+				t.Fatalf("after placement: open=%q pending=%t follow-up=%+v", open, pending, reopened.NextFollowUp())
+			}
+		default:
+			if pending || last != followID || reopened.NextFollowUp().ID != "" {
+				t.Fatalf("after commit: pending=%t last=%q follow-up=%+v", pending, last, reopened.NextFollowUp())
+			}
+		}
+		requireOK(t, reopened.Close())
 	}
 }

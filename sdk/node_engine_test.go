@@ -35,7 +35,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 21; run++ {
+	for run := 0; run < 24; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -71,6 +71,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 17 {
 			scenario = "journalSnapshot"
+		}
+		if run >= 21 {
+			scenario = []string{"journalAccepted", "journalPlaced", "journalFollowUp"}[run-21]
 		}
 		if run == 20 {
 			scenario = "journalFull"
@@ -136,6 +139,19 @@ func TestNodeEngineTurns(t *testing.T) {
 				return nil, err
 			}
 			requests++
+			if run >= 21 {
+				if bytes.Count(body, []byte("Queued steering instruction")) != 1 || bytes.Contains(body, []byte("Discarded steering instruction")) {
+					t.Errorf("%s did not deliver steering exactly once", scenario)
+				}
+				wantFollow := 0
+				if scenario == "journalFollowUp" {
+					wantFollow = 1
+				}
+				if bytes.Count(body, []byte("Queued follow-up instruction")) != wantFollow {
+					t.Errorf("%s unexpected follow-up delivery", scenario)
+				}
+				return response(r, `{"choices":[{"delta":{"content":"Finished recovery."},"finish_reason":"stop"}]}`), nil
+			}
 			if strings.HasPrefix(scenario, "journal") {
 				result := "saved lookup result"
 				if scenario == "journalIntent" {
