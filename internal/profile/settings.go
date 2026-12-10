@@ -138,24 +138,18 @@ func ProjectSettings(dir string) (map[string]json.RawMessage, string, error) {
 }
 
 func ProjectSettingsJSON(dir string) (json.RawMessage, string, error) {
+	data, name, err := projectSettingsDocument(dir)
+	return settingsObject(data), name, err
+}
+
+func projectSettingsDocument(dir string) (json.RawMessage, string, error) {
 	for _, name := range []string{".gx.json", ".fx.json"} {
-		path := filepath.Join(dir, name)
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
+		b, err := readSettingsDocument(filepath.Join(dir, name))
+		if b == nil && err == nil {
 			continue
 		}
 		if err != nil {
 			return nil, name, err
-		}
-		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			return nil, name, fmt.Errorf("invalid project settings file %s", name)
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return nil, name, err
-		}
-		if !json.Valid(b) {
-			return nil, name, fmt.Errorf("%s isn't valid JSON", name)
 		}
 		return b, name, nil
 	}
@@ -230,18 +224,8 @@ type settingsLayer struct {
 }
 
 func SettingsJSON(storage string) (json.RawMessage, error) {
-	path := filepath.Join(storage, SettingsFile)
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return nil, fmt.Errorf("invalid settings file %s: %w", path, ErrInvalidSettingsFormat)
-	}
-	return os.ReadFile(path)
+	data, err := readSettingsDocument(filepath.Join(storage, SettingsFile))
+	return settingsObject(data), err
 }
 
 func readSettingsLayers(storage, root string) ([]settingsLayer, error) {

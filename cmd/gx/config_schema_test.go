@@ -128,7 +128,7 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 		run(1, "config", "get", key)
 	}
 	t.Setenv("GX_THEME", "")
-	if got := run(0, "config", "get", "theme"); strings.TrimSpace(got) != "fx" {
+	if got := run(1, "config", "get", "theme"); strings.TrimSpace(got) != "" {
 		t.Fatal(got)
 	}
 	if got := run(0, "config", "set", "theme", "OFF"); !strings.Contains(got, "off") {
@@ -481,4 +481,55 @@ func TestInspectStoredConfig(t *testing.T) {
 	check(0, other, "get", "additional_directories", "--json")
 	check(1, "ConfigKeyNotSet", "get", "permission.other", "--json")
 	check(2, "RefusedConfigSetting", "unset", "permission.read", "--json")
+}
+
+func TestConfigReadFailures(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	t.Setenv("GX_HOME", home)
+	run := func(code int, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "config"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1")
+		raw, _ := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code {
+			t.Fatalf("%v: %v %s", args, cmd.ProcessState, raw)
+		}
+		return string(raw)
+	}
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project := filepath.Join(dir, ".gx.json")
+	write(project, "42")
+	settings := filepath.Join(home, "settings.json")
+	for _, test := range []struct{ doc, code string }{
+		{"{", "UnexpectedEndOfInput"}, {"1e", "UnexpectedEndOfInput"},
+		{"01", "SyntaxError"}, {`"\ud800"`, "SyntaxError"},
+		{`{"a":[{"b":1,"b":2}]}`, "DuplicateField"},
+		{strings.Repeat(" ", 65537), "StreamTooLong"},
+	} {
+		write(settings, test.doc)
+		var result struct{ Code, Error string }
+		raw := run(1, "list", "--json")
+		if json.Unmarshal([]byte(raw), &result) != nil || result.Code != test.code || !strings.HasPrefix(result.Error, "$GX_HOME/settings.json ") {
+			t.Fatal(raw)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "backups")); !os.IsNotExist(err) {
+		t.Fatalf("config reads touched backups: %v", err)
+	}
+	write(settings, "[]")
+	if raw := run(0, "get", "effort"); raw != "gx: config user: malformed_settings\ngx: config project: malformed_settings\nauto\n" {
+		t.Fatal(raw)
+	}
+	write(project, "{")
+	if raw := run(1, "get", "effort"); raw != "gx config: .gx.json isn't valid JSON\n" {
+		t.Fatal(raw)
+	}
+	run(0, "list", "--workspace", "--json")
+	run(0, "list", "--global", "--json")
 }

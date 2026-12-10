@@ -358,8 +358,32 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		}
 		return fail("UnknownConfigSetting", msg)
 	}
-	if op == "get" && !global && !workspace && !asJSON {
-		warnProjectSettings("gx:")
+	if op == "list" || op == "get" {
+		malformed, file, err := profile.InspectSettings(root, ".", !global && !workspace)
+		if err != nil {
+			if file == "" {
+				file = configSettingsPath(root)
+			}
+			var failure *profile.SettingsReadError
+			if !errors.As(err, &failure) {
+				return err
+			}
+			message := file + " " + failure.Reason
+			if asJSON {
+				if err := json.NewEncoder(out).Encode(map[string]string{"kind": "config", "error": message, "code": failure.Code}); err != nil {
+					return err
+				}
+			} else {
+				fmt.Fprintln(os.Stderr, "gx config:", message)
+			}
+			return errReported
+		}
+		if op == "get" && !global && !workspace && !asJSON {
+			for _, layer := range malformed {
+				fmt.Fprintln(os.Stderr, "gx: config "+layer+": malformed_settings")
+			}
+			warnProjectSettings("gx:")
+		}
 	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
@@ -754,15 +778,12 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		}
 		if op == "get" {
 			if len(entries) == 0 {
-				if inspected || savedExperiment(key) || workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+				if key == "theme" || inspected || savedExperiment(key) || workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
 				var v any = key != "provider_strict" && key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
 				if key == profile.UpdateChannel {
 					v = buildChannel
-				}
-				if key == "theme" {
-					v = "fx"
 				}
 				if key == "effort" {
 					v = "auto"
