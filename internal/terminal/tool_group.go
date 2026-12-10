@@ -59,7 +59,7 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	if status == "denied" {
 		result = permissions.DenialSummary(result)
 	}
-	if activity, ok := workspace.DescribeToolboxActivity(c, false, result); ok {
+	if activity, ok := workspace.DescribeToolboxActivity(c, status, result); ok {
 		g.addToolbox(activity, status, result)
 		return
 	}
@@ -214,11 +214,14 @@ func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, resul
 			g.toolboxFailed++
 			g.lastToolboxFailures++
 		}
+		if activity.Kind == "mcp" {
+			verb = activity.Verb
+		}
 		if activity.Kind == "toolbox search" {
 			subject = "toolbox search " + subject
 		}
 		label = strings.TrimSpace(verb + " " + subject)
-		if reason := statusLine(result, 150); reason != "" {
+		if reason := statusLine(result, 150); reason != "" && (activity.Kind != "mcp" || status == "denied") {
 			label += " · " + g.palette.Paint("tool_stderr", reason)
 		}
 	}
@@ -491,7 +494,7 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 	if !t.raw {
 		return false
 	}
-	if _, ok := workspace.DescribeToolboxActivity(c, true, ""); ok {
+	if _, ok := workspace.DescribeToolboxActivity(c, "started", ""); ok {
 		return true
 	}
 	switch c.Name {
@@ -570,7 +573,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 			} else if c.Name == "shell" {
 				sh := shellRunForDisplay(c.Arguments)
 				t.progress.phase = t.group.shellActivity(sh)
-			} else if activity, ok := workspace.DescribeToolboxActivity(c, true, ""); ok {
+			} else if activity, ok := workspace.DescribeToolboxActivity(c, "started", ""); ok {
 				t.progress.phase = strings.TrimSpace(activity.Verb + " " + statusLine(activity.Subject, 100))
 			} else if c.Name == "monitor" {
 				t.progress.phase = monitorRow(c.Arguments, status)

@@ -291,6 +291,18 @@ func (r *Runtime) server(name string) *Server {
 	return nil
 }
 func (r *Runtime) HasServer(name string) bool { return r.server(name) != nil }
+
+// AliasSegment spells one server or tool name as it appears in an MCP alias.
+func AliasSegment(name string) string {
+	buf := []byte(name)
+	for i, b := range buf {
+		if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-') {
+			buf[i] = '_'
+		}
+	}
+	return string(buf)
+}
+
 func prefix(s string) string {
 	p := "mcp_" + s + "_"
 	return p[:min(len(p), 64)]
@@ -393,6 +405,12 @@ func (r *Runtime) AdvertisedTools(visible func(string) bool) ([]model.Tool, stri
 		return tools, fmt.Sprintf("[context] %d always-loaded MCP tool%s exceeded the mcp_selected_schema_bytes budget and stay available through toolbox", omitted, plural)
 	}
 	return tools, ""
+}
+
+// ToolNames reads a previously discovered identity without starting the server.
+func (r *Runtime) ToolNames(alias string) (string, string) {
+	m := r.aliases[alias]
+	return m.Server, m.wireName
 }
 
 func (r *Runtime) KnownTool(alias string) bool {
@@ -568,13 +586,8 @@ func (r *Runtime) load(s *Server) (loadErr error) {
 		}
 	}
 	for i, t := range copy.Tools {
-		buf := []byte("mcp_" + s.Name + "_" + t.Name)
-		for i, b := range buf {
-			if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-') {
-				buf[i] = '_'
-			}
-		}
-		base := string(buf[:min(64, len(buf))])
+		name := "mcp_" + AliasSegment(s.Name) + "_" + AliasSegment(t.Name)
+		base := name[:min(64, len(name))]
 		alias := base
 		identity := toolIdentity{s.Name, t.Name}
 		for n := 2; r.reserved[alias] != (toolIdentity{}) && r.reserved[alias] != identity; n++ {

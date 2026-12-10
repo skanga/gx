@@ -2032,6 +2032,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	outerName := call.Name
 	if call.ArgumentError == "" {
 		call = workspace.CarriedTool(call)
+		if w.MCP != nil && strings.HasPrefix(call.Name, "mcp_") {
+			call.MCPServer, call.MCPTool = w.MCP.ToolNames(call.Name)
+		}
 		if outerName == "toolbox" && call.Name == "shell" {
 			call = workspace.NormalizeShellCall(call)
 		}
@@ -2320,6 +2323,12 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		}
 	}
 	record := session.ToolResultRecord{Images: action.MCPImages, Text: output, Edit: edit, Usage: action.Usage, CommandResult: action.CommandResult}
+	if w.MCP != nil && strings.HasPrefix(call.Name, "mcp_") && call.MCPTool == "" {
+		if server, tool := w.MCP.ToolNames(call.Name); tool != "" {
+			call.MCPServer, call.MCPTool = server, tool
+			record.MCPIdentity = &session.MCPToolIdentity{Server: server, Tool: tool}
+		}
+	}
 	if action.Call.Name == "read_file" {
 		record.FullFileView = runErr == nil && action.FullFileView && toolOutputFits(call.Name, output, a.Workspace.MaxToolResultBytes)
 		if action.ReadImage != nil {

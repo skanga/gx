@@ -198,7 +198,7 @@ func TestToolboxFailureInMixedGroup(t *testing.T) {
 	call := model.Call{Name: "toolbox", Arguments: `{"open":"format","kind":"tool"}`}
 	g.add(call, "", "completed", "<skill_content name=\"format\">", nil)
 	g.add(model.Call{Name: "mcp_example_format"}, "", "error", "Invalid input", nil)
-	if got := g.text(false); got != "● Opened a tool\n├ Opened format\n└ Failed mcp_example_format · Invalid input\n" {
+	if got := g.text(false); got != "● Opened a tool\n├ Opened format\n└ Couldn't use Example to format\n" {
 		t.Fatal(got)
 	}
 	if got := g.text(true); got != "● Opened a tool · 1 failed\n" {

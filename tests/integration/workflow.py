@@ -14842,6 +14842,7 @@ t.expect(b"Searched the toolbox, used an MCP tool, opened a skill, and more")
 t.expect(b"Opened gx-bounds")
 t.expect(b"Session continued.")
 t.close(finished=True)
+assert b"Used Fixture to echo" in t.output
 assert len(requests) == 6 and b"STDIO_ECHO_OK" not in t.output
 
 # The interactive transcript and a reopened session present the same group.
@@ -14850,9 +14851,11 @@ t = Terminal(flags=("--full-access",))
 t.send(b"Exercise the interactive toolbox group.")
 t.expect(b"Searched the toolbox, used an MCP tool, opened a skill, and more")
 t.expect(b"Session continued.")
+assert b"Used Fixture to echo" in t.output
 t.close()
 t = Terminal(resume=True, first_output=b"Session continued.")
 assert b"Searched the toolbox, used an MCP tool, opened a skill, and more" in t.output
+assert b"Used Fixture to echo" in t.output
 assert b"STDIO_ECHO_OK" not in t.output
 t.close(terminate=True)
 

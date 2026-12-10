@@ -588,7 +588,7 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 			label = verb + " " + printableSetting(filepath.Base(edit.Path))
 		}
 	default:
-		if activity, ok := workspace.DescribeToolboxActivity(call, status == "started", result); ok {
+		if activity, ok := workspace.DescribeToolboxActivity(call, status, result); ok {
 			kind, key = activity.Kind, activity.Key
 			label = strings.TrimSpace(activity.Verb + " " + printableSetting(activity.Subject))
 		}
@@ -612,7 +612,10 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 				verb = "Denied"
 			}
 			label = verb + ": " + actionLabel
-			if activity, ok := workspace.DescribeToolboxActivity(call, false, result); ok {
+			if activity, ok := workspace.DescribeToolboxActivity(call, status, result); ok {
+				if activity.Kind == "mcp" {
+					verb = activity.Verb
+				}
 				label = strings.TrimSpace(verb + " " + printableSetting(activity.Subject))
 			}
 			if status == "denied" {
@@ -620,6 +623,8 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 					label += " · " + printableSetting(reason)
 				}
 			}
+		} else if kind == "mcp" {
+			label = actionLabel
 		} else if kind == "output read" {
 			label = "Couldn't read more output"
 		} else if call.Name == "read_file" || call.Name == "glob_files" || call.Name == "grep_files" {

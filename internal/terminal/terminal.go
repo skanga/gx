@@ -750,6 +750,11 @@ func (t *Terminal) transcript() {
 	questions := map[string]session.Operation{}
 	for _, op := range ops {
 		op.Call = workspace.CarriedTool(op.Call)
+		if strings.HasPrefix(op.Call.Name, "mcp_") && op.Call.MCPTool == "" {
+			if id, ok := t.Agent.Session.MCPToolIdentity(op.Call.Name); ok {
+				op.Call.MCPServer, op.Call.MCPTool = id.Server, id.Tool
+			}
+		}
 		byID[op.Call.ID] = op
 		if op.Call.Name == "ask_user_question" && op.Status == "completed" {
 			questions[op.Call.ID] = op

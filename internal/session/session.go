@@ -1828,6 +1828,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 
 // ToolResultRecord records a tool response with its attachments, usage, and context in one transaction.
 type ToolResultRecord struct {
+	MCPIdentity                                  *MCPToolIdentity // A cold call can discover its wire name during execution.
 	ReviewFeedback                               bool
 	RuleNotes                                    []model.BoundaryNote
 	OpenedRecord                                 *OpenedRecord
@@ -1876,6 +1877,9 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		}
 		if handle != "" {
 			result = imageResultNotice(handle) + result
+		}
+		if r.MCPIdentity != nil {
+			op.Call.MCPServer, op.Call.MCPTool = r.MCPIdentity.Server, r.MCPIdentity.Tool
 		}
 		op.OpenedRecord = r.OpenedRecord
 		op.SubagentStarted = r.SubagentStarted

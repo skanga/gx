@@ -206,7 +206,7 @@ func TestAskDenialAfterApprovalPrompt(t *testing.T) {
 	term.tool(call, "", "started", "", nil)
 	term.finishLine()
 	term.tool(call, "", "denied", "User declined this request", nil)
-	if got := term.group.text(80, false, false); got != "● Denied mcp_fixture_echo · User declined this request" {
+	if got := term.group.text(80, false, false); got != "● Didn't use Fixture to echo · User declined this request" {
 		t.Fatal(got)
 	}
 }

@@ -23,13 +23,20 @@ type ToolboxActivity struct {
 	Kind, Key, Verb, Subject string
 }
 
-func DescribeToolboxActivity(call model.Call, started bool, result string) (ToolboxActivity, bool) {
+func DescribeToolboxActivity(call model.Call, status, result string) (ToolboxActivity, bool) {
 	if strings.HasPrefix(call.Name, "mcp_") {
-		verb := "Ran MCP"
-		if started {
-			verb = "Running MCP"
+		verb := "Couldn't use"
+		switch status {
+		case "started":
+			verb = "Using"
+		case "completed":
+			verb = "Used"
+		case "denied":
+			verb = "Didn't use"
+		case "cancelled", "interrupted":
+			verb = "Cancelled using"
 		}
-		return ToolboxActivity{"mcp", call.Name, verb, call.Name}, true
+		return ToolboxActivity{"mcp", call.Name, verb, mcpSubject(call, result)}, true
 	}
 	if call.Name != "toolbox" {
 		return ToolboxActivity{}, false
@@ -43,7 +50,7 @@ func DescribeToolboxActivity(call model.Call, started bool, result string) (Tool
 	}
 	if args.Search != nil {
 		verb := "Searched toolbox"
-		if started {
+		if status == "started" {
 			verb = "Searching toolbox"
 		}
 		return ToolboxActivity{"toolbox search", args.Server + ":" + *args.Search, verb, *args.Search}, true
@@ -56,7 +63,7 @@ func DescribeToolboxActivity(call model.Call, started bool, result string) (Tool
 		kind = "skill open"
 	}
 	verb := "Opened"
-	if started {
+	if status == "started" {
 		verb = "Opening"
 	}
 	return ToolboxActivity{kind, args.Open, verb, args.Open}, true
