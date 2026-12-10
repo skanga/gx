@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"gx/internal/filelock"
@@ -38,6 +39,12 @@ func TestRecoverLegacyJournal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, home := t.TempDir(), t.TempDir()
+			if tc.name == "healthy" && runtime.GOOS != "windows" {
+				// macOS can provide a temporary directory through an OS symlink.
+				tempAlias := filepath.Join(t.TempDir(), "tmp")
+				requireOK(t, os.Symlink(t.TempDir(), tempAlias))
+				t.Setenv("TMPDIR", tempAlias)
+			}
 			dir := filepath.Join(home, "sessions", id)
 			requireOK(t, os.MkdirAll(dir, 0700))
 			h := legacyFixtureHeader(id, repo)

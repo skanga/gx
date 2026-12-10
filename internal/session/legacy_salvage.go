@@ -88,7 +88,11 @@ func recoverLegacy(root, id string) (RecoveryResult, error) {
 
 	// The ordinary replay may materialize an image or command artifact.
 	// Keep the validation pass private until the recoverable extent is known.
-	scratch, err := os.MkdirTemp("", "gx-legacy-recovery-*")
+	tempDir, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		return result, err
+	}
+	scratch, err := os.MkdirTemp(tempDir, "gx-legacy-recovery-*")
 	if err != nil {
 		return result, err
 	}

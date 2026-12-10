@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -98,7 +99,11 @@ func TestTurnReviewBudgetTrace(t *testing.T) {
 		t.Fatal(sends, counts, len(rows), len(held))
 	}
 	last := rows[len(rows)-1]
-	if last.Reason != "turn_review_budget_exhausted" || last.CallID != "call-64" || last.Origin != "root" || last.Outcome != "unavailable" || len(last.Attempts) != 0 || last.ElapsedMS == nil || *last.ElapsedMS != 0 || last.ActionKind != "" || !strings.Contains(last.Action, path) || held[len(held)-1].CallID != last.CallID {
+	quotedPath, err := json.Marshal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last.Reason != "turn_review_budget_exhausted" || last.CallID != "call-64" || last.Origin != "root" || last.Outcome != "unavailable" || len(last.Attempts) != 0 || last.ElapsedMS == nil || *last.ElapsedMS != 0 || last.ActionKind != "" || !strings.Contains(last.Action, string(quotedPath)) || held[len(held)-1].CallID != last.CallID {
 		t.Fatal(last)
 	}
 	if b, err := os.ReadFile(path); err != nil || string(b) != "before" {

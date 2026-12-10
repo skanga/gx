@@ -48,7 +48,7 @@ func openV1Conversation(root, repo, id, source string, rebind bool, report *Conv
 	if err != nil {
 		return nil, false, err
 	}
-	if meta.Child || (!rebind && repo != meta.Workspace) {
+	if meta.Child || (!rebind && !sameWorkspace(repo, meta.Workspace)) {
 		return nil, false, os.ErrNotExist
 	}
 	if !filepath.IsAbs(meta.Origin) || !filepath.IsAbs(meta.Workspace) {

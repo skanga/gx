@@ -224,7 +224,8 @@ func TestFXCrashBoundaries(t *testing.T) {
 }
 
 func TestFXQueuedPromptBlobAndSnapshots(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	requireOK(t, err)
 	requireOK(t, os.Mkdir(filepath.Join(dir, "blobs"), 0700))
 	raw := []byte(strings.Repeat("queued input ", 5000))
 	digest := fmt.Sprintf("%x", sha256.Sum256(raw))

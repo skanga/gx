@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/testutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -253,7 +254,7 @@ func TestStatusAndDoctorReportWorkspaceHooks(t *testing.T) {
 }
 
 func TestDoctorListsEverySkippedSkill(t *testing.T) {
-	repo, home := t.TempDir(), t.TempDir()
+	repo, home := testutil.Workspace(t), t.TempDir()
 	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
 		t.Fatal(err)
 	}

@@ -478,7 +478,11 @@ func TestInspectStoredConfig(t *testing.T) {
 	check(0, "workspace:"+repo+"\task\n", "get", "permission.read.*", "--show-origin")
 	check(0, "false\n", "get", "enableAllProjectMcpServers", "--workspace")
 	check(0, "[]\n", "get", "enabledMcpjsonServers")
-	check(0, other, "get", "additional_directories", "--json")
+	directories, err := json.Marshal([]string{other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(0, `"value":`+string(directories), "get", "additional_directories", "--json")
 	check(1, "ConfigKeyNotSet", "get", "permission.other", "--json")
 	check(2, "RefusedConfigSetting", "unset", "permission.read", "--json")
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/promptcache"
+	"gx/internal/testutil"
 )
 
 func TestWarmPingBody(t *testing.T) {
@@ -114,7 +114,7 @@ func TestWarmPingResendsOnlyWithStoredReplacement(t *testing.T) {
 		{"cancelled", "new-token", "team_a", "a", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			home := testutil.Workspace(t)
 			const issuer = "http://127.0.0.1:8765"
 			t.Setenv("GX_HOME", home)
 			t.Setenv("GX_TEST_OAUTH_ISSUER_URL", issuer)
@@ -126,7 +126,7 @@ func TestWarmPingResendsOnlyWithStoredReplacement(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err = os.WriteFile(filepath.Join(home, gateway.LoginFile), b, 0600); err != nil {
+				if err = gateway.WritePrivateFile(filepath.Join(home, gateway.LoginFile), b); err != nil {
 					t.Fatal(err)
 				}
 			}

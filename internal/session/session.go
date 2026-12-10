@@ -200,9 +200,13 @@ func sameWorkspace(a, b string) bool {
 	if a == b {
 		return true
 	}
-	if runtime.GOOS != "windows" || !filepath.IsAbs(a) || !filepath.IsAbs(b) ||
-		!strings.EqualFold(filepath.VolumeName(a), filepath.VolumeName(b)) ||
-		(!strings.ContainsAny(a+b, "~") && !strings.EqualFold(a, b)) {
+	if a != filepath.Clean(a) || b != filepath.Clean(b) {
+		return false
+	}
+	if !filepath.IsAbs(a) || !filepath.IsAbs(b) || !strings.EqualFold(filepath.VolumeName(a), filepath.VolumeName(b)) {
+		return false
+	}
+	if runtime.GOOS == "windows" && !strings.ContainsAny(a+b, "~") && !strings.EqualFold(a, b) {
 		return false
 	}
 	left, err := os.Stat(a)
@@ -262,9 +266,23 @@ func profileDir(root string) (string, error) {
 		}
 		root = filepath.Join(cfg, "gx")
 	}
-	root = filepath.Clean(root)
-	if info, err := os.Lstat(filepath.Dir(root)); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	parent := filepath.Dir(root)
+	if info, err := os.Lstat(parent); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return "", ErrInvalidSessionFormat
+	}
+	// macOS commonly spells the temporary directory through /var. Resolve
+	// ancestors shared with the OS while keeping the profile and its direct
+	// parent subject to the existing no-follow checks.
+	if grand := filepath.Dir(parent); grand != parent {
+		if resolved, err := filepath.EvalSymlinks(grand); err == nil {
+			root = filepath.Join(resolved, filepath.Base(parent), filepath.Base(root))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
 	}
 	return root, checkStoreDirectory(root)
 }

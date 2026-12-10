@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"gx/internal/model"
+	"gx/internal/testutil"
 )
 
 func TestFileInspectionRulesInAgentTurn(t *testing.T) {
@@ -135,7 +136,7 @@ func TestNestedExternalWriteSessionScope(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(`{"session_titles":false,"permission":{"edit":"ask"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	external, other := t.TempDir(), t.TempDir()
+	external, other := testutil.Workspace(t), testutil.Workspace(t)
 	write := func(id, path string) model.Call {
 		return toolCall(id, "write_file", map[string]string{"path": path, "content": id})
 	}
@@ -222,7 +223,7 @@ func TestMutationRechecksOpenApproval(t *testing.T) {
 				t.Fatal(err)
 			}
 			submitted := path
-			alternate := filepath.Join(t.TempDir(), "file.txt")
+			alternate := filepath.Join(testutil.Workspace(t), "file.txt")
 			if change == "directory symlink retargeted" {
 				submitted = filepath.Join(a.Workspace.Root, "link", "file.txt")
 				if err := os.Symlink(dir, filepath.Dir(submitted)); err != nil {

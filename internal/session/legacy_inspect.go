@@ -247,6 +247,13 @@ func readLegacyMemberHeader(dir, id string, rootsOnly bool) (legacyHeader, error
 	return meta, nil
 }
 
+// Inspection can encounter archived metadata written on another operating system.
+var archivedWindowsRoot = regexp.MustCompile(`^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+\\[^\\/]+(?:\\|$))`)
+
+func archivedAbsolutePath(name string) bool {
+	return strings.HasPrefix(name, "/") || archivedWindowsRoot.MatchString(name)
+}
+
 func validateV4Header(meta legacyHeader, fields map[string]json.RawMessage) error {
 	for key := range fields {
 		switch key {
@@ -257,7 +264,7 @@ func validateV4Header(meta legacyHeader, fields map[string]json.RawMessage) erro
 		}
 	}
 	if !sessionIDPattern.MatchString(meta.ID) || meta.ID == "." || meta.ID == ".." ||
-		!filepath.IsAbs(meta.Origin) || !filepath.IsAbs(meta.Workspace) || !v3Language(meta.Language) {
+		!archivedAbsolutePath(meta.Origin) || !archivedAbsolutePath(meta.Workspace) || !v3Language(meta.Language) {
 		return errInvalidLegacyMetadata
 	}
 	if meta.Provider == "" || meta.Provider == "chat" || !model.ValidModelID(meta.Model) || meta.Fast == nil {

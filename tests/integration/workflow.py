@@ -3565,7 +3565,8 @@ for decision in ("deny", "once", "session", "narrow"):
         if decision == "narrow":
             panel = t.output.rsplit(b"\x1b[2J", 1)[-1].split(b"\x1b[?2026l", 1)[0]
             assert b"hidden-tail" not in panel
-            assert all(len(line.decode()) <= 44 for line in panel.split(b"\r\n"))
+            visible = re.sub(rb"\x1b\[[0-9;]*m", b"", panel)
+            assert all(len(line.decode()) <= 44 for line in visible.split(b"\r\n")), visible
         os.write(t.fd, {"deny": b"3", "narrow": b"3", "once": b"1", "session": b"2"}[decision])
         if decision == "once":
             t.expect(b'{"text":"review-second"}')
