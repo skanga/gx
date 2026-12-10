@@ -732,3 +732,28 @@ func TestResponsesReplayStateErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesReusedIDsAcrossTurns(t *testing.T) {
+	history := []model.Message{{Role: "assistant", Calls: []model.Call{{ID: "dup", Name: "read", Arguments: `{"path":"old"}`}}}, {Role: "tool", ToolCallID: "dup", Content: "done"}, {Role: "tool", ToolCallID: "gx_call_1", Content: "earlier"}, {Role: "user", Content: "again"}}
+	ctx := WithCompactedCalls(context.Background(), []model.Call{{ID: "gx_call_2", Name: "other", Arguments: "{}"}})
+	items := []object{}
+	for i, args := range []string{`{"path":"new"}`, `{"request":{"path":"old"}}`, `{"path":"old"}`, "{}"} {
+		id := "dup"
+		if i == 3 {
+			id = "gx_call_3"
+		}
+		items = append(items, object{"type": "function_call", "call_id": id, "name": "read", "arguments": args})
+	}
+	raw, _ := json.Marshal(object{"type": "response.completed", "response": object{"output": items}})
+	c := Client{Protocol: "codex", Model: "fixture", BaseURL: "http://fixture", APIKey: "synthetic", HTTP: localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, events(string(raw))) }))}
+	msg, err := c.Turn(ctx, history, nil, nil)
+	if err != nil || len(msg.Calls) != 4 {
+		t.Fatal(err, msg.Calls)
+	}
+	for i, id := range []string{"gx_call_4", "dup", "gx_call_5", "gx_call_3"} {
+		call := msg.Calls[i]
+		if call.ID != id || (call.GatewayRepeatOf == "dup") != (i == 1) {
+			t.Fatal(msg.Calls)
+		}
+	}
+}

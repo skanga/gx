@@ -48,8 +48,10 @@ func newGatewayCallIDs(ctx context.Context, history []model.Message) gatewayCall
 		if m.Role == "tool" {
 			ids.taken[m.ToolCallID] = true
 		}
-		for _, call := range m.Calls {
-			remember(call)
+		if m.Role == "assistant" {
+			for _, call := range m.Calls {
+				remember(call)
+			}
 		}
 	}
 	return ids

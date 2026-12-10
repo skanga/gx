@@ -252,25 +252,35 @@ func assignReplyCallIDs(calls []model.Call, prior *gatewayCallIDs) {
 	if len(calls) == 0 {
 		return
 	}
+	// Reserve source IDs from this entire batch so a generated ID cannot
+	// displace a valid ID that appears later in the same reply.
 	reserved := make(map[string]bool, len(calls))
-	for _, c := range calls {
-		reserved[c.ID] = true
+	for _, call := range calls {
+		reserved[call.ID] = true
+	}
+	var taken map[string]bool
+	if prior != nil {
+		taken = prior.taken
 	}
 	used := make(map[string]bool, len(calls))
 	next := 1
-	for i, c := range calls {
-		if prior != nil && len(c.ID) <= maxToolIDBytes && strings.Trim(c.ID, " \t\r\n") != "" {
-			prior.restoreRepeat(c.ID, &calls[i])
-		}
-		if len(c.ID) <= maxToolIDBytes && strings.TrimSpace(c.ID) != "" && !used[c.ID] {
-			used[c.ID] = true
-			continue
+	for i := range calls {
+		call := &calls[i]
+		source := call.ID
+		if len(source) <= maxToolIDBytes && strings.Trim(source, " \t\r\n") != "" && !used[source] {
+			if prior != nil && taken[source] {
+				prior.restoreRepeat(source, call)
+			}
+			if !taken[source] || call.GatewayRepeatOf == source {
+				used[source] = true
+				continue
+			}
 		}
 		for {
 			id := "gx_call_" + strconv.Itoa(next)
 			next++
-			if !reserved[id] {
-				calls[i].ID = id
+			if !taken[id] && !reserved[id] {
+				call.ID = id
 				break
 			}
 		}
