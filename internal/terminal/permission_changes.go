@@ -42,8 +42,12 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		if (decision != "allow" && decision != "deny") || tool == "" || args == "" {
 			return errors.New(permissionUsage)
 		}
-		if tool != "vision" && tool != "install_skill" && tool != "web_fetch" && tool != "shell" && tool != "edit_file" && tool != "write_file" && !permissions.IsFileQuery(tool) {
-			return errors.New("could not prepare that exact permission action without executing it")
+		switch tool {
+		case "vision", "read_tool_result", "install_skill", "web_fetch", "shell", "edit_file", "write_file":
+		default:
+			if !permissions.IsFileQuery(tool) {
+				return errors.New("could not prepare that exact permission action without executing it")
+			}
 		}
 		call := model.Call{Name: tool, Arguments: args}
 		var action *workspace.Action
@@ -61,8 +65,8 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			return errors.New("this action does not support saved permission rules")
 		}
 		var display string
-		if tool == "vision" {
-			display = "vision"
+		if tool == "vision" || tool == "read_tool_result" {
+			display = tool
 			scope = "\nTarget: " + gateway.SafeLine(action.Target) + "\nArguments: " + gateway.SafeLine(args)
 		} else if action.Edit != nil {
 			display = action.MutationPermissionLabel()

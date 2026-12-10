@@ -453,6 +453,7 @@ func (w *Workspace) instructions(path string, scoped *[]ScopedRule) (string, err
 }
 
 type Action struct {
+	ResultRead      *ResultSelector
 	monitor         *monitorInput
 	placementNotice string
 	providerLaunch  *runner.Launch
@@ -621,6 +622,13 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			return nil, err
 		}
 		return nil, errors.New("web_search is unavailable: no local runtime with a configured Gateway transport policy is installed")
+	}
+	if call.Name == "read_tool_result" {
+		req, err := prepareResultRead(call)
+		if err != nil {
+			return nil, err
+		}
+		return &Action{Call: call, workspace: w, ResultRead: req, Target: call.Name, Routine: true}, nil
 	}
 	if call.Name == "web_fetch" {
 		u, err := webfetch.ParseArguments(call.Arguments)
