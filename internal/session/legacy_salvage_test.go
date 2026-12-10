@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"gx/internal/filelock"
@@ -33,6 +34,8 @@ func TestRecoverLegacyJournal(t *testing.T) {
 		{"uncommitted tail", first + last + "{", false, false, 0, ErrRecoveryNotNeeded},
 		{"busy", first, false, true, 0, filelock.ErrBusy},
 		{"broken first frame", "{broken\n", false, false, 0, ErrRecoveryBoundary},
+		{"empty prompt", first + `{"schema_version":3,"seq":4,"timestamp_ms":103,"event":{"user":{"text":""}}}` + "\n", false, false, 1, nil},
+		{"input id on disk", first + `{"schema_version":3,"seq":4,"timestamp_ms":103,"event":{"user":{"text":"second","input_id":2}}}` + "\n", false, false, 1, nil},
 		{"invalid suffix", first + "{broken\n", false, false, 1, nil},
 		{"invalid closing frame", first + second + "{broken\n", false, false, 1, nil},
 		{"bad permission rules", first + last, true, false, 2, nil},
@@ -96,5 +99,30 @@ func TestRecoverLegacyJournal(t *testing.T) {
 			requireOK(t, err)
 			requireOK(t, s.Close())
 		})
+	}
+}
+
+func TestLegacyTurnWithOmittedLists(t *testing.T) {
+	const id = "IerT7Kltrcr8"
+	root, repo := t.TempDir(), t.TempDir()
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	meta, err := json.Marshal(legacyFixtureHeader(id, repo))
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), meta, 0600))
+	// A conversation frame accepts work IDs up to 256 bytes.
+	work := strings.Repeat("w", 256)
+	journal := `{"seq":1,"timestamp_ms":1,"event":{"user":{"text":"first","work_id":"` + work + `"}}}
+{"seq":2,"timestamp_ms":2,"event":{"assistant":{"text":"ok"}}}
+{"seq":3,"timestamp_ms":3,"event":{"turn_completed":{}}}
+`
+	requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(journal), 0600))
+	d, err := Inspect(root, repo, id, 0)
+	requireOK(t, err)
+	if len(d.History) != 1 || d.History[0].User.Images == nil || d.History[0].Execution == nil || d.History[0].Execution.Files == nil {
+		t.Fatal(d)
+	}
+	if _, err := Recover(root, repo, id); !errors.Is(err, ErrRecoveryNotNeeded) {
+		t.Fatalf("healthy turn recovery = %v", err)
 	}
 }

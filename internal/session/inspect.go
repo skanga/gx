@@ -39,13 +39,14 @@ func (u *TurnUser) UnmarshalJSON(raw []byte) error {
 		Text jsonwire.DurableText `json:"text"`
 		Work *string              `json:"work_id"`
 	}
+	saved.plain.Images = []TurnImage{}
 	if err := json.Unmarshal(raw, &saved); err != nil {
 		return err
 	}
 	*u = TurnUser(saved.plain)
 	u.Text = string(saved.Text)
 	if saved.Work != nil {
-		if *saved.Work == "" || !validFXWorkID(*saved.Work) {
+		if !validConversationWorkID(*saved.Work) {
 			return ErrInvalidSessionFormat
 		}
 		u.workID = *saved.Work

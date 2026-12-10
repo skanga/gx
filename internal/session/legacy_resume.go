@@ -538,7 +538,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			var work string
 			if user.Work != nil {
 				work = *user.Work
-				if work == "" || !validFXWorkID(work) {
+				if !validConversationWorkID(work) {
 					return ErrInvalidSessionFormat
 				}
 			}

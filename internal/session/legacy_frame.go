@@ -1,9 +1,12 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
+	"unicode/utf8"
 )
 
 type legacyFrame struct {
@@ -55,7 +58,11 @@ func decodeLegacyFrame(line []byte, number int, ordered bool) (legacyFrame, erro
 		if version == 1 && (*reply.Text == "" || (len(reply.Replay) > 0 && string(reply.Replay) != "null")) {
 			return fail("is not a valid event")
 		}
-	case "user", "tool_call", "tool_result", "steering", "turn_completed", "interrupted", "context_checkpoint":
+	case "user", "steering":
+		if !validLegacyPromptFrame(frame.kind, frame.data) {
+			return fail("is not a valid event")
+		}
+	case "tool_call", "tool_result", "turn_completed", "interrupted", "context_checkpoint":
 	default:
 		return fail("is not a valid event")
 	}
@@ -63,4 +70,69 @@ func decodeLegacyFrame(line []byte, number int, ordered bool) (legacyFrame, erro
 		return fail("is out of order")
 	}
 	return frame, nil
+}
+
+// The v1 format stores only text in a steering message. A user message may
+// also carry attachments and a work ID. Both omit their in-memory input ID.
+func validLegacyPromptFrame(kind string, data json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return false
+	}
+	var text string
+	if json.Unmarshal(fields["text"], &text) != nil || text == "" {
+		return false
+	}
+	delete(fields, "text")
+	if kind == "steering" {
+		return len(fields) == 0
+	}
+	if raw, ok := fields["work_id"]; ok {
+		var work *string
+		if json.Unmarshal(raw, &work) != nil || work != nil && !validConversationWorkID(*work) {
+			return false
+		}
+		delete(fields, "work_id")
+	}
+	if raw, ok := fields["images"]; ok {
+		var images []struct {
+			TurnImage
+			ID       uint    `json:"id"`
+			Snapshot *string `json:"snapshot_path"`
+			Digest   *string `json:"snapshot_sha256"`
+			Inline   *string `json:"inline_data"`
+			Source   *string `json:"source_ref"`
+			Blob     *string `json:"blob_path"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&images) != nil || images == nil || len(images) > 128 {
+			return false
+		}
+		for _, image := range images {
+			if len(image.Path) == 0 || len(image.Path) > legacyImagePathLimit() || len(image.MediaType) == 0 || len(image.MediaType) > 256 {
+				return false
+			}
+		}
+		delete(fields, "images")
+	}
+	return len(fields) == 0
+}
+
+func validConversationWorkID(id string) bool {
+	return len(id) > 0 && len(id) <= 256 && utf8.ValidString(id)
+}
+
+// fx bounds attachment paths by Zig's std.Io.Dir.max_path_bytes.
+func legacyImagePathLimit() int {
+	switch runtime.GOOS {
+	case "windows":
+		return 32767*3 + 1
+	case "plan9":
+		return 1023
+	case "darwin", "ios", "freebsd", "openbsd", "netbsd", "dragonfly", "solaris", "illumos":
+		return 1024
+	default:
+		return 4096
+	}
 }

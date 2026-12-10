@@ -726,7 +726,7 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			turn.Execution.Steering = append(turn.Execution.Steering, InspectSteering{Text: *steer.Text, Prefix: turn.Assistant, After: len(turn.Execution.Steps)})
 			turn.Assistant = nil
 		case "turn_completed":
-			var done struct{ Files []FileEvidence }
+			done := struct{ Files []FileEvidence }{Files: []FileEvidence{}}
 			if len(step.Calls) != 0 || json.Unmarshal(data, &done) != nil || done.Files == nil {
 				return ErrInvalidSessionFormat
 			}
