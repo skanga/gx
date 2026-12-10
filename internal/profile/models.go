@@ -142,11 +142,19 @@ func Model(root, connection string) (string, error) {
 }
 
 func SaveModel(root, connection, id string) error {
-	return saveModelChoice(root, connection, id, "")
+	return saveModelChoice(root, connection, id, "", "")
 }
 
 func SelectProvider(root, protocol, connection, id string) error {
-	return saveModelChoice(root, connection, id, protocol)
+	return saveModelChoice(root, connection, id, protocol, "")
+}
+
+// SelectGatewaySource commits the provider, model and credential choice together.
+func SelectGatewaySource(root, connection, id, source string) error {
+	if !IsGatewayCredentialSource(source) {
+		return errors.New("unrecognized Gateway credential source")
+	}
+	return saveModelChoice(root, connection, id, "gateway", source)
 }
 
 func SelectedProvider(root string) (string, error) {
@@ -161,7 +169,7 @@ func SelectedProvider(root string) (string, error) {
 	return ids["provider"], err
 }
 
-func saveModelChoice(root, connection, id, protocol string) error {
+func saveModelChoice(root, connection, id, protocol, source string) error {
 	name, _, _ := strings.Cut(connection, ":")
 	if !ValidProviderName(name) || !model.ValidModelID(id) || protocol != "" && protocol != name {
 		return errors.New("invalid provider or model selection")
@@ -179,6 +187,10 @@ func saveModelChoice(root, connection, id, protocol string) error {
 		models[name] = id
 		if protocol != "" && doc["provider"] != protocol {
 			doc["provider"] = protocol
+			changed = true
+		}
+		if source != "" && doc[CredentialSource] != source {
+			doc[CredentialSource] = source
 			changed = true
 		}
 		if key := legacyModelKey(name); key != "" {

@@ -126,6 +126,10 @@ func resolveCredential(ctx context.Context, refresh bool) (RequestAuth, error) {
 	if err != nil {
 		return RequestAuth{Source: "unavailable"}, err
 	}
+	return resolveSource(ctx, refresh, preferred)
+}
+
+func resolveSource(ctx context.Context, refresh bool, preferred string) (RequestAuth, error) {
 	missing := RequestAuth{Source: "missing"}
 	for _, env := range []struct{ source, name, label string }{
 		{"vercel_oidc_token", "VERCEL_OIDC_TOKEN", "Vercel OIDC"},

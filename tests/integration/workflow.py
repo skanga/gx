@@ -12155,17 +12155,28 @@ if sys.platform.startswith("linux"):
     assert b"native-fixture" not in login.output
     assert (Path(gateway_env["GX_HOME"]) / "api-key").stat().st_mode & 0o777 == 0o600
     gateway_env.update(GX_OAUTH_CLIENT_ID="gx-fixture", GX_TEST_OAUTH_ISSUER_URL=gateway_env["GX_GATEWAY_BASE_URL"])
-    device = Terminal(extra_env=gateway_env, flags=("login", "vercel"), first_output=b"verify code ABCD-EFGH.")
-    device.expect(b"Team [1]: first")
-    os.write(device.fd, b"\x1b[B")
+    settings = Path(gateway_env["GX_HOME"]) / "settings.json"
+    previous = settings.read_bytes() if settings.exists() else None
+    refused = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="native-fixture"), flags=("login", "vercel"),
+                       first_output=b"verify code ABCD-EFGH.")
+    refused.expect(b"Team [1]: first")
+    os.write(refused.fd, b"3")
+    refused.expect(b"AuthenticationRejected")
+    assert os.waitstatus_to_exitcode(os.waitpid(refused.pid, 0)[1]) == 1
+    os.close(refused.fd)
+    assert (settings.read_bytes() if settings.exists() else None) == previous
+    device = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="public-picker-fixture"), flags=("login", "vercel"), first_output=b"verify code ABCD-EFGH.")
+    device.expect(b"Team [3]: denied")
+    os.write(device.fd, b"\x1b[A")
     device.expect(b"Team [2]: second")
-    os.write(device.fd,b"\r")
+    os.write(device.fd, b"\r")
     device.expect(b"Signed in to Vercel.")
     device.close(finished=True)
     assert all(secret not in device.output for secret in (b"device-fixture", b"refresh-fixture", b"device-native"))
     state = Path(gateway_env["GX_HOME"]) / "vercel-auth.json"
     assert state.stat().st_mode & 0o777 == 0o600
     assert b"Provider set to gateway" in device.output
+    assert json.loads((state.parent / "settings.json").read_text())["credential_source"] == "fx_login"
     old = json.loads(state.read_text())
     assert (old["team_id"], old["team_slug"]) == ("team_two", "second")
     state.write_text(json.dumps(dict(old, expires_at=1)))

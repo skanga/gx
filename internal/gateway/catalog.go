@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
 type CatalogEntry struct {
@@ -97,6 +98,34 @@ func FetchCatalog(ctx context.Context) (Catalog, error) { return fetchCatalog(ct
 
 // FetchPrivateCatalog verifies that the selected credential can access the gateway.
 func FetchPrivateCatalog(ctx context.Context) (Catalog, error) { return fetchCatalog(ctx, false) }
+
+// ModelForSource verifies a credential choice against its own private catalog
+// before that choice becomes the profile default.
+func ModelForSource(ctx context.Context, source, preferredModel string) (string, error) {
+	if !profile.IsGatewayCredentialSource(source) {
+		return "", errors.New("unrecognized Gateway credential source")
+	}
+	auth, err := resolveSource(ctx, true, source)
+	if err != nil {
+		return "", err
+	}
+	if auth.Key == "" || source == "fx_login" && auth.Team == "" {
+		return "", CatalogError("AuthenticationRejected")
+	}
+	catalog, err := catalogFor(ctx, auth, false)
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range catalog.Entries {
+		if entry.ID == preferredModel {
+			return preferredModel, nil
+		}
+	}
+	if len(catalog.Entries) == 0 {
+		return "", errors.New("target model catalog is empty")
+	}
+	return catalog.Entries[0].ID, nil
+}
 
 func fetchCatalog(ctx context.Context, publicFallback bool) (Catalog, error) {
 	auth, err := RequestCredential(ctx)
