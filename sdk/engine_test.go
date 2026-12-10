@@ -265,3 +265,46 @@ func TestCodexModelValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestMemorySessionCheckpointResume(t *testing.T) {
+	var requests int
+	opts := sdk.Options{Workspace: t.TempDir(), StateDir: t.TempDir(), Model: "fixture", APIKey: "fixture", InMemory: true,
+		HTTPClient: &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/v1/models" {
+				return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture"}]}`))}, nil
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			requests++
+			if requests == 2 && !strings.Contains(string(body), "Remember the note.") {
+				t.Error("restored model request lost the first turn")
+			}
+			return response(r, `{"choices":[{"delta":{"content":"Noted."},"finish_reason":"stop"}]}`), nil
+		})}}
+	var firstID string
+	for _, prompt := range []string{"Remember the note.", "Recall it."} {
+		e, err := sdk.Open(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.ID() == "" || e.ID() == firstID {
+			t.Fatal("in-memory session needs a fresh protocol ID")
+		}
+		firstID = e.ID()
+		if got, err := e.Prompt(context.Background(), prompt); got != "Noted." || err != nil {
+			t.Fatalf("prompt returned %q, %v", got, err)
+		}
+		opts.Checkpoint, err = e.Checkpoint()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if requests != 2 {
+		t.Fatalf("expected two model requests, got %d", requests)
+	}
+}

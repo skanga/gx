@@ -155,6 +155,18 @@ func NewEphemeral(repo string) *Session {
 	return &Session{memory: true, pending: make(map[string]bool), state: snapshot{Version: 1, Repository: repo}}
 }
 
+// NewMemorySession assigns a session ID for host protocol requests. The host
+// can persist its conversation by exporting checkpoints.
+func NewMemorySession(repo string) (*Session, error) {
+	id, err := newSessionID()
+	if err != nil {
+		return nil, err
+	}
+	s := NewEphemeral(repo)
+	s.id = id
+	return s, nil
+}
+
 type Session struct {
 	imageWindow        ImageWindow
 	PromptCache        promptcache.Warmer

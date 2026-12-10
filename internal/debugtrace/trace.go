@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -53,7 +52,7 @@ func Open(profile string, logFile *string) Trace {
 	if st, err := os.Stat(path); err == nil && !st.Mode().IsRegular() {
 		return trace
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NONBLOCK, 0600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND|nonblockFlag, 0600)
 	if err != nil {
 		return trace
 	}

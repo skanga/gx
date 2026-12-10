@@ -30,6 +30,13 @@ jobs:
         with:
           node-version: 22
       - run: node --test sdk/durable.test.mjs sdk/journal.test.mjs sdk/chatgpt.test.mjs sdk/grok.test.mjs sdk/mcp.test.mjs sdk/models.test.mjs sdk/model-choice.test.mjs sdk/skills.test.mjs sdk/subscription.test.mjs sdk/xterm.test.mjs
+      - name: Resume a Go SDK checkpoint under WebAssembly
+        if: runner.os == 'Linux'
+        run: |
+          runner="$(go env GOROOT)/lib/wasm/go_js_wasm_exec"
+          if [ ! -x "$runner" ]; then runner="$(go env GOROOT)/misc/wasm/go_js_wasm_exec"; fi
+          GOOS=js GOARCH=wasm go test -c -o "$RUNNER_TEMP/gx-sdk.test.wasm" ./sdk
+          env -i PATH="$PATH" HOME="$HOME" "$runner" "$RUNNER_TEMP/gx-sdk.test.wasm" -test.run '^TestMemorySessionCheckpointResume$' -test.v
       - name: Exercise the browser SDK in Chrome
         if: runner.os == 'Linux'
         run: |

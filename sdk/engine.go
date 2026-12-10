@@ -29,6 +29,7 @@ type ModelOptionError = provider.ModelOptionError
 type Options struct {
 	Workspace, StateDir    string
 	SessionID              string          // Empty starts a new session.
+	InMemory               bool            // Keep session history in memory. Export Checkpoint to reopen it.
 	Provider               string          // chat (default), codex, or a custom provider name.
 	CustomProvider         json.RawMessage // Settings-style definition for a custom chat provider.
 	Model, BaseURL, APIKey string
@@ -140,7 +141,12 @@ func openAgent(ctx context.Context, opts Options) (*agent.Agent, error) {
 		}
 	}
 	var s *session.Session
-	if opts.SessionID == "" {
+	if opts.InMemory {
+		if opts.SessionID != "" {
+			return nil, errors.New("an in-memory session reopens from a checkpoint")
+		}
+		s, err = session.NewMemorySession(w.Root)
+	} else if opts.SessionID == "" {
 		s, err = session.Open(state, w.Root, false)
 	} else {
 		s, err = session.OpenWorkspaceID(state, w.Root, opts.SessionID)
