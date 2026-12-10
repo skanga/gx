@@ -52,6 +52,8 @@ const (
 	paragraphDown
 	selectParagraphUp
 	selectParagraphDown
+	insertNewline
+	continueLine
 )
 
 type boundSkill struct {
@@ -185,6 +187,17 @@ var selectionMotion = map[key]key{
 	selectWordLeft: wordLeft, selectWordRight: wordRight, selectHome: home, selectEnd: end,
 }
 
+// Only the draft that owns Enter can turn it into a line continuation.
+func (c *composer) draftKey(k key) key {
+	if k == insertNewline {
+		return 10
+	}
+	if k == 13 && c.cursor > 0 && c.text[c.cursor-1] == '\\' {
+		return continueLine
+	}
+	return k
+}
+
 func (c *composer) edit(k key) {
 	motion, extend := selectionMotion[k]
 	if extend {
@@ -213,6 +226,8 @@ func (c *composer) edit(k key) {
 	yankStart := start
 	var yank killedText
 	switch k {
+	case continueLine:
+		c.replaceText(c.cursor-1, c.cursor, []rune{'\n'}, c.cursor)
 	case 10:
 		c.insertAtSelection([]rune{'\n'}, nil)
 	case selectAll:
@@ -301,6 +316,11 @@ func (c *composer) edit(k key) {
 			c.moveToLine(draftRow{start: start}, draftRow{start: c.lineStart(start - 1), last: start - 1})
 			break
 		}
+		c.movingVertically = false
+		if !extend && c.cursor > 0 {
+			c.cursor = 0
+			break
+		}
 		if !extend && c.index > 0 {
 			if c.index == len(c.history) {
 				c.draft = c.snapshot()
@@ -314,6 +334,11 @@ func (c *composer) edit(k key) {
 		}
 		if end := c.lineEnd(c.cursor); end < len(c.text) {
 			c.moveToLine(draftRow{start: c.lineStart(c.cursor)}, draftRow{start: end + 1, last: c.lineEnd(end + 1)})
+			break
+		}
+		c.movingVertically = false
+		if !extend && c.cursor < len(c.text) {
+			c.cursor = len(c.text)
 			break
 		}
 		if !extend && c.index < len(c.history) {

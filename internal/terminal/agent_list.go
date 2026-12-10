@@ -290,7 +290,13 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 		return "/model", true
 	case ev.pasted:
 		c.insertPaste(ev.line, false)
+	case ev.key == insertNewline:
+		c.edit(10)
 	case ev.key == '\r' || ev.key == '\n':
+		if c.draftKey(ev.key) == continueLine {
+			c.edit(continueLine)
+			break
+		}
 		prompt := c.expandedDraft()
 		if strings.TrimSpace(prompt) == "" {
 			return "", true

@@ -14,7 +14,7 @@ func TestHistoryRestoresUnsubmittedDraft(t *testing.T) {
 	c.remember("first")
 	c.remember("二番目")
 	c.set("draft")
-	for _, k := range []key{up, up, down} {
+	for _, k := range []key{up, up, up, up, down} {
 		c.edit(k)
 	}
 	if string(c.text) != "二番目" {
@@ -24,6 +24,10 @@ func TestHistoryRestoresUnsubmittedDraft(t *testing.T) {
 	c.edit(127)
 	if string(c.text) != "二目" {
 		t.Fatal(string(c.text))
+	}
+	c.edit(down)
+	if c.cursor != len(c.text) || string(c.text) != "二目" {
+		t.Fatal("Down skipped the end of the recalled entry")
 	}
 	c.edit(down)
 	if string(c.text) != "draft" {
@@ -44,6 +48,10 @@ func TestEmptyHistoryEntryPreservesDraftUntilRestoredAndCleared(t *testing.T) {
 	var c composer
 	c.remember("earlier")
 	c.set("unsent")
+	c.edit(up)
+	if c.cursor != 0 || string(c.text) != "unsent" {
+		t.Fatal("Up skipped the start of the unsent draft")
+	}
 	c.edit(up)
 	c.edit(21)
 	if len(c.text) != 0 || !c.hasUnsentDraft() {

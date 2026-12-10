@@ -4826,6 +4826,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						continue
 					}
 				}
+				if waiting == nil {
+					ev.key = input.draftKey(ev.key)
+				}
 				switch ev.key {
 				case backTab:
 					if !ev.pasted && waiting == nil {

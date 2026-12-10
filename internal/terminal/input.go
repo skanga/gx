@@ -367,7 +367,7 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 	}
 	if n == 13 || n == 57414 && bits <= 15 {
 		if bits&3 != 0 {
-			return inputEvent{key: 10}, true
+			return inputEvent{key: insertNewline}, true
 		}
 		return inputEvent{key: 13}, true
 	}
@@ -428,6 +428,8 @@ var kittySelection = map[key]key{
 }
 
 var escapeKeys = map[string]key{
+	"\x1b\r": insertNewline, "\x1b\n": insertNewline,
+	"\x1b[27;2;13~": insertNewline, "\x1b[27;3;13~": insertNewline, "\x1b[27;5;13~": 13,
 	// SS3 reports from terminals in application-keypad mode.
 	"\x1bOp": '0', "\x1bOq": '1', "\x1bOr": '2', "\x1bOs": '3', "\x1bOt": '4',
 	"\x1bOu": '5', "\x1bOv": '6', "\x1bOw": '7', "\x1bOx": '8', "\x1bOy": '9',

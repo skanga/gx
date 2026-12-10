@@ -9224,6 +9224,43 @@ def check_shortcut_routes():
         t.expect(b"gx> draft for later")
         assert len(speed_models) == count
 
+        # Up on the first row reaches the start before it recalls history.
+        # Down from a recalled entry returns the unsent multiline draft.
+        os.write(t.fd, b"\x15")
+        t.send(b"older entry")
+        t.expect(b"Fixture speed reply.")
+        t.expect(b"gx> ")
+        os.write(t.fd, b"\x1b[200~newer top\nnewer bottom\x1b[201~")
+        t.expect(b"newer bottom")
+        os.write(t.fd, b"\r")
+        t.expect(b"Fixture speed reply.")
+        t.expect(b"gx> ")
+        os.write(t.fd, b"\x1b[200~draft\ntail\x1b[201~")
+        t.expect(b"tail")
+        os.write(t.fd, b"\x1b[A" * 3)
+        t.expect(b"newer bottom")
+        os.write(t.fd, b"\x1b[D" + b"\x1b[A" * 3)
+        t.expect(b"gx> older entry")
+        os.write(t.fd, b"\x1b[B")
+        t.expect(b"newer bottom")
+        os.write(t.fd, b"\x1b[B")
+        t.expect(b"tail")
+        os.write(t.fd, b"!\r")
+        t.expect(b"Fixture speed reply.")
+        assert ultrafast_requests[-1]["prompt"][-1]["content"][-1]["text"] == "draft\ntail!"
+
+        # Enter after a backslash in the middle of the draft replaces just
+        # that character. Undo restores it. Modified Enter inserts a newline.
+        os.write(t.fd, b"one\\end\x02\x02\x02\r")
+        t.expect(b"end")
+        os.write(t.fd, b"\x1f\r")
+        os.write(t.fd, b"two\x1b\rthree\x1b[13;2ufour\x1b[27;3;13~five")
+        t.expect(b"fiveend")
+        os.write(t.fd, b"\x1b[13;5u")
+        t.expect(b"Fixture speed reply.")
+        submitted = ultrafast_requests[-1]["prompt"][-1]["content"][-1]["text"]
+        assert submitted == "one\ntwo\nthree\nfour\nfiveend", submitted
+
     finally:
         t.close(terminate=True)
 
