@@ -1,4 +1,4 @@
-import { encodeRestoreRecords, FxJournalVersionError } from './journal.mjs';
+import { openJournal, encodeRestoreRecords, FxJournalVersionError } from './journal.mjs';
 export { FxJournalVersionError };
 import { promptBlocks, preparePromptImages } from './prompt-input.mjs';
 import { hostTools, hostResult } from './host-tools.mjs';
@@ -112,8 +112,9 @@ function steeringText(input) {
 }
 
 // Use the same client over a native stream or an editor transport.
-export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot, journalRecords }) {
-  let registry;
+export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot, journalRecords, persistence }) {
+  let registry, journal, journalFailure;
+
   const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '', model: model ?? '' };
   const requests = new Map();
   const following = [];
@@ -209,7 +210,26 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
   async function receive() {
     for await (const { message: msg, size } of coreMessages(stream)) {
       emit('acp.receive', { message: msg });
-      if (msg.method === 'libfx/tool_call') {
+      if (msg.method === 'libgx/journal_append') {
+        if (!journal || !active || msg.params?.sessionId !== sessionId) {
+          send({ id: msg.id, error: { code: -32602, message: 'No active journal' } });
+          continue;
+        }
+        const { type, data } = msg.params;
+        const extra = {};
+        if (type === 'turn_progress') {
+          if (active.firstProgress && active.id) extra.turnId = active.id;
+          active.firstProgress = false;
+          if (active.placedInputs.length) extra.inputs = active.placedInputs.splice(0);
+        }
+        journal.append(type, data, extra).then(
+          () => send({ id: msg.id, result: true }),
+          error => {
+            journalFailure = error;
+            send({ id: msg.id, error: { code: -32603, message: 'journal append failed' } });
+          },
+        ).catch(error => stream.destroy(error));
+      } else if (msg.method === 'libfx/tool_call') {
         executeTool(msg, active).catch(err => stream.destroy(err));
       } else if (msg.method === 'session/request_permission') {
         permission(msg, active).catch(err => stream.destroy(err));
@@ -220,6 +240,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       } else if (msg.method === 'session/update' && msg.params.sessionId === sessionId) {
         const update = msg.params.update;
         const state = update._meta?.fx;
+        if (journal && active && update.sessionUpdate === 'user_message_chunk' && state?.steering?.inputId) active.placedInputs.push(state.steering.inputId);
         if (update.sessionUpdate === 'session_info_update' && typeof state?.resumable === 'boolean') {
           resumable = state.resumable;
           runningCalls = state.runningCalls ?? [];
@@ -250,13 +271,19 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       active?.controller.abort();
       stream.end();
     }
-    return closing.then(() => undefined);
+    return closing.then(() => journal?.settled()).catch(error => { if (error !== journalFailure) throw error; });
   }
   try {
     if (resizeImage !== undefined && typeof resizeImage !== 'function') throw new TypeError('resizeImage must be a function');
     if (writeCheckpointImage !== undefined && typeof writeCheckpointImage !== 'function') throw new TypeError('writeCheckpointImage must be a function');
     if (initialCheckpoint !== undefined && journalSnapshot !== undefined) throw new TypeError('specify either checkpoint or journalSnapshot');
     let records;
+    if (persistence !== undefined) {
+      if (sessionId || initialCheckpoint !== undefined || journalSnapshot !== undefined || journalRecords !== undefined) throw new TypeError('persistence requires a fresh local session');
+      journal = await openJournal(persistence);
+      journalSnapshot = journal.snapshot;
+      records = journal.records;
+    }
     if (journalRecords !== undefined) {
       if (sessionId || initialCheckpoint !== undefined) throw new TypeError('journalRecords requires a fresh session');
       records = await encodeRestoreRecords(journalRecords, journalSnapshot);
@@ -275,6 +302,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     checkpointMeta.toolSchemaHash = registry.hash;
     emit('runtime.start');
     const info = await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { notices: {} }, ...(tools !== undefined && { libfx: { tools: registry.descriptors } }) }, _meta: { fx: { terminal: false } } });
+    if (journal && info.agentCapabilities?._meta?.fx?.journalWriter !== true) throw new Error('gx core does not support live journal writes');
     if (info.agentInfo?.version) checkpointMeta.libfxVersion = 'gx/' + info.agentInfo.version;
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId, ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
     if (!sessionId) sessionId = session.sessionId;
@@ -292,6 +320,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     throw err;
   }
   function checkIdle() {
+    if (journalFailure) throw journalFailure;
     if (ended || closing) throw new Error('gx engine closed');
     if (handedOff) throw new Error('gx engine handed off its session; reopen it to continue');
     if (active || decidingRecovery) throw new Error('gx engine already has an active turn');
@@ -338,6 +367,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       const text = steeringText(input);
       following.push(entry);
       const acknowledgment = await request('libfx/follow_up', { sessionId, id, text });
+      if (journal) await journal.append('input_accepted', { id, text, kind: 'follow_up' });
       entry.stored = true;
       advance();
       return acknowledgment;
@@ -397,7 +427,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       bufferedBytes += size;
       events.push({ event, size });
     }
-    const turn = { push, tools: new Map(), permissions: new Map(), controller };
+    const turn = { id: turnId, firstProgress: !recovery, placedInputs: followUp ? [turnId] : [], push, tools: new Map(), permissions: new Map(), controller };
     function cancel({ reason } = {}) {
       if (reason !== undefined && reason !== 'handoff') throw new TypeError('invalid cancellation reason');
       if (active !== turn || controller.signal.aborted || closing || ended) return;
@@ -417,7 +447,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       active = turn;
       signal?.addEventListener('abort', cancel, { once: true });
       function submit(prepared) {
-        const params = { sessionId, prompt: prepared, _meta: { fx: { turnId, continueRecovery: recovery, ...(rerun.length && { rerun }), followUp, yieldAt } } };
+        const params = { sessionId, prompt: prepared, _meta: { fx: { turnId, continueRecovery: recovery, ...(rerun.length && { rerun }), ...(journal && { journal: true }), followUp, yieldAt } } };
         return request('session/prompt', params, () => {
           // The acp.send observer can cancel before the frame reaches the core.
           submitted = !controller.signal.aborted;
@@ -447,6 +477,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       }
       result = reply
         .then(reply => turnResult(reply, controller.signal.aborted))
+        .catch(error => { throw journalFailure ?? error; })
         .finally(() => {
           active = undefined;
           if (discardedBytes) emit('output.discarded', { reason: 'cancelled', bytes: discardedBytes });
@@ -486,7 +517,10 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
             if (entry.withdrawn) return { id, withdrawn: true };
           }
           if (sentSteers.has(id)) throw new Error('duplicate steering ID');
-          const receipt = request('libfx/steer', { sessionId, text, id });
+          const receipt = request('libfx/steer', { sessionId, text, id }).then(async result => {
+            if (journal) await journal.append('input_accepted', { id, text, kind: 'steer' });
+            return result;
+          });
           sentSteers.set(id, receipt);
           try {
             return await receipt;
@@ -510,6 +544,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
         if (active !== turn || controller.signal.aborted || sentSteers.get(id) !== receipt) return 'already_placed';
         const reply = await request('libfx/withdraw', { sessionId, id });
         if (sentSteers.get(id) === receipt) sentSteers.delete(id);
+        if (journal && reply.result === 'withdrawn') await journal.append('input_withdrawn', { id });
         return reply.result;
       },
       [Symbol.asyncIterator]() {

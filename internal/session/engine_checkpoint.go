@@ -73,11 +73,15 @@ func (s *Session) EngineCheckpointWithImageRefs(meta CheckpointMeta) ([]byte, er
 func (s *Session) engineCheckpoint(meta CheckpointMeta, namedImages bool) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	msgs := s.state.Messages
 	if s.state.SuspendedSystem != nil {
 		return nil, unsupportedHistory
 	}
 
+	return s.encodeEngineTurns(s.state.Messages, meta, namedImages, false)
+}
+
+// encodeEngineTurns is called with the session lock held. A journal record carries its images inline.
+func (s *Session) encodeEngineTurns(msgs []model.Message, meta CheckpointMeta, namedImages, journal bool) ([]byte, error) {
 	h := engineHistory{History: []checkpointTurn{}, Usage: new(model.Usage)}
 	if !meta.valid() {
 		return nil, errCheckpointMeta
@@ -89,7 +93,7 @@ func (s *Session) engineCheckpoint(meta CheckpointMeta, namedImages bool) ([]byt
 	for _, m := range msgs {
 		h.Usage.Add(m.Usage)
 	}
-	if len(s.state.Checkpoints) > 0 {
+	if !journal && len(s.state.Checkpoints) > 0 {
 		summary, retained, err := portableCompaction(s.state)
 		if err != nil {
 			return nil, err
@@ -307,6 +311,14 @@ func (s *Session) engineCheckpoint(meta CheckpointMeta, namedImages bool) ([]byt
 				entry.Ref, entry.Size = digest, &n
 				version = max(version, 3)
 			} else {
+				if journal {
+					entry.Inline, err = json.Marshal(jsonwire.DurableText(raw))
+					if err != nil {
+						return nil, err
+					}
+					user.Images = append(user.Images, entry)
+					continue
+				}
 				idx := len(blobs)
 				entry.Blob = &idx
 				blobs = append(blobs, raw)
@@ -318,6 +330,12 @@ func (s *Session) engineCheckpoint(meta CheckpointMeta, namedImages bool) ([]byt
 		}
 		turn.User = &user
 		h.History = append(h.History, turn)
+	}
+	if journal {
+		if len(h.History) != 1 {
+			return nil, unsupportedHistory
+		}
+		return json.Marshal(h.History[0])
 	}
 	data, err := json.Marshal(h)
 	if err != nil {

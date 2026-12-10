@@ -35,7 +35,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 24; run++ {
+	for run := 0; run < 28; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -72,7 +72,19 @@ func TestNodeEngineTurns(t *testing.T) {
 		if run == 17 {
 			scenario = "journalSnapshot"
 		}
-		if run >= 21 {
+		if run == 24 {
+			scenario = "fencedWrite"
+		}
+		if run == 27 {
+			scenario = "fencedFile"
+		}
+		if run == 26 {
+			scenario = "resumeWrites"
+		}
+		if run == 25 {
+			scenario = "reopenWrites"
+		}
+		if run >= 21 && run <= 23 {
 			scenario = []string{"journalAccepted", "journalPlaced", "journalFollowUp"}[run-21]
 		}
 		if run == 20 {
@@ -139,7 +151,7 @@ func TestNodeEngineTurns(t *testing.T) {
 				return nil, err
 			}
 			requests++
-			if run >= 21 {
+			if run >= 21 && run <= 23 {
 				if bytes.Count(body, []byte("Queued steering instruction")) != 1 || bytes.Contains(body, []byte("Discarded steering instruction")) {
 					t.Errorf("%s did not deliver steering exactly once", scenario)
 				}
@@ -167,7 +179,10 @@ func TestNodeEngineTurns(t *testing.T) {
 				}
 				return response(r, `{"choices":[{"delta":{"content":"Resumed on gx."},"finish_reason":"stop"}]}`), nil
 			}
-			if scenario == "hostTools" {
+			if scenario == "fencedFile" {
+				return response(r, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"write","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"fenced.txt\",\"content\":\"unexpected\"}"}}]},"finish_reason":"tool_calls"}]}`), nil
+			}
+			if scenario == "hostTools" || scenario == "fencedWrite" || scenario == "resumeWrites" {
 				var req struct {
 					Tools    []struct{ Function struct{ Name string } }
 					Messages []struct {
@@ -182,7 +197,7 @@ func TestNodeEngineTurns(t *testing.T) {
 				if len(req.Tools) != 3 || req.Tools[0].Function.Name != "read" || req.Tools[1].Function.Name != "write" || req.Tools[2].Function.Name != "read_file" {
 					t.Errorf("wrong tools: %+v", req.Tools)
 				}
-				if requests == 1 {
+				if requests == 1 && scenario != "resumeWrites" {
 					calls := []string{
 						`{"index":0,"id":"r0","type":"function","function":{"name":"read","arguments":"{\"index\":0}"}}`,
 						`{"index":1,"id":"r1","type":"function","function":{"name":"read","arguments":"{\"index\":1}"}}`,
@@ -382,10 +397,13 @@ func TestNodeEngineTurns(t *testing.T) {
 		if run == 14 && requests != 3 {
 			t.Fatalf("window made %d model requests", requests)
 		}
+		if run == 25 && requests != 0 {
+			t.Fatal("reopened a finished turn twice")
+		}
 		if run == 16 && requests != 2 {
 			t.Fatalf("host tool turn made %d requests", requests)
 		}
-		if run >= 8 && run != 14 && run != 16 && requests != 1 {
+		if run >= 8 && run != 14 && run != 16 && run != 25 && requests != 1 {
 			t.Fatalf("%s made %d model requests", scenario, requests)
 		}
 		if run == 7 && requests != 8 {

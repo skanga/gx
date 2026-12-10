@@ -147,3 +147,26 @@ func (s *server) awaitHostReply(ctx context.Context, key string, seq uint64, ch 
 		return reply, ok
 	}
 }
+
+// A worker only proceeds after the SDK acknowledges its store's append.
+func (s *server) appendJournal(ctx context.Context, id, kind string, data any) error {
+	seq := s.sequence.Add(1)
+	key := fmt.Sprint(seq)
+	ch := make(chan packet, 1)
+	s.pending.Store(key, outboundReply{ch: ch, hostContext: ctx})
+	defer s.pending.Delete(key)
+	if err := s.send(object{"method": "libgx/journal_append", "id": seq, "params": object{"sessionId": id, "type": kind, "data": data}}); err != nil {
+		return err
+	}
+	reply, ok := s.awaitHostReply(ctx, key, seq, ch)
+	if !ok {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("journal host disconnected")
+	}
+	if reply.Error != nil || string(reply.Result) != "true" {
+		return errors.New("journal append was not acknowledged")
+	}
+	return nil
+}

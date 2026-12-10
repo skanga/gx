@@ -108,6 +108,11 @@ func (a *Agent) finishHostTool(call model.Call, out hostOutcome) error {
 	if err := a.Session.FinishTool(call.ID, status, record); err != nil {
 		return err
 	}
+	if a.Journal != nil {
+		if err := a.Journal("tool_result", session.JournalToolResult(call, status, record)); err != nil {
+			return err
+		}
+	}
 	if a.Observer != nil {
 		a.Observer.ToolResult(call, status, record.ModelOutput(status))
 	}

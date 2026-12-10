@@ -4,6 +4,7 @@ import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Socket } from 'node:net';
 import { Duplex } from 'node:stream';
+import { createMemoryPersistence, FxFencedError } from '../journal.mjs';
 import { connectEngine } from '../node-engine.mjs';
 
 const [workspace, sessionId, scenario] = process.argv.slice(2);
@@ -43,12 +44,32 @@ async function journalOptions() {
   }
   return opts;
 }
+const memory = createMemoryPersistence();
+const journalEvents = () => memory.records.flatMap(r => JSON.parse(Buffer.from(r.data)).events);
+const persistence = {
+  load: async () => {
+    if (scenario === 'resumeWrites') {
+      const prior = JSON.parse(await readFile(join(workspace, 'gx-journal.json')));
+      prior.events = prior.events.slice(0, prior.events.findLastIndex(e => e.type === 'tool_result') + 1);
+      await memory.append({expected:null, idempotencyKey:'seed', data:Buffer.from(JSON.stringify(prior))});
+    }
+    if (scenario === 'reopenWrites') return {journal: [{cursor: 'prior', data: await readFile(join(workspace, 'gx-journal.json'))}]};
+    return memory.load();
+  },
+  append: async input => {
+    const events = JSON.parse(Buffer.from(input.data)).events;
+    if (['fencedWrite', 'fencedFile'].includes(scenario) && events.some(e => e.type === 'tool_intent')) throw new FxFencedError('writer lost its lease');
+    return memory.append(input);
+  },
+};
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
   ...await journalOptions(),
-  ...(scenario === 'hostTools' && {
+  ...(scenario === 'fencedFile' && { persistence }),
+  ...(['hostTools','fencedWrite','reopenWrites','resumeWrites'].includes(scenario) && { persistence,
     tools: {
       read: { description: 'Concurrent reads', inputSchema: { type: 'object' }, idempotent: true,
         async execute({ index }) {
+          assert.ok(journalEvents().some(e => e.type === "tool_intent" && e.data.some(c => c.id === "r"+index)));
           if (index === 3) assert.ok(hostTrace.includes('write-end'));
           if (index === 0) await secondRead.promise;
           hostTrace.push(index);
@@ -453,8 +474,26 @@ try {
     assert.equal((await resumed.result).stopReason, 'end_turn');
     assert.equal(text, 'Resumed on gx.');
     assert.equal(engine.resume(), null);
+  } else if (scenario === 'fencedWrite' || scenario === 'fencedFile') {
+    const turn = engine.prompt('Reject this tool before it executes.');
+    await assert.rejects(turn.result, {code: 'FX_FENCED'});
+    assert.deepEqual(hostTrace, []);
+    assert.equal(approvals, 0);
+    await assert.rejects(readFile(join(workspace, 'fenced.txt')), {code:'ENOENT'});
+    assert.deepEqual(journalEvents().map(e => e.type), ['turn_progress', 'turn_progress']);
+  } else if (scenario === 'resumeWrites') {
+    const resumed = engine.resume({onAmbiguous() { assert.fail('all tool results were recorded'); }});
+    assert.equal(resumed.id,'host-write');
+    for await (const _ of resumed) {}
+    assert.equal((await resumed.result).stopReason,'end_turn');
+    assert.deepEqual(hostTrace,[]);
+    assert.equal(journalEvents().filter(e=>e.type==='turn_resumed').length,1);
+    assert.equal(journalEvents().at(-1).type,'turn_committed');
+  } else if (scenario === 'reopenWrites') {
+    assert.equal((await engine.prompt('duplicate', {turnId:'host-write'}).result).stopReason, 'end_turn');
+    assert.equal(engine.resume(), null);
   } else if (scenario === 'hostTools') {
-    const turn = engine.prompt('Call the host function.');
+    const turn = engine.prompt('Call the host function.', {turnId:'host-write'});
     const events = [];
     for await (const event of turn) events.push(event);
     assert.equal((await turn.result).stopReason, 'end_turn');
@@ -462,6 +501,11 @@ try {
     const tool = events.filter(event => event.id === 'from-host');
     assert.deepEqual(tool.map(event => event.type), ['tool_start', 'tool_end']);
     assert.equal(tool[1].content, 'Host saw 7');
+    const records = journalEvents();
+    assert.equal(records[0].turnId, 'host-write');
+    assert.equal(records.at(-1).type, 'turn_committed');
+    assert.equal(records.filter(e => e.type === 'tool_result').length, 5);
+    await writeFile(join(workspace,'gx-journal.json'), JSON.stringify({format:'libfx-journal-v1',events:records}));
     assert.equal(approvals, 0);
   } else if (scenario === 'pressure') await testOutputPressure();
   else if (scenario === 'yield') await testYield();

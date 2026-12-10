@@ -89,6 +89,7 @@ func parsePacket(frame []byte) (packet, *rpcError) {
 }
 
 type active struct {
+	stopJournal     context.CancelFunc
 	yieldRequested  atomic.Bool
 	hooks           atomic.Pointer[observerHooks]
 	contextNotices  sync.Map
@@ -251,6 +252,10 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 func (s *server) stopPrompt(cause error) {
 	if v := s.active; v != nil && v.cancel != nil {
 		v.cancel(cause)
+		if v.stopJournal != nil {
+			v.stopJournal()
+			v.stopJournal = nil
+		}
 		s.workers.Wait()
 		v.cancel = nil
 	}
@@ -471,7 +476,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			s.hostToolDescriptors = client.ClientCapabilities.LibFX.Tools
 		}
 		s.initialized = true
-		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"systemPrompt": object{}, "list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
+		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true, "journalWriter": s.embeddedClient}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"systemPrompt": object{}, "list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}
 	if !s.initialized {
 		return nil, &rpcError{-32600, "Not initialized. Call initialize first."}
@@ -512,6 +517,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		SystemPrompt, SystemPromptMode json.RawMessage
 		Meta                           struct {
 			FX struct {
+				Journal                                     bool
 				Hooks, TurnID                               json.RawMessage
 				SystemPrompt                                json.RawMessage
 				YieldAt                                     int64
@@ -972,6 +978,12 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	v.yieldRequested.Store(false)
 	v.steering = steering
 	v.a.PlaceSteering = func(partial string) (bool, error) { return steering.place(s, v, partial) }
+	journalCtx := ctx
+	var stopJournal context.CancelFunc
+	if s.embeddedClient && a.Meta.FX.Journal {
+		journalCtx, stopJournal = context.WithCancel(ctx)
+	}
+	v.stopJournal = stopJournal
 	turn, cancel := context.WithCancelCause(ctx)
 	v.cancel = cancel
 	done := make(chan struct{})
@@ -980,6 +992,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	go func() {
 		defer s.workers.Done()
 		defer cancel(nil)
+		if stopJournal != nil {
+			defer stopJournal()
+		}
 		var usage model.Usage
 		var contextUsed uint64
 		v.a.HookNotice = func(severity, text string) {
@@ -1004,6 +1019,15 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 			v.a.ClientFollowUp = a.Meta.FX.FollowUp
 			v.a.ClientTurnID = clientTurnID(a.Meta.FX.TurnID)
+		}
+		journalStarted := recovery
+		if s.embeddedClient && a.Meta.FX.Journal {
+			v.a.Journal = func(kind string, data any) error {
+				if kind == "turn_progress" {
+					journalStarted = true
+				}
+				return s.appendJournal(turn, v.a.Session.ID(), kind, data)
+			}
 		}
 		observer := s.beginObservedTurn(v, a.Meta.FX.TurnID, prompt, recovery)
 		if observer != nil {
@@ -1061,6 +1085,29 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				reason = "refusal"
 			default:
 				issue = &rpcError{-32603, err.Error()}
+			}
+		}
+		if v.a.Journal != nil {
+			var journalErr error
+			_, pending, last := v.a.Session.ClientTurns()
+			if reason == "yielded" {
+				journalErr = v.a.Journal("turn_yielded", nil)
+			} else if journalStarted && !pending && !errors.Is(context.Cause(turn), agent.ErrSessionClosing) {
+				// An explicit cancellation can still close a turn. Its final store
+				// acknowledgement belongs to the connection even after turn cancellation.
+				kind := "turn_progress_cleared"
+				var data json.RawMessage
+				if last == v.a.ClientTurnID {
+					kind = "turn_committed"
+					data, journalErr = v.a.Session.JournalTurn(false, "", 0)
+				}
+				if journalErr == nil {
+					journalErr = s.appendJournal(journalCtx, v.a.Session.ID(), kind, data)
+				}
+			}
+			v.a.Journal = nil
+			if journalErr != nil {
+				issue = &rpcError{-32603, journalErr.Error()}
 			}
 		}
 		if s.embeddedClient || (issue == nil && reason != "cancelled") {

@@ -126,6 +126,7 @@ type TurnObserver interface {
 }
 
 type Agent struct {
+	Journal        func(kind string, data any) error
 	ShouldYield    func() bool
 	ClientFollowUp bool
 	ClientTurnID   string // Host identifier saved with the accepted user message.
@@ -736,6 +737,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			a.Print(ErrTurnCrashLoop.Error() + "\n")
 			return nil
 		}
+		if a.Journal != nil {
+			if err := a.Journal("turn_resumed", map[string]any{"crashes": a.Session.JournalCrashes()}); err != nil {
+				return err
+			}
+		}
 		saved := a.Session.PendingTurnProgress()
 		progress.priorMS, progress.input, progress.output = saved.DurationMS, saved.Input, saved.Output
 		basePrompt = system
@@ -1215,6 +1221,21 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	firstChoicePending := checkpoint.Step == 0 && a.Workspace.FirstToolChoice == "none"
 	var submitted, visionRequired bool
+	journalProgress := func(step uint64) error {
+		if a.Journal == nil {
+			return nil
+		}
+		name := "default"
+		if p, ok := a.Provider.(interface{ TurnModel() string }); ok && p.TurnModel() != "" {
+			name = p.TurnModel()
+		}
+		data, err := a.Session.JournalTurn(true, name, step)
+		if err != nil {
+			return err
+		}
+		return a.Journal("turn_progress", data)
+	}
+	journalStep := checkpoint.Step
 	request := func(ctx context.Context, afterOverflow bool) (answer model.Message, requestErr error) {
 		rebuilt := afterOverflow
 		submitted = false
@@ -1225,6 +1246,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			} else if placed {
 				partial.Reset()
 			}
+		}
+		if err := journalProgress(journalStep); err != nil {
+			return model.Message{}, err
 		}
 		requestCtx, stop, err := a.Session.StartRequest(ctx, partial.String())
 		if err != nil {
@@ -1418,6 +1442,18 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		delivery.batch = make(map[string]uint64)
 		lifecycle := toolHooks{agent: a, capture: progress.capture}
 		effectiveCalls := slices.Clone(calls)
+		if a.Journal != nil {
+			if err := journalProgress(journalStep); err != nil {
+				return false, err
+			}
+			intents := make([]map[string]any, 0, len(calls))
+			for _, c := range calls {
+				intents = append(intents, map[string]any{"id": c.ID, "name": c.Name, "arguments_json": c.Arguments, "provider_result": nil})
+			}
+			if err := a.Journal("tool_intent", intents); err != nil {
+				return false, err
+			}
+		}
 		if a.HostTools != nil {
 			if err := a.runHostBatch(ctx, effectiveCalls); err != nil {
 				return false, err
@@ -1474,7 +1510,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err = ctx.Err(); err != nil {
 			return err
 		}
+		journalStep = step
 		if submitted && a.ShouldYield != nil && a.ShouldYield() {
+			if err := journalProgress(step); err != nil {
+				return err
+			}
 			held := session.UpdateTurn{Step: step, System: system, StartNote: startNote, TeamNote: teamNote}
 			if err := a.Session.YieldRequest(*progress.summaryAt(time.Now()), held); err != nil {
 				return err
@@ -2312,6 +2352,11 @@ func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
 	}
 	if err := a.Session.Skip(call, status, reason); err != nil {
 		return err
+	}
+	if a.Journal != nil {
+		if err := a.Journal("tool_result", session.JournalToolResult(call, status, session.ToolResultRecord{Text: reason})); err != nil {
+			return err
+		}
 	}
 	if a.Observer != nil {
 		a.Observer.ToolResult(call, status, reason)

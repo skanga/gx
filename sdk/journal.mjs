@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 export class FxFencedError extends Error {
   name = 'FxFencedError';
   code = 'FX_FENCED';
@@ -106,4 +108,73 @@ export async function encodeRestoreRecords(source, snapshot) {
 
 function tooLarge() {
   return Object.assign(new RangeError('journal records are too large'), { code: 'FX_JOURNAL_TOO_LARGE' });
+}
+
+// Load the host's cursor independently of the engine's event sequence. Host
+// cursors can name non-journal entries and need not be numbers.
+export async function openJournal(store) {
+  if (typeof store?.load !== 'function' || typeof store?.append !== 'function') throw new TypeError('persistence requires load and append');
+  const saved = await store.load();
+  if (!saved || typeof saved !== 'object') throw new TypeError('invalid persistence load result');
+  const snapshot = saved.checkpoint?.data;
+  const validCursor = value => typeof value === 'string' && value.length > 0 && value.length <= 1024;
+  let head = saved.checkpoint?.through ?? null;
+  if (saved.checkpoint != null && (!validCursor(head) || snapshot == null)) throw new TypeError('invalid persistence checkpoint');
+  async function* pages() {
+    for await (const record of saved.journal ?? []) {
+      if (!validCursor(record?.cursor)) throw new TypeError('invalid journal cursor');
+      head = record.cursor;
+      yield record;
+    }
+  }
+  const records = await encodeRestoreRecords(pages(), snapshot);
+  if (saved.head !== undefined) {
+    if (saved.head !== null && !validCursor(saved.head)) throw new TypeError('invalid persistence head');
+    head = saved.head;
+  }
+  const header = snapshot === undefined ? null : bytes(snapshot);
+  if (header && header.length < 22) throw invalid();
+  const view = header && new DataView(header.buffer, header.byteOffset, header.byteLength);
+  let seq = view ? Number(view.getBigUint64(5, true)) : 0;
+  let turn = view ? Number(view.getBigUint64(13, true)) : 1;
+  for (const encoded of records) {
+    for (const event of decodeRecord(Buffer.from(encoded, 'base64'))) {
+      seq = event.seq;
+      turn = event.turn + Number(event.type === 'turn_committed');
+    }
+  }
+  const writer = randomUUID();
+  let chain = Promise.resolve();
+  return {
+    snapshot, records,
+    settled: () => chain,
+    append(type, data, extra = {}) {
+      chain = chain.then(async () => {
+        const event = { v: type === 'tool_result' ? 2 : type === 'turn_resumed' ? 5 : 1, seq: seq + 1, turn, type, ...extra };
+        if (data != null) event.data = data;
+        const marks = [];
+        if (event.turnId) marks.push({ start: event.turnId });
+        for (const id of event.inputs ?? []) marks.push({ placed: id });
+        if (type === 'turn_progress') marks.push({ step: data.execution.tool_steps.length + ':' + data.tool_state });
+        if (type === 'turn_committed' || type === 'turn_progress_cleared') marks.push({ end: true });
+        if (type === 'turn_yielded') marks.push({ yield: true });
+        if (type === 'input_accepted') marks.push({ accepted: data.id });
+        if (type === 'input_withdrawn') marks.push({ withdrawn: data.id });
+        const payload = Buffer.from(JSON.stringify({ format, events: [event] }));
+        if (payload.length > 4 * 1024 * 1024) throw tooLarge();
+        let result;
+        try {
+          result = await store.append({ expected: head, idempotencyKey: writer + ':' + event.seq, data: payload, barrier: true, ...(store.marks && { marks }) });
+        } catch (cause) {
+          if (cause?.code === 'FX_FENCED') throw cause;
+          throw Object.assign(new Error('journal append failed', { cause }), { code: 'FX_JOURNAL_APPEND_FAILED' });
+        }
+        if (!validCursor(result?.cursor)) throw new TypeError('invalid persistence append cursor');
+        head = result.cursor;
+        seq++;
+        if (type === 'turn_committed') turn++;
+      });
+      return chain;
+    },
+  };
 }

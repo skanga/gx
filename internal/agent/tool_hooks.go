@@ -235,6 +235,9 @@ func (h *toolHooks) finish(ctx context.Context, call model.Call, status string, 
 		display = record.DisplayError
 	}
 	err := h.agent.Session.FinishTool(call.ID, status, record)
+	if err == nil && h.agent.Journal != nil {
+		err = h.agent.Journal("tool_result", session.JournalToolResult(call, status, record))
+	}
 	if err == nil && h.agent.Observer != nil {
 		h.agent.Observer.ToolResult(call, status, record.ModelOutput(status))
 	}
