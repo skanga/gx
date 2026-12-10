@@ -185,8 +185,7 @@ func writeClipboard(text string) bool {
 	return cmd.Run() == nil
 }
 
-func (t *Terminal) copyReply(target string) {
-	replies := t.Agent.Session.CopyReplies()
+func (t *Terminal) copyReply(target string, replies []string) {
 	if len(replies) == 0 {
 		t.print("No assistant reply to copy.\n")
 		return

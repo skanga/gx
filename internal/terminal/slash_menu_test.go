@@ -305,3 +305,75 @@ func TestSlashAliases(t *testing.T) {
 		t.Fatal(string(c.text))
 	}
 }
+
+func TestCopyPickerRefusesReassignedTarget(t *testing.T) {
+	owner := "one"
+	replies := []string{"```\nsame\nnew\n```", "```\nsame\nold\n```"}
+	c := composer{copyReplies: func() (string, []string) { return owner, replies }}
+	c.set("/copy code_same_2")
+	c.slash.update(&c)
+	if !c.slashKey('\t') || string(c.text) != "/copy code_same_2" {
+		t.Fatal("tab failed to complete target")
+	}
+	replies = []string{"```\nsame\nalt\n```", replies[0]}
+	if !c.slashKey('\r') || len(c.slash.items) != 0 || !c.slash.copySnapshot.stale {
+		t.Fatal("submitted a reassigned target")
+	}
+	if rows := c.slash.rows(80, 20, syntax.Palette{}, false); len(rows) != 1 || !strings.Contains(rows[0], "edit to refresh") {
+		t.Fatal(rows)
+	}
+	c.slashKey(27)
+	if !c.slashKey('\r') || c.slash.dismissed {
+		t.Fatal("dismissal allowed stale named target")
+	}
+	c.edit(127)
+	c.slash.update(&c)
+	if c.slash.copySnapshot.stale || len(c.slash.items) == 0 {
+		t.Fatal("editing did not refresh labels")
+	}
+	owner = "two"
+	if !c.slashKey('\t') || !c.slash.copySnapshot.stale {
+		t.Fatal("identical replies from a different session accepted")
+	}
+}
+
+func TestCopyPickerBareAndMovedSelection(t *testing.T) {
+	replies := []string{"```\nsample\n```"}
+	c := composer{copyReplies: func() (string, []string) { return "session", replies }}
+	c.set("/copy ")
+	c.slash.update(&c)
+	if !c.slashKey(down) {
+		t.Fatal("could not select target")
+	}
+	replies = []string{"different"}
+	if !c.slashKey('\r') {
+		t.Fatal("stale highlighted target submitted")
+	}
+	if !c.slashKey(27) || c.slashKey('\r') || string(c.text) != "/copy " {
+		t.Fatal("bare copy should dispatch after Escape")
+	}
+}
+
+func TestCopyPickerRecognizesBareAndFilteredInput(t *testing.T) {
+	c := composer{copyReplies: func() (string, []string) { return "one", []string{"reply"} }}
+	for _, line := range []string{"/copy", " /copy ", "/copy all"} {
+		c.set(line)
+		c.cursor = 1
+		c.slash.update(&c)
+		if len(c.slash.items) < 1 || c.slash.items[0].name != "all" {
+			t.Fatal(line, c.slash.items)
+		}
+	}
+	c.set("/copy missing")
+	c.slash.update(&c)
+	if rows := c.slash.rows(80, 20, syntax.Palette{}, false); !slices.Equal(rows, []string{"no matching copy targets"}) {
+		t.Fatal(rows)
+	}
+	for _, line := range []string{"/COPY", "/Copy all", "/copying"} {
+		c.set(line)
+		c.slash.update(&c)
+		if c.slash.copySnapshot != nil {
+			t.Fatal(line)
+		}
+	}
+}

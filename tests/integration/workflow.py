@@ -180,6 +180,7 @@ release_child_answer = threading.Event()
 release_markdown = threading.Event()
 release_argument_frame = threading.Event()
 release_ask_reply = threading.Event()
+release_copy_reply = threading.Event()
 chat_catalog = [{"id": "local-chat"}, {"id": "fixture", "input_modalities": ["text", "image"]}]
 overflow_at = None
 summary_requests = []
@@ -1571,6 +1572,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     any(m.get("content") in ("Read the resize fixture.", "Read the sample.") for m in request["messages"])):
                 release_ask_reply.wait(15)
             answer = copy_fixture if prompt == "Show copy fixture." else "Session continued."
+            if prompt == "Hold the next copy reply.":
+                release_copy_reply.wait(15)
+                answer = copy_fixture.replace(")\r\n", ")\r\n// new\r\n") + "\nNew reply."
             if prompt == "Resuming from unexpected session interruption." and any(
                     m["content"] == "Test saving a large recovered reply." for m in request.get("messages", [])):
                 answer = "failed-snapshot-" * 8192
@@ -6672,6 +6676,26 @@ if sys.platform.startswith("linux") or sys.platform == "darwin":
     t.send(b"/copy missing_xyz")
     t.expect(b"Copy target not found.")
     t.expect(b"gx> ")
+    # A target selected before a reply arrives must keep its original meaning.
+    t.send(b"Hold the next copy reply.")
+    try:
+        t.wait_for(lambda: requests[-1]["messages"][-1]["content"] == "Hold the next copy reply.", "held copy reply")
+        os.write(t.fd, b"/copy code_fmt")
+        t.expect(b"code_fmt_println_x")
+        os.write(t.fd, b"\t")
+        t.expect(b"gx> /copy code_fmt_println_x")
+    finally:
+        release_copy_reply.set()
+    t.expect(b"New reply.")
+    t.expect(b"edit to refresh")
+    os.write(t.fd, b"\r")
+    t.expect(b"edit to refresh")
+    assert capture.read_bytes() == b'fmt.Println("$x")\r\n'
+    os.write(t.fd, b"\x7f")
+    t.expect(b"code_fmt_println_x")
+    os.write(t.fd, b"\r")
+    t.expect(b"Copied to clipboard.")
+    assert capture.read_bytes() == b'fmt.Println("$x")\r\n// new\r\n'
     working_helper = helper.read_text()
     helper.write_text('#!/bin/sh\ntouch "$GX_COPY_CAPTURE.failed"\nexit 1\n')
     t.send(b"/copy all")

@@ -550,7 +550,10 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 	} else if c.approval != nil {
 		rows = c.approval.rows(width-1, height-1, string(c.text), palette)
 	}
-	if len(c.slash.items) > 0 {
+	if c.slash.copySnapshot != nil && !c.slash.dismissed {
+		c.checkCopySnapshot()
+	}
+	if len(c.slash.items) > 0 || c.slash.copySnapshot != nil && !c.slash.dismissed {
 		rows = c.slash.rows(width-1, height-1, palette, t.slashMenuCategories)
 	}
 	// Use the available rows around the active line. The frame ends with
@@ -1390,7 +1393,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			}
 		}
 	case "/copy":
-		t.copyReply(strings.TrimSpace(strings.TrimPrefix(line, "/copy")))
+		t.copyReply(strings.TrimSpace(strings.TrimPrefix(line, "/copy")), t.Agent.Session.CopyReplies())
 	case "/diff":
 		t.print(t.Agent.Session.Diff() + "\n")
 	case "/rename":
@@ -1810,7 +1813,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	input.loadSkills = t.Agent.Workspace.SkillCatalog
 	input.launchOptions = t.launchOptions
 	input.themeOptions = t.themeOptions
-	input.copyReplies = func() []string { return t.Agent.Session.CopyReplies() }
+	input.copyReplies = func() (string, []string) {
+		s := t.Agent.Session
+		return s.ID(), s.CopyReplies()
+	}
 	input.loadServers = func() []mcp.ServerCompletion {
 		cwd, err := os.Getwd()
 		if err != nil {
@@ -5118,6 +5124,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 			}
+			var checkedCopyReplies []string
+			if waiting == nil && input.slash.copySnapshot != nil && strings.HasPrefix(strings.TrimSpace(line), "/copy ") {
+				var ok bool
+				checkedCopyReplies, ok = input.checkCopySnapshot()
+				if !ok {
+					input.slash.dismissed = false
+					t.draw(prefix, &input)
+					continue
+				}
+			}
 			if waiting == nil && (done == nil || workingTurn) && strings.Contains(line, ".") && !isSlashCommand(line) {
 				if directLine {
 					input.setDraft(line)
@@ -5723,6 +5739,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if strings.HasPrefix(line, "/") {
 				priorID := t.Agent.Session.ID()
+				if checkedCopyReplies != nil && len(fields) > 0 && fields[0] == "/copy" {
+					t.copyReply(strings.TrimSpace(strings.TrimPrefix(line, "/copy")), checkedCopyReplies)
+					t.draw(prefix, &input)
+					continue
+				}
 				quit, handled := t.command(line)
 				if quit {
 					return nil

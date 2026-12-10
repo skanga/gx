@@ -83,12 +83,16 @@ func JoinedReply(messages []Message, end int) string {
 			}
 			start--
 		}
-		var segment strings.Builder
-		for _, part := range messages[start : i+1] {
-			segment.WriteString(part.Content)
+		content := m.Content
+		if start < i {
+			var segment strings.Builder
+			for _, part := range messages[start : i+1] {
+				segment.WriteString(part.Content)
+			}
+			content = segment.String()
 		}
-		if segment.Len() > 0 {
-			segments = append(segments, segment.String())
+		if content != "" {
+			segments = append(segments, content)
 		}
 		i = start - 1
 	}

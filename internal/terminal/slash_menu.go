@@ -3,6 +3,7 @@ package terminal
 import (
 	"cmp"
 	"fmt"
+	"hash/maphash"
 	"slices"
 	"strings"
 	"time"
@@ -69,12 +70,53 @@ type slashMenu struct {
 	suffix          string
 	suffixVisible   bool
 	servers         []mcp.ServerCompletion
-	copySource      []string
+	copySnapshot    *copyPickerSnapshot
 	copyLabels      []string
 	launchRows      []slashCommand
 	themeRows       []slashCommand
 	loaded          time.Time
 	watchServers    bool
+}
+
+// Keep the labels and fingerprints, so an open picker need not retain the replies.
+var copyHashSeed = maphash.MakeSeed()
+
+type copyPickerSnapshot struct {
+	session, query string
+	hashes         []uint64
+	stale, moved   bool
+}
+
+func (s *copyPickerSnapshot) matches(owner string, replies []string) bool {
+	if s.stale {
+		return false
+	}
+	s.stale = owner != s.session || len(replies) != len(s.hashes)
+	if !s.stale {
+		for i, r := range replies {
+			if maphash.String(copyHashSeed, r) != s.hashes[i] {
+				s.stale = true
+				break
+			}
+		}
+	}
+	return !s.stale
+}
+
+func (c *composer) checkCopySnapshot() ([]string, bool) {
+	s := c.slash.copySnapshot
+	if s == nil {
+		return nil, true
+	}
+	owner, replies := c.copyReplies()
+	if !s.matches(owner, replies) {
+		c.slash.items = nil
+		return nil, false
+	}
+	if replies == nil {
+		replies = []string{}
+	}
+	return replies, true
 }
 
 func (m *slashMenu) update(c *composer) {
@@ -84,6 +126,12 @@ func (m *slashMenu) update(c *composer) {
 	query := strings.TrimLeft(string(c.text), " \t\r\n")
 	spelling, arg, hasArg := strings.Cut(query, " ")
 	name := canonicalSlashName(spelling)
+	copyMenu := name == "/copy" && c.copyReplies != nil
+	if m.copySnapshot != nil && !copyMenu {
+		m.dismissed = false
+		m.copySnapshot = nil
+		m.copyLabels = nil
+	}
 	if name != "/launch" || !hasArg {
 		m.launchRows = nil
 	}
@@ -120,12 +168,12 @@ func (m *slashMenu) update(c *composer) {
 		return
 	}
 	providerMenu := (name == "/provider" || name == "/login") && c.providerOptions != nil
-	argumentMenu := hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/copy" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
+	argumentMenu := copyMenu || hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
 		return
 	}
-	if m.dismissed || c.cursor != len(c.text) {
+	if m.dismissed || !copyMenu && c.cursor != len(c.text) {
 		return
 	}
 	if argumentMenu {
@@ -224,16 +272,25 @@ func (m *slashMenu) update(c *composer) {
 				}
 			}
 		} else if name == "/copy" {
-			if c.copyReplies == nil {
-				return
+			owner, replies := c.copyReplies()
+			if snap := m.copySnapshot; snap != nil && snap.query != arg {
+				snap.query, snap.moved = arg, false
+				if !snap.matches(owner, replies) {
+					m.copySnapshot = nil
+				}
 			}
-			replies := c.copyReplies()
-			if m.copyLabels == nil || !slices.Equal(replies, m.copySource) {
-				m.copySource = replies
+			if m.copySnapshot == nil {
+				s := &copyPickerSnapshot{session: owner, query: arg, hashes: make([]uint64, len(replies))}
+				for i, r := range replies {
+					s.hashes[i] = maphash.String(copyHashSeed, r)
+				}
+				m.copySnapshot = s
 				m.copyLabels = nil
 				for _, item := range copyTargets(replies) {
 					m.copyLabels = append(m.copyLabels, item.name)
 				}
+			} else if !m.copySnapshot.matches(owner, replies) {
+				return
 			}
 			filter := strings.ToLower(strings.TrimSpace(arg))
 			direct := slices.ContainsFunc(m.copyLabels, func(label string) bool { return strings.Contains(label, filter) })
@@ -397,6 +454,13 @@ func (c *composer) refreshServerMenu() bool {
 }
 
 func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata bool) []string {
+	if m.copySnapshot != nil && !m.dismissed && len(m.items) == 0 && width > 0 && height > 0 {
+		message := "no matching copy targets"
+		if m.copySnapshot.stale {
+			message = "copy targets changed or unavailable; edit to refresh"
+		}
+		return []string{clipPanelText(message, width)}
+	}
 	count := min(5, len(m.items), height-3)
 	if count < 1 || width < 1 {
 		return nil
@@ -481,6 +545,24 @@ func (c *composer) slashKey(k key) bool {
 		}
 		return true
 	}
+	if s := m.copySnapshot; s != nil {
+		switch k {
+		case '\t', '\r', '\n':
+			if strings.TrimSpace(s.query) == "" && !s.moved && k != '\t' {
+				return false
+			}
+			if _, ok := c.checkCopySnapshot(); !ok {
+				m.dismissed = false
+				return true
+			}
+		case 27:
+			if len(m.items) == 0 && !m.dismissed {
+				s.moved = false
+				m.dismissed = true
+				return true
+			}
+		}
+	}
 	if m.suffixVisible {
 		switch k {
 		case 27:
@@ -499,10 +581,16 @@ func (c *composer) slashKey(k key) bool {
 	}
 	switch k {
 	case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
+		if m.copySnapshot != nil {
+			m.copySnapshot.moved = true
+		}
 		delta := verticalDelta(k, c.pageRows)
 		m.selected = wrapSelection(m.selected, delta, len(m.items))
 	case 27:
 		m.dismissed = true
+		if m.copySnapshot != nil {
+			m.copySnapshot.moved = false
+		}
 		m.items = nil
 	case '\t', '\r', '\n':
 		item := m.items[m.selected]
@@ -517,6 +605,17 @@ func (c *composer) slashKey(k key) bool {
 		command := item.name
 		if m.command != "" {
 			command = m.command + " " + command
+		}
+		if m.command == "/copy" && m.copySnapshot != nil {
+			s, labels := m.copySnapshot, m.copyLabels
+			s.query = item.name
+			c.set(command)
+			c.slash.copySnapshot, c.slash.copyLabels = s, labels
+			if k == '\t' {
+				c.slash.update(c)
+				return true
+			}
+			return false
 		}
 		if k == '\t' {
 			if m.moreArguments || m.command == "" && item.takesArguments() {

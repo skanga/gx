@@ -91,7 +91,7 @@ type composer struct {
 	gatewayMethods    bool
 	gatewayKeys       []string
 	gatewayActiveKey  string
-	copyReplies       func() []string
+	copyReplies       func() (string, []string)
 	loadServers       func() []mcp.ServerCompletion
 	bound             []boundSkill
 	inline            *inlineSkills
