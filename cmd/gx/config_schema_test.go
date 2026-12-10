@@ -623,3 +623,33 @@ func TestPlacementLookup(t *testing.T) {
 		t.Fatal(scoped)
 	}
 }
+
+func TestConfigProviderEntriesAndWorkspaceMetadata(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	data := fmt.Sprintf(`{"$schema":"editor-hint","providers":{"local":{"model":"old","protocol":"chat"}},"workspaces":{%q:{"providers":{"local":{"model":"new"}}},"other":{"providers":{"local":{"model":"other"}}}}}`, dir)
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(code int, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "config"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1")
+		raw, _ := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code {
+			t.Fatalf("%v: %v %s", args, cmd.ProcessState, raw)
+		}
+		return string(raw)
+	}
+	if got := run(0, "get", "providers"); got != "providers.local.protocol=chat\nproviders.local.model=new\n" {
+		t.Fatal(got)
+	}
+	for _, key := range []string{"$schema", "workspaces", "workspaces.other"} {
+		if got := run(1, "get", key, "--json"); !strings.Contains(got, "ConfigKeyNotSet") {
+			t.Fatal(got)
+		}
+	}
+	if got := run(2, "unset", "providers.local.model", "--json"); !strings.Contains(got, "RefusedConfigSetting") {
+		t.Fatal(got)
+	}
+}

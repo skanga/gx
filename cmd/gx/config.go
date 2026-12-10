@@ -29,6 +29,9 @@ func savedExperiment(key string) bool {
 
 // These settings are inspected through config and changed by their owning command.
 var inspectedSettings = map[string]string{
+	"$schema":                    "",
+	"providers":                  "",
+	"workspaces":                 "use gx workspace",
 	profile.FirstCallToolChoice:  "",
 	"permission_mode":            "use /permissions in a session, or --permission-mode for one run",
 	"permission":                 "use /permissions in a session",
@@ -95,6 +98,10 @@ func storedConfigEntries(root, key string, global, workspace bool) ([]configEntr
 			entries = append(entries, configEntry{Key: name, Value: v, Origin: layer.origin, Workspace: layer.workspace, File: configSettingsPath(root)})
 		}
 		for name, value := range objectFields(layer.raw) {
+			if name == "$schema" || name == "workspaces" {
+				continue
+			}
+
 			if _, ok := inspectedSettings[name]; (ok || profile.WorkspaceBoolPreference(name) || name == "status_line" || name == "prompt_history" || name == "tool_placement") && name != "permission_mode" && (key == "" || name == key || strings.HasPrefix(key, name+".")) {
 				add(name, value)
 			}
@@ -441,6 +448,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	head, _, _ := strings.Cut(key, ".")
 	owner, inspected := inspectedSettings[head]
+	if head == "$schema" && key != head {
+		inspected = false
+	}
 	if len(words) > 1 && key != "prompt_history" && !inspected && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.ReviewModelSetting && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && !experimentalKey && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
@@ -906,7 +916,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				entries = append(entries, configEntry{key, v, "default", "", "", ""})
 			}
-			if inspected {
+			if inspected && head != "providers" {
 				positions := make(map[string]int)
 				unique := entries[:0]
 				for _, e := range entries {
@@ -918,7 +928,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					}
 				}
 				entries = unique
-			} else if key == "prompt_history" || experimentalKey || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey {
+			} else if head == "providers" || key == "prompt_history" || experimentalKey || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -985,7 +995,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	if workspace {
 		return fail("WorkspaceConfigWrite", "preferences apply to every workspace, so set and unset don't take --workspace")
 	}
-	if key == profile.FirstCallToolChoice {
+	if inspected && owner == "" {
 		owner = "edit " + configSettingsPath(root)
 	}
 	if inspected {

@@ -21,6 +21,7 @@
     "first_call_tool_choice": {"type":"string","enum":["auto","none"],"description":"Tool choice on the first unrestricted request of each turn."},
     "fast_mode_model_bound": {"type":"boolean","description":"Saved fast-mode model binding marker."},
     "yolo_acknowledged": {"type":"boolean","description":"Saved full-access acknowledgement."},
+    "providers": {"type":"object","description":"Named custom model connections."},
     "provider": {"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_-]{0,63}$","description":"Active provider for new sessions."},
     "models": {"type":"object","propertyNames":{"pattern":"^[A-Za-z][A-Za-z0-9_-]{0,63}$"},"additionalProperties":{"$ref":"#/$defs/modelName"},"description":"Selected model by provider name."},
     "model": {"$ref":"#/$defs/modelName","deprecated":true,"description":"Legacy gateway model preference."},

@@ -24,7 +24,7 @@ func TestCompletionCLI(t *testing.T) {
 		words []string
 		want  string
 	}{
-		{[]string{"config", "get", "provider"}, "provider\nprovider_order\nprovider_strict\n"},
+		{[]string{"config", "get", "provider"}, "provider\nprovider_order\nprovider_strict\nproviders\n"},
 		{[]string{"config", "set", "provider"}, "provider_strict\n"},
 		{[]string{"config", "unset", "sound."}, "sound.attention_required\nsound.max\nsound.turn_end\n"},
 		{[]string{"config", "get", "--global", "context_limits.project"}, "context_limits.project_instruction_file_bytes\ncontext_limits.project_instructions_total_bytes\n"},
