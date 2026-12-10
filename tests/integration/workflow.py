@@ -9392,9 +9392,10 @@ assert requests[-1]["reasoning"]["effort"] == "high"
 t.close(terminate=True)
 assert configure("get", "fast_mode")["entries"][0]["value"] is True
 t = Terminal(model="")
-assert "fixture · ⚡︎  gx> ".encode() in t.output
+assert "fixture · high · ⚡︎  gx> ".encode() in t.output
 check_fast_turn(t, True)
-assert requests[-1]["model"] == "fixture"
+assert requests[-1]["model"] == "fixture" and requests[-1]["reasoning"]["effort"] == "high"
+assert configure("unset", "effort")["changed"]
 # The Ctrl+P menu borrows the keyboard while the cursor stays inside the draft.
 os.write(t.fd, b"check draft\x1b[D\x1b[D\x1b[D\x10")
 t.expect(b"Model [1/2]> ")
@@ -9992,6 +9993,9 @@ assert configure("unset", "shortcuts.ctrl+3")["changed"]
 assert configure("unset", "shortcuts.alt+m")["changed"]
 assert configure("unset", "shortcuts.ctrl+2")["changed"]
 
+# The preset saved its effort. Exercise the speed-only launch flags independently.
+assert configure("get", "effort")["entries"][0]["value"] == "high"
+assert configure("unset", "effort")["changed"]
 t = Terminal(model="fixture", flags=["--fast"])
 assert "fixture · ⚡︎  gx> ".encode() in t.output
 t.close(terminate=True)
@@ -10025,6 +10029,8 @@ check_fast_turn(t, False)
 assert requests[-1]["model"] == "unlisted-local"
 t.close(terminate=True)
 
+assert configure("get", "effort")["entries"][0]["value"] == "minimal"
+assert configure("unset", "effort")["changed"]
 # Switch a live conversation, including picker cancellation and a failed catalog.
 protocol = "chat"
 def exchange(t, prompt):
