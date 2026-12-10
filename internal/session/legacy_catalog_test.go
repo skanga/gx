@@ -316,6 +316,39 @@ func TestInlineExecutionAcrossResume(t *testing.T) {
 	}
 }
 
+func TestLegacyInterruptedTurnWithOmittedFields(t *testing.T) {
+	for _, version := range []string{"1", "2"} {
+		t.Run(version, func(t *testing.T) {
+			root, repo := t.TempDir(), t.TempDir()
+			const id = "legacy-interrupted"
+			dir := filepath.Join(root, "sessions", id)
+			requireOK(t, os.MkdirAll(dir, 0700))
+			workspace, err := json.Marshal(repo)
+			requireOK(t, err)
+			header := `{"schema_version":` + version + `,"id":"legacy-interrupted","created_at_ms":1,"updated_at_ms":2,"conversation_language":"en","workspace_root":` + string(workspace) + `,"history_len":1,"history":[{"kind":"interrupted","user":{"text":"check"}}]}`
+			requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), []byte(header), 0600))
+			check := func() {
+				t.Helper()
+				d, err := Inspect(root, repo, id, 0)
+				requireOK(t, err)
+				if len(d.History) != 1 {
+					t.Fatalf("history = %+v", d.History)
+				}
+				turn := d.History[0]
+				if turn.Kind != "interrupted" || turn.User.Text != "check" || turn.Assistant != nil || turn.InterruptedTools == nil || turn.InterruptedTools.Completed == nil || len(turn.InterruptedTools.Completed) != 0 {
+					t.Fatalf("interrupted turn = %+v", turn)
+				}
+			}
+			check()
+			s, err := OpenStoredID(root, repo, id)
+			requireOK(t, err)
+			requireOK(t, s.Close())
+			requireOK(t, os.RemoveAll(dir))
+			check()
+		})
+	}
+}
+
 func TestInlineBackgroundCommandRecord(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
 	const id = "legacy-background"

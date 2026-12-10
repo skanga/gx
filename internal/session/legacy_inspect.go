@@ -383,6 +383,19 @@ func (m legacyHeader) readInlineTurns(importing bool, emit legacyEventSink) erro
 		if err := dec.Decode(turn); err != nil {
 			return ErrUnsupportedVersion
 		}
+		if m.Version <= 2 && turn.Kind == "interrupted" {
+			// Early snapshots could omit all three fields when interrupted
+			// before the assistant produced text or called a tool.
+			if turn.Assistant == nil {
+				turn.Assistant = json.RawMessage("null")
+			}
+			if turn.Call == nil {
+				turn.Call = json.RawMessage("null")
+			}
+			if turn.Completed == nil {
+				turn.Completed = []string{}
+			}
+		}
 		if turn.Kind == "background_command" {
 			if err := turn.restoreBackgroundRecord(); err != nil {
 				return err
