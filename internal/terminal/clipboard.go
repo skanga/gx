@@ -64,6 +64,7 @@ type clipboardBuffer struct {
 	data     bytes.Buffer
 	limit    int
 	overflow bool
+	stop     context.CancelFunc
 }
 
 func (b *clipboardBuffer) Write(p []byte) (int, error) {
@@ -71,6 +72,7 @@ func (b *clipboardBuffer) Write(p []byte) (int, error) {
 	b.data.Write(p[:n])
 	if n < len(p) {
 		b.overflow = true
+		b.stop()
 	}
 	return len(p), nil
 }
@@ -91,6 +93,8 @@ func readLocalClipboard(ctx context.Context, platform string, imageOnly bool) cl
 	if imageOnly {
 		return clipboardResult{notice: "no image found on clipboard"}
 	}
+	ctx, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
 	var cmd *exec.Cmd
 	switch platform {
 	case "linux":
@@ -100,19 +104,29 @@ func readLocalClipboard(ctx context.Context, platform string, imageOnly bool) cl
 	default:
 		return clipboardResult{notice: "Use your terminal's paste shortcut on this platform."}
 	}
-	out := clipboardBuffer{limit: pasteLimit}
-	diagnostic := clipboardBuffer{limit: 1024}
+	out := clipboardBuffer{limit: 16 << 20, stop: stop}
+	diagnostic := clipboardBuffer{limit: 1024, stop: stop}
 	cmd.Stdout, cmd.Stderr = &out, &diagnostic
 	cmd.WaitDelay = 250 * time.Millisecond
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(diagnostic.data.String())
+	err := cmd.Run()
+	if out.overflow {
+		return clipboardResult{notice: "clipboard text is larger than gx can paste"}
+	}
+	if diagnostic.overflow {
+		return clipboardResult{notice: "couldn't read the clipboard text"}
+	}
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return clipboardResult{notice: "couldn't read the clipboard: it took too long"}
+		}
+		msg := strings.Trim(diagnostic.data.String(), " \r\n\t")
 		var exit *exec.ExitError
 		if platform == "linux" && errors.As(err, &exit) && exit.ExitCode() == 1 && strings.HasPrefix(msg, "Error: target ") && strings.HasSuffix(msg, " not available") {
 			return clipboardResult{notice: "no image or text found on clipboard"}
 		}
 		return clipboardResult{notice: "couldn't read the clipboard text"}
 	}
-	if out.overflow {
+	if out.data.Len() > pasteLimit {
 		return clipboardResult{notice: pasteLimitNotice}
 	}
 	if out.data.Len() == 0 {
@@ -202,9 +216,12 @@ func writeClipboard(text string) bool {
 	default:
 		return false
 	}
-	cmd.Stdin = strings.NewReader(text)
+	input := strings.NewReader(text)
+	cmd.Stdin = input
 	cmd.WaitDelay = 250 * time.Millisecond
-	return cmd.Run() == nil
+	// os/exec ignores a broken stdin pipe when the helper exits successfully.
+	// strings.Reader.WriteTo advances only by the bytes the pipe accepted.
+	return cmd.Run() == nil && input.Len() == 0
 }
 
 func (t *Terminal) copyReply(target string, replies []string) {
