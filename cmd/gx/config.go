@@ -26,6 +26,7 @@ var experimentalConfigKeys = []string{profile.HooksSetting, profile.MonitorSetti
 
 // These settings are inspected through config and changed by their owning command.
 var inspectedSettings = map[string]string{
+	"permission_mode":            "use /permissions in a session, or --permission-mode for one run",
 	"permission":                 "use /permissions in a session",
 	"additional_directories":     "use gx workspace",
 	"enabledMcpjsonServers":      "use gx mcp approve or reject",
@@ -83,7 +84,7 @@ func storedConfigEntries(root, key string, global, workspace bool) ([]configEntr
 			entries = append(entries, configEntry{Key: name, Value: v, Origin: layer.origin, Workspace: layer.workspace, File: configSettingsPath(root)})
 		}
 		for name, value := range objectFields(layer.raw) {
-			if _, ok := inspectedSettings[name]; ok && (key == "" || name == key || strings.HasPrefix(key, name+".")) {
+			if _, ok := inspectedSettings[name]; ok && name != "permission_mode" && (key == "" || name == key || strings.HasPrefix(key, name+".")) {
 				add(name, value)
 			}
 		}
@@ -350,6 +351,45 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				return err
 			}
 			entries = append(entries, rawEntries...)
+		}
+		if key == "" || key == "permission_mode" {
+			repo, err := currentRepositoryRoot()
+			if err != nil {
+				return err
+			}
+			layers, err := profile.PermissionModeSettings(root, repo)
+			if err != nil {
+				return err
+			}
+			effective := op == "get" && !global && !workspace
+			if effective {
+				entries = append(entries, configEntry{Key: key, Value: "auto", Origin: "default"})
+			}
+			for _, layer := range layers {
+				if global && layer.Origin != "global" || workspace && layer.Origin != "workspace" {
+					continue
+				}
+				var value any = layer.Raw
+				if effective {
+					if layer.Mode() == "" {
+						continue
+					}
+					value = layer.Mode()
+				} else {
+					var raw string
+					if len(layer.Raw) > 0 && layer.Raw[0] == '"' && json.Unmarshal(layer.Raw, &raw) == nil {
+						value = raw
+					}
+				}
+				file := layer.File
+				if filepath.Base(file) == profile.SettingsFile {
+					file = configSettingsPath(root)
+				}
+				entries = append(entries, configEntry{Key: "permission_mode", Value: value, Origin: layer.Origin, Workspace: layer.Workspace, File: file})
+			}
+			if mode, env := permissionModeEnvironment(); !global && !workspace && profile.ValidMode(mode) {
+				entries = append(entries, configEntry{Key: "permission_mode", Value: mode, Origin: "env", Variable: env})
+			}
 		}
 		if key == "" || routingKey {
 			layers, err := profile.RoutingLayers(root, ".", global, workspace)

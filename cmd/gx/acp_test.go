@@ -205,6 +205,13 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 			}
 			check(request("session/resume", obj{"sessionId": sessionID}), "ask")
 			check(request("session/new", obj{"cwd": repo}), "ask")
+			destination := testutil.Workspace(t)
+			settings := fmt.Sprintf(`{"workspaces":{%q:{"permission_mode":"full-access"}}}`, destination)
+			if err := os.WriteFile(filepath.Join(storage, profile.SettingsFile), []byte(settings), 0600); err != nil {
+				t.Fatal(err)
+			}
+			check(request("session/new", obj{"cwd": destination}), "full-access")
+			check(request("session/new", obj{"cwd": repo}), "ask")
 		}()
 	}
 	if !slices.Equal(sent, []string{"remote.invalid unlisted high"}) {

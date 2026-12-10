@@ -33,7 +33,7 @@ import (
 type Options struct {
 	ReadCheckpointImage func(string) ([]byte, error)
 	LogFile             *string
-	StartingMode        func(hostMode string) (string, error)
+	StartingMode        func(hostMode, cwd string) (string, error)
 	ProviderNames       []string
 	NewProvider         func(string) *provider.Client
 	Storage             string
@@ -553,6 +553,18 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if s.opts.Storage == "" {
 			return nil, &rpcError{-32603, "Session store not available"}
 		}
+		startingMode := s.permissionMode
+		if s.opts.StartingMode != nil {
+			hostMode := ""
+			if s.embeddedClient {
+				hostMode = s.permissionMode
+			}
+			mode, err := s.opts.StartingMode(hostMode, cwd)
+			if err != nil {
+				return nil, &rpcError{-32602, err.Error()}
+			}
+			startingMode = mode
+		}
 		reloadInPlace := false
 		workspaceOnly := !a.Meta.FX.ProfileMCPServers
 		inventory, _ := mcp.SnapshotInventory(s.opts.Storage, cwd, servers, workspaceOnly)
@@ -615,15 +627,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			s.active = v
 			s.workspaceRoot = run.Workspace.Root
 		}
-		if s.opts.StartingMode != nil {
-			hostMode := ""
-			if s.embeddedClient {
-				hostMode = s.permissionMode
-			}
-			if mode, err := s.opts.StartingMode(hostMode); err == nil {
-				s.permissionMode = mode
-			}
-		}
+		s.permissionMode = startingMode
 		if s.permissionMode != "" && s.permissionMode != v.a.PermissionMode() {
 			if err := v.a.SetPermissionMode(s.permissionMode); err != nil {
 				return nil, &rpcError{-32603, err.Error()}

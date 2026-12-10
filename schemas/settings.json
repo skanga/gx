@@ -5,6 +5,7 @@
   "type": "object",
   "properties": {
     "permission": {"$ref":"#/$defs/permission_rules"},
+    "permission_mode": {"type":"string","description":"Default permission mode (ask, auto or full-access)."},
     "fast_mode_model_bound": {"type":"boolean","description":"Saved fast-mode model binding marker."},
     "yolo_acknowledged": {"type":"boolean","description":"Saved full-access acknowledgement."},
     "provider": {"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_-]{0,63}$","description":"Active provider for new sessions."},
@@ -124,6 +125,7 @@
     "workspace": {
       "type": "object",
       "properties": {
+        "permission_mode": {"$ref":"#/properties/permission_mode"},
         "permission": {"$ref":"#/$defs/permission_rules"},
         "review_model": {"$ref":"#/properties/review_model"},
         "experimental": {"$ref":"#/properties/experimental"},

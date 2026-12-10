@@ -82,4 +82,33 @@ func TestPermissionModeAcrossLaunches(t *testing.T) {
 	result("/allowlist global reset commands\n/quit\n", "")
 	check("", "ask")
 
+	canonical, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := json.Marshal(map[string]any{"permission_mode": "auto", "workspaces": map[string]any{canonical: map[string]string{"permission_mode": "YoLo"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), settings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	repo = filepath.Join(repo, "nested")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check("", "full-access")
+	if out := result("", "", "config", "get", "permission_mode", "--json"); !strings.Contains(out, `"origin":"workspace"`) || !strings.Contains(out, `"value":"full-access"`) {
+		t.Fatal(out)
+	}
+	if out := result("", "", "config", "get", "permission_mode", "--workspace", "--json"); !strings.Contains(out, `"value":"YoLo"`) {
+		t.Fatal(out)
+	}
+	t.Setenv("GX_PERMISSION_MODE", "ASK")
+	check("", "ask")
+	check("auto", "auto")
+	t.Setenv("GX_PERMISSION_MODE", "")
+	repo = t.TempDir()
+	check("", "ask") // Existing gx profile default takes precedence over global JSON.
+
 }

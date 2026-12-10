@@ -57,6 +57,25 @@ func repositoryRoot(start string) string {
 	}
 }
 
+func currentRepositoryRoot() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(repositoryRoot(cwd))
+}
+
+func permissionModeEnvironment() (string, string) {
+	if v := os.Getenv("GX_MODE"); v != "" {
+		return v, "GX_MODE"
+	}
+	v := os.Getenv("GX_PERMISSION_MODE")
+	if parsed := profile.CanonicalPermissionMode(v); parsed != "" {
+		v = parsed
+	}
+	return v, "GX_PERMISSION_MODE"
+}
+
 // Release builders can set the channel with -ldflags "-X main.buildChannel=dev".
 var buildChannel = "stable"
 
@@ -218,7 +237,8 @@ func run() error {
 		}
 		return err
 	})
-	mode := cli.String("mode", os.Getenv("GX_MODE"), "auto, ask or full-access")
+	envMode, _ := permissionModeEnvironment()
+	mode := cli.String("mode", envMode, "auto, ask or full-access")
 	cli.StringVar(mode, "permission-mode", *mode, "permission mode for this session")
 	for _, option := range []string{"ask", "auto", "full-access", "yolo"} {
 		value := option
@@ -568,7 +588,11 @@ func run() error {
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
 		if workflow || verb == "" || verb == "acp" && storage != "" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
-			saved, err := profile.PermissionMode(storage)
+			repo, err := currentRepositoryRoot()
+			if err != nil {
+				return err
+			}
+			saved, err := profile.WorkspacePermissionMode(storage, repo)
 			if err != nil && verb == "doctor" {
 				configErr = err
 				saved = "auto"
