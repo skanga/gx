@@ -101,6 +101,20 @@ func Open(root, authPath string) (*Workspace, error) {
 	return &Workspace{fetchCache: new(webfetch.Cache), jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: profilePathSpelling(authPath), hookTrustPath: filepath.Join(filepath.Dir(authPath), profile.HooksTrustFile), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
 }
 
+// ConfigureSandbox selects the runner policy for this launch and its children.
+func (w *Workspace) ConfigureSandbox(enabled bool) {
+	w.sandbox, w.sandboxErr = nil, nil
+	if !enabled {
+		return
+	}
+	cfg, err := runner.ReadConfig(filepath.Dir(w.hookTrustPath))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		w.sandboxErr = err
+		return
+	}
+	w.sandbox = &cfg
+}
+
 // OpenConfigured applies the profile and project defaults once at session startup.
 func OpenConfigured(root, authPath, storage, cwd string, launch profile.DirectoryLaunch) (*Workspace, error) {
 	w, err := Open(root, authPath)
@@ -116,13 +130,8 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	enabled, settingErr := profile.ExperimentalEnabled(storage, primary, profile.SandboxExecution)
 	if settingErr != nil {
 		w.sandboxErr = settingErr
-	} else if enabled {
-		cfg, err := runner.ReadConfig(storage)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			w.sandboxErr = err
-		} else {
-			w.sandbox = &cfg
-		}
+	} else {
+		w.ConfigureSandbox(enabled)
 	}
 	dirs, err := profile.SavedDirectories(storage, primary)
 	if errors.Is(err, profile.ErrInvalidDirectories) {

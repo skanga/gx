@@ -37,7 +37,7 @@ type askOverrides struct {
 	placement                    workspace.ToolPlacement
 	sessionTitles, cacheWarming  *bool
 	theme                        string
-	hooks                        *bool
+	hooks, sandbox               *bool
 	effort                       string
 	fast, ultra, strict, context *bool
 	limits                       map[string]uint64
@@ -49,19 +49,25 @@ func (o *askOverrides) set(raw string) error {
 		return errors.New("--config needs key=value, such as --config fast_mode=on")
 	}
 	if tool, ok := strings.CutPrefix(key, "tool_placement."); ok {
+		if !profile.IsMovableTool(tool) {
+			return askSettingError(key)
+		}
 		if !strings.EqualFold(value, "direct") && !strings.EqualFold(value, "toolbox") {
 			return fmt.Errorf("invalid value for %s: %s (use toolbox or direct)", key, value)
 		}
 		return o.placement.Set(tool + "=" + value)
 	}
-	if strings.HasPrefix(key, "shortcuts.") {
+	if chord, ok := strings.CutPrefix(key, "shortcuts."); ok && chord != "" {
 		return fmt.Errorf("can't change %s with --config; shortcuts are saved with gx config set, never for one run", key)
+	}
+	if slices.Contains(strings.Fields(configBoolKeys), key) {
+		return o.setBool(key, value)
 	}
 	switch key {
 	case "effort":
 		v, err := model.ParseEffort(value)
 		if err != nil {
-			return err
+			return fmt.Errorf("invalid value for effort: %s (use auto or an effort name such as high)", value)
 		}
 		o.effort = v
 	case profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting:
@@ -75,41 +81,110 @@ func (o *askOverrides) set(raw string) error {
 		o.limits[key] = n
 	case "theme":
 		if !profile.ValidThemeName(value) {
-			return fmt.Errorf("invalid value for theme: %s", value)
+			return fmt.Errorf("invalid value for theme: %s (use off for the terminal's own colors, fx for the default palette, light, dark, a built-in theme from /theme, or a theme from the profile themes directory or an enabled mod)", value)
 		}
 		o.theme = value
-	case profile.CacheWarming, profile.SessionTitles, "fast_mode", "ultrafast_mode", "provider_strict", "context", "experimental.hooks":
-		enabled := value == "on" || value == "true"
-		if !enabled && value != "off" && value != "false" {
-			return fmt.Errorf("invalid value for %s: %s (use true or false)", key, value)
-		}
-		switch key {
-		case profile.CacheWarming:
-			o.cacheWarming = &enabled
-		case profile.SessionTitles:
-			o.sessionTitles = &enabled
-		case "experimental.hooks":
-			o.hooks = &enabled
-		case "fast_mode":
-			o.fast = &enabled
-		case "ultrafast_mode":
-			o.ultra = &enabled
-		case "provider_strict":
-			o.strict = &enabled
-		case "context":
-			o.context = &enabled
-		}
+	case profile.UpdateChannel:
+		_, err := profile.ParseUpdateChannel(value)
+		return err
 	case "experimental.google", "experimental.mods":
 		return fmt.Errorf("can't change %s with --config; this setting is saved with gx config set, never for one run", key)
 	case "sandbox_team", "sandbox_project":
 		return fmt.Errorf("can't change %s with --config; the sandbox destination is saved with gx config set, never for one run", key)
 	default:
-		return fmt.Errorf("unsupported one-run setting %s", key)
+		return askSettingError(key)
 	}
 	return nil
 }
 
+// Headless requests accept the same boolean preferences as config set. Only
+// preferences consumed by a one-shot turn need state in this host.
+func (o *askOverrides) setBool(key, value string) error {
+	enabled := value == "on" || value == "true"
+	if !enabled && value != "off" && value != "false" {
+		return fmt.Errorf("invalid value for %s: %s (use true or false)", key, value)
+	}
+	switch key {
+	case profile.CacheWarming:
+		o.cacheWarming = &enabled
+	case profile.SessionTitles:
+		o.sessionTitles = &enabled
+	case profile.SandboxExecution:
+		o.sandbox = &enabled
+	case "experimental.hooks":
+		o.hooks = &enabled
+	case "fast_mode":
+		o.fast = &enabled
+	case "ultrafast_mode":
+		o.ultra = &enabled
+	case "provider_strict":
+		o.strict = &enabled
+	case "context":
+		o.context = &enabled
+	}
+	return nil
+}
+
+func askSettingError(key string) error {
+	head, _, nested := strings.Cut(key, ".")
+	names := configKeys(false)
+	top := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return strings.Contains(name, ".") })
+	slices.Sort(top)
+	if !slices.Contains(top, head) {
+		return unknownName("setting", head, nearestName(head, top, 2))
+	}
+	if nested && !slices.Contains([]string{"context_limits", "models", "permission", "providers", "shortcuts", "tool_placement", "workspaces"}, head) && !slices.Contains(names, key) {
+		children := slices.DeleteFunc(names, func(name string) bool { return !strings.HasPrefix(name, head+".") })
+		return unknownName("setting", key, nearestName(key, children, 2))
+	}
+	hint, known := inspectedSettings[head]
+	settings := configSettingsPath("~/.gx")
+	switch head {
+	case "model", "models", "codex_model", "grok_model":
+		hint = "use /model in a session"
+	case "provider":
+		hint = "use gx provider <name>"
+	case profile.CredentialSource:
+		hint = "use gx login"
+	case profile.ReviewModelSetting:
+		hint = "edit " + settings + ", or set GX_REVIEW_MODEL for one run"
+	case "context_limits":
+		hint = "use --context-limit for one run, or edit " + settings
+	case "provider_order":
+		hint = "use --provider-order for one run, or edit " + settings
+	case "sound", "status_line", "experimental", "prompt_history":
+		switch key {
+		case "sound":
+			hint = "set sound.attention_required, sound.max, or sound.turn_end"
+		case "status_line":
+			hint = "set status_line.context, status_line.session, or status_line.workspace"
+		case "experimental":
+			hint = "set experimental.hooks, experimental.monitor, or experimental.sandbox_execution"
+		case "prompt_history":
+			hint = "set prompt_history.enabled"
+		case profile.WorkspaceCaptureSetting:
+			hint = "edit " + settings
+		}
+	case "skill_symlink_authorities":
+		hint = "edit " + settings
+	case "tool_placement":
+		hint = "set tool_placement.<tool> to toolbox or direct, for one of " + strings.Join(profile.MovableTools(), ", ")
+	case "shortcuts":
+		hint = "set shortcuts.<chord> to a command such as /fast or a model preset, or unset it"
+	}
+	if known && hint == "" {
+		hint = "edit " + settings
+	}
+	if hint != "" {
+		return fmt.Errorf("can't change %s with --config; %s", key, hint)
+	}
+	return unknownName("setting", key, "")
+}
+
 func (o askOverrides) apply(w *workspace.Workspace) {
+	if o.sandbox != nil {
+		w.ConfigureSandbox(*o.sandbox)
+	}
 	maps.Copy(w.Placement, o.placement)
 	if o.context != nil {
 		w.OmitInstructions = !*o.context
@@ -146,7 +221,12 @@ type askOptions struct {
 }
 
 func (o *askOptions) flags(f *flag.FlagSet) {
-	f.Func("config", "override a setting for this request (key=value, repeatable)", o.overrides.set)
+	f.Func("config", "override a setting for this request (key=value, repeatable)", func(raw string) error {
+		if err := o.overrides.set(raw); err != nil {
+			return errors.New(escapeTranscript(err.Error(), false))
+		}
+		return nil
+	})
 	f.Func("image", "attach an image file (repeatable)", func(path string) error { o.imagePaths = append(o.imagePaths, path); return nil })
 	f.BoolFunc("json", "write one JSON result", func(string) error { o.json = true; o.events = false; return nil })
 	f.BoolFunc("stream-events", "stream lifecycle events as JSON lines", func(string) error { o.json = false; o.events = true; return nil })

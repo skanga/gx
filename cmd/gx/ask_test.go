@@ -52,10 +52,29 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	var in struct {
 		Messages []struct{ Role, Content string }
-		Tools    []struct{ Function struct{ Name string } }
+		Tools    []struct {
+			Function struct {
+				Name       string
+				Parameters struct{ Properties map[string]json.RawMessage }
+			}
+		}
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		return nil, err
+	}
+	if want := os.Getenv("GX_TEST_SHELL_RUNNER"); want != "" {
+		found := false
+		for _, tool := range in.Tools {
+			if tool.Function.Name == "shell" {
+				found = true
+				if (tool.Function.Parameters.Properties["runner"] != nil) != (want == "on") {
+					return nil, fmt.Errorf("unexpected runner field in shell schema, want %s", want)
+				}
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("missing shell tool")
+		}
 	}
 	if placement := os.Getenv("GX_TEST_READ_PLACEMENT"); placement != "" {
 		direct := false
@@ -225,6 +244,12 @@ func TestAskCLI(t *testing.T) {
 	}
 	const markdown = "# Heading\nA **bold** word, `code`, and [docs](https://example.com).\n"
 	t.Setenv("GX_TEST_FINAL_REPLY", markdown)
+	t.Setenv("GX_TEST_SHELL_RUNNER", "on")
+	invoke("", 0, "--no-save", "--config", "experimental.sandbox_execution=on", "--config", "status_line.context=false", "render")
+	t.Setenv("GX_TEST_SHELL_RUNNER", "off")
+	invoke("", 0, "--no-save", "--config", "experimental.sandbox_execution=on", "--config", "experimental.sandbox_execution=off", "render")
+	invoke("", 0, "--no-save", "render")
+	t.Setenv("GX_TEST_SHELL_RUNNER", "")
 	t.Setenv("GX_TEST_READ_PLACEMENT", "toolbox")
 	invoke("", 0, "--no-save", "--config", "tool_placement.read_file=TOOLBOX", "render")
 	t.Setenv("GX_TEST_READ_PLACEMENT", "direct")
@@ -351,6 +376,22 @@ func TestAskCLI(t *testing.T) {
 		}
 	}
 
+}
+
+func TestOneRunConfigDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ option, diagnostic string }{
+		{"fast_mdoe=true", "unknown setting fast_mdoe (did you mean fast_mode?)"},
+		{"sound.tur_end=on", "unknown setting sound.tur_end (did you mean sound.turn_end?)"},
+		{"permission_mode=ask", "can't change permission_mode with --config; use /permissions in a session, or --permission-mode for one run"},
+		{"status_line.context=x\ny", `invalid value for status_line.context: x\x0ay (use true or false)`},
+	} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--config", tc.option, "--no-save", "hello")
+		cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1")
+		output, err := cmd.CombinedOutput()
+		if err == nil || cmd.ProcessState.ExitCode() != 2 || !strings.Contains(string(output), tc.diagnostic) {
+			t.Fatalf("%q: %v %s", tc.option, err, output)
+		}
+	}
 }
 
 func TestAskPromptInput(t *testing.T) {
