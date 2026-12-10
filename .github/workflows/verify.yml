@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test sdk/durable.test.mjs sdk/journal.test.mjs sdk/chatgpt.test.mjs sdk/grok.test.mjs sdk/mcp.test.mjs sdk/models.test.mjs sdk/model-choice.test.mjs sdk/skills.test.mjs sdk/subscription.test.mjs sdk/xterm.test.mjs
+      - run: node --test sdk/browser-workspace.test.mjs sdk/durable.test.mjs sdk/journal.test.mjs sdk/chatgpt.test.mjs sdk/grok.test.mjs sdk/mcp.test.mjs sdk/models.test.mjs sdk/model-choice.test.mjs sdk/skills.test.mjs sdk/subscription.test.mjs sdk/xterm.test.mjs
       - name: Resume a Go SDK checkpoint under WebAssembly
         if: runner.os == 'Linux'
         run: |
@@ -39,6 +39,7 @@ jobs:
           env -i PATH="$PATH" HOME="$HOME" "$runner" "$RUNNER_TEMP/gx-sdk.test.wasm" -test.run '^TestMemorySessionCheckpointResume$' -test.v
           GOOS=js GOARCH=wasm go build -o "$RUNNER_TEMP/gx-acp.wasm" ./sdk/wasm
           node sdk/testdata/wasm-acp.mjs "$(dirname "$runner")/wasm_exec.js" "$RUNNER_TEMP/gx-acp.wasm"
+          python3 sdk/testdata/run-browser-turn.py "$(dirname "$runner")/wasm_exec.js" "$RUNNER_TEMP/gx-acp.wasm"
       - name: Exercise the browser SDK in Chrome
         if: runner.os == 'Linux'
         run: |

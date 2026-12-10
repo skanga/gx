@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>gx WebAssembly browser turn</title>
+<script src="/wasm_exec.js"></script>
+<script type="module">
+try {
+  const {checkBrowserTurn} = await import('./browser-turn.mjs');
+  const wasm = await WebAssembly.compileStreaming(fetch('/gx-acp.wasm'));
+  await checkBrowserTurn(wasm);
+  await fetch('/result', {method:'POST', body:'passed'});
+} catch (error) {
+  await fetch('/result', {method:'POST', body:String(error.stack ?? error)});
+}
+</script>

@@ -3,3 +3,4 @@ export { memory } from './durable.mjs';
 export { createMemoryPersistence, FxFencedError, FxJournalVersionError } from './memory-persistence.mjs';
 export { encodeXtermKeyEvent, xtermAdapter } from './xterm.mjs';
 export { serveACP } from './wasm.mjs';
+export { createWorkspaceFS } from './browser-workspace.mjs';
