@@ -523,6 +523,22 @@ func (a *Action) PermissionTool() string {
 	return a.Call.Name
 }
 
+// SkillPermissionTarget is the discovered skill name on open, or the submitted
+// source and optional skill selector on install. Execution keeps its resolved path.
+func (a *Action) SkillPermissionTarget() (string, bool) {
+	if a.skill != nil {
+		return a.skill.skill.Name, true
+	}
+	if a.install != nil && a.Call.Name == "install_skill" {
+		source := a.args["source"]
+		if selector, ok := a.args["skill"]; ok {
+			source += "#" + selector
+		}
+		return source, true
+	}
+	return "", false
+}
+
 // ReadRuleTarget returns the path fx matches for file inspection permissions.
 func (w *Workspace) ReadRuleTarget(a *Action) (string, bool) {
 	switch a.Call.Name {

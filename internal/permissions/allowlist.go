@@ -10,7 +10,7 @@ import (
 
 func toolPermission(name string) string {
 	switch name {
-	case "bash", "shell":
+	case "bash":
 		return "bash"
 	case "edit", "write_file", "edit_file":
 		return "edit"
@@ -20,7 +20,9 @@ func toolPermission(name string) string {
 		return "glob"
 	case "grep", "search", "grep_files":
 		return "grep"
-	case "skill", "terminal":
+	case "skill", "install_skill":
+		return "skill"
+	case "terminal", "shell", "toolbox", "subagent", "web_search", "read_tool_result", "vision", "monitor", "ask_user_question":
 		return name
 	default:
 		return ""
@@ -56,7 +58,7 @@ func RuleAllows(r profile.Rule, root string, a *workspace.Action) bool {
 		return false
 	}
 	if a.PermissionTool() == "shell" {
-		return within(root, a.Target) && r.Permission == "bash" && commandMatches(r.Pattern, a.ShellCommand())
+		return within(root, a.Target) && (r.Permission == "bash" || r.Permission == "shell") && commandMatches(r.Pattern, a.ShellCommand())
 	}
 	return r.Permission != "" && r.Permission == toolPermission(a.PermissionTool()) && r.Pattern == "*"
 }

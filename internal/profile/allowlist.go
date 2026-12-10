@@ -90,7 +90,7 @@ func legacyRuleScope(root, repo, scope string) ([]Rule, string, error) {
 		switch r.Permission {
 		case "bash", "url", "web_fetch":
 			valid = r.Pattern != ""
-		case "read", "edit", "glob", "grep", "skill", "terminal":
+		case "read", "edit", "glob", "grep", "skill", "terminal", "shell", "toolbox", "subagent", "web_search", "read_tool_result", "vision", "monitor", "ask_user_question":
 			valid = r.Pattern == "*"
 		}
 		if !valid || r.Action != "allow" {

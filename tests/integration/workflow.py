@@ -8317,9 +8317,10 @@ t.expect(b"Permission mode: auto (saved)")
 os.write(t.fd, b"/allowl\twor\tad\tto\twri\t")
 t.expect(b"gx> /allowlist workspace add tool write_file")
 os.write(t.fd, b"\r")
-t.expect(b'allow edit "*"')
+t.expect(b"workspace persistent allow rules:")
+t.expect(b"edit: workspace")
 os.write(t.fd, b"/allowlist workspace rem\tto\twri\r")
-t.expect(b"Configured rules: (none)")
+t.expect(b"workspace persistent allow rules: (none)")
 t.close()
 assert not requests
 

@@ -211,7 +211,7 @@ func (m *slashMenu) allowlistArguments(query string) {
 		options = "allow ask deny"
 		m.moreArguments = true
 	case "add tool", "remove tool":
-		options = "read_file write_file edit_file list_files search skill terminal"
+		options = "read_file write_file edit_file glob_files grep_files skill install_skill subagent"
 	case "reset":
 		options = "commands tools urls web-fetch-domains all"
 	}

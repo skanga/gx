@@ -57,6 +57,9 @@ func (g Grant) AllowsVisionTarget(target string) bool {
 }
 
 func Offer(root string, a *workspace.Action) Grant {
+	if target, ok := a.SkillPermissionTarget(); ok {
+		return Grant{kind: "skill", target: target}
+	}
 	switch a.PermissionTool() {
 	case "terminal":
 		return Grant{kind: "terminal"}
@@ -89,6 +92,9 @@ func (g Grant) AllowsFileTarget(tool, path string) bool {
 
 func (g Grant) Allows(a *workspace.Action) bool {
 	switch g.kind {
+	case "skill":
+		target, ok := a.SkillPermissionTarget()
+		return ok && target == g.target
 	case "terminal":
 		return a.PermissionTool() == "terminal"
 	case "shell":

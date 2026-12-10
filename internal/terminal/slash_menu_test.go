@@ -125,6 +125,9 @@ func TestAllowlistTabCompletion(t *testing.T) {
 		{"/allowlist reset web", "/allowlist reset web-fetch-domains"},
 		{"/allowlist add com", "/allowlist add command "},
 		{"/allowlist workspace add tool rea", "/allowlist workspace add tool read_file"},
+		{"/allowlist global add tool ins", "/allowlist global add tool install_skill"},
+		{"/allowlist remove tool su", "/allowlist remove tool subagent"},
+		{"/allowlist workspace add tool gr", "/allowlist workspace add tool grep_files"},
 		{"/allowlist remove tool ski", "/allowlist remove tool skill"},
 	} {
 		var c composer

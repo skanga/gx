@@ -1838,7 +1838,8 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	}
 	var configured profile.Rule
 	tool := action.PermissionTool()
-	if (tool == "shell" || tool == "skill" || tool == "terminal") && mode != "full-access" && a.Profile != "" {
+	skillTarget, skillAction := action.SkillPermissionTarget()
+	if (tool == "shell" || skillAction || tool == "terminal") && mode != "full-access" && a.Profile != "" {
 		rules, err := profile.EffectivePermissionRules(a.Profile, a.Workspace.Root)
 		if err != nil {
 			return false, "Cannot read configured permission rules: " + err.Error(), nil
@@ -1846,6 +1847,8 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		category, target := tool, action.Target
 		if tool == "shell" {
 			category, target = "bash", action.ShellCommand()
+		} else if skillAction {
+			category, target = "skill", skillTarget
 		}
 		configured = rules.MatchingRule(tool, category, target)
 		if configured.Action == "deny" {
@@ -1951,7 +1954,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	if retry == "" && mcpDecision == "allow" {
 		allowed, reason = true, "Configured MCP allow rule"
 	}
-	if !allowed && retry == "" && permissions.RuleAllows(configured, a.Workspace.Root, action) {
+	if !allowed && retry == "" && configured.Action == "allow" && (skillAction || permissions.RuleAllows(configured, a.Workspace.Root, action)) {
 		allowed = true
 		reason = "Configured allow rule: " + permissions.RuleText(configured)
 	}

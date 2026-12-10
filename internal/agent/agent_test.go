@@ -498,6 +498,45 @@ func TestConfiguredShellRuleMatchesExactWorkspaceCommand(t *testing.T) {
 	}
 }
 
+func TestInstallSkillUsesSourceAndSelectorForApproval(t *testing.T) {
+	a, store := newTestAgent(t, "ask")
+	a.Profile = store
+	const settings = `{"permission":{"skill":{"*":"ask","example/pack#lint":"allow"},"install_skill":{"example/pack#blocked":"deny"}}}`
+	if err := os.WriteFile(filepath.Join(store, "settings.json"), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var grant permissions.Grant
+	for _, tc := range []struct {
+		selector        string
+		allowed, prompt bool
+	}{
+		{"lint", true, false}, {"format", false, true}, {"blocked", false, false}, {"", false, true},
+	} {
+		args := map[string]string{"source": "example/pack"}
+		if tc.selector != "" {
+			args["skill"] = tc.selector
+		}
+		call := toolCall("install", "install_skill", args)
+		act, err := a.Workspace.Prepare(ctx, call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompt := false
+		a.Confirm = func(context.Context, ApprovalPrompt) (string, error) { prompt = true; return "no", nil }
+		ok, why, err := a.authorize(ctx, "ask", "", "", "", act, &permissions.Turn{}, true)
+		if err != nil || ok != tc.allowed || prompt != tc.prompt {
+			t.Fatalf("selector %q: allowed=%v prompted=%v reason=%q err=%v", tc.selector, ok, prompt, why, err)
+		}
+		if tc.selector == "lint" {
+			grant = permissions.Offer(a.Workspace.Root, act)
+		}
+		if grant.Allows(act) != (tc.selector == "lint") {
+			t.Fatalf("grant %q matched wrong selection %q", grant, tc.selector)
+		}
+	}
+}
+
 func TestConfiguredCommandWildcardAdmission(t *testing.T) {
 	a, _ := newTestAgent(t, "ask")
 	a.Profile = t.TempDir()
