@@ -1076,7 +1076,7 @@ func (t *Terminal) bindRequestSpeed(client *provider.Client, owner *session.Sess
 }
 
 func (t *Terminal) preferenceDirectory() string {
-	if t.Agent.Workspace != nil && t.Agent.Workspace.LaunchDirectory != "" {
+	if t.Agent != nil && t.Agent.Workspace != nil && t.Agent.Workspace.LaunchDirectory != "" {
 		return t.Agent.Workspace.LaunchDirectory
 	}
 	return t.Repo

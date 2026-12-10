@@ -596,7 +596,7 @@ func TestConfiguredCommandWildcardAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := profile.EditAllowlist(a.Profile, a.Workspace.Root, "workspace", "add", rule, ""); err != nil {
+	if err := profile.EditAllowlist(a.Profile, a.Workspace.LaunchDirectory, a.Workspace.Root, "workspace", "add", rule, ""); err != nil {
 		t.Fatal(err)
 	}
 	calls := []model.Call{

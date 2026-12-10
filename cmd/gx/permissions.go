@@ -5,8 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"slices"
 
 	"gx/internal/gateway"
@@ -66,16 +64,12 @@ func permissionLaunchFlags(cli *flag.FlagSet, fast, ultra, strict *bool) error {
 }
 
 func showPermissions(asJSON bool, mode, storage string, out io.Writer) error {
-	cwd, err := os.Getwd()
+	cwd, err := configLaunchDir()
 	if err != nil {
 		return err
 	}
 	warnSettings("gx:", storage)
-	repo, err := filepath.EvalSymlinks(repositoryRoot(cwd))
-	if err != nil {
-		return err
-	}
-	rules, err := profile.EffectivePermissionRules(storage, repo)
+	rules, err := profile.EffectivePermissionRules(storage, cwd, repositoryRoot(cwd))
 	if err != nil {
 		return err
 	}

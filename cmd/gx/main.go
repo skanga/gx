@@ -57,14 +57,6 @@ func repositoryRoot(start string) string {
 	}
 }
 
-func currentRepositoryRoot() (string, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(repositoryRoot(cwd))
-}
-
 func permissionModeEnvironment() (string, string) {
 	if v := os.Getenv("GX_MODE"); v != "" {
 		return v, "GX_MODE"
@@ -596,11 +588,11 @@ func run() error {
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
 		if workflow || verb == "" || verb == "acp" && storage != "" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
-			repo, err := currentRepositoryRoot()
+			dir, err := configLaunchDir()
 			if err != nil {
 				return err
 			}
-			saved, err := profile.WorkspacePermissionMode(storage, repo)
+			saved, err := profile.WorkspacePermissionMode(storage, dir)
 			if err != nil && verb == "doctor" {
 				configErr = err
 				saved = "auto"

@@ -137,8 +137,8 @@ func (rules PermissionRules) denyAllFor(tool, permission string) bool {
 
 // EffectivePermissionRules reads the user's ordered permission settings. A workspace
 // entry replaces the profile setting. The gx allowlist remains the fallback.
-func EffectivePermissionRules(storage, repo string) (PermissionRules, error) {
-	layers, err := readSettingsLayers(storage, repo)
+func EffectivePermissionRules(storage, launchDir, repo string) (PermissionRules, error) {
+	layers, err := readSettingsLayers(storage, launchDir)
 	if err != nil {
 		return nil, err
 	}
@@ -148,8 +148,8 @@ func EffectivePermissionRules(storage, repo string) (PermissionRules, error) {
 
 // AllowlistView reports which rules are visible in this scope and whether
 // workspace rules take precedence over a populated global scope.
-func AllowlistView(storage, repo, scope string) (rules PermissionRules, shadowed bool, err error) {
-	layers, err := readSettingsLayers(storage, repo)
+func AllowlistView(storage, launchDir, repo, scope string) (rules PermissionRules, shadowed bool, err error) {
+	layers, err := readSettingsLayers(storage, launchDir)
 	if err != nil {
 		return nil, false, err
 	}

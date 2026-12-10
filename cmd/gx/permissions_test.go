@@ -116,10 +116,6 @@ func TestPermissionModeAcrossLaunches(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "settings.json"), settings, 0600); err != nil {
 		t.Fatal(err)
 	}
-	repo = filepath.Join(repo, "nested")
-	if err := os.Mkdir(repo, 0700); err != nil {
-		t.Fatal(err)
-	}
 	check("", "full-access")
 	if out := result("", "", "config", "get", "permission_mode", "--json"); !strings.Contains(out, `"origin":"workspace"`) || !strings.Contains(out, `"value":"full-access"`) {
 		t.Fatal(out)
@@ -127,12 +123,39 @@ func TestPermissionModeAcrossLaunches(t *testing.T) {
 	if out := result("", "", "config", "get", "permission_mode", "--workspace", "--json"); !strings.Contains(out, `"value":"YoLo"`) {
 		t.Fatal(out)
 	}
+	// Each launch directory selects its own workspace settings.
+	repo = filepath.Join(repo, "nested")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check("", "ask") // Saved gx global mode.
+	if err := os.Remove(filepath.Join(home, profile.ModeFile)); err != nil {
+		t.Fatal(err)
+	}
+	check("", "auto")
+	if out := result("", "", "config", "get", "permission_mode", "--json"); !strings.Contains(out, `"origin":"global"`) {
+		t.Fatal(out)
+	}
+	settings, err = json.Marshal(map[string]any{"permission_mode": "auto", "workspaces": map[string]any{
+		canonical:                          map[string]string{"permission_mode": "YoLo"},
+		filepath.Join(canonical, "nested"): map[string]string{"permission_mode": "ask"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), settings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("", "ask")
+	if out, err := run("", "", "ask", "--json", "--no-save", "inspect file"); err == nil || !strings.Contains(out, "NonInteractivePermissionRequired") {
+		t.Fatal(out, err)
+	}
 	t.Setenv("GX_PERMISSION_MODE", "ASK")
 	check("", "ask")
 	check("auto", "auto")
 	t.Setenv("GX_PERMISSION_MODE", "")
 	repo = t.TempDir()
-	check("", "ask") // Existing gx profile default takes precedence over global JSON.
+	check("", "auto")
 
 }
 
@@ -198,6 +221,30 @@ func TestPermissionInspectionUsesWorkspaceSettings(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, profile.RulesFile)); !os.IsNotExist(err) {
 		t.Fatal("unexpected legacy allowlist", err)
+	}
+	root := repo
+	repo = filepath.Join(repo, "nested")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	out = run("", "permissions", "--json")
+	if err := json.Unmarshal([]byte(out), &snapshot); err != nil || !slices.Equal(snapshot.Rules, []profile.Rule{{Permission: "read", Pattern: "*", Action: "allow"}}) {
+		t.Fatal(out, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sample.txt"), []byte("from fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out := run("", "ask", "--ask", "--no-save", "inspect file"); !strings.Contains(out, "Verified.") {
+		t.Fatal(out)
+	}
+	out = run("/allowlist add command pwd\n/allowlist view effective\n/quit\n")
+	if !strings.Contains(out, "commands:\n    pwd") || strings.Contains(out, "echo three") {
+		t.Fatal(out)
+	}
+	repo = root
+	out = run("", "permissions", "--json")
+	if err := json.Unmarshal([]byte(out), &snapshot); err != nil || !slices.Equal(snapshot.Rules, want) {
+		t.Fatal(out, err)
 	}
 
 }

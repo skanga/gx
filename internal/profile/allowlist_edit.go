@@ -12,11 +12,11 @@ import (
 
 // EditAllowlist changes the selected settings scope under the settings writer
 // lock. Older gx profiles keep their allowlist file until settings take over.
-func EditAllowlist(storage, repo, scope, op string, rule Rule, group string) error {
+func EditAllowlist(storage, launchDir, repo, scope, op string, rule Rule, group string) error {
 	_, err := editSettings(storage, nil, true, func(doc map[string]any) (bool, error) {
 		node := doc
 		workspaces, _ := doc["workspaces"].(map[string]any)
-		key := WorkspaceKey(workspaces, repo)
+		key := WorkspaceKey(workspaces, launchDir)
 		if scope == "workspace" {
 			if doc["workspaces"] != nil && workspaces == nil {
 				return false, ErrInvalidSettingsFormat

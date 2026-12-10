@@ -525,11 +525,11 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			entries = append(entries, rawEntries...)
 		}
 		if key == "" || key == "permission_mode" {
-			repo, err := currentRepositoryRoot()
+			dir, err := configLaunchDir()
 			if err != nil {
 				return err
 			}
-			layers, err := profile.PermissionModeSettings(root, repo)
+			layers, err := profile.PermissionModeSettings(root, dir)
 			if err != nil {
 				return err
 			}
