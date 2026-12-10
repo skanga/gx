@@ -22,7 +22,13 @@ type toolCount struct {
 	added, removed int
 }
 
+type mcpToolRow struct {
+	index, calls int
+}
+
 type toolGroup struct {
+	mcpRows                      map[string]mcpToolRow
+	liveMCPRow                   bool
 	palette                      syntax.Palette
 	exploration                  map[string]*explorationRow
 	webRows                      map[int]bool
@@ -199,6 +205,18 @@ func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, resul
 	if status == "completed" {
 		g.count(activity.Kind).n++
 		g.lastToolboxFailures = 0
+		if activity.Kind == "mcp" {
+			if g.mcpRows == nil {
+				g.mcpRows = make(map[string]mcpToolRow)
+			}
+			if row, ok := g.mcpRows[activity.Key]; ok {
+				row.calls++
+				g.mcpRows[activity.Key] = row
+				g.rows[row.index] = fmt.Sprintf("%s ×%d", label, row.calls)
+				return
+			}
+			g.mcpRows[activity.Key] = mcpToolRow{index: len(g.rows), calls: 1}
+		}
 	} else {
 		verb := "Failed"
 		switch status {
@@ -550,6 +568,12 @@ func (g toolGroup) text(collapsed bool) string {
 func (t *Terminal) observeTool(c model.Call, target, status, result string, edit *session.EditSummary, live bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.group.liveMCPRow {
+		t.group.liveMCPRow = false
+		if status == "deferred" && !t.viewerOpen {
+			t.publishGroupLocked()
+		}
+	}
 	if status == "deferred" {
 		if live && t.raw && !t.collapseTools {
 			t.progress.phase = ""
@@ -575,6 +599,14 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 				t.progress.phase = t.group.shellActivity(sh)
 			} else if activity, ok := workspace.DescribeToolboxActivity(c, "started", ""); ok {
 				t.progress.phase = strings.TrimSpace(activity.Verb + " " + statusLine(activity.Subject, 100))
+				if row, ok := t.group.mcpRows[activity.Key]; activity.Kind == "mcp" && ok && !t.viewerOpen {
+					saved := t.group.rows[row.index]
+					t.group.rows[row.index] = fmt.Sprintf("%s ×%d", t.progress.phase, row.calls+1)
+					t.publishGroupLocked()
+					t.group.rows[row.index] = saved
+					t.group.liveMCPRow = true
+					t.progress.phase = ""
+				}
 			} else if c.Name == "monitor" {
 				t.progress.phase = monitorRow(c.Arguments, status)
 			} else if c.Name == "web_search" {

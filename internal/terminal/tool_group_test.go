@@ -226,3 +226,19 @@ func TestDeniedToolboxCallsPreserveReason(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRepeatedMCPCallsKeepTheirFirstRow(t *testing.T) {
+	var g toolGroup
+	slack := model.Call{Name: "mcp_slack_read_thread", MCPServer: "slack", MCPTool: "read_thread"}
+	notes := model.Call{Name: "mcp_notes_read_thread", MCPServer: "notes", MCPTool: "read_thread"}
+	g.add(slack, "", "completed", "", nil)
+	g.add(notes, "", "completed", "", nil)
+	g.add(slack, "", "error", "rate limited", nil)
+	for i := 0; i < 3; i++ {
+		g.add(slack, "", "completed", "", nil)
+	}
+	want := "● Used MCP tools\n├ Used Slack to read thread ×4\n├ Used Notes to read thread\n└ Couldn't use Slack to read thread\n"
+	if got := g.text(false); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

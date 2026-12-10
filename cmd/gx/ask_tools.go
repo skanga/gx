@@ -216,7 +216,11 @@ func (r askToolRow) text(width int, color bool) string {
 		}
 	}
 	if r.count > 1 {
-		suffix += fmt.Sprintf(" · %d %s", r.count, unit)
+		if r.kind == "mcp" {
+			suffix = fmt.Sprintf(" ×%d", r.count)
+		} else {
+			suffix += fmt.Sprintf(" · %d %s", r.count, unit)
+		}
 	}
 	if suffix != "" {
 		room := width - uniseg.StringWidth(askPlainText.Replace(suffix))

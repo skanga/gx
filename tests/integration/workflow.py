@@ -14859,6 +14859,30 @@ assert b"Used Fixture to echo" in t.output
 assert b"STDIO_ECHO_OK" not in t.output
 t.close(terminate=True)
 
+# A failed repeat stays visible beside the successful calls to the same tool.
+repeat_cfg = dict(cfg, env=dict(cfg["env"], MODE="shell-call"))
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": repeat_cfg}}))
+steps = [("toolbox", {"run": alias, "arguments": dict(typed, text=str(i))}) for i in range(4)]
+steps.append(("toolbox", {"run": alias, "arguments": dict(typed, fail=True)}))
+for ask in (True, False):
+    requests.clear()
+    if ask:
+        t = Terminal(flags=("ask", "--yolo", "--no-save", "--no-color", "Repeat the echo call."),
+                     first_output=b"gx ask --help", extra_env={"TERM": "xterm-256color"})
+    else:
+        t = Terminal(flags=("--full-access",))
+        t.send(b"Repeat the echo call.")
+    t.expect("Using Fixture to echo ×3".encode())
+    t.expect("Used Fixture to echo ×4".encode())
+    t.expect(b"Couldn't use Fixture to echo")
+    t.expect(b"Session continued.")
+    t.close(finished=ask)
+t = Terminal(resume=True, first_output=b"Session continued.")
+assert t.output.count("Used Fixture to echo ×4".encode()) == 1
+assert b"Couldn't use Fixture to echo" in t.output
+t.close(terminate=True)
+mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
+
 # Server lists apply both to the provider menu and to an explicit toolbox run.
 for servers, reaches in [([], False), (["fixture"], True)]:
     agent_dir = repo / ".gx" / "agents" / "mcp-reviewer"
