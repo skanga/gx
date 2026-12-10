@@ -1503,6 +1503,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             choice = {"delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}
             self.mcp_reply(200, ("data: " + json.dumps({"choices": [choice]}) + "\n\ndata: [DONE]\n\n").encode(), "text/event-stream")
             return
+        if prompt in ("Make the first ID fixture edit.", "Repeat the first ID fixture edit.", "Make the second ID fixture edit."):
+            requests.append(request)
+            old, new = ("two", "three") if prompt == "Make the second ID fixture edit." else ("one", "two")
+            args = {"path": "resumed-edit.txt", "old_string": old, "new_string": new}
+            self.mcp_reply(200, chat_tool_batch([("edit-id", "edit_file", args)]), "text/event-stream")
+            return
         if prompt == "Read the call ID fixtures.":
             requests.append(request)
             calls = []
@@ -12717,6 +12723,37 @@ t = Terminal(flags=("--resume", result["session_id"]))
 assert b"Session continued." in t.output and b"summary_request>" not in t.output
 t.close()
 steps = []
+
+# A provider can reuse an ID for a different edit after a terminal restart.
+requests.clear()
+edit_fixture = repo / "resumed-edit.txt"
+edit_fixture.write_text("one\n")
+edit_env = {"GX_HOME": str(tmp / "resumed-edit-state"), "GX_MODE": "ask"}
+for resume, prompt, before, after in [
+    (False, b"Make the first ID fixture edit.", "one", "two"),
+    (True, b"Make the second ID fixture edit.", "two", "three"),
+]:
+    t = Terminal(resume=resume, extra_env=edit_env)
+    if resume:
+        start = len(t.output)
+        t.send(b"Repeat the first ID fixture edit.")
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+        assert b"Apply this change?" not in t.output[start:] and edit_fixture.read_text() == "two\n"
+    t.send(prompt)
+    t.expect(b"Apply this change?")
+    assert edit_fixture.read_text() == before + "\n"
+    t.send(b"")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert edit_fixture.read_text() == after + "\n"
+    t.close()
+history = requests[-1]["messages"]
+edit_calls = [c for m in history for c in m.get("tool_calls", [])]
+assert [json.loads(c["function"]["arguments"])["new_string"] for c in edit_calls] == ["two", "two", "three"]
+edit_ids = [c["id"] for c in edit_calls]
+assert edit_ids[:2] == ["edit-id", "edit-id"] and edit_ids[2] != "edit-id", edit_ids
+assert [m["tool_call_id"] for m in history if m["role"] == "tool"] == edit_ids
 
 requests.clear()
 expected_ids = ["same", "gx_call_2", "gx_call_3", "gx_call_4", "gx_call_5", "gx_call_1"]

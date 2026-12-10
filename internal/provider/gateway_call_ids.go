@@ -59,13 +59,13 @@ func newGatewayCallIDs(ctx context.Context, history []model.Message) gatewayCall
 
 func gatewayRequestArguments(raw string) string {
 	var wrapper map[string]json.RawMessage
-	if !jsonwire.ValidWithinDepth(raw, 256) || json.Unmarshal([]byte(raw), &wrapper) != nil || len(wrapper) != 1 {
+	if !jsonwire.ValidWithinDepth(raw, 64) || json.Unmarshal([]byte(raw), &wrapper) != nil || len(wrapper) != 1 {
 		return raw
 	}
 	nested := wrapper["request"]
 	if len(nested) > 0 && nested[0] == '"' {
 		var encoded string
-		if json.Unmarshal(nested, &encoded) == nil {
+		if json.Unmarshal(nested, &encoded) == nil && jsonwire.ValidWithinDepth(encoded, 64) {
 			nested = json.RawMessage(strings.TrimSpace(encoded))
 		}
 	}
@@ -75,13 +75,23 @@ func gatewayRequestArguments(raw string) string {
 	return raw
 }
 
+func sameRepeatArguments(left, right string) bool {
+	// encoding/json accepts at most 10,000 nested containers. The smaller
+	// tool request limit applies only when taking off a request wrapper.
+	const maxJSONDepth = 10000
+	if left == right || gatewayArgumentsEqualWithinDepth(left, right, maxJSONDepth) {
+		return true
+	}
+	l, r := gatewayRequestArguments(left), gatewayRequestArguments(right)
+	return (l != left || r != right) && gatewayArgumentsEqualWithinDepth(l, r, maxJSONDepth)
+}
+
 func (ids *gatewayCallIDs) restoreRepeat(source string, call *model.Call) {
 	if call.ArgumentError != "" {
 		return
 	}
 	for _, prior := range ids.earlier[source] {
-		if prior.Name == call.Name && prior.ArgumentError == "" && (gatewayArgumentsEqual(prior.Arguments, call.Arguments) ||
-			gatewayArgumentsEqual(gatewayRequestArguments(prior.Arguments), gatewayRequestArguments(call.Arguments))) {
+		if prior.Name == call.Name && prior.ArgumentError == "" && sameRepeatArguments(prior.Arguments, call.Arguments) {
 			call.GatewayRepeatOf = source
 			delete(ids.earlier, source)
 			return
@@ -125,7 +135,11 @@ func (ids *gatewayCallIDs) call(source string, hosted bool) string {
 // Gateway can announce a provisional ID, then finish the same call under
 // another ID. Compare decoded values without rounding integer arguments.
 func gatewayArgumentsEqual(left, right string) bool {
-	if !jsonwire.ValidWithinDepth(left, 256) || !jsonwire.ValidWithinDepth(right, 256) {
+	return gatewayArgumentsEqualWithinDepth(left, right, 256)
+}
+
+func gatewayArgumentsEqualWithinDepth(left, right string, depth int) bool {
+	if !jsonwire.ValidWithinDepth(left, depth) || !jsonwire.ValidWithinDepth(right, depth) {
 		return false
 	}
 	if left == right {

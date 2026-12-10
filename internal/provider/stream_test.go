@@ -757,3 +757,23 @@ func TestResponsesReusedIDsAcrossTurns(t *testing.T) {
 		}
 	}
 }
+
+func TestRepeatedCallArgumentDepth(t *testing.T) {
+	for _, depth := range []int{62, 63, 300} {
+		value := strings.Repeat("[", depth) + strings.Repeat("]", depth)
+		bare := `{"a":` + value + "}"
+		encoded, err := json.Marshal(bare)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameRepeatArguments(bare, `{ "a" : `+value+" }") {
+			t.Errorf("depth %d: equivalent unwrapped arguments did not match", depth)
+		}
+		if sameRepeatArguments(bare, `{"request":`+bare+"}") != (depth+2 <= 64) {
+			t.Errorf("depth %d: object wrapper depth check", depth)
+		}
+		if sameRepeatArguments(bare, `{"request":`+string(encoded)+"}") != (depth+1 <= 64) {
+			t.Errorf("depth %d: encoded wrapper depth check", depth)
+		}
+	}
+}
