@@ -4,6 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"path/filepath"
+	"strings"
+
+	"gx/internal/profile"
 
 	"gx/internal/filelock"
 )
@@ -138,9 +142,12 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, ac
 		}
 		latest = candidate
 	}
-	latest.TeamID, latest.TeamSlug, latest.Preferred = id, selected.Slug, true
+	latest.TeamID, latest.TeamSlug, latest.Preferred = id, selected.Slug, false
 	if err := writeLogin(path, latest); err != nil {
 		return TeamSwitch{}, err
+	}
+	if _, err := profile.SetGatewayCredentialSource(filepath.Dir(path), "fx_login"); err != nil {
+		warning = strings.TrimSpace(warning + "\nCould not save the Gateway credential preference: " + err.Error())
 	}
 	return TeamSwitch{selected, model, warning}, nil
 }

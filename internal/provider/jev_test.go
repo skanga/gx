@@ -5,15 +5,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"gx/internal/model"
 )
 
 func TestJevReviewRoutes(t *testing.T) {
-	t.Setenv("GX_HOME", t.TempDir())
+	root := t.TempDir()
+	t.Setenv("GX_HOME", root)
+	if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(`{"credential_source":"ai_gateway_api_key"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("AI_GATEWAY_API_KEY", "gateway-key")
-	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	t.Setenv("VERCEL_OIDC_TOKEN", "competing-oidc")
 	t.Setenv("GX_GATEWAY_BASE_URL", "http://127.0.0.1:4321")
 	t.Setenv("TYPESAFE_BASE_URL", "http://127.0.0.1:4321/direct")
 	call := model.Call{ID: "pending", Name: "read_file", Arguments: `{ "path": "go.mod" }`}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/profile"
 	"gx/internal/safepath"
 )
 
@@ -82,8 +83,12 @@ func (a RequestAuth) RenewRejectedLogin(ctx context.Context) (RequestAuth, bool)
 // StoredLoginChanged checks only the login file while an interactive turn
 // waits. An absent login must not trigger repeated keychain lookups.
 func StoredLoginChanged(ctx context.Context, previous string) bool {
+	source, err := gatewayPreference()
+	if err != nil || source != "" && source != "fx_login" {
+		return false
+	}
 	s, ok, err := savedLoginCredential(ctx, false)
-	if err != nil || !ok || !s.Preferred && (os.Getenv("VERCEL_OIDC_TOKEN") != "" || os.Getenv("AI_GATEWAY_API_KEY") != "") {
+	if err != nil || !ok || source == "" && !s.Preferred && (os.Getenv("VERCEL_OIDC_TOKEN") != "" || os.Getenv("AI_GATEWAY_API_KEY") != "") {
 		return false
 	}
 	return fmt.Sprintf("%x", (RequestAuth{Key: s.Access, Team: s.TeamID}).Fingerprint()) != previous
@@ -98,26 +103,74 @@ func LocalCredential() (key, source string, err error) {
 	auth, err := resolveCredential(context.Background(), false)
 	return auth.Key, auth.Source, err
 }
-func resolveCredential(ctx context.Context, refresh bool) (RequestAuth, error) {
-	envKey, source := os.Getenv("VERCEL_OIDC_TOKEN"), "Vercel OIDC"
-	if envKey == "" {
-		envKey, source = os.Getenv("AI_GATEWAY_API_KEY"), "API key"
-	}
-	if envKey != "" {
-		// An explicit team switch selects the saved login even when an environment key exists.
-		s, ok, _ := savedLoginCredential(ctx, false)
-		if !ok || !s.Preferred {
-			return RequestAuth{Key: envKey, Source: source}, nil
+func gatewayPreference() (string, error) {
+	// Stateless editor sessions can authenticate with the environment alone.
+	if os.Getenv("GX_HOME") == "" {
+		if _, err := os.UserConfigDir(); err != nil {
+			return "", nil
 		}
 	}
-	if s, ok, err := savedLoginCredential(ctx, refresh); err != nil {
+	path, err := keyPath()
+	if err != nil {
+		return "", err
+	}
+	source, err := profile.SavedCredentialSource(filepath.Dir(path))
+	if profile.IsGatewayCredentialSource(source) {
+		return source, err
+	}
+	return "", err
+}
+
+func resolveCredential(ctx context.Context, refresh bool) (RequestAuth, error) {
+	preferred, err := gatewayPreference()
+	if err != nil {
 		return RequestAuth{Source: "unavailable"}, err
-	} else if ok {
-		return RequestAuth{Key: s.Access, Source: "Vercel login", Team: s.TeamID, loginID: s.ID}, nil
+	}
+	missing := RequestAuth{Source: "missing"}
+	for _, env := range []struct{ source, name, label string }{
+		{"vercel_oidc_token", "VERCEL_OIDC_TOKEN", "Vercel OIDC"},
+		{"ai_gateway_api_key", "AI_GATEWAY_API_KEY", "API key"},
+	} {
+		if preferred != "" && preferred != env.source {
+			continue
+		}
+		if key := os.Getenv(env.name); key != "" {
+			if preferred == "" {
+				// Older profiles record an explicit team choice on the login itself.
+				if s, ok, _ := savedLoginCredential(ctx, false); ok && s.Preferred {
+					break
+				}
+			}
+			return RequestAuth{Key: key, Source: env.label}, nil
+		}
+		if preferred == env.source {
+			return missing, nil
+		}
+	}
+	var loginErr error
+	if preferred != "stored_key" {
+		s, ok, err := savedLoginCredential(ctx, refresh)
+		if err == nil && ok {
+			return RequestAuth{Key: s.Access, Source: "Vercel login", Team: s.TeamID, loginID: s.ID}, nil
+		}
+		loginErr = err
+		if preferred == "fx_login" {
+			if err != nil {
+				return RequestAuth{Source: "unavailable"}, err
+			}
+			return missing, nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return RequestAuth{Source: "unavailable"}, err
 	}
 	key, source, err := storedKey(ctx)
+	if key == "" && err == nil && loginErr != nil {
+		return RequestAuth{Source: "unavailable"}, loginErr
+	}
 	return RequestAuth{Key: key, Source: source}, err
 }
+
 func storedKey(ctx context.Context) (key, source string, err error) {
 	return readProfileKey(ctx, KeyFile)
 }

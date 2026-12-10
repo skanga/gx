@@ -49,3 +49,31 @@ func SetGoogleCredentialSource(storage, source string) (bool, error) {
 		return !exists || old != source, nil
 	})
 }
+
+// SetGatewayCredentialSource remembers a Gateway choice, or clears it on logout.
+func SetGatewayCredentialSource(storage, source string) (bool, error) {
+	if source != "" && !IsGatewayCredentialSource(source) {
+		return false, errors.New("unrecognized Gateway credential source")
+	}
+	return editSettings(storage, nil, source != "", func(doc map[string]any) (bool, error) {
+		old, _ := doc[CredentialSource].(string)
+		if source == "" {
+			if !IsGatewayCredentialSource(old) {
+				return false, nil
+			}
+			delete(doc, CredentialSource)
+		} else {
+			doc[CredentialSource] = source
+		}
+		return old != source, nil
+	})
+}
+
+func IsGatewayCredentialSource(source string) bool {
+	switch source {
+	case "fx_login", "stored_key", "ai_gateway_api_key", "vercel_oidc_token":
+		return true
+	default:
+		return false
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/profile"
 	"gx/internal/safepath"
 )
 
@@ -270,6 +271,11 @@ func processSignOuts(ctx context.Context, logout bool) (result LogoutResult, err
 		result.Unconfirmed = loadErr != nil
 	} else if loadErr != nil && !errors.Is(loadErr, os.ErrNotExist) {
 		return result, loadErr
+	}
+	if logout {
+		if _, err := profile.SetGatewayCredentialSource(root, ""); err != nil {
+			return result, err
+		}
 	}
 	if queueErr != nil {
 		if current.Access != "" {

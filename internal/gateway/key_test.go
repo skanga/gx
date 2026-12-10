@@ -2,10 +2,12 @@ package gateway
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestStoredKeyResolution(t *testing.T) {
@@ -35,6 +37,19 @@ func TestStoredKeyResolution(t *testing.T) {
 	check("oidc-fixture")
 	t.Setenv("VERCEL_OIDC_TOKEN", "")
 	t.Setenv("AI_GATEWAY_API_KEY", "")
+	login := filepath.Join(root, LoginFile)
+	if err := os.WriteFile(login, []byte("invalid fixture record"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("stored-fixture")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := RequestCredential(ctx); err != context.Canceled {
+		t.Fatalf("cancelled credential lookup: %v", err)
+	}
+	if err := os.Remove(login); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
 	check("")
 	t.Setenv("GX_DISABLE_KEYCHAIN", "")
@@ -119,5 +134,40 @@ func TestSaveGeminiKeyFromTerminal(t *testing.T) {
 	key, source, err := GeminiCredential(ctx, "")
 	if key != "example key" || source != "stored API key" || err != nil {
 		t.Fatal("previous key was lost", err)
+	}
+}
+
+func TestExactGatewayCredential(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_HOME", root)
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
+	t.Setenv("GX_TEST_OAUTH_ISSUER_URL", "")
+	t.Setenv("VERCEL_OIDC_TOKEN", "oidc-fixture")
+	t.Setenv("AI_GATEWAY_API_KEY", "env-fixture")
+	ctx := context.Background()
+	if err := saveDeviceLogin(ctx, deviceSession{Issuer: vercelIssuer, Client: "fixture", Access: "login-fixture", TeamID: "team", Expires: time.Now().Unix() + 3600}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ source, key, team string }{
+		{"ai_gateway_api_key", "env-fixture", ""}, {"fx_login", "login-fixture", "team"},
+		{"stored_key", "", ""}, {"vercel_oidc_token", "oidc-fixture", ""}, {"google_subscription", "oidc-fixture", ""},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(fmt.Sprintf(`{"credential_source":%q}`, tc.source)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, refresh := range []bool{false, true} {
+				auth, err := resolveCredential(ctx, refresh)
+				if err != nil || auth.Key != tc.key || auth.Team != tc.team {
+					t.Fatalf("unexpected authority from %s, refresh=%t: %v", auth.Source, refresh, err)
+				}
+			}
+			if changed := StoredLoginChanged(ctx, "old"); changed != (tc.source == "fx_login") {
+				t.Fatalf("login watcher changed=%t", changed)
+			}
+		})
 	}
 }
