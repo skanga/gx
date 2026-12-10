@@ -573,13 +573,11 @@ func run() error {
 		return sessionCommand(storage, command[1:], os.Stdout)
 	}
 	var configErr error
-	var modeFlag, modelFlag, providerFlag bool
+	var modeFlag, modelFlag bool
 	cli.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "model":
 			modelFlag = true
-		case "provider":
-			providerFlag = true
 		case "mode", "permission-mode", "auto", "ask", "full-access", "yolo":
 			modeFlag = true
 		}
@@ -810,11 +808,14 @@ func run() error {
 		return err
 	}
 	repo := repositoryRoot(cwd)
-	launchDefaults := terminal.LaunchDefaults{Profile: agentName, Model: *modelName, ModelOverride: modelFlag || providerFlag || *modelName != "", Effort: effort, Connection: client.ConnectionID()}
-	if providerFlag && launchDefaults.Model == "" {
+	launchDefaults := terminal.LaunchDefaults{Profile: agentName, Model: *modelName, ModelOverride: modelFlag || explicitProvider != "" || *modelName != "", Effort: effort, Connection: client.ConnectionID()}
+	if explicitProvider != "" && launchDefaults.Model == "" {
 		launchDefaults.Model, err = profile.Model(storage, launchDefaults.Connection)
 		if err != nil {
 			return err
+		}
+		if missing := client.MissingModel(storage, launchDefaults.Model); missing != nil {
+			return missing
 		}
 	}
 	openInstance := func(launch launchOptions, agentName, resumeID string, programResume *terminal.ProgramResume) (*terminal.Terminal, error) {

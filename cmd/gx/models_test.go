@@ -396,10 +396,20 @@ func TestAskWorkspaceModelOnLaunchAndResume(t *testing.T) {
 		}
 	}
 	save("workspace")
-	ask("workspace")
+	ask("first-override", "--model", "first-override")
+	ask("workspace", "--resume", "last")
 	save("changed")
 	ask("workspace", "--resume", "last")
 	ask("override", "--model", "override", "--resume", "last")
+	ask("workspace", "--resume", "last")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "--resume", "last")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=", "GX_HOME="+home, "GX_MODELS_FIXTURE=1", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture/v1")
+	cmd.Stdin = strings.NewReader("/status\n/quit\n")
+	if raw, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(raw), "Model  changed") {
+		t.Fatalf("interactive provider override: %v %s", err, raw)
+	}
+	ask("changed", "--resume", "last", "--provider", "chat")
 	ask("workspace", "--resume", "last")
 	ask("changed", "--no-save")
 }
@@ -426,10 +436,12 @@ func TestMissingModelBeforeProviderRequest(t *testing.T) {
 					t.Fatalf("%v: %v %s", args, err, got)
 				}
 			}
-			raw, err := run("ask", "--json", "hello")
-			var result askResult
-			if err == nil || json.Unmarshal([]byte(raw), &result) != nil || result.Error != tc.code || result.Session != "" || result.Steps != 0 {
-				t.Fatalf("ask: %v %s", err, raw)
+			for _, args := range [][]string{{"ask", "--json", "hello"}, {"ask", "--resume", "last", "--json", "hello"}, {"ask", "--resume", "missing", "--json", "hello"}} {
+				raw, err := run(args...)
+				var result askResult
+				if err == nil || json.Unmarshal([]byte(raw), &result) != nil || result.Error != tc.code || result.Session != "" || result.Steps != 0 {
+					t.Fatalf("%v: %v %s", args, err, raw)
+				}
 			}
 		})
 	}

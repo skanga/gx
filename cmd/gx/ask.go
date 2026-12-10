@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -531,15 +532,13 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if err != nil {
 		return fail(1, "WorkspaceError", err)
 	}
-	var freshModel string
-	if o.resume == "" && client.Model == "" {
-		freshModel, err = profile.Model(storage, client.ConnectionID())
-		if err != nil {
-			return fail(1, "ConfigError", err)
-		}
-		if missing := client.MissingModel(storage, freshModel); missing != nil {
-			return o.inputFailure(1, missing.Code, missing.Error())
-		}
+	startupConnection := client.ConnectionID()
+	startupModel, err := profile.Model(storage, startupConnection)
+	if err != nil {
+		return fail(1, "ConfigError", err)
+	}
+	if missing := client.MissingModel(storage, cmp.Or(client.Model, startupModel)); missing != nil {
+		return o.inputFailure(1, missing.Code, missing.Error())
 	}
 	repo := repositoryRoot(cwd)
 	w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, o.directories)
@@ -614,18 +613,19 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	ctx, stop := askContext()
 	defer func() { stop(); client.WaitGatewayCheck() }()
-	persistModel := client.Protocol == "gateway" || client.Protocol == "grok" || provider.OverridesSessionConnection(s.SavedConnection(), o.explicitProvider)
 	if client.Model == "" {
-		client.Model = client.SavedModel(s)
+		// Native chat endpoints have no built-in model to pin on resume.
+		if o.explicitProvider == "" || client.Protocol == "chat" && startupModel == "" {
+			client.Model = client.SavedModel(s)
+		}
 		if client.Model == "" {
-			client.Model = freshModel
-			if o.resume != "" {
+			client.Model = startupModel
+			if client.ConnectionID() != startupConnection {
 				client.Model, err = profile.Model(storage, client.ConnectionID())
 				if err != nil {
 					return fail(1, "ConfigError", err)
 				}
 			}
-			persistModel = true
 		}
 	}
 	if missing := client.MissingModel(storage, client.Model); missing != nil {
@@ -644,20 +644,35 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if client.Model == "" && client.Protocol == "google" && client.Connection == nil {
 		client.Model = provider.GoogleDefaultModel
 	}
-	var speed *bool
 	if client.Protocol == "gateway" {
 		var paid bool
 		if o.resume != "" && client.Model == "" {
 			client.Model = provider.GatewayDefaultModel
 		}
 		client.Model, paid = client.GatewayStartModel(ctx, storage, client.Model, !o.noSave)
-		if paid && fast == nil {
+		if paid {
 			standard := false
-			speed = &standard
+			if fast == nil {
+				fast = &standard
+			}
+			if ultra == nil {
+				ultra = &standard
+			}
 		}
 	}
-	if (persistModel && client.Model != "") || client.Connection != nil {
-		if err = s.SetModelOptions(client.SessionConnectionID(), client.Model, "", speed, ""); err != nil {
+	// Keep a resumed connection's saved model when a run pins another
+	// model. Switching connections records the new endpoint binding.
+	savedConnection := s.SavedConnection()
+	bindConnection := savedConnection == "" || provider.OverridesSessionConnection(savedConnection, o.explicitProvider)
+	if bindConnection && (client.Model != "" || client.Connection != nil) {
+		savedModel := startupModel
+		if savedModel == "" {
+			savedModel = client.Model
+			if client.Protocol == "gateway" {
+				savedModel = provider.GatewayDefaultModel
+			}
+		}
+		if err = s.SetModel(client.SessionConnectionID(), savedModel); err != nil {
 			return fail(1, "SessionError", err)
 		}
 	}

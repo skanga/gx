@@ -942,8 +942,10 @@ func (t *Terminal) resumedModel(next *session.Session) string {
 		return t.launchModel
 	}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
-		if id := c.SavedModel(next); id != "" {
-			return id
+		if t.ExplicitProvider == "" || c.Protocol == "chat" && t.profileModel == "" {
+			if id := c.SavedModel(next); id != "" {
+				return id
+			}
 		}
 		if t.profileModel == "" && c.Protocol == "gateway" {
 			return provider.GatewayDefaultModel

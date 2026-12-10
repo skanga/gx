@@ -219,8 +219,14 @@ func TestGatewayStartModelAndResume(t *testing.T) {
 			if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			run := func(resume string) string {
-				flags := []string{"-test.run=^TestAskProcess$", "--", "-provider", "gateway"}
+			if err := os.WriteFile(filepath.Join(store, "settings.json"), []byte(`{"provider":"gateway"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			run := func(resume, want string, pin bool) string {
+				flags := []string{"-test.run=^TestAskProcess$", "--"}
+				if pin {
+					flags = append(flags, "--provider", "gateway")
+				}
 				if tc.explicit != "" && resume == "" {
 					flags = append(flags, "-model", tc.explicit)
 				}
@@ -238,10 +244,10 @@ func TestGatewayStartModelAndResume(t *testing.T) {
 				flags = append(flags, "say hello")
 				cmd := exec.Command(os.Args[0], flags...)
 				cmd.Dir = repo
-				cmd.Env = append(os.Environ(), "GX_HOME="+store, "GX_MODEL=", "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_MARKED_CATALOG="+marked, "GX_TEST_CHECKED_CREDITS="+marker, "GX_TEST_CREDITS="+credits, "GX_TEST_EXPECT_MODEL="+tc.model, "GX_TEST_FINAL_REPLY=hello")
+				cmd.Env = append(os.Environ(), "GX_HOME="+store, "GX_MODEL=", "GX_PROVIDER=", "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_MARKED_CATALOG="+marked, "GX_TEST_CHECKED_CREDITS="+marker, "GX_TEST_CREDITS="+credits, "GX_TEST_EXPECT_MODEL="+want, "GX_TEST_FINAL_REPLY=hello")
 				raw, err := cmd.Output()
 				var result askResult
-				if err != nil || json.Unmarshal(raw, &result) != nil || result.Model != tc.model || result.Final != "hello" || result.Session == "" {
+				if err != nil || json.Unmarshal(raw, &result) != nil || result.Model != want || result.Final != "hello" || result.Session == "" {
 					t.Fatalf("%s: %v", raw, err)
 				}
 				_, err = os.Stat(marker)
@@ -250,10 +256,14 @@ func TestGatewayStartModelAndResume(t *testing.T) {
 				}
 				return result.Session
 			}
-			id := run("")
-			if got := run(id); got != id {
+			id := run("", tc.model, true)
+			if got := run(id, standard, false); got != id {
 				t.Fatalf("resumed %s, want %s", got, id)
 			}
+			if got := run(id, standard, true); got != id {
+				t.Fatalf("resumed %s, want %s", got, id)
+			}
+			run(id, standard, false)
 		})
 	}
 }
