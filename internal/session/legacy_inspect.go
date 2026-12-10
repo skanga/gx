@@ -846,6 +846,7 @@ func legacyCatalogSummary(dir, id string) (Summary, error) {
 		if m.archivedRecovery != nil {
 			s.Turns++
 		}
+		s.omitFromPicker = s.Turns == 0
 		return s, nil
 	}
 	f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
@@ -857,6 +858,7 @@ func legacyCatalogSummary(dir, id string) (Summary, error) {
 	if err != nil {
 		return s, err
 	}
+	s.omitFromPicker = true
 	lines := bufio.NewReader(io.LimitReader(f, info.Size()))
 	for seq := 1; ; seq++ {
 		line, err := lines.ReadBytes('\n')
@@ -875,6 +877,7 @@ func legacyCatalogSummary(dir, id string) (Summary, error) {
 			s.Turns++
 			fallthrough
 		case "context_checkpoint":
+			s.omitFromPicker = false
 			s.Updated = max(s.Updated, info.ModTime().UnixMilli())
 		}
 	}

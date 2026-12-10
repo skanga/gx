@@ -608,3 +608,37 @@ func TestMigrateLegacyCommandRules(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestResumePickerPagesLegacyCheckpointWithoutCountingATurn(t *testing.T) {
+	root, repo := t.TempDir(), testutil.Workspace(t)
+	template, err := os.ReadFile("../../testdata/legacy-session/sessions/IerT7Kltrcr8/session.json")
+	requireOK(t, err)
+	for _, id := range []string{"empty", "checkpoint", "broken"} {
+		dir := filepath.Join(root, "sessions", id)
+		requireOK(t, os.MkdirAll(dir, 0700))
+		var meta map[string]any
+		requireOK(t, json.Unmarshal(template, &meta))
+		meta["id"], meta["workspace_root"], meta["origin_workspace_root"] = id, repo, repo
+		data, err := json.Marshal(meta)
+		requireOK(t, err)
+		if id == "broken" {
+			data = []byte("{")
+		}
+		requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), data, 0600))
+		var events string
+		if id == "checkpoint" {
+			events = `{"schema_version":3,"seq":1,"timestamp_ms":1,"event":{"context_checkpoint":{"covers_through_seq":0,"summary":"saved context"}}}` + "\n"
+		}
+		requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(events), 0600))
+	}
+	rows, err := AllSummaries(root, repo)
+	requireOK(t, err)
+	if len(rows) != 1 || rows[0].ID != "checkpoint" || rows[0].Turns != 0 {
+		t.Fatalf("resume picker rows: %+v", rows)
+	}
+	page, err := SavedPage(root, repo, true, 10, "")
+	requireOK(t, err)
+	if page.Count != 3 {
+		t.Fatalf("full catalog: %+v", page)
+	}
+}

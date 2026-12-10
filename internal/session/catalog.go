@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +26,8 @@ type displaySummary struct {
 }
 
 type Summary struct {
-	interactiveAt int64
+	interactiveAt  int64
+	omitFromPicker bool
 	displaySummary
 	ID        string `json:"id"`
 	Workspace string `json:"workspace_root"`
@@ -303,7 +305,7 @@ func savedPage(root, repo, cwd string, all bool, limit int, after int64, afterID
 // AllSummaries returns searchable picker rows from every workspace in activity order.
 func AllSummaries(root, repo string) ([]Summary, error) {
 	p, err := readCatalog(root, repo, true, 0, "")
-	return p.Sessions, err
+	return slices.DeleteFunc(p.Sessions, func(s Summary) bool { return s.omitFromPicker }), err
 }
 
 func readCatalog(root, repo string, all bool, after int64, afterID string) (Page, error) {
@@ -429,7 +431,7 @@ func readLegacyCatalog(base string, skip map[string]bool) ([]legacyCatalogRow, e
 		s, err := legacyCatalogSummary(path, id)
 		if err != nil {
 			info, statErr := entry.Info()
-			s = Summary{ID: id}
+			s = Summary{ID: id, omitFromPicker: true}
 			if statErr == nil {
 				s.Updated = info.ModTime().UnixMilli()
 				s.Language = "und"
