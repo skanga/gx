@@ -29,6 +29,7 @@ type mcpToolRow struct {
 type toolGroup struct {
 	mcpRows                      map[string]mcpToolRow
 	liveMCPRow                   bool
+	cancellationNotices          []string
 	palette                      syntax.Palette
 	exploration                  map[string]*explorationRow
 	webRows                      map[int]bool
@@ -242,6 +243,9 @@ func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, resul
 		if reason := statusLine(result, 150); reason != "" && (activity.Kind != "mcp" || status == "denied") {
 			label += " · " + g.palette.Paint("tool_stderr", reason)
 		}
+	}
+	if status == "cancelled" && activity.Kind == "mcp" {
+		g.cancellationNotices = append(g.cancellationNotices, "▪ "+label+cancellationFollowUp)
 	}
 	g.rows = append(g.rows, label)
 }
@@ -533,6 +537,14 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 }
 
 func (g toolGroup) text(collapsed bool) string {
+	text := g.rowText(collapsed)
+	if len(g.cancellationNotices) > 0 {
+		text += "\n" + strings.Join(g.cancellationNotices, "\n\n") + "\n"
+	}
+	return text
+}
+
+func (g toolGroup) rowText(collapsed bool) string {
 	if len(g.rows) == 0 || collapsed && (len(g.rows) != 1 || len(g.jobs) == 0 && g.command.runs < 2 && !g.command.corrected) {
 		return g.header(collapsed)
 	}

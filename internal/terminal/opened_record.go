@@ -5,10 +5,10 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/workspace"
 )
 
 func reopenedID(c model.Call) string {
@@ -81,29 +81,8 @@ func reopenedRow(id, status string, record *session.OpenedRecord) string {
 				noun = "earlier fetch of " + path.Base(page) + " · " + host
 			}
 		case "mcp":
-			noun = "earlier use of " + reopenedMCPName(target)
+			noun = "earlier use of " + workspace.MCPSubject(model.Call{Name: target}, "")
 		}
 	}
 	return "Reopened " + statusLine(noun, 4096)
-}
-
-// Without a saved server identity, multiple separators or a truncated alias
-// make the tool name ambiguous. fx uses a generic label in both cases.
-func reopenedMCPName(alias string) string {
-	rest, ok := strings.CutPrefix(alias, "mcp_")
-	server, tool, split := strings.Cut(rest, "_")
-	if !ok || !split || server == "" || tool == "" || strings.Contains(tool, "_") || len(alias) >= 64 {
-		return "an MCP tool"
-	}
-	var words strings.Builder
-	runes := []rune(tool)
-	for i, r := range runes {
-		if i > 0 && unicode.IsUpper(r) && (unicode.IsLower(runes[i-1]) || unicode.IsDigit(runes[i-1]) || i+1 < len(runes) && unicode.IsLower(runes[i+1]) && unicode.IsUpper(runes[i-1])) {
-			words.WriteByte(' ')
-		}
-		words.WriteRune(unicode.ToLower(r))
-	}
-	name := []rune(server)
-	name[0] = unicode.ToUpper(name[0])
-	return string(name) + " to " + words.String()
 }

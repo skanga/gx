@@ -36,7 +36,7 @@ func DescribeToolboxActivity(call model.Call, status, result string) (ToolboxAct
 		case "cancelled", "interrupted":
 			verb = "Cancelled using"
 		}
-		return ToolboxActivity{"mcp", call.Name, verb, mcpSubject(call, result)}, true
+		return ToolboxActivity{"mcp", call.Name, verb, MCPSubject(call, result)}, true
 	}
 	if call.Name != "toolbox" {
 		return ToolboxActivity{}, false

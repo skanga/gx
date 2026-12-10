@@ -242,3 +242,20 @@ func TestRepeatedMCPCallsKeepTheirFirstRow(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestCancellationNoticesFollowMixedToolRows(t *testing.T) {
+	var g toolGroup
+	shell := model.Call{Name: "shell", Arguments: `{"command":"sleep 30"}`}
+	echo := model.Call{Name: "mcp_fixture_echo"}
+	g.add(shell, "", "cancelled", "context canceled", nil)
+	g.add(echo, "", "cancelled", "context canceled", nil)
+	g.add(shell, "", "cancelled", "context canceled", nil)
+
+	const notices = "\n\n▪ Cancelled · What can gx do differently?\n\n▪ Cancelled using Fixture to echo · What can gx do differently?\n\n▪ Cancelled · What can gx do differently?\n"
+	for _, collapsed := range []bool{false, true} {
+		got := g.text(collapsed)
+		if !strings.HasSuffix(got, notices) {
+			t.Errorf("collapsed=%t: %q", collapsed, got)
+		}
+	}
+}

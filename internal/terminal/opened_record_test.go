@@ -15,6 +15,8 @@ func TestReopenedArchiveRows(t *testing.T) {
 		{`{"handle":"T11"}`, "fetch", "https://example.org/protocol/v1/prompt-turn", "completed", "Reopened earlier fetch of prompt-turn · example.org"},
 		{`{"handle":"T14"}`, "mcp", "mcp_linear_getIssue", "completed", "Reopened earlier use of Linear to get issue"},
 		{`{"handle":"T15"}`, "mcp", "mcp_team_notes_search", "completed", "Reopened earlier use of an MCP tool"},
+		{`{"handle":"T1"}`, "mcp", "mcp_s_\x1b[31mboom", "completed", `Reopened earlier use of S to \x1b[31mboom`},
+		{`{"handle":"T1"}`, "mcp", "mcp_s_\u009b31mboom", "completed", `Reopened earlier use of S to \u{009b}31mboom`},
 		{`{"handle":"T17"}`, "read", "/", "completed", "Reopened an earlier tool call"},
 		{`{"request":{"handle":"m3"}}`, "read", "src/client.rs", "completed", "Reopened an earlier turn"},
 		{`{"handle":"L2"}`, "", "", "completed", "Reopened an earlier summary"},

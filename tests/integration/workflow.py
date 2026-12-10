@@ -14591,7 +14591,13 @@ for action, key in [("yes", b"1"), ("no", b"2"), ("decline", b"3"), ("cancel", b
     t.expect(b"gx> ")
     assert wire.read_text().splitlines().count("answered") == 1, wire.read_text()
     assert len(requests) == (1 if action == "cancel" else 2), len(requests)
+    if action == "cancel":
+        notice = "▪ Cancelled using Fixture to echo · What can gx do differently?".encode()
+        assert notice in t.output
     t.close()
+    if action == "cancel":
+        t = Terminal(resume=True, first_output=notice)
+        t.close(terminate=True)
 cfg.pop("operation_timeout_ms")
 for variant in ("profile", "choice"):
     cfg["env"]["MODE"] = "confirm-" + variant

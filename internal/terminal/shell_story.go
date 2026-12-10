@@ -92,7 +92,8 @@ func (g toolGroup) hasStoppedJob() bool {
 	return false
 }
 
-const cancelledCommandNotice = "▪ Cancelled · What can gx do differently?"
+const cancellationFollowUp = " · What can gx do differently?"
+const cancelledCommandNotice = "▪ Cancelled" + cancellationFollowUp
 
 func cancelledOutputDetail(output, handle, replayErr string) string {
 	var detail string
@@ -170,7 +171,8 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 	var row, detail string
 	switch {
 	case cancelledShellRun(run, status, result, outcome.State):
-		row = "Cancelled " + name + cancelledOutputDetail(statusLine(outcome.Output, 150), outcome.FullOutput, outcome.ReplayError) + "\n" + cancelledCommandNotice
+		row = "Cancelled " + name + cancelledOutputDetail(statusLine(outcome.Output, 150), outcome.FullOutput, outcome.ReplayError)
+		g.cancellationNotices = append(g.cancellationNotices, cancelledCommandNotice)
 	case status == "interrupted":
 		row = "Failed " + name + " · " + g.palette.Paint("tool_stderr", statusLine(result, 150))
 	case failed:

@@ -86,6 +86,7 @@ func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 	const archivedPage = "page of earlier output"
 	for _, tc := range []struct{ id, name, args, status, output string }{
 		{"reopen", "read_tool_result", `{"handle":"T51","start_byte":4097}`, "success", archivedPage},
+		{"reopen-mcp", "read_tool_result", `{"handle":"T52"}`, "success", archivedPage},
 		{"failed", "read_file", `{"path":"missing"}`, "failure", encodedFailure},
 	} {
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(tc.output)))
@@ -96,6 +97,7 @@ func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 		item("tool_call", fmt.Sprintf(`{"call_id":%q,"tool_name":%q,"arguments_json":%s}`, tc.id, tc.name, args))
 		item("tool_result", fmt.Sprintf(`{"call_id":%q,"tool_name":%q,"status":%q,"artifact_ref":"result-%s.txt","stored_bytes":%d,"completeness":"complete"}`, tc.id, tc.name, tc.status, digest, len(tc.output)))
 	}
+	item("opened_record", `{"call_id":"reopen-mcp","kind":"mcp","target":"mcp_s_\u001b[31mboom"}`)
 	item("opened_record", `{"call_id":"reopen","kind":"future","target":"ignored"}`)
 	item("opened_record", `{"call_id":"reopen","kind":"read","target":"src/client.rs","future":true}`)
 	item("opened_record", `{"call_id":"reopen","kind":"write","target":"overwrite"}`)
@@ -144,7 +146,7 @@ func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 			fmt.Fprintln(&full, entry.text)
 		}
 		for _, text := range []string{short.String(), full.String()} {
-			for _, row := range []string{"Cancelled sleep 30", "Cancelled wrapped command", "Cancelled wait for lander, scout", "Cancelled wait\n", "Started scout\n", "Messaged scout\n", "Reopened earlier read of client.rs", displayFailure} {
+			for _, row := range []string{"Cancelled sleep 30", "Cancelled wrapped command", "Cancelled wait for lander, scout", "Cancelled wait\n", "Started scout\n", "Messaged scout\n", "Reopened earlier read of client.rs", `Reopened earlier use of S to \x1b[31mboom`, displayFailure} {
 				if strings.Count(text, row) != 1 {
 					t.Fatalf("expected one %q in transcript:\n%s", row, text)
 				}

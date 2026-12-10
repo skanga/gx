@@ -26,12 +26,13 @@ func mcpResultServer(result string) string {
 	return server
 }
 
-func mcpSubject(call model.Call, result string) string {
+// MCPSubject names the tool in terminal-safe words for live calls and saved records.
+func MCPSubject(call model.Call, result string) string {
 	const unknown = "an MCP tool"
 	server, tool := call.MCPServer, call.MCPTool
 	if server == "" || tool == "" {
-		alias := strings.TrimPrefix(call.Name, "mcp_")
-		if len(call.Name) >= 64 {
+		alias, prefixed := strings.CutPrefix(call.Name, "mcp_")
+		if !prefixed || len(call.Name) >= 64 {
 			return unknown
 		}
 		server = mcpResultServer(result)
