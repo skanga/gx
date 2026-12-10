@@ -336,13 +336,41 @@ func TestConfiguredVercelKeepsItsOwnProviderEntry(t *testing.T) {
 	c := composer{gatewayMethods: true, providerOptions: func() ([]string, string) { return []string{"gateway", "vercel"}, "vercel" }}
 	c.set("/login vercel")
 	c.slash.update(&c)
-	if len(c.slash.items) != 1 || c.slash.items[0].description != "current" {
+	if len(c.slash.items) != 2 || !c.slash.items[0].gatewayAlias || !strings.Contains(c.slash.items[1].description, "current") {
 		t.Fatal(c.slash.items)
+	}
+	c.slashKey(down)
+	c.slashKey('\t')
+	if c.slash.selected != 1 || c.slashKey('\r') || string(c.text) != "/login vercel" {
+		t.Fatal("configured connection lost after Tab", string(c.text), c.slash.items)
+	}
+	c.set("/login VRC")
+	c.slash.update(&c)
+	if c.slashKey('\r') || string(c.text) != "/login gateway" {
+		t.Fatal("fuzzy built-in selection", string(c.text))
+	}
+	c.set("/login vercel")
+	c.slash.update(&c)
+	if !c.slashKey(' ') || string(c.text) != "/login gateway " || len(c.slash.items) != 2 {
+		t.Fatal("Space failed to open built-in Gateway methods", string(c.text))
 	}
 	c.set("/login vercel ")
 	c.slash.update(&c)
 	if len(c.slash.items) == 2 && c.slash.items[0].name == "oauth" {
 		t.Fatal("offered built-in sign-in for configured vercel connection")
+	}
+}
+
+func TestProviderExactLabelWinsOverLongerHighlightedMatch(t *testing.T) {
+	c := composer{providerOptions: func() ([]string, string) { return []string{"codex", "codex-local"}, "codex-local" }}
+	for _, k := range []key{'\t', '\r'} {
+		c.set("/provider CODEX")
+		c.slash.update(&c)
+		c.slashKey(down)
+		c.slashKey(k)
+		if string(c.text) != "/provider codex" {
+			t.Fatal(string(c.text))
+		}
 	}
 }
 

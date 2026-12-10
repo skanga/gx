@@ -19,6 +19,7 @@ type slashCommand struct {
 	name, description, usage, category string
 	skill                              *workspace.Skill
 	rank                               int
+	gatewayAlias                       bool
 }
 
 var slashAliases = map[string]string{
@@ -241,15 +242,12 @@ func (m *slashMenu) update(c *composer) {
 			filter := strings.TrimSpace(arg)
 			names, current := c.providerOptions()
 			provider, rest, hasMethod := pickerArgument(arg)
-			// fx spells the built-in Gateway "vercel". Keep the alias available
-			// when completing it unless that name belongs to a configured connection.
+			hasVercelConnection := slices.Contains(names, "vercel")
 			gatewayName := "gateway"
-			if c.gatewayMethods && !slices.Contains(names, "vercel") && filter != "" {
-				if strings.HasPrefix("vercel", provider) {
-					names = append(slices.Clone(names), "vercel")
-					gatewayName = "vercel"
-				}
+			if provider == "vercel" && !hasVercelConnection {
+				gatewayName = "vercel"
 			}
+			showAlias := c.gatewayMethods && (filter != "" || hasVercelConnection)
 			if hasMethod && provider == "google" && c.googleMethods {
 				names = []string{"plan", "api-key"}
 				m.command += " google"
@@ -267,10 +265,25 @@ func (m *slashMenu) update(c *composer) {
 					filter = strings.TrimSpace(keys)
 				}
 			}
-			for _, provider := range names {
+			// A configured connection can share the built-in Gateway's fx name.
+			// Keep both rows, with the built-in first for an exact typed match.
+			showAlias = showAlias && m.command == spelling
+			if showAlias {
+				names = append([]string{"vercel"}, names...)
+			}
+			for i, provider := range names {
 				score := menuMatch(filter, 1, provider)
 				if score > 0 {
-					row := slashCommand{name: provider, rank: score}
+					row := slashCommand{name: provider, rank: score, gatewayAlias: showAlias && i == 0}
+					active := provider == current
+					if row.gatewayAlias {
+						active = current == "gateway"
+						if hasVercelConnection {
+							row.description = "Vercel AI Gateway"
+						}
+					} else if provider == "vercel" && hasVercelConnection && m.command == spelling {
+						row.description = "configured connection"
+					}
 					if strings.HasSuffix(m.command, " api-key") {
 						switch provider {
 						case "env":
@@ -281,7 +294,7 @@ func (m *slashMenu) update(c *composer) {
 							row.description = "paste a key"
 						}
 					}
-					if provider == current {
+					if active {
 						if row.description == "" {
 							row.description = "current"
 						} else {
@@ -296,7 +309,7 @@ func (m *slashMenu) update(c *composer) {
 				m.items = slices.DeleteFunc(m.items, func(item slashCommand) bool { return item.rank < 3 })
 			}
 			for i, item := range m.items {
-				if strings.EqualFold(item.name, filter) || filter == "" && item.name == current {
+				if strings.EqualFold(item.name, filter) || filter == "" && item.name == current && !item.gatewayAlias {
 					m.selected = i
 					break
 				}
@@ -634,6 +647,24 @@ func (c *composer) providerArrow(k key) key {
 	return k
 }
 
+// A typed provider label wins over a highlighted longer match. When two
+// rows have the same label, keep the highlighted one so either is selectable.
+func (m *slashMenu) selectedCompletion() slashCommand {
+	item := m.items[m.selected]
+	command, _, _ := strings.Cut(m.command, " ")
+	if command == "/provider" || command == "/login" {
+		const exactLabel = 5 // menuMatch with a single name field
+		if item.rank != exactLabel {
+			for _, candidate := range m.items {
+				if candidate.rank == exactLabel {
+					return candidate
+				}
+			}
+		}
+	}
+	return item
+}
+
 func (c *composer) slashKey(k key) bool {
 	m := &c.slash
 	if k == backProviderColumn {
@@ -726,11 +757,19 @@ func (c *composer) slashKey(k key) bool {
 			m.copySnapshot.moved = false
 		}
 		m.items = nil
+	case ' ':
+		item := m.selectedCompletion()
+		if item.gatewayAlias && c.cursor == len(c.text) && strings.EqualFold(strings.TrimSpace(string(c.text)), m.command+" vercel") {
+			c.set(m.command + " gateway ")
+			m.update(c)
+			return true
+		}
+		return false
 	case '\t', '\r', '\n':
 		if m.command == "/model" {
 			return c.completeModelKey(k)
 		}
-		item := m.items[m.selected]
+		item := m.selectedCompletion()
 		if item.skill != nil {
 			start := len(c.text) - len([]rune(strings.TrimLeft(string(c.text), " \t\r\n")))
 			skill := *item.skill
@@ -740,6 +779,9 @@ func (c *composer) slashKey(k key) bool {
 			return true
 		}
 		command := item.name
+		if item.gatewayAlias && k != '\t' {
+			command = "gateway"
+		}
 		if m.command != "" {
 			command = m.command + " " + command
 		}
@@ -765,6 +807,14 @@ func (c *composer) slashKey(k key) bool {
 			c.slash.modelAnchor = openModel
 			c.slash.effortAnchor = openEffort
 			c.slash.update(c)
+			if item.name == "vercel" && !item.gatewayAlias && (m.command == "/provider" || m.command == "/login") {
+				for i, row := range m.items {
+					if row.name == item.name && !row.gatewayAlias {
+						m.selected = i
+						break
+					}
+				}
+			}
 			c.updateWorkspaceActions()
 			return true
 		}

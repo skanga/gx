@@ -12375,6 +12375,23 @@ t.expect(b"See ")
 t.close()
 assert len(hosted_search_requests) == 2
 if sys.platform.startswith("linux"):
+    # Both the built-in Gateway and a configured endpoint may be named vercel.
+    collision_home = tmp / "provider-name-collision"
+    collision_home.mkdir()
+    (collision_home / "settings.json").write_text(json.dumps({"providers": {
+        "vercel": {"protocol": "openai-chat-completions", "base_url": "http://127.0.0.1:80/v1",
+                   "auth": {"type": "none"}, "model_metadata": {"fixture": {}}}}}))
+    collision = Terminal(extra_env={"GX_HOME": str(collision_home), "GX_FIXTURE_CONFIGURED_HTTP": "1"})
+    os.write(collision.fd, b"/provider vercel")
+    collision.expect(b"gx> /provider vercel")
+    collision.expect(b"configured connection")
+    os.write(collision.fd, b"\x1b[C")
+    collision.expect(b"gx> /provider gateway ")
+    os.write(collision.fd, b"\x1b[D")
+    collision.expect(b"gx> /provider ")
+    os.write(collision.fd, b"vercel\x1b[B\t\r")
+    collision.expect(b"Provider: vercel")
+    collision.close(terminate=True)
     gemini_home = tmp / "gemini-key-profile"
     gemini_env = {"GX_HOME": str(gemini_home), "GX_DISABLE_KEYCHAIN": "1", "GEMINI_API_KEY": ""}
     login = Terminal(extra_env=gemini_env, flags=("login", "google", "--api-key"),
