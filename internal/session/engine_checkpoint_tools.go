@@ -175,6 +175,9 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 	if len(step.Calls) == 0 || len(step.Calls) != len(step.Results) {
 		return nil, nil, invalidCheckpoint
 	}
+	if err := step.repairArguments(); err != nil {
+		return nil, nil, err
+	}
 	hosted := map[string]*string{}
 	for _, r := range step.Results {
 		if r.Native {
@@ -193,7 +196,7 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 	pending := make(map[string]model.Call, len(step.Calls))
 	for _, c := range step.Calls {
 		_, native := hosted[c.ID]
-		if c.ID == "" || c.Name == "" || pending[c.ID].ID != "" || (!native && ops[c.ID].ID != "") || !json.Valid([]byte(c.Arguments)) {
+		if c.ID == "" || c.Name == "" || pending[c.ID].ID != "" || (!native && ops[c.ID].ID != "") {
 			return nil, nil, invalidCheckpoint
 		}
 		call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
@@ -215,7 +218,7 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 	var operations []Operation
 	for _, r := range step.Results {
 		call, ok := pending[r.ID]
-		if !ok || r.Name != call.Name || r.Output == nil || (r.Status != "success" && r.Status != "failure") {
+		if !ok {
 			return nil, nil, invalidCheckpoint
 		}
 		if r.FilePresentation != nil && !validCheckpointFileReview(*r.FilePresentation) {
@@ -229,9 +232,6 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 		hasExternalOutput := r.Handle != nil || r.Truncated || r.OutputBytes != len(*r.Output) || r.StoredBytes != len(*r.Output)
 		if r.ImageHandle != nil {
 			return nil, nil, unsupportedHistory
-		}
-		if r.StoredBytes < 0 || r.OutputBytes < 0 {
-			return nil, nil, invalidCheckpoint
 		}
 		delete(pending, r.ID)
 		if native {

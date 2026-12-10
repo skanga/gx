@@ -1,11 +1,6 @@
 package session
 
-import (
-	"encoding/json"
-	"strings"
-
-	"gx/internal/jsonwire"
-)
+import "encoding/json"
 
 type inlineExecution struct {
 	Version  *int                  `json:"schema_version"`
@@ -148,17 +143,13 @@ func (step inlineExecutionStep) replay(version int, send func(string, any) error
 			return ErrInvalidSessionFormat
 		}
 		delete(byID, c.ID)
-		args := strings.TrimSpace(c.Arguments)
-		switch {
-		case !jsonwire.Valid([]byte(args)) || !jsonwire.ValidWithinDepth(args, 256):
-			c.Arguments = "{}"
-			name, _ := json.Marshal(c.Name)
-			body := `{"error":{"type":"tool_execution_failed","tool_name":` + string(name) + `,"message":"Tool arguments were not valid JSON.","suggestion":"Reissue the tool call with complete valid JSON arguments matching the tool schema."}}`
+		args, malformed := savedToolArguments(c.Arguments, (c.ProviderResult != nil && string(c.ProviderResult) != "null") || r["provider_native"] == true)
+		c.Arguments = args
+		if malformed {
+			body := malformedSavedToolOutput(c.Name)
 			r["body"], r["inline_output"], r["preview"], r["artifact_ref"] = body, body, nil, ResultHandle(body)
 			r["stored_bytes"], r["output_bytes"] = len(body), len(body)
 			r["status"], r["provider_native"], r["completeness"] = "failure", false, "complete"
-		case args[0] != '{' && (c.ProviderResult == nil || string(c.ProviderResult) == "null") && r["provider_native"] != true:
-			c.Arguments = "{}"
 		}
 		if err := send("tool_call", map[string]any{"call_id": c.ID, "tool_name": c.Name, "arguments_json": c.Arguments, "provider_result": c.ProviderResult}); err != nil {
 			return err

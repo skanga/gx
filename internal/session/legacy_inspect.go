@@ -512,10 +512,7 @@ func (m legacyHeader) readInlineTurns(importing bool, emit legacyEventSink) erro
 				}
 				args := *call.Arguments
 				if m.Version <= 2 {
-					input := strings.TrimSpace(args)
-					if !jsonwire.Valid([]byte(input)) || !jsonwire.ValidWithinDepth(input, 256) || result == nil && !strings.HasPrefix(input, "{") {
-						args = "{}"
-					}
+					args, _ = savedToolArguments(args, result != nil)
 				}
 				data, _ := json.Marshal(map[string]any{"call_id": call.ID, "tool_name": call.Name, "arguments_json": args, "provider_result": result})
 				if err := emit(0, "tool_call", data); err != nil {

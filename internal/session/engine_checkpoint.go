@@ -522,6 +522,9 @@ func (h *engineHistory) decodeTurns(version uint32, images *checkpointImageResol
 			continue
 		}
 		if t.Kind == "interrupted" {
+			if c := t.Call; c != nil {
+				c.Arguments, _ = savedToolArguments(c.Arguments, c.ProviderResult != nil)
+			}
 			if err := t.validateInterruption(); err != nil {
 				return nil, err
 			}
