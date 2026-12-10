@@ -2,11 +2,13 @@ package sdk_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -110,5 +112,50 @@ func TestCloseCancelsActivePrompt(t *testing.T) {
 	}
 	if _, err := e.Prompt(context.Background(), "after close"); err == nil {
 		t.Fatal("prompt accepted after close")
+	}
+}
+
+func TestHostInstructionMessages(t *testing.T) {
+	for _, prompt := range []string{"", "Only host instructions.", "First.\n\nSecond."} {
+		t.Run(prompt, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("Project guidance"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var messages []struct{ Role, Content string }
+			client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/v1/models" {
+					return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture"}]}`))}, nil
+				}
+				var payload struct {
+					Messages []struct{ Role, Content string }
+				}
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					return nil, err
+				}
+				messages = payload.Messages
+				return response(r, `{"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}`), nil
+			})}
+			engine, err := sdk.Open(sdk.Options{Workspace: root, StateDir: t.TempDir(), Model: "fixture", APIKey: "fixture", HTTPClient: client, HostInstructions: &prompt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer engine.Close()
+			if _, err := engine.Prompt(context.Background(), "Hello"); err != nil {
+				t.Fatal(err)
+			}
+			var got, want []string
+			for _, m := range messages {
+				if m.Role == "system" {
+					got = append(got, m.Content)
+				}
+			}
+			if prompt != "" {
+				want = []string{prompt}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("system messages = %q, want %q", got, want)
+			}
+		})
 	}
 }

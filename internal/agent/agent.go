@@ -203,6 +203,7 @@ type Agent struct {
 	PlaceSteering           func(string) (bool, error)
 	EmbeddedClient          bool
 	SystemPrompt            string
+	HostInstructions        *string
 	ShellTimeout            time.Duration
 	grantMu                 sync.Mutex
 	grants                  []permissions.Grant
@@ -870,9 +871,13 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 	}
-	instructions, err := turnWorkspace.LoadStartupInstructions(a.Profile)
-	if err != nil {
-		return err
+	var instructions string
+	var err error
+	if a.HostInstructions == nil {
+		instructions, err = turnWorkspace.LoadStartupInstructions(a.Profile)
+		if err != nil {
+			return err
+		}
 	}
 	if p, ok := a.Provider.(visionProvider); ok {
 		if name, fallback := p.VisionRoute(ctx); name != "" && fallback {
@@ -1087,6 +1092,15 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		TurnSelection(context.Context) model.TurnSelection
 	})
 	requestHistory := func(ctx context.Context) ([]model.Message, error) {
+		if a.HostInstructions != nil {
+			var history []model.Message
+			if *a.HostInstructions != "" {
+				history = append(history, model.Message{Role: "system", Content: *a.HostInstructions})
+			}
+			history = append(history, contextMessages()...)
+			projectToolOutput(history, a.Workspace.MaxToolResultBytes)
+			return history, nil
+		}
 		if inventory != nil {
 			if err := a.Session.PrepareToolboxMenu(candidate, inventory.ChangeNote); err != nil {
 				return nil, err
@@ -1326,7 +1340,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 		}
 
-		if visionRequired {
+		if visionRequired && a.HostInstructions == nil {
 			history[0].Content += fmt.Sprintf("\nCall vision for the pending image IDs: %v", pending)
 		}
 		if !textOnlyVision {

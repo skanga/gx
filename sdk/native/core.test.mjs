@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -55,6 +55,28 @@ test('native Node core initializes, creates a session and reopens it', { timeout
       await closed;
     }
   }
+});
+
+test('createGxEngine passes normalized host instructions to the core', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gx-instructions-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const nativeAddon = join(dir, 'capture.cjs');
+  await writeFile(nativeAddon, `exports.openCore = raw => {
+    const config = JSON.parse(raw);
+    throw Object.assign(new Error('captured'), { config });
+  };`);
+  const options = { nativeAddon, workspace: dir, stateDir: dir };
+  for (const [value, expected] of [[undefined, ''], [[], ''], [' host ', ' host '],
+    [['one', '', 'two'], 'one\n\ntwo'], ['é'.repeat(32768), 'é'.repeat(32768)]]) {
+    await assert.rejects(createGxEngine({ ...options, instructions: value }), error =>
+      error.message === 'captured' && error.config.hostInstructions === expected);
+  }
+  for (const value of [null, {}, 1, ['a', null]]) {
+    await assert.rejects(createGxEngine({ ...options, instructions: value }), TypeError);
+  }
+  await assert.rejects(createGxEngine({ ...options, instructions: ['é'.repeat(32768), 'b'] }), RangeError);
+  await assert.rejects(createGxEngine({ ...options, systemPrompt: 'legacy' }), error =>
+    error.config.systemPrompt === 'legacy' && error.config.hostInstructions === undefined);
 });
 
 test('createGxEngine runs the image hook before submitting the native turn', { timeout: 10000 }, async t => {

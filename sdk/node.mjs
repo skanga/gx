@@ -76,8 +76,20 @@ async function serveImageReads(input, output, readImage) {
   }
 }
 
+function normalizeInstructions(value = '') {
+  if (Array.isArray(value) && value.every(entry => typeof entry === 'string')) {
+    value = value.filter(Boolean).join('\n\n');
+  }
+  if (typeof value !== 'string') throw new TypeError('instructions must be a string or an array of strings');
+  if (Buffer.byteLength(value) > 64 * 1024) throw new RangeError('instructions exceed the 65536 byte limit');
+  return value;
+}
+
 /** Start or reopen a local gx session and stream its prompt events. */
 export async function createGxEngine(options) {
-  const { checkpoint, resizeImage, writeCheckpointImage, ...coreOptions } = options;
+  const { checkpoint, resizeImage, writeCheckpointImage, instructions, ...coreOptions } = options;
+  if (instructions !== undefined || coreOptions.systemPrompt === undefined) {
+    coreOptions.hostInstructions = normalizeInstructions(instructions);
+  }
   return connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint, resizeImage, writeCheckpointImage });
 }

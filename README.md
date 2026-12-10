@@ -374,6 +374,8 @@ try {
 }
 ```
 
+Pass `instructions` to supply the complete system message. It accepts a string or an array of strings up to 64 KiB after joining nonempty entries with blank lines. With neither `instructions` nor the legacy `systemPrompt` option, the engine sends no system message.
+
 To discover AI Gateway language model IDs before opening an engine, import `listModels` from `sdk/node.mjs` and call `await listModels({ apiKey })`. It returns the IDs in sorted order and accepts an optional `fetch` implementation.
 
 A Node prompt accepts text, resources, and up to eight PNG, JPEG, GIF, or WebP images.

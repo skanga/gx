@@ -25,6 +25,7 @@ export interface GxCheckpointMeta { libfxVersion: string; toolSchemaHash: string
 export interface GxResizedImage { bytes: ArrayBuffer | ArrayBufferView; mimeType: string }
 
 export interface GxEngineOptions extends GxCoreOptions {
+  instructions?: string | readonly string[];
   writeCheckpointImage?(sha256: string, pixels: Uint8Array): void | Promise<void>;
   resizeImage?(image: { bytes: Uint8Array; mimeType: string }): GxResizedImage | Promise<GxResizedImage>;
   sessionId?: string;

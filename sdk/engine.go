@@ -32,7 +32,9 @@ type Options struct {
 	ReadCheckpointImage func(sha256 string) ([]byte, error)
 	HTTPClient          *http.Client
 	SystemPrompt        string
-	PermissionMode      string // ask (default), auto, or full-access.
+	// HostInstructions supplies the complete system message, including an explicitly empty one.
+	HostInstructions *string
+	PermissionMode   string // ask (default), auto, or full-access.
 	// Confirm runs synchronously when the agent needs permission. Its context
 	// is cancelled with the turn. Returning false declines this tool call.
 	Confirm func(context.Context, string) (bool, error)
@@ -124,7 +126,7 @@ func openAgent(opts Options) (*agent.Agent, error) {
 	}
 	client.ReasoningEffort = s.ReasoningEffort
 	client.FastMode = func() bool { return s.FastMode(nil, false) }
-	a := &agent.Agent{Session: s, Workspace: w, Provider: client, Profile: state, Mode: opts.PermissionMode, SystemPrompt: opts.SystemPrompt, Print: func(string) {}, EmbeddedClient: true, HookSurface: "sdk"}
+	a := &agent.Agent{Session: s, Workspace: w, Provider: client, Profile: state, Mode: opts.PermissionMode, SystemPrompt: opts.SystemPrompt, HostInstructions: opts.HostInstructions, Print: func(string) {}, EmbeddedClient: true, HookSurface: "sdk"}
 	a.Confirm = func(ctx context.Context, request agent.ApprovalPrompt) (string, error) {
 		if opts.Confirm == nil {
 			return "", agent.ErrApprovalUnavailable
