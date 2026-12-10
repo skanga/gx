@@ -2,3 +2,4 @@
 /dist/
 /fx/
 __pycache__/
+/sdk/durable/node_modules/

@@ -41,6 +41,11 @@ jobs:
           node_include="$(dirname "$(command -v node)")/../include/node"
           CGO_CFLAGS="-I$node_include" go build -buildmode=c-shared -tags gxnode -o dist/libgx.node ./sdk/native
           node --test sdk/native/core.test.mjs
+      - name: Recover a durable turn across native Node processes
+        if: runner.os == 'Linux'
+        run: |
+          npm ci --prefix sdk/durable --no-audit --no-fund
+          node --test sdk/native/durable-process.test.mjs
       - run: go env GOOS GOARCH
       - run: go vet ./...
       - name: Exercise concurrent sandbox consent creation on macOS

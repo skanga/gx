@@ -399,7 +399,7 @@ try {
 
 Without an explicit durability, gx chooses local Workflow storage under `GX_SESSIONS_DIR` (or a temporary directory) and Vercel storage on Vercel deployments.
 
-For storage across processes, `sdk/durable/world.mjs` accepts an application-supplied Workflow World. The `local()` and `vercel()` adapters in `sdk/durable/` load their Workflow packages on first use. For the fx reference versions, install `@workflow/world-local@5.1.1` for local storage or `@workflow/world-vercel@5.2.1` and `@vercel/oidc@3.8.10` for Vercel.
+For storage across processes, `sdk/durable/world.mjs` accepts an application-supplied Workflow World. The `local()` and `vercel()` adapters in `sdk/durable/` load their Workflow packages on first use. From the checkout, run `npm ci --prefix sdk/durable` to install the locked versions used by fx.
 
 For an xterm.js frontend connected to a gx process through a pseudoterminal, import `xtermAdapter` from `sdk/xterm.mjs`. Forward PTY output to `adapter.write(bytes)`, send both `adapter.onData(send)` and `adapter.onKeyData(send)` to the PTY, and use `adapter.onResize(({ cols, rows }) => resize(cols, rows))` to update its dimensions. Each subscription returns an unsubscribe function. The Node entry point also exports the adapter.
 
