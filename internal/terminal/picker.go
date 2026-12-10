@@ -24,6 +24,7 @@ type pickerItem struct {
 	text, id, search, modelName string
 	facts                       modelFactCells
 	skill                       *workspace.Skill
+	savedSession                *session.Summary
 }
 type sessionPicker struct {
 	modelClient                          *provider.Client
@@ -61,19 +62,16 @@ func (t *Terminal) openResumePicker(allWorkspaces bool) *sessionPicker {
 			return nil
 		}
 	}
-	for _, s := range rows {
+	for i := range rows {
+		s := &rows[i]
 		if s.ID == t.Agent.Session.ID() {
 			continue
 		}
-		item := pickerItem{text: s.Title, id: s.ID, search: strings.ToLower(s.Title + " " + s.ID)}
-		if s.Preview != nil {
-			item.search += " " + strings.ToLower(*s.Preview)
-		}
+		item := pickerItem{text: s.Title, id: s.ID, savedSession: s}
 		if s.Workspace == t.Repo {
 			p.localRows = append(p.localRows, item)
 		}
-		item.text += "  [" + filepath.Base(s.Workspace) + "]"
-		item.search += " " + strings.ToLower(s.Workspace)
+		item.text += "  [" + filepath.Base(resumeWorkspace(s)) + "]"
 		p.globalRows = append(p.globalRows, item)
 	}
 	p.allWorkspaces = allWorkspaces
@@ -94,6 +92,39 @@ func (t *Terminal) openResumePicker(allWorkspaces bool) *sessionPicker {
 	p.showRows(t)
 	return p
 }
+func resumeWorkspace(s *session.Summary) string {
+	if s.Workspace != "" {
+		return s.Workspace
+	}
+	if s.Origin != "" {
+		return s.Origin
+	}
+	return "(unknown workspace)"
+}
+
+// Keep catalog order. A literal match anywhere in the current scope suppresses
+// word and subsequence matches, even when the latter are more recent.
+func (p *sessionPicker) filterResume(query string) {
+	var fallback []pickerItem
+	for _, item := range p.all {
+		s := item.savedSession
+		preview := ""
+		if s.Preview != nil {
+			preview = *s.Preview
+		}
+		score := menuMatch(query, 1, s.Title, resumeWorkspace(s), preview)
+		// With three fields the first two tiers occupy scores 1 through 6.
+		if score > 6 {
+			p.items = append(p.items, item)
+		} else if score > 0 && len(p.items) == 0 {
+			fallback = append(fallback, item)
+		}
+	}
+	if len(p.items) == 0 {
+		p.items = fallback
+	}
+}
+
 func (p *sessionPicker) showRows(t *Terminal) {
 	if (p.label == "Skills" || p.label == "Model") && t.raw {
 		return
@@ -127,6 +158,10 @@ func (p *sessionPicker) filter(query string) {
 	p.query = query
 	p.selected = 0
 	p.items = nil
+	if p.label == "Resume" {
+		p.filterResume(query)
+		return
+	}
 	if p.label == "Model" || p.label == "Skills" {
 		var buckets [21][]pickerItem
 		for _, item := range p.all {
