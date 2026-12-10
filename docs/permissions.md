@@ -16,6 +16,8 @@ For `web_fetch`, gx shows the canonical domain before making a network request. 
 
 An exact `read_tool_result` rule covers the submitted handle, search, or page arguments. For example, `/permissions remember deny read_tool_result {"request":{"handle":"t1"}}` blocks that exact call after you resume the session. Reads with different arguments are evaluated separately.
 
+You can also save an exact decision for `ask_user_question`. A saved deny skips the matching questionnaire before gx opens the picker or sends the question to a parent agent. Changing the wording or options creates a different request.
+
 In auto, gx sends actions outside the rules below to the configured reviewer. The reviewer receives the user request, canonical target and proposed action. File changes include the prepared diff. Shell launches identify the executable, working directory and command. Terminal input includes the receiving session and recent output; MCP calls include the discovered tool schema. A clear verdict allows execution. A flagged verdict holds the action and returns the reason to the agent. If the reviewer is unavailable, gx asks the user. If the prompt cannot open, gx holds the action and returns `review_unavailable` to the model.
 
 A review can include up to 16 earlier tool results from the same turn. gx selects results from completed tool-call groups, skips permission feedback, and gives the newest results priority within an 8 KiB evidence budget. The reviewer sees which entries were shortened or omitted. File contents, command output and model-authored questions are labeled as untrusted. Answers from the user have a separate label.

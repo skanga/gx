@@ -10,6 +10,7 @@ import (
 	"github.com/rivo/uniseg"
 	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/workspace"
 )
 
 type questionSessionKey struct{}
@@ -172,21 +173,12 @@ func questionString(obj map[string]any, key string) (string, error) {
 	return s, nil
 }
 
-func (a *Agent) askQuestions(ctx context.Context, call model.Call, lifecycle *toolHooks) error {
-	var args map[string]any
-	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
-		args = nil
-	}
-	if _, legacy := args["permission_request_id"]; legacy {
-		return a.recordSkipped(call, "invalid", "(ask_user_question: permission_request_id is no longer supported; use the safety review advice to choose a different action)")
-	}
-	if err := a.Session.Start(call, "Ask for a decision"); err != nil {
-		return err
-	}
+func (a *Agent) askQuestions(ctx context.Context, action *workspace.Action, lifecycle *toolHooks) error {
+	call := action.Call
 	result := "(ask_user_question is only available in the interactive shell; ask the user freeform instead)"
 	status := "completed"
 	if a.parentAgent != nil || a.AskQuestions != nil {
-		questions, err := parseQuestions(args)
+		questions, err := parseQuestions(action.QuestionArgs)
 		if err != nil {
 			result = "(ask_user_question: " + err.Error() + ")"
 		} else if a.parentAgent != nil {

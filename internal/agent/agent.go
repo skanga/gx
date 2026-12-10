@@ -1838,8 +1838,9 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	}
 	var configured profile.Rule
 	tool := action.PermissionTool()
+	sessionTool := tool == "read_tool_result" || tool == "ask_user_question"
 	skillTarget, skillAction := action.SkillPermissionTarget()
-	if (tool == "shell" || skillAction || tool == "terminal" || action.ResultRead != nil) && mode != "full-access" && a.Profile != "" {
+	if (tool == "shell" || skillAction || tool == "terminal" || sessionTool) && mode != "full-access" && a.Profile != "" {
 		rules, err := profile.EffectivePermissionRules(a.Profile, a.Workspace.Root)
 		if err != nil {
 			return false, "Cannot read configured permission rules: " + err.Error(), nil
@@ -1906,7 +1907,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			case "deny":
 				return false, permissions.PolicyDenied(action.Call.Name), nil
 			case "allow":
-				if grantable && (action.Edit != nil || fileDecision != "ask") && (configured.Action != "ask" || action.ResultRead != nil) && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
+				if grantable && (action.Edit != nil || fileDecision != "ask") && (configured.Action != "ask" || sessionTool) && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
 					if legacy != nil {
 						*action = *legacy
 					}
@@ -1929,7 +1930,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		}
 		return decide("ask", nil, true)
 	}
-	if action.ResultRead != nil && retry == "" && hookDecision != "ask" {
+	if sessionTool && retry == "" && hookDecision != "ask" {
 		if configured.Action == "ask" {
 			for _, grant := range a.SessionGrants() {
 				if grant.Allows(action) {
@@ -1937,6 +1938,9 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 				}
 			}
 			return decide("ask", nil, true)
+		}
+		if tool == "ask_user_question" {
+			return true, "Ask for a decision", nil
 		}
 		return true, "Read previously available session output", nil
 	}
@@ -2094,9 +2098,6 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		h.setAcceptDirect(true)
 		defer h.setAcceptDirect(false)
 	}
-	if call.Name == "ask_user_question" {
-		return a.askQuestions(ctx, call, lifecycle)
-	}
 	originalMode := mode
 	var action, previous *workspace.Action
 	var previousRules profile.PermissionRules
@@ -2219,6 +2220,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 	}
 	if err = a.Session.StartAt(call, reason, action.Target, retry); err != nil {
 		return err
+	}
+	if call.Name == "ask_user_question" {
+		return a.askQuestions(ctx, action, lifecycle)
 	}
 	if action.ResultRead != nil {
 		return a.readToolResult(ctx, action, lifecycle)

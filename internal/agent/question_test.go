@@ -6,8 +6,46 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/model"
+	"gx/internal/permissions"
 	"gx/internal/session"
 )
+
+func TestSavedQuestionDenySkipsOnlyMatchingQuestion(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	ctx := context.Background()
+	blocked := model.Call{ID: "blocked", Name: "ask_user_question",
+		Arguments: `{"questions":[{"question":"Which file?","options":[{"label":"One"},{"label":"Two"}]}]}`}
+	changed := model.Call{ID: "changed", Name: blocked.Name, Arguments: strings.Replace(blocked.Arguments, "Which file?", "Which directory?", 1)}
+	action, err := a.Workspace.Prepare(ctx, blocked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := permissions.ExactActionKey(action)
+	change, err := a.Session.PrepareRule(key, blocked.Name, "deny")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := change.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	shown := 0
+	a.AskQuestions = func(_ context.Context, questions []Question) ([]string, error) {
+		shown++
+		if len(questions) != 1 || questions[0].Text != "Which directory?" {
+			t.Fatalf("unexpected question: %+v", questions)
+		}
+		return []string{"Two"}, nil
+	}
+	a.Provider = scripted(t, []model.Call{blocked, changed}, nil)
+	if err := a.Run(ctx, "Ask both questions."); err != nil {
+		t.Fatal(err)
+	}
+	ops := a.Session.Operations()
+	if shown != 1 || len(ops) != 2 || ops[0].Status != "denied" || !strings.Contains(ops[0].Result, "policy_denied") || !strings.Contains(ops[1].Result, "Two") {
+		t.Fatalf("shown %d, operations %+v", shown, ops)
+	}
+}
 
 func TestQuestionValidation(t *testing.T) {
 	for _, tc := range []struct{ raw, want string }{

@@ -453,6 +453,7 @@ func (w *Workspace) instructions(path string, scoped *[]ScopedRule) (string, err
 }
 
 type Action struct {
+	QuestionArgs    map[string]any
 	ResultRead      *ResultSelector
 	monitor         *monitorInput
 	placementNotice string
@@ -622,6 +623,16 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			return nil, err
 		}
 		return nil, errors.New("web_search is unavailable: no local runtime with a configured Gateway transport policy is installed")
+	}
+	if call.Name == "ask_user_question" {
+		var args map[string]any
+		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
+			return nil, errors.New("expected an object for ask_user_question")
+		}
+		if _, legacy := args["permission_request_id"]; legacy {
+			return nil, errors.New("(ask_user_question: permission_request_id is no longer supported; use the safety review advice to choose a different action)")
+		}
+		return &Action{Call: call, workspace: w, QuestionArgs: args, Target: call.Name, Routine: true}, nil
 	}
 	if call.Name == "read_tool_result" {
 		req, err := prepareResultRead(call)

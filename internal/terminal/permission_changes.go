@@ -43,7 +43,7 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			return errors.New(permissionUsage)
 		}
 		switch tool {
-		case "vision", "read_tool_result", "install_skill", "web_fetch", "shell", "edit_file", "write_file":
+		case "vision", "ask_user_question", "read_tool_result", "install_skill", "web_fetch", "shell", "edit_file", "write_file":
 		default:
 			if !permissions.IsFileQuery(tool) {
 				return errors.New("could not prepare that exact permission action without executing it")
@@ -65,7 +65,7 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			return errors.New("this action does not support saved permission rules")
 		}
 		var display string
-		if tool == "vision" || tool == "read_tool_result" {
+		if tool == "vision" || tool == "read_tool_result" || tool == "ask_user_question" {
 			display = tool
 			scope = "\nTarget: " + gateway.SafeLine(action.Target) + "\nArguments: " + gateway.SafeLine(args)
 		} else if action.Edit != nil {
