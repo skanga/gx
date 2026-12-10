@@ -107,3 +107,55 @@ func TestStatusProviderModelDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusConfiguredProviderDoesNotProbeCredentials(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	const endpoint = "https://example.invalid/a%20b/v1///"
+	for _, tc := range []struct {
+		name, auth, token string
+		ready             bool
+	}{
+		{"none", `{"type":"none"}`, "", true},
+		{"missing bearer", `{"type":"bearer","env":"GX_TEST_STATUS_TOKEN"}`, " ", false},
+		{"present bearer", `{"type":"bearer","env":"GX_TEST_STATUS_TOKEN"}`, "fixture", true},
+		{"command", `{"type":"command","command":["unavailable-test-program"]}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := `{"provider":"local","models":{"local":"fixture"},"providers":{"local":{"protocol":"openai-chat-completions","base_url":"` + endpoint + `","headers":{"X-Org":{"env":"GX_TEST_STATUS_ORG"}},"auth":` + tc.auth + `}}}`
+			if err := os.WriteFile(filepath.Join(home, profile.SettingsFile), []byte(settings), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "status", "--json")
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_HOME="+home, "GX_PROVIDER=", "GX_TEST_STATUS_ORG=", "GX_TEST_STATUS_TOKEN="+tc.token, "AI_GATEWAY_API_KEY=unrelated")
+			raw, err := cmd.CombinedOutput()
+			var got struct {
+				Auth      string
+				Source    string   `json:"model_source"`
+				Endpoint  string   `json:"provider_endpoint"`
+				Connected []string `json:"connected_providers"`
+			}
+			if err != nil || json.Unmarshal(raw, &got) != nil || got.Source != "local" || got.Endpoint != strings.TrimSuffix(endpoint, "/") {
+				t.Fatalf("status: %v %s", err, raw)
+			}
+			if tc.ready && (got.Auth != "configured provider" || strings.Join(got.Connected, ",") != "local") || !tc.ready && (got.Auth != "missing" || len(got.Connected) != 0) {
+				t.Fatalf("credential status: %+v", got)
+			}
+		})
+	}
+}
+
+func TestStatusListsStoredSubscriptionAlongsideConfiguredProvider(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GX_HOME", root)
+	path := filepath.Join(root, "codex-auth.json")
+	if err := os.WriteFile(path, []byte(`{"account_id":"sample","access_token":"fixture","refresh_token":"fixture","expires_at":"2099-01-01T00:00:00Z"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client := &provider.Client{Protocol: "local", Connection: &profile.ModProvider{Name: "local"}}
+	factory := func(id string) *provider.Client { return &provider.Client{Protocol: id, AuthPath: path} }
+	auth, ids, display := statusConnections(client, factory)
+	if auth.Source != "configured provider" || strings.Join(ids, ",") != "local,codex" || display != "local, Codex" {
+		t.Fatal(auth, ids, display)
+	}
+}

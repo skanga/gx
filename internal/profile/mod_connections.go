@@ -32,6 +32,8 @@ type ConnectionTimeouts struct {
 }
 
 type ModProvider struct {
+	declaredBaseURL string
+
 	ModName     string             `json:"-"`
 	Timeouts    ConnectionTimeouts `json:"-"`
 	ToolChoice  string             `json:"-"`
@@ -50,6 +52,16 @@ type ModProvider struct {
 	Command  []string  `json:"command"`
 	Sends    []ModSend `json:"sends"`
 }
+
+// DeclaredEndpoint reports the configured path. Requests and saved connection
+// fingerprints use BaseURL, which gx has historically trimmed of trailing slashes.
+func (p ModProvider) DeclaredEndpoint() string {
+	if p.declaredBaseURL != "" {
+		return strings.TrimSuffix(p.declaredBaseURL, "/")
+	}
+	return p.BaseURL
+}
+
 type ModHeader struct {
 	Name string  `json:"name"`
 	Env  *string `json:"env"`
@@ -192,7 +204,7 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 		if u.Scheme == "http" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname()) {
 			return fail(".base_url", "base_url uses https, or http only for localhost, 127.0.0.1, or [::1]")
 		}
-		p := ModProvider{WorkingDir: dir, Name: m.name, Protocol: cfg.Protocol, BaseURL: strings.TrimRight(cfg.BaseURL, "/"), Sends: []ModSend{}}
+		p := ModProvider{declaredBaseURL: cfg.BaseURL, WorkingDir: dir, Name: m.name, Protocol: cfg.Protocol, BaseURL: strings.TrimRight(cfg.BaseURL, "/"), Sends: []ModSend{}}
 		if cfg.ToolChoice != "" && cfg.ToolChoice != "send" && cfg.ToolChoice != "omit" {
 			return fail(".tool_choice_mode", "expected send or omit")
 		}
