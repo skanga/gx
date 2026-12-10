@@ -90,6 +90,7 @@ type composer struct {
 	googleMethods     bool
 	gatewayMethods    bool
 	gatewayKeys       []string
+	gatewayActiveKey  string
 	copyReplies       func() []string
 	loadServers       func() []mcp.ServerCompletion
 	bound             []boundSkill

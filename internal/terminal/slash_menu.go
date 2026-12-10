@@ -133,18 +133,29 @@ func (m *slashMenu) update(c *composer) {
 		if providerMenu {
 			filter := strings.TrimSpace(arg)
 			names, current := c.providerOptions()
+			// fx spells the built-in Gateway "vercel". Keep the alias available
+			// when completing it unless that name belongs to a configured connection.
+			gatewayName := "gateway"
+			if c.gatewayMethods && !slices.Contains(names, "vercel") && filter != "" {
+				first, _, _ := strings.Cut(filter, " ")
+				if strings.HasPrefix("vercel", first) {
+					names = append(slices.Clone(names), "vercel")
+					gatewayName = "vercel"
+				}
+			}
 			if rest, method := strings.CutPrefix(strings.TrimLeft(arg, " "), "google "); method && c.googleMethods {
 				names = []string{"plan", "api-key"}
 				m.command += " google"
 				current = ""
 				filter = strings.TrimSpace(rest)
-			} else if rest, method := strings.CutPrefix(strings.TrimLeft(arg, " "), "gateway "); method && c.gatewayMethods {
+			} else if rest, method := strings.CutPrefix(strings.TrimLeft(arg, " "), gatewayName+" "); method && c.gatewayMethods {
 				names = []string{"oauth", "api-key"}
-				m.command += " gateway"
+				m.command += " " + gatewayName
 				current = ""
 				filter = strings.TrimSpace(rest)
 				if keys, ok := strings.CutPrefix(strings.TrimLeft(rest, " "), "api-key "); ok {
 					names = c.gatewayKeys
+					current = c.gatewayActiveKey
 					m.command += " api-key"
 					filter = strings.TrimSpace(keys)
 				}
@@ -153,7 +164,7 @@ func (m *slashMenu) update(c *composer) {
 				score := menuMatch(filter, 1, provider)
 				if score > 0 {
 					row := slashCommand{name: provider, rank: score}
-					if strings.HasSuffix(m.command, " gateway api-key") {
+					if strings.HasSuffix(m.command, " api-key") {
 						switch provider {
 						case "env":
 							row.description = "AI_GATEWAY_API_KEY"
@@ -164,7 +175,11 @@ func (m *slashMenu) update(c *composer) {
 						}
 					}
 					if provider == current {
-						row.description = "current"
+						if row.description == "" {
+							row.description = "current"
+						} else {
+							row.description += " · current"
+						}
 					}
 					m.items = append(m.items, row)
 				}
@@ -443,9 +458,9 @@ func (c *composer) atKeyMethod() bool {
 	}
 	fields := strings.Fields(string(c.text))
 	switch c.slash.command {
-	case "/provider google", "/login google", "/provider gateway", "/login gateway":
+	case "/provider google", "/login google", "/provider gateway", "/login gateway", "/provider vercel", "/login vercel":
 		return len(fields) == 3 && strings.EqualFold(fields[2], "api-key")
-	case "/provider gateway api-key", "/login gateway api-key":
+	case "/provider gateway api-key", "/login gateway api-key", "/provider vercel api-key", "/login vercel api-key":
 		return len(fields) == 4 && fields[3] == "new"
 	}
 	return false

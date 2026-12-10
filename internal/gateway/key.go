@@ -131,6 +131,10 @@ func resolveCredential(ctx context.Context, refresh bool) (RequestAuth, error) {
 }
 
 func resolveSource(ctx context.Context, refresh bool, preferred string) (RequestAuth, error) {
+	return lookupSource(ctx, refresh, preferred, storedKey)
+}
+
+func lookupSource(ctx context.Context, refresh bool, preferred string, readStored func(context.Context) (string, string, error)) (RequestAuth, error) {
 	missing := RequestAuth{Source: "missing"}
 	for _, env := range []struct{ source, name, label string }{
 		{"vercel_oidc_token", "VERCEL_OIDC_TOKEN", "Vercel OIDC"},
@@ -169,8 +173,8 @@ func resolveSource(ctx context.Context, refresh bool, preferred string) (Request
 	if err := ctx.Err(); err != nil {
 		return RequestAuth{Source: "unavailable"}, err
 	}
-	key, source, err := storedKey(ctx)
-	if key == "" && err == nil && loginErr != nil {
+	key, source, err := readStored(ctx)
+	if source == "missing" && err == nil && loginErr != nil {
 		return RequestAuth{Source: "unavailable"}, loginErr
 	}
 	return RequestAuth{Key: key, Source: source}, err
@@ -249,22 +253,32 @@ func GeminiKeyStatus(ctx context.Context) (string, error) {
 }
 
 // GatewayKeyOptions lists the available origins without prompting for a Keychain secret.
-func GatewayKeyOptions(ctx context.Context) ([]string, error) {
-	var names []string
+func GatewayKeyOptions(ctx context.Context) (options []string, active string, err error) {
 	if os.Getenv("AI_GATEWAY_API_KEY") != "" {
-		names = append(names, "env")
+		options = append(options, "env")
 	}
-	if storedDisabled() {
-		return names, nil
+	status := "missing"
+	if !storedDisabled() {
+		status, err = storedKeyStatus(ctx, KeyFile)
+		if status == "stored API key" {
+			options = append(options, "saved")
+		}
+		options = append(options, "new")
 	}
-	status, err := storedKeyStatus(ctx, KeyFile)
-	if err != nil {
-		return names, err
+	preferred, prefErr := gatewayPreference()
+	if prefErr != nil {
+		return options, "", errors.Join(err, prefErr)
 	}
-	if status == "stored API key" {
-		names = append(names, "saved")
+	// The inventory already checked the stored key. Reuse its status while
+	// applying normal precedence, including team choices from older profiles.
+	auth, _ := lookupSource(ctx, false, preferred, func(context.Context) (string, string, error) { return "", status, err })
+	switch auth.Source {
+	case "API key":
+		active = "env"
+	case "stored API key":
+		active = "saved"
 	}
-	return append(names, "new"), nil
+	return options, active, err
 }
 
 func storedKeyStatus(ctx context.Context, filename string) (string, error) {

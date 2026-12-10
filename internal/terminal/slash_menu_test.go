@@ -226,6 +226,20 @@ func TestProviderArgumentCompletion(t *testing.T) {
 	}
 }
 
+func TestConfiguredVercelKeepsItsOwnProviderEntry(t *testing.T) {
+	c := composer{gatewayMethods: true, providerOptions: func() ([]string, string) { return []string{"gateway", "vercel"}, "vercel" }}
+	c.set("/login vercel")
+	c.slash.update(&c)
+	if len(c.slash.items) != 1 || c.slash.items[0].description != "current" {
+		t.Fatal(c.slash.items)
+	}
+	c.set("/login vercel ")
+	c.slash.update(&c)
+	if len(c.slash.items) == 2 && c.slash.items[0].name == "oauth" {
+		t.Fatal("offered built-in sign-in for configured vercel connection")
+	}
+}
+
 func TestGoogleProviderMethods(t *testing.T) {
 	c := composer{providerOptions: func() ([]string, string) { return []string{"chat", "google"}, "chat" }}
 	for _, command := range []string{"/login", "/provider"} {

@@ -2444,7 +2444,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				return
 			}
 		}
-		if login && target == "gateway" {
+		if login && target == "gateway" && input.gatewayMethods {
 			startTeams("", false)
 		} else {
 			startSwitch(target, login, "")
@@ -5465,6 +5465,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if len(fields) > 0 && (fields[0] == "/provider" || fields[0] == "/login") && t.NewProvider != nil {
+				if len(fields) > 1 && fields[1] == "vercel" && input.gatewayMethods && !slices.Contains(t.providerNames(), "vercel") {
+					fields[1] = "gateway"
+				}
 				switch {
 				case len(fields) == 1:
 					picker = t.providerPicker(client.Protocol)
@@ -5472,11 +5475,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					prefix = picker.prefix()
 					t.drawPicker(picker, prefix)
 				case len(fields) == 3 && fields[1] == "gateway" && fields[2] == "api-key" && input.gatewayMethods:
-					keys, err := gateway.GatewayKeyOptions(turns)
+					keys, active, err := gateway.GatewayKeyOptions(turns)
+					if err != nil {
+						t.print("Could not check the Gateway credentials: " + err.Error() + "\n")
+					}
+					if client.Protocol != "gateway" || client.Connection != nil {
+						active = ""
+					}
+					input.gatewayActiveKey = active
 					switch {
-					case err != nil:
-						t.print("Could not check the saved Gateway key: " + err.Error() + "\n")
-						t.draw(prefix, &input)
 					case len(keys) == 0:
 						t.print("Set AI_GATEWAY_API_KEY or enable stored API keys.\n")
 						t.draw(prefix, &input)
@@ -5500,9 +5507,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						t.print("Choose env, saved or new.\n")
 						t.draw(prefix, &input)
 					}
-				case len(fields) == 3 && fields[1] == "gateway" && fields[2] == "oauth" && t.NewProvider("gateway").Connection == nil:
+				case len(fields) == 3 && fields[1] == "gateway" && fields[2] == "oauth" && input.gatewayMethods:
 					startTeams("", true)
-				case len(fields) == 2 && fields[0] == "/login" && (fields[1] == "vercel" || fields[1] == "gateway" && (!t.raw || directLine)):
+				case len(fields) == 2 && fields[0] == "/login" && fields[1] == "gateway" && input.gatewayMethods && (!t.raw || directLine):
 					startTeams("", false)
 				case len(fields) == 2 && fields[1] == "google" && input.googleMethods && t.raw && !directLine:
 					input.set(fields[0] + " google ")
