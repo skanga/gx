@@ -8456,6 +8456,8 @@ directory_failure(["--no-additional-dirs", "--add-dir", "../moved", "ask", "--js
 assert workspace_cmd("clear")["additional_directories"] == []
 settings_path = Path(env["GX_HOME"]) / "settings.json"
 settings = json.loads(settings_path.read_text())
+expected_settings = dict(settings["workspaces"][str(repo)], effort="low")
+expected_settings.pop("additional_directories", None)
 settings["workspaces"][str(repo)].update(additional_directories="broken", effort="low")
 settings_path.write_text(json.dumps(settings))
 for command, changed in [("list", False), ("clear", True)]:
@@ -8464,7 +8466,7 @@ for command, changed in [("list", False), ("clear", True)]:
     result = json.loads(r.stdout)
     assert result["changed"] == changed and result["additional_directories"] == []
     assert not result.get("runtime_changed")
-assert json.loads(settings_path.read_text())["workspaces"][str(repo)] == {"effort":"low"}
+assert json.loads(settings_path.read_text())["workspaces"][str(repo)] == expected_settings
 settings_path.unlink()
 
 # -c follows the last interactive turn even when a newer ask or picker
@@ -13932,7 +13934,7 @@ t.close(terminate=True)
 t = Terminal()
 for rule in ("deny mcp_fixture_*", "allow mcp_fixture_fetch mcp_fixture_fetch"):
     t.send(("/allowlist workspace add mcp " + rule).encode())
-    t.expect(b"Configured rules (workspace)")
+    t.expect(b"workspace persistent allow rules:")
     t.expect(b"gx> ")
 t.close()
 for mode in ("--ask", "--yolo"):
@@ -13995,7 +13997,7 @@ profile_settings.write_bytes(saved_profile)
 t = Terminal()
 for rule in ("deny mcp_fixture_*", "allow mcp_fixture_fetch mcp_fixture_fetch"):
     t.send(("/allowlist workspace remove mcp " + rule).encode())
-    t.expect(b"Configured rules")
+    t.expect(b"workspace persistent allow rules:")
     t.expect(b"gx> ")
 t.close()
 
@@ -14006,7 +14008,7 @@ outside = subprocess.run([binary,"mcp","call","list","fixture"], capture_output=
 assert outside.returncode == 3 and not outside.stdout
 t = Terminal()
 t.send(b"/allowlist workspace add mcp deny mcp_fixture_list")
-t.expect(b"Configured rules (workspace)")
+t.expect(b"workspace persistent allow rules:")
 t.expect(b"gx> ")
 t.close()
 for mode in ("--ask", "--yolo"):
@@ -14032,7 +14034,7 @@ for mode in ("--ask", "--yolo"):
     assert "tools/call" not in wire.read_text()
 t = Terminal()
 t.send(b"/allowlist workspace remove mcp deny mcp_fixture_list")
-t.expect(b"Configured rules")
+t.expect(b"workspace persistent allow rules:")
 t.expect(b"gx> ")
 t.close()
 
@@ -14066,7 +14068,7 @@ for decision in ("yes","no","rule"):
     if decision == "rule":
         t = Terminal()
         t.send(b"/allowlist workspace add mcp deny mcp_fixture_echo")
-        t.expect(b"Configured rules (workspace)")
+        t.expect(b"workspace persistent allow rules:")
         t.expect(b"gx> ")
         t.close()
     wire.write_text("")
@@ -14093,7 +14095,7 @@ for decision in ("yes","no","rule"):
         assert "tools/call" not in wire.read_text()
 t = Terminal()
 t.send(b"/allowlist workspace remove mcp deny mcp_fixture_echo")
-t.expect(b"Configured rules")
+t.expect(b"workspace persistent allow rules:")
 t.expect(b"gx> ")
 t.close()
 requests.clear()
