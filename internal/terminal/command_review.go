@@ -159,7 +159,7 @@ func (t *Terminal) paintCommandReview(m *approvalMenu, w, h int, typed, title st
 		divider := strings.Repeat("─", w)
 		rows = []string{divider, clipPanelText(title+" · Choose one", w), clipPanelText(commandQuestion, w), clipPanelText(r.reason, w), ""}
 		controls = append(controls, "", divider)
-		hint := commandDecisionHint(w, len(m.choices), true)
+		hint := commandDecisionHint(w, len(m.choices), true, m.feedbackHint())
 		controls = append(controls, hint)
 	}
 	r.page = max(0, h-len(rows)-len(controls))
@@ -179,14 +179,14 @@ func (t *Terminal) paintCommandReview(m *approvalMenu, w, h int, typed, title st
 	_ = t.writeControl("\x1b[?2026h\x1b[H\x1b[2J" + strings.Join(rows, "\r\n") + "\x1b[?2026l")
 }
 
-func commandDecisionHint(width, choices int, scroll bool) string {
+func commandDecisionHint(width, choices int, scroll bool, amendHint string) string {
 	keys := fmt.Sprintf("1–%d choose · ", choices)
 	const confirm = "Enter confirm · Esc cancel"
 	wheel := ""
 	if scroll {
 		wheel = "wheel scroll · "
 	}
-	for _, hint := range []string{keys + "↑↓ options · " + wheel + confirm, keys + wheel + confirm, confirm} {
+	for _, hint := range []string{keys + "↑↓ options · " + amendHint + wheel + confirm, keys + wheel + confirm, confirm} {
 		if blockWidth(hint) <= width {
 			return hint
 		}

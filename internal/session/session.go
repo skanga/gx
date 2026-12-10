@@ -102,39 +102,40 @@ type snapshot struct {
 	// Names remain visible to the parent until reused for a new child.
 	UserClosedChildren []string `json:",omitempty"`
 	// Workspace overrides the origin repository when resumed elsewhere.
-	Workspace           string           `json:",omitempty"`
-	InteractiveAt       int64            `json:",omitempty"`
-	Checkpoints         []Checkpoint     `json:",omitempty"`
-	Model               *modelPreference `json:",omitempty"`
-	ActiveAt            int64
-	Version             int
-	Repository          string
-	Language            string                 `json:",omitempty"`
-	Summary             *displaySummary        `json:",omitempty"`
-	PermissionHistory   []savedPermissionState `json:",omitempty"`
-	SavedPermissions    *savedPermissionState  `json:"CommandPermissions,omitempty"`
-	TurnSeals           []turnSeal             `json:",omitempty"`
-	Operations          []Operation
-	Messages            []model.Message
-	Ultrafast           *bool           `json:",omitempty"`
-	FastBinding         string          `json:",omitempty"`
-	Fast                *bool           `json:",omitempty"`
-	Effort              string          `json:",omitempty"`
-	Title               string          `json:",omitempty"`
-	Interrupted         bool            `json:",omitempty"`
-	SuspendedSystem     *string         `json:",omitempty"`
-	ChildTasks          []ChildTask     `json:",omitempty"`
-	ChildReports        []string        `json:",omitempty"`
-	PendingFollowUps    []FollowUp      `json:",omitempty"`
-	PendingPrompts      []model.Message `json:",omitempty"`
-	PendingHostSteers   []HostSteer     `json:",omitempty"`
-	PendingEditorInputs []string        `json:",omitempty"`
-	DeferredFeedback    []model.Message `json:",omitempty"`
-	PendingSteering     []model.Message `json:",omitempty"`
-	TurnYielded         bool            `json:",omitempty"`
-	TurnRunning         bool            `json:",omitempty"`
-	TurnCrashes         uint8           `json:",omitempty"`
-	RestoredDraft       *RestoredDraft  `json:",omitempty"`
+	Workspace               string           `json:",omitempty"`
+	InteractiveAt           int64            `json:",omitempty"`
+	Checkpoints             []Checkpoint     `json:",omitempty"`
+	Model                   *modelPreference `json:",omitempty"`
+	ActiveAt                int64
+	Version                 int
+	Repository              string
+	Language                string                 `json:",omitempty"`
+	Summary                 *displaySummary        `json:",omitempty"`
+	PermissionHistory       []savedPermissionState `json:",omitempty"`
+	SavedPermissions        *savedPermissionState  `json:"CommandPermissions,omitempty"`
+	TurnSeals               []turnSeal             `json:",omitempty"`
+	Operations              []Operation
+	Messages                []model.Message
+	Ultrafast               *bool           `json:",omitempty"`
+	FastBinding             string          `json:",omitempty"`
+	Fast                    *bool           `json:",omitempty"`
+	Effort                  string          `json:",omitempty"`
+	Title                   string          `json:",omitempty"`
+	Interrupted             bool            `json:",omitempty"`
+	SuspendedSystem         *string         `json:",omitempty"`
+	ChildTasks              []ChildTask     `json:",omitempty"`
+	ChildReports            []string        `json:",omitempty"`
+	PendingFollowUps        []FollowUp      `json:",omitempty"`
+	PendingPrompts          []model.Message `json:",omitempty"`
+	PendingHostSteers       []HostSteer     `json:",omitempty"`
+	PendingEditorInputs     []string        `json:",omitempty"`
+	PendingApprovalFeedback []model.Message `json:",omitempty"`
+	DeferredFeedback        []model.Message `json:",omitempty"`
+	PendingSteering         []model.Message `json:",omitempty"`
+	TurnYielded             bool            `json:",omitempty"`
+	TurnRunning             bool            `json:",omitempty"`
+	TurnCrashes             uint8           `json:",omitempty"`
+	RestoredDraft           *RestoredDraft  `json:",omitempty"`
 }
 
 func (s snapshot) workspace() string {
@@ -626,6 +627,10 @@ func (s *Session) recover(moved bool) error {
 		if op.Status == "started" {
 			resolve(op.Call)
 		}
+	}
+	if len(next.PendingApprovalFeedback) > 0 {
+		next.placeApprovalFeedback()
+		changed = true
 	}
 	if changed || moved {
 		return s.saveMetadata(next)
@@ -1759,6 +1764,9 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 			next.takeChildReport(r.ChildMail)
 			next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", ChildMail: true, Content: r.ChildMail, SentAtMS: time.Now().UnixMilli()})
 		}
+		if len(s.pending) == 1 && s.pending[id] {
+			next.placeApprovalFeedback()
+		}
 		if err := s.save(next); err != nil {
 			return err
 		}
@@ -1787,6 +1795,9 @@ func (s *Session) Skip(call model.Call, status, reason string) error {
 	next := s.state
 	next.Operations = append(slices.Clip(next.Operations), Operation{Call: call, Approval: reason, Status: status, Result: reason})
 	next.Messages = append(slices.Clip(next.Messages), model.Message{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: reason})
+	if len(s.pending) == 1 && s.pending[call.ID] {
+		next.placeApprovalFeedback()
+	}
 	if err := s.save(next); err != nil {
 		return err
 	}

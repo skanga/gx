@@ -2168,6 +2168,9 @@ func (a *Agent) checkChildApproval(ctx context.Context, r *childApproval) approv
 		cancel()
 	}
 	ctx = context.WithValue(ctx, delegatedReviewKey{}, r.source)
+	if target, ok := r.ctx.Value(approvalFeedbackKey{}).(approvalFeedbackTarget); ok {
+		ctx = context.WithValue(ctx, approvalFeedbackKey{}, target)
+	}
 	mode := a.PermissionMode()
 	decision := ""
 	if a.HookSurface == "acp" {

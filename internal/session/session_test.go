@@ -637,3 +637,50 @@ func TestOpenRefusesLinkedSessionBucket(t *testing.T) {
 		t.Fatalf("unexpected session files: %v", entries)
 	}
 }
+
+func TestApprovalFeedbackSurvivesInterruptedBatch(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "inspect"}, "system", true))
+	calls := []model.Call{{ID: "one", Name: "read_file", Arguments: `{"path":"a"}`}, {ID: "two", Name: "read_file", Arguments: `{"path":"b"}`}}
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: calls}))
+	requireOK(t, s.SaveApprovalFeedback("one", "read after both"))
+	requireOK(t, s.Skip(calls[0], "denied", "denied"))
+	if len(s.BatchApprovalFeedback()) != 0 {
+		t.Fatal("feedback split a pending batch")
+	}
+	s.Close()
+	restored, err := OpenID(root, repo, s.ID())
+	requireOK(t, err)
+	defer restored.Close()
+	messages := restored.Messages()
+	if len(messages) != 5 || messages[3].ToolCallID != "two" || messages[4].ApprovalFeedbackFor != "one" || messages[4].Content != "read after both" {
+		t.Fatalf("recovered batch: %+v", messages)
+	}
+	requireOK(t, restored.Append(model.Message{Role: "assistant", Content: "recovered"}))
+	detail, err := Inspect(root, repo, s.ID(), 0)
+	requireOK(t, err)
+	if len(detail.History) != 1 || detail.History[0].Execution == nil || len(detail.History[0].Execution.Steps) != 1 {
+		t.Fatalf("missing recovered step: %+v", detail.History)
+	}
+	step := detail.History[0].Execution.Steps[0]
+	if step.Results[0].ResultMetadata == nil || !reflect.DeepEqual(step.Results[0].Feedback, []string{"read after both"}) {
+		t.Fatalf("inspection lost feedback: %+v", step)
+	}
+}
+
+// fx decoded a gx checkpoint and re-encoded these two tool results and comments.
+func TestApprovalFeedbackPortableCheckpoint(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-v2-approval-feedback.fxcp")
+	requireOK(t, err)
+	for range 2 {
+		restored := NewEphemeral(t.TempDir())
+		requireOK(t, restored.RestoreEngineCheckpoint(data))
+		msgs := restored.Messages()
+		if len(msgs) != 7 || msgs[3].ToolCallID != "bb" || !msgs[3].ToolFailed || msgs[4].ApprovalFeedbackFor != "aa" || msgs[5].ApprovalFeedbackFor != "bb" || msgs[4].Content != "allow comment" || msgs[5].Content != "deny comment" {
+			t.Fatalf("restored batch: %+v", msgs)
+		}
+		data, err = restored.EngineCheckpoint()
+		requireOK(t, err)
+	}
+}

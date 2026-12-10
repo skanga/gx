@@ -12,7 +12,7 @@ const steeringClose = "\n</user_steering>"
 
 func projectSteering(m model.Message) string {
 	text := m.Content
-	if m.ChildMail {
+	if m.ChildMail || m.ApprovalFeedbackFor != "" {
 		return text
 	}
 	if m.RestoredSteering {
@@ -37,6 +37,18 @@ func projectSteering(m model.Message) string {
 
 func (e *checkpointExecution) addSteering(m model.Message, prefix string) error {
 	if len(m.Images) > 0 || m.SkillContext != "" || m.RuntimeUpdate != "" || len(m.BoundaryNotes) > 0 {
+		return unsupportedHistory
+	}
+	if m.ApprovalFeedbackFor != "" {
+		if len(e.Steps) > 0 {
+			for i := range e.Steps[len(e.Steps)-1].Results {
+				result := &e.Steps[len(e.Steps)-1].Results[i]
+				if result.ID == m.ApprovalFeedbackFor {
+					result.Feedback = append(result.Feedback, m.Content)
+					return nil
+				}
+			}
+		}
 		return unsupportedHistory
 	}
 	text := m.Content

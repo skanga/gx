@@ -356,6 +356,11 @@ func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []mode
 			messages = appendFXUncertainResult(state, messages, c, false)
 		}
 	}
+	for _, r := range step.Results {
+		if r.ResultMetadata != nil {
+			messages = appendResultFeedback(messages, r.ID, r.Feedback, r.Created)
+		}
+	}
 	messages = appendFXRunningMessages(state, messages, running, seenCalls)
 	state.Messages = append(state.Messages, *prompt)
 	state.Messages = append(state.Messages, messages...)

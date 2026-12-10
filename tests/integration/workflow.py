@@ -53,6 +53,9 @@ steps = [
 
 def stream(protocol, index, answer="Session continued.", prompt_tokens=None):
     if index < len(steps):
+        if isinstance(steps[index], list):
+            assert protocol == "chat"
+            return chat_tool_batch(steps[index])
         name, args = steps[index]
         if callable(args):
             args = args(requests[-1])
@@ -101,6 +104,10 @@ def parallel_approval_reply(last):
         return stream("chat", len(steps), f"Received report from {report['agent']}.")
     if not calls:
         return stream("chat", len(steps), "Finished this turn.")
+    return chat_tool_batch(calls)
+
+
+def chat_tool_batch(calls):
     delta = {"tool_calls": [{"index": i, "id": call_id, "type": "function",
                              "function": {"name": name, "arguments": json.dumps(args)}}
                             for i, (call_id, name, args) in enumerate(calls)]}
@@ -3977,8 +3984,15 @@ for allow in (False, True):
     os.write(t.fd, b"\x1b")
     t.expect(b"Approval for reviewer")
     assert not (repo / "direct-child-result").exists()
-    os.write(t.fd, b"y\r" if allow else b"\x1b")
+    if allow:
+        os.write(t.fd, b"\t")
+        t.expect(b"Apply once, and tell gx what to do next")
+        os.write(t.fd, b"Summarize the child edit.\r")
+    else:
+        os.write(t.fd, b"\x1b")
     t.wait_for(lambda: len(requests) >= 2, "reviewer received the approval result")
+    if allow:
+        assert requests[1]["messages"][-1]["content"] == "Summarize the child edit."
     assert len(requests) == 2, requests
     child_input = requests[0]["messages"][-1]
     assert child_input["role"] == "user" and child_input["content"].partition("\n\n<fx-context-update>")[0] == "Write the child result."
@@ -6649,6 +6663,50 @@ try:
     assert len(results)==3 and "user_denied" in results[1]
 finally:
     t.close(terminate=True)
+
+# Approval feedback follows all results in its batch and survives a restart.
+requests.clear()
+steps = [[("amend-first","shell",{"command":"echo first >> feedback-count"}),
+          ("amend-second","shell",{"command":"echo second >> feedback-count"})]]
+approval_home = {"GX_HOME": str(tmp / "approval-feedback-home")}
+t = Terminal(flags=("--ask",), extra_env=approval_home)
+try:
+    t.send(b"Review the two commands with feedback.")
+    t.expect(b"  $ echo first")
+    os.write(t.fd,b"\t")
+    t.expect(b"and tell gx what to do next")
+    os.write(t.fd,b"Explain 1 result!\x02\x04.\r")
+    t.expect(b"  $ echo second")
+    os.write(t.fd,b"\tDiscard this draft.\x1b[A\t")
+    t.expect(b"and tell gx what to do differently")
+    os.write(t.fd,b"\x1b[200~Keep\tthe\r\noriginal.\x1b[201~")
+    t.expect(b"No, Keep the original.")
+    assert len(requests)==1
+    os.write(t.fd,b"\x19\r")
+    t.expect("┋ Explain 1 result.".encode())
+    t.expect("┋ Keep the original.".encode())
+    t.expect(b"Session continued.")
+    assert (repo/"feedback-count").read_text()=="first\n"
+    t.expect(b"gx> ")
+finally:
+    t.close()
+def check_feedback_batch(messages):
+    start = next(i for i,m in enumerate(messages) if m.get("tool_call_id")=="amend-first")
+    batch = messages[start:start+4]
+    assert [m["role"] for m in batch]==["tool","tool","user","user"],batch
+    assert batch[1]["tool_call_id"]=="amend-second" and "user_denied" in batch[1]["content"]
+    assert [m["content"] for m in batch[2:]]==["Explain 1 result.","Keep the original."]
+check_feedback_batch(requests[-1]["messages"])
+requests.clear()
+steps = []
+t = Terminal(True,extra_env=approval_home)
+try:
+    t.send(b"Recall the approval feedback.")
+    t.expect(b"Session continued.")
+    check_feedback_batch(requests[-1]["messages"])
+    assert (repo/"feedback-count").read_text()=="first\n"
+finally:
+    t.close()
 
 # The OSC permission choices and the interactive menu share their numbering.
 # Enter confirms the highlighted choice. A digit chooses immediately.

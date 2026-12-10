@@ -394,6 +394,12 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 	for _, op := range s.Operations {
 		operations[op.Call.ID] = op
 	}
+	feedback := map[string][]string{}
+	for _, m := range s.Messages {
+		if m.ApprovalFeedbackFor != "" {
+			feedback[m.ApprovalFeedbackFor] = append(feedback[m.ApprovalFeedbackFor], m.Content)
+		}
+	}
 	var turn *InspectTurn
 	for i, m := range s.Messages {
 		switch m.Role {
@@ -420,7 +426,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				turn.User.Images = append(turn.User.Images, TurnImage{im.Name, im.MediaType})
 			}
 		case "steering":
-			if turn != nil {
+			if turn != nil && m.ApprovalFeedbackFor == "" {
 				turn.Execution.Steering = append(turn.Execution.Steering, InspectSteering{Text: m.Content, Prefix: turn.Assistant, After: len(turn.Execution.Steps)})
 				turn.Assistant = nil
 			}
@@ -473,7 +479,11 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 						continue
 					}
 					turn.Execution.recordFile(op)
-					step.Results = append(step.Results, InspectResult{ID: call.ID, Name: call.Name, Status: op.Status, Output: op.Result, OutputBytes: len(op.Result), StoredBytes: len(op.Result)})
+					r := InspectResult{ID: call.ID, Name: call.Name, Status: op.Status, Output: op.Result, OutputBytes: len(op.Result), StoredBytes: len(op.Result)}
+					if notes := feedback[call.ID]; len(notes) > 0 {
+						r.ResultMetadata = &ResultMetadata{Feedback: notes}
+					}
+					step.Results = append(step.Results, r)
 				}
 			}
 			if len(step.Results) > 1 && operations[step.Results[0].ID].Legacy != nil {

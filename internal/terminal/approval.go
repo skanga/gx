@@ -16,10 +16,13 @@ type approvalChoice struct {
 }
 
 type approvalMenu struct {
-	choices  []approvalChoice
-	selected int
-	review   *fileReview
-	command  *commandReview
+	choices     []approvalChoice
+	selected    int
+	review      *fileReview
+	command     *commandReview
+	setFeedback func(string)
+	drafts      map[string]*composer
+	editing     bool
 }
 
 func newApprovalMenu(scope string) *approvalMenu {
@@ -33,6 +36,7 @@ func newApprovalMenu(scope string) *approvalMenu {
 
 func toolApprovalMenu(p agent.ApprovalPrompt) *approvalMenu {
 	menu := newApprovalMenu(p.SessionScope)
+	menu.setFeedback = p.SetFeedback
 	if p.Call.Name == "shell" {
 		menu.command = newCommandReview(p)
 		if menu.command != nil {
@@ -74,7 +78,7 @@ func toolApprovalMenu(p agent.ApprovalPrompt) *approvalMenu {
 func (m *approvalMenu) moveChoice(k key) bool {
 	switch k {
 	case left, wordLeft, right, wordRight:
-		if m.review == nil && m.command == nil {
+		if m.review == nil && m.command == nil && m.setFeedback == nil {
 			return false
 		}
 	case up, down:
@@ -127,7 +131,7 @@ func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Pale
 	start := max(0, selected-n+1)
 	var rows []string
 	for i := start; i < start+n; i++ {
-		label := fmt.Sprintf("[%d] %s", i+1, m.choices[i].label)
+		label := fmt.Sprintf("[%d] %s", i+1, m.choiceLabel(i, width-6))
 		marker, slot := "  ", "dim"
 		if i == selected {
 			marker, slot = "❯ ", "tag"
@@ -138,8 +142,11 @@ func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Pale
 	}
 	if len(rows) < height {
 		hint := []string{"↑↓ choose · Enter confirm · Esc cancel"}
+		if m.setFeedback != nil {
+			hint[0] = "↑↓ choose · " + m.feedbackHint() + "Enter confirm · Esc cancel"
+		}
 		if m.command != nil {
-			hint[0] = commandDecisionHint(width, len(m.choices), false)
+			hint[0] = commandDecisionHint(width, len(m.choices), false, m.feedbackHint())
 		}
 		clipPanelLines(hint, width)
 		rows = append(rows, palette.Paint("dim", hint[0]))
@@ -233,17 +240,17 @@ func (t *Terminal) paintFileReview(m *approvalMenu, width, height int, typed, he
 	if typed != "" {
 		selected = m.match(typed)
 	}
-	for i, choice := range m.choices {
+	for i := range m.choices {
 		marker, slot := "  ", "dim"
 		if i == selected {
 			marker, slot = "❯ ", "tag"
 		}
-		for _, row := range wrapRows(fmt.Sprintf("%s%d  %s", marker, i+1, choice.label), width) {
+		for _, row := range wrapRows(fmt.Sprintf("%s%d  %s", marker, i+1, m.choiceLabel(i, width-6)), width) {
 			controls = append(controls, palette.Paint(slot, row))
 		}
 	}
 	choiceCount := len(controls)
-	controls = append(controls, clipPanelText(fmt.Sprintf("1–%d choose · ↑↓ options · wheel scroll · Enter confirm · Esc cancel", len(m.choices)), width))
+	controls = append(controls, clipPanelText(fmt.Sprintf("1–%d choose · ↑↓ options · %swheel scroll · Enter confirm · Esc cancel", len(m.choices), m.feedbackHint()), width))
 	r.loadRows(width, max(0, height+r.fromEnd-len(controls)))
 	choicesEnd := len(r.rows) + choiceCount
 	total := len(r.rows) + len(controls)

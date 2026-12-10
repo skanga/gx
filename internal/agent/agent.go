@@ -76,6 +76,7 @@ type FileApproval struct {
 }
 
 type ApprovalPrompt struct {
+	SetFeedback   func(string) `json:"-"`
 	Observer      TurnObserver `json:"-"`
 	AgentName     string
 	Call          model.Call
@@ -544,6 +545,11 @@ func (a *Agent) reviewWithTimeout(ctx context.Context, action *workspace.Action,
 }
 
 type observedDecisionKey struct{}
+type approvalFeedbackKey struct{}
+type approvalFeedbackTarget struct {
+	session *session.Session
+	callID  string
+}
 
 func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason string, remember bool) (bool, error) {
 	label := action.Target
@@ -609,6 +615,11 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 		prompt.SessionScope = strings.Join(scopes, ", ")
 		prompt.Text += "\nType session to allow this scope for the open session: " + prompt.SessionScope
 	}
+	var feedback string
+	target, hasTarget := ctx.Value(approvalFeedbackKey{}).(approvalFeedbackTarget)
+	if hasTarget {
+		prompt.SetFeedback = func(text string) { feedback = text }
+	}
 	resumeClock := a.pauseRosterTurn("needs approval")
 	defer resumeClock()
 	answer, err := a.Confirm(ctx, prompt)
@@ -617,6 +628,11 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
+	}
+	if feedback != "" && (answer == "yes" || answer == "no") {
+		if err := target.session.SaveApprovalFeedback(target.callID, feedback); err != nil {
+			return false, err
+		}
 	}
 	if remember && strings.EqualFold(answer, "session") {
 		if decision, ok := ctx.Value(observedDecisionKey{}).(*string); ok {
@@ -1617,6 +1633,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				return err
 			}
 		}
+		for _, m := range a.Session.BatchApprovalFeedback() {
+			a.Print("┋ " + m.Content + "\n")
+		}
 		if err := lifecycle.finishBatch(ctx, effectiveCalls); err != nil {
 			return err
 		}
@@ -1853,6 +1872,7 @@ func (a *Agent) permissionRules(w *workspace.Workspace, mode string) (profile.Pe
 
 func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn, lifecycle *toolHooks) error {
 	call := *effective
+	ctx = context.WithValue(ctx, approvalFeedbackKey{}, approvalFeedbackTarget{a.Session, call.ID})
 	outerName := call.Name
 	if call.ArgumentError == "" {
 		call = workspace.CarriedTool(call)

@@ -477,3 +477,43 @@ func (s *Session) ChildMessageInput(direct bool) (bool, []string) {
 	slices.Reverse(lines)
 	return direct, lines
 }
+
+// Approval feedback belongs after every result in the batch. Unlike live
+// steering, saving it must not interrupt an approved foreground command.
+func (s *Session) SaveApprovalFeedback(callID, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.pending[callID] {
+		return errors.New("approval feedback has no pending tool call")
+	}
+	next := s.state
+	next.PendingApprovalFeedback = append(slices.Clip(next.PendingApprovalFeedback), model.Message{Role: "steering", Content: text, ApprovalFeedbackFor: callID, SentAtMS: time.Now().UnixMilli()})
+	return s.save(next)
+}
+
+func (s *snapshot) placeApprovalFeedback() {
+	if len(s.PendingApprovalFeedback) == 0 {
+		return
+	}
+	s.Messages = append(slices.Clip(s.Messages), s.PendingApprovalFeedback...)
+	s.PendingApprovalFeedback = nil
+}
+
+// BatchApprovalFeedback returns the comments placed immediately after the
+// completed batch for display in the running terminal.
+func (s *Session) BatchApprovalFeedback() []model.Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := len(s.state.Messages)
+	for i > 0 && s.state.Messages[i-1].ApprovalFeedbackFor != "" {
+		i--
+	}
+	return slices.Clone(s.state.Messages[i:])
+}
+
+func appendResultFeedback(messages []model.Message, callID string, comments []string, created int64) []model.Message {
+	for _, text := range comments {
+		messages = append(messages, model.Message{Role: "steering", Content: text, ApprovalFeedbackFor: callID, SentAtMS: created})
+	}
+	return messages
+}

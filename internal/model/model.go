@@ -164,6 +164,7 @@ type Message struct {
 	CompactionHandoff    bool              `json:"-"` // Checkpoint projected into the active conversation.
 	Gemini               *GeminiReplay     `json:",omitempty"`
 	Gateway              *GatewayReplay    `json:",omitempty"`
+	ApprovalFeedbackFor  string            `json:",omitempty"`
 	ParentFeedbackID     string            `json:",omitempty"` // Parent tool call that supplied feedback to the running child.
 	ChildWorkID          string            `json:",omitempty"` // Parent tool call that started this child turn.
 	ChildMail            bool              `json:",omitempty"` // Child-authored steering retains its untrusted message frame.

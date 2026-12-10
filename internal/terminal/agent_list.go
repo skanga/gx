@@ -369,6 +369,7 @@ func (l *agentList) approvalInput(k key, fd uintptr) (string, bool) {
 		if m.review != nil && answer != "no" && !m.review.canConfirm(fd) {
 			return "", false
 		}
+		m.submitFeedback(answer)
 		return answer, true
 	case 27, 3:
 		return "no", true

@@ -746,6 +746,9 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			}
 			messages = append(messages, msg)
 			if len(step.Calls) == len(step.Results) {
+				for _, r := range step.Results {
+					messages = appendResultFeedback(messages, r.ID, r.Feedback, r.Created)
+				}
 				step = InspectStep{}
 			}
 		case "turn_completed", "interrupted":

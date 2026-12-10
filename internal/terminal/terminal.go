@@ -3817,16 +3817,26 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 			}
-			if !ev.pasted && ev.key >= '1' && ev.key <= '9' {
-				menu := input.approval
-				if pager != nil {
-					menu = nil
-					if pager.agents != nil && pager.agents.showingApproval() {
-						menu = pager.agents.approval.approval
-					}
+			menu := input.approval
+			if pager != nil {
+				menu = nil
+				if pager.agents != nil && pager.agents.showingApproval() {
+					menu = pager.agents.approval.approval
 				}
+			}
+			if menu != nil && (pager != nil || len(input.text) == 0) && menu.editFeedback(ev) {
+				if ev.notice != "" {
+					t.print(ev.notice + "\n")
+				} else if draft := menu.drafts[menu.choices[menu.selected].answer]; draft != nil && draft.limitRejected {
+					draft.limitRejected = false
+					t.print(pasteLimitNotice + "\n")
+				}
+				redraw()
+				continue
+			}
+			if !ev.pasted && ev.key >= '1' && ev.key <= '9' {
 				index := int(ev.key - '1')
-				if menu.hasReview() && index < len(menu.choices) && (pager != nil || len(input.text) == 0) {
+				if menu != nil && (menu.hasReview() || menu.setFeedback != nil) && index < len(menu.choices) && (pager != nil || len(input.text) == 0) {
 					menu.selected = index
 					ev = inputEvent{key: '\r'}
 					digitChoiceAt = time.Now()
@@ -5176,6 +5186,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						t.draw(prefix, &input)
 						continue
 					}
+					input.approval.submitFeedback(line)
 					closeApprovalScreen()
 				}
 				if waiting == nil && !isSlashCommand(line) && (strings.TrimSpace(line) != "" || len(t.images)+len(input.draftImages()) > 0) {

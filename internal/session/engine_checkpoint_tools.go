@@ -176,7 +176,7 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 		if r.FilePresentation != nil || r.CommandReplay != nil || r.CommandPresentation != nil || r.TerminalPresentation != nil {
 			return nil, nil, unsupportedHistory
 		}
-		if r.Handle != nil || r.Truncated || r.Review || len(r.Feedback) > 0 || r.ImageHandle != nil {
+		if r.Handle != nil || r.Truncated || r.Review || r.ImageHandle != nil {
 			return nil, nil, unsupportedHistory
 		}
 		if len(*r.Output) != r.StoredBytes || r.OutputBytes != r.StoredBytes {
@@ -184,7 +184,7 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 		}
 		delete(pending, r.ID)
 		if _, native := hosted[r.ID]; native {
-			if len(r.Images) > 0 {
+			if len(r.Images) > 0 || len(r.Feedback) > 0 {
 				return nil, nil, unsupportedHistory
 			}
 			continue
@@ -204,6 +204,9 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 		}
 		msgs = append(msgs, msg)
 		operations = append(operations, Operation{Call: call, Status: status, Result: *r.Output})
+	}
+	for _, r := range step.Results {
+		msgs = appendResultFeedback(msgs, r.ID, r.Feedback, r.Created)
 	}
 	return msgs, operations, nil
 }
