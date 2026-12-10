@@ -91,7 +91,7 @@ func checkpointToolImages(images []model.Image, named bool) ([]storedToolImage, 
 	return pack, nil
 }
 
-func (s *Session) checkpointBatch(request *model.Message, results []model.Message, namedImages bool) (checkpointStep, error) {
+func (s *Session) checkpointBatch(request *model.Message, results []model.Message, operations map[string]Operation, namedImages bool) (checkpointStep, error) {
 	step := checkpointStep{Assistant: &request.Content}
 	if request.Role != "assistant" || len(request.Calls) != len(results) {
 		return step, unsupportedHistory
@@ -138,6 +138,9 @@ func (s *Session) checkpointBatch(request *model.Message, results []model.Messag
 			output = strings.TrimPrefix(output, imageResultNotice(m.ToolImageHandle))
 		}
 		result := checkpointResult{Feedback: []string{}, Review: m.ReviewFeedback, ID: m.ToolCallID, Name: name, Status: status, Output: &output, OutputBytes: len(output), StoredBytes: len(output), Created: m.SentAtMS}
+		if raw := operations[m.ToolCallID].CheckpointFileReview; len(raw) != 0 {
+			result.FilePresentation = &raw
+		}
 		if len(images) > 0 {
 			result.Images, err = checkpointToolImages(images, namedImages)
 			if err != nil {
@@ -200,7 +203,10 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 		if !ok || r.Name != call.Name || r.Output == nil || (r.Status != "success" && r.Status != "failure") {
 			return nil, nil, invalidCheckpoint
 		}
-		if r.FilePresentation != nil || r.CommandReplay != nil || r.CommandPresentation != nil || r.TerminalPresentation != nil {
+		if r.FilePresentation != nil && !validCheckpointFileReview(*r.FilePresentation) {
+			return nil, nil, invalidCheckpoint
+		}
+		if r.CommandReplay != nil || r.CommandPresentation != nil || r.TerminalPresentation != nil {
 			return nil, nil, unsupportedHistory
 		}
 		_, native := hosted[r.ID]
@@ -215,7 +221,7 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 		}
 		delete(pending, r.ID)
 		if native {
-			if len(r.Images) > 0 || len(r.Feedback) > 0 {
+			if len(r.Images) > 0 || len(r.Feedback) > 0 || r.FilePresentation != nil {
 				return nil, nil, unsupportedHistory
 			}
 			continue
@@ -237,7 +243,11 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 			msg.Images = images
 		}
 		msgs = append(msgs, msg)
-		operations = append(operations, Operation{Call: call, Status: status, Result: *r.Output})
+		op := Operation{Call: call, Status: status, Result: *r.Output}
+		if r.FilePresentation != nil {
+			op.CheckpointFileReview = *r.FilePresentation
+		}
+		operations = append(operations, op)
 	}
 	for _, r := range step.Results {
 		msgs = appendResultFeedback(msgs, r.ID, r.Feedback, r.Created)

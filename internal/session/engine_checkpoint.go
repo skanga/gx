@@ -243,7 +243,7 @@ func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedIm
 			if end > len(msgs) {
 				return nil, unsupportedHistory
 			}
-			step, err := s.checkpointBatch(req, msgs[i+1:end], namedImages)
+			step, err := s.checkpointBatch(req, msgs[i+1:end], ops, namedImages)
 			if err != nil {
 				return nil, err
 			}

@@ -27,6 +27,7 @@ import (
 )
 
 type Operation struct {
+	CheckpointFileReview     json.RawMessage      `json:",omitempty"`
 	RecoveryAnswered         bool                 `json:",omitempty"`
 	ChildSessionID           string               `json:",omitempty"`
 	OpenedRecord             *OpenedRecord        `json:",omitempty"`
@@ -1166,6 +1167,7 @@ func (s *Session) Operations() []Operation {
 func (s *Session) cloneOperations() []Operation {
 	ops := slices.Clone(s.state.Operations)
 	for i := range ops {
+		ops[i].CheckpointFileReview = slices.Clone(ops[i].CheckpointFileReview)
 		if ops[i].OpenedRecord != nil {
 			r := *ops[i].OpenedRecord
 			ops[i].OpenedRecord = &r

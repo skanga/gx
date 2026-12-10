@@ -24,8 +24,8 @@ func fxSnapshotBytes(raw json.RawMessage) ([]byte, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, nil
 	}
-	if raw[0] == '"' {
-		var s string
+	if raw[0] == '"' || raw[0] == '{' {
+		var s jsonwire.DurableText
 		err := json.Unmarshal(raw, &s)
 		return []byte(s), err
 	}

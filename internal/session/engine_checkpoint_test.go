@@ -99,6 +99,28 @@ func TestRestoreFXToolCheckpoint(t *testing.T) {
 	}
 }
 
+// fx decoded the edit and encoded this checkpoint with its before/after snapshots.
+func TestCheckpointSavedEditReview(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-file-review.fxcp")
+	requireOK(t, err)
+	for i := 0; i < 2; i++ {
+		root, repo := t.TempDir(), t.TempDir()
+		s := newSession(t, root, repo)
+		requireOK(t, s.RestoreEngineCheckpoint(data))
+		if diff := s.Diff(); !strings.Contains(diff, "-broken\n+fixed\n") {
+			t.Fatalf("restore %d: %q", i+1, diff)
+		}
+		detail, err := Inspect(root, repo, s.ID(), 0)
+		requireOK(t, err)
+		result := detail.History[0].Execution.Steps[1].Results[0]
+		if result.ResultMetadata == nil || !bytes.Contains(result.Presentation, []byte(`"path":"sum.go"`)) {
+			t.Fatal(result)
+		}
+		data, err = s.EngineCheckpoint()
+		requireOK(t, err)
+	}
+}
+
 func TestRestoreFXReplayCheckpoint(t *testing.T) {
 	data, err := os.ReadFile("testdata/engine-v2-replay.fxcp")
 	requireOK(t, err)

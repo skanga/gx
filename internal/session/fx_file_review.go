@@ -11,10 +11,10 @@ import (
 )
 
 type fxReviewLine struct {
-	Kind string  `json:"kind"`
-	Old  *uint32 `json:"old_line"`
-	New  *uint32 `json:"new_line"`
-	Text *string `json:"text"`
+	Kind string                `json:"kind"`
+	Old  *uint32               `json:"old_line"`
+	New  *uint32               `json:"new_line"`
+	Text *jsonwire.DurableText `json:"text"`
 }
 
 type fxFileReview struct {
@@ -109,27 +109,32 @@ func (review *fxFileReview) attach(result *InspectResult) {
 // ImportedFileReview renders saved presentation data without treating the
 // displayed context as a complete file that gx could restore with undo.
 func (op Operation) ImportedFileReview() (string, string) {
-	if op.Legacy == nil || op.Legacy.ResultMetadata == nil || len(op.Legacy.Presentation) == 0 {
+	raw := op.CheckpointFileReview
+	if op.Legacy != nil && op.Legacy.ResultMetadata != nil {
+		raw = op.Legacy.Presentation
+	}
+	if len(raw) == 0 {
 		return "", ""
 	}
 	var p struct {
-		Path      string
+		Path      jsonwire.DurableText
 		Lines     []fxReviewLine
 		Full      []fxReviewLine  `json:"review_lines"`
 		Before    json.RawMessage `json:"previous_content"`
 		After     json.RawMessage `json:"after_content"`
 		Truncated bool
 	}
-	if json.Unmarshal(op.Legacy.Presentation, &p) != nil || p.Path == "" {
+	if json.Unmarshal(raw, &p) != nil || p.Path == "" {
 		return "", ""
 	}
 	before, beforeErr := fxSnapshotBytes(p.Before)
 	after, afterErr := fxSnapshotBytes(p.After)
-	if pack := op.Legacy.DiffContent; pack != nil {
+	if op.Legacy != nil && op.Legacy.DiffContent != nil {
+		pack := op.Legacy.DiffContent
 		before, after = pack.Before, pack.After
 	}
 	if after != nil && beforeErr == nil && afterErr == nil {
-		return p.Path, FormatEdit(model.Edit{Path: p.Path, Before: string(before), After: string(after), Created: before == nil})
+		return string(p.Path), FormatEdit(model.Edit{Path: string(p.Path), Before: string(before), After: string(after), Created: before == nil})
 	}
 	lines := p.Full
 	if lines == nil {
@@ -154,11 +159,11 @@ func (op Operation) ImportedFileReview() (string, string) {
 			prefix = ""
 		}
 		b.WriteString(prefix)
-		b.WriteString(*line.Text)
+		b.WriteString(string(*line.Text))
 		b.WriteByte('\n')
 	}
 	if p.Full == nil && p.Truncated {
 		b.WriteString("[truncated edit preview]\n")
 	}
-	return p.Path, b.String()
+	return string(p.Path), b.String()
 }

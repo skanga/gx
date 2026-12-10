@@ -33,3 +33,29 @@ func TestFXFileReviewFields(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckpointFileReviewSources(t *testing.T) {
+	const preview = `{"path":"sum.go","kind":"edited","lines":[],"additions":1,"deletions":0,"truncated":true,"previous_content":null,"after_content":null,"lifecycle_id":null`
+	const row = `{"kind":"addition","old_line":null,"new_line":1,"text":"fixed"}`
+	for _, tc := range []struct {
+		fields string
+		valid  bool
+	}{
+		{`,"review_lines":[` + row + `]`, true},
+		{`,"content_handle":"diff-saved.json"`, true},
+		{`,"content_handle":"other.json"`, false},
+		{`,"content_handle":"diff-saved.json","review_lines":[]`, false},
+		{`,"review_lines":[{"text":"fixed"}]`, false},
+		{`,"truncated":false`, false},
+	} {
+		raw := json.RawMessage(preview + tc.fields + "}")
+		if got := validCheckpointFileReview(raw); got != tc.valid {
+			t.Errorf("%s: valid = %v", tc.fields, got)
+		}
+	}
+	raw := json.RawMessage(preview + `,"review_lines":[` + row + `]}`)
+	op := Operation{CheckpointFileReview: raw}
+	if path, patch := op.ImportedFileReview(); path != "sum.go" || patch != "sum.go\n+fixed\n" {
+		t.Fatal(path, patch)
+	}
+}
