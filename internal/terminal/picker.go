@@ -262,13 +262,10 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 				}
 				p.filter(p.query)
 			}
-		case up, down:
-			step := 1
-			if ev.key == up {
-				step = -1
-			}
-			if p.label == "Model" && len(p.items) > 0 {
-				p.selected = (p.selected + step + len(p.items)) % len(p.items)
+		case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
+			step := verticalDelta(ev.key, ev.pageRows)
+			if p.label == "Model" {
+				p.selected = wrapSelection(p.selected, step, len(p.items))
 			} else {
 				p.selected = max(0, min(len(p.items)-1, p.selected+step))
 			}

@@ -144,9 +144,9 @@ func (m *mcpMenu) edit(ev inputEvent, load func() []mcp.ServerCompletion) {
 	if m.open != nil {
 		index, count, query = &m.detailIndex, len(m.entries()), &m.toolFilter
 	}
-	if ev.key == up || ev.key == down {
+	if step := verticalDelta(ev.key, ev.pageRows); step != 0 {
 		delta := 1
-		if ev.key == up {
+		if step < 0 {
 			delta = -1
 		}
 		if count > 0 {

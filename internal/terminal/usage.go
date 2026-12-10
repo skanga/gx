@@ -133,9 +133,9 @@ func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
 		p.index = (p.index + 1) % 3
 		p.selected = 0
 		p.detail = false
-	case down:
+	case down, pageDown, selectPageDown:
 		p.selected++
-	case up:
+	case up, pageUp, selectPageUp:
 		p.selected = max(0, p.selected-1)
 	case '\r', '\n':
 		p.detail = len(p.models(p.report.ForPeriod(usagePeriods[p.index]))) > 0

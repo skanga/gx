@@ -11,6 +11,7 @@ import (
 )
 
 type inputEvent struct {
+	pageRows            int
 	agentID             string
 	background          *terminalBackground
 	deviceAttributes    bool
@@ -337,10 +338,6 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 			return inputEvent{key: navigationKey(name, int(bits))}, true
 		}
 		switch n {
-		case 57421:
-			return inputEvent{key: pageUp}, true
-		case 57422:
-			return inputEvent{key: pageDown}, true
 		case 57426:
 			switch {
 			case bits&8 != 0:
@@ -389,18 +386,20 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 
 var kittyNavigation = map[uint64]string{
 	57352: "up", 57353: "down", 57417: "left", 57418: "right",
-	57419: "up", 57420: "down", 57423: "home", 57424: "end",
+	57419: "up", 57420: "down", 57421: "page_up", 57422: "page_down", 57423: "home", 57424: "end",
 }
 
 // The four columns give plain, Alt, Ctrl and Super movement. Shift extends
 // the resulting movement into a selection.
 var navigationMoves = map[string][4]key{
-	"left":  {left, wordLeft, wordLeft, home},
-	"right": {right, wordRight, wordRight, end},
-	"up":    {up, paragraphUp, up, draftStart},
-	"down":  {down, paragraphDown, down, draftEnd},
-	"home":  {home, home, draftStart, draftStart},
-	"end":   {end, end, draftEnd, draftEnd},
+	"page_up":   {pageUp, pageUp, pageUp, pageUp},
+	"page_down": {pageDown, pageDown, pageDown, pageDown},
+	"left":      {left, wordLeft, wordLeft, home},
+	"right":     {right, wordRight, wordRight, end},
+	"up":        {up, paragraphUp, up, draftStart},
+	"down":      {down, paragraphDown, down, draftEnd},
+	"home":      {home, home, draftStart, draftStart},
+	"end":       {end, end, draftEnd, draftEnd},
 }
 
 func navigationKey(name string, bits int) key {
@@ -421,6 +420,7 @@ func navigationKey(name string, bits int) key {
 }
 
 var kittySelection = map[key]key{
+	pageUp: selectPageUp, pageDown: selectPageDown,
 	left: selectLeft, right: selectRight, up: selectUp, down: selectDown,
 	home: selectHome, end: selectEnd, wordLeft: selectWordLeft, wordRight: selectWordRight,
 	draftStart: selectDraftStart, draftEnd: selectDraftEnd,

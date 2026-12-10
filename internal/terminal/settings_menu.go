@@ -72,14 +72,8 @@ func (p *settingsPanel) input(ev inputEvent) (close bool, change string) {
 		}
 	case ev.key == 3 || ev.key == 27:
 		return true, ""
-	case ev.key == up || ev.key == down:
-		if n := len(rows); n > 0 {
-			delta := 1
-			if ev.key == up {
-				delta = -1
-			}
-			p.selected = (p.selected + n + delta) % n
-		}
+	case verticalDelta(ev.key, ev.pageRows) != 0:
+		p.selected = wrapSelection(p.selected, verticalDelta(ev.key, ev.pageRows), len(rows))
 	case ev.key == left || ev.key == right || ev.key == '\r' || ev.key == '\n':
 		if len(rows) > 0 {
 			key := rows[p.selected].key

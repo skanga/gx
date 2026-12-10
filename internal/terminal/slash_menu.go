@@ -406,10 +406,9 @@ func (c *composer) slashKey(k key) bool {
 		return m.dismissed && k == '\t'
 	}
 	switch k {
-	case up:
-		m.selected = (m.selected + len(m.items) - 1) % len(m.items)
-	case down:
-		m.selected = (m.selected + 1) % len(m.items)
+	case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
+		delta := verticalDelta(k, c.pageRows)
+		m.selected = wrapSelection(m.selected, delta, len(m.items))
 	case 27:
 		m.dismissed = true
 		m.items = nil

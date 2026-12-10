@@ -454,6 +454,7 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 			firstPrefix = ""
 		}
 		available = max(1, width-uniseg.StringWidth(prefix))
+		c.pageRows = draftPageRows(height)
 		c.layoutDraft(width, available)
 		wrapped = len(c.rows) > 1 || c.rows[0].width > available
 		if wrapped && width >= 3 {
@@ -599,23 +600,22 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 				spare--
 			}
 		}
+		spare = min(spare, c.pageRows-1)
 		top, bottom := active, active
 		var below []string
-		for spare > 0 && (top > 0 || bottom+1 < len(c.rows)) {
-			if top > 0 {
-				top--
-				lead := continuation
-				if top == 0 {
-					lead = firstPrefix
-				}
-				above = append(above, lead+c.displayRow(c.rows[top], palette))
-				spare--
+		for top > 0 && spare > 0 {
+			top--
+			lead := continuation
+			if top == 0 {
+				lead = firstPrefix
 			}
-			if spare > 0 && bottom+1 < len(c.rows) {
-				bottom++
-				below = append(below, continuation+c.displayRow(c.rows[bottom], palette))
-				spare--
-			}
+			above = append(above, lead+c.displayRow(c.rows[top], palette))
+			spare--
+		}
+		for bottom+1 < len(c.rows) && spare > 0 {
+			bottom++
+			below = append(below, continuation+c.displayRow(c.rows[bottom], palette))
+			spare--
 		}
 		slices.Reverse(above)
 		if top > 0 && wrapped && width >= 3 {
@@ -3766,6 +3766,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if ev.key == pageUp || ev.key == pageDown || ev.key == selectPageUp || ev.key == selectPageDown {
+				_, height, err := term.GetSize(t.fd)
+				if err == nil {
+					ev.pageRows = draftPageRows(height)
+				}
+			}
 			if guardRecoveryEnter && ev.agentID == "" && (ev.key != 0 || ev.submit || ev.pasted) {
 				guardRecoveryEnter = false
 				if pager == nil && (waiting == nil || waiting.childRecoveryCard()) && picker == nil && (ev.key == 13 || ev.key == 10 || ev.submit && ev.line == "") {
@@ -3889,7 +3895,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 				}
 				if list.showingApproval() && ev.key == 24 && !ev.pasted {
-					list.input(ev.key)
+					list.input(ev)
 					pager.render(t, 0)
 					continue
 				}
@@ -4040,7 +4046,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				wasBrowsing := list.browsing
-				backToMain := list.input(ev.key)
+				backToMain := list.input(ev)
 				onWaitingAgent := wasBrowsing && !list.browsing && list.approval == nil && waiting != nil && waiting.childID == list.selected
 				if onWaitingAgent && waiting.childRecoveryCard() {
 					list.notice = waiting.childRecoveryHint()

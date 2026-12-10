@@ -329,10 +329,10 @@ func (c *composer) fileKey(k key) (handled, refresh bool) {
 			return p.selected < 0 || p.status != noMatchingFiles, false
 		case '\t':
 			return true, false
-		case up, down:
+		case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
 			if len(p.matches) > 0 {
 				p.selected = 0
-				if k == up {
+				if verticalDelta(k, c.pageRows) < 0 {
 					p.selected = len(p.matches) - 1
 				}
 				return true, false
@@ -341,10 +341,9 @@ func (c *composer) fileKey(k key) (handled, refresh bool) {
 		return false, false
 	}
 	switch k {
-	case up:
-		p.selected = (p.selected + len(p.matches) - 1) % len(p.matches)
-	case down:
-		p.selected = (p.selected + 1) % len(p.matches)
+	case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
+		delta := verticalDelta(k, c.pageRows)
+		p.selected = wrapSelection(p.selected, delta, len(p.matches))
 	case '\t', '\r', '\n':
 		m := p.matches[p.selected]
 		stat := os.Stat

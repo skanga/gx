@@ -100,14 +100,8 @@ func (p *commandHelp) edit(ev inputEvent) {
 			delta = -1
 		}
 		p.category = (p.category + delta + len(helpGroups) + 1) % (len(helpGroups) + 1)
-	case ev.key == up || ev.key == down:
-		if n > 0 {
-			delta := 1
-			if ev.key == up {
-				delta = -1
-			}
-			p.selected = (p.selected + delta + n) % n
-		}
+	case verticalDelta(ev.key, ev.pageRows) != 0:
+		p.selected = wrapSelection(p.selected, verticalDelta(ev.key, ev.pageRows), n)
 		return
 	default:
 		p.query.edit(ev.key)

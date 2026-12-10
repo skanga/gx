@@ -9191,6 +9191,39 @@ def check_shortcut_routes():
         t.expect(b"Fixture speed reply.")
         assert "ss3-enter" in json.dumps(ultrafast_requests[-1]["prompt"][-1])
 
+        # A 32-row terminal gives the draft 15 rows per page. Move up
+        # with the main keyboard, extend down with the keypad, and replace.
+        lines = ["line-%02d" % i for i in range(32)]
+        draft = "\n".join(lines).encode()
+        os.write(t.fd, b"\x1b[200~" + draft + b"\x1b[201~")
+        t.expect(b"line-31")
+        os.write(t.fd, b"\x1b[5~\x1b[57422;2u!\r")
+        t.expect(b"Fixture speed reply.")
+        expected = "\n".join(lines[:17]) + "!"
+        submitted = ultrafast_requests[-1]["prompt"][-1]["content"][-1]["text"]
+        assert submitted == expected, submitted
+
+        # Resize to 12 rows and repeat with a five-row page and the other encodings.
+        fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 80, 0, 0))
+        os.write(t.fd, b"\x1b[200~" + draft + b"\x1b[201~")
+        t.expect(b"line-31")
+        os.write(t.fd, b"\x1b[57421u\x1b[6;2~?\r")
+        t.expect(b"Fixture speed reply.")
+        submitted = ultrafast_requests[-1]["prompt"][-1]["content"][-1]["text"]
+        assert submitted == "\n".join(lines[:27]) + "?", submitted
+
+        # Model selection receives the page keys while a draft is set aside.
+        os.write(t.fd, b"draft for later\x10")
+        t.expect(b"Choose a model.")
+        count = len(speed_models)
+        os.write(t.fd, b"\x1b[5;2~")
+        t.expect(b"Model [2/2]> ")
+        os.write(t.fd, b"\x1b[6~")
+        t.expect(b"Model [1/2]> ")
+        os.write(t.fd, b"\x1b")
+        t.expect(b"gx> draft for later")
+        assert len(speed_models) == count
+
     finally:
         t.close(terminate=True)
 

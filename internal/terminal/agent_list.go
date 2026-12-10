@@ -406,7 +406,8 @@ func (l *agentList) closeKey(k key, closeChild func(session.LiveAgent) error) bo
 	return true
 }
 
-func (l *agentList) input(k key) bool {
+func (l *agentList) input(ev inputEvent) bool {
+	k := ev.key
 	if !l.browsing {
 		switch k {
 		case 24:
@@ -419,9 +420,10 @@ func (l *agentList) input(k key) bool {
 	}
 	i := l.matchIndex()
 	switch k {
-	case up, 11:
+	case up, 11, pageUp, selectPageUp:
 		if i > 0 {
-			l.selected = l.matches[i-1].agent.ID
+			step := min(-1, verticalDelta(k, ev.pageRows))
+			l.selected = l.matches[max(0, i+step)].agent.ID
 			return false
 		}
 		if i < 0 {
@@ -437,9 +439,10 @@ func (l *agentList) input(k key) bool {
 			l.selected = l.origin
 		}
 		l.browsing = false
-	case down, '\n':
+	case down, '\n', pageDown, selectPageDown:
 		if i+1 < len(l.matches) {
-			l.selected = l.matches[i+1].agent.ID
+			step := max(1, verticalDelta(k, ev.pageRows))
+			l.selected = l.matches[min(len(l.matches)-1, i+step)].agent.ID
 		}
 	case '\r':
 		l.browsing = false

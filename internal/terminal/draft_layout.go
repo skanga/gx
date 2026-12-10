@@ -85,6 +85,44 @@ func (c *composer) visualRows(cols, firstWidth int) []draftRow {
 	return append(rows, draftRow{start, len(c.text), len(c.text), width, cols - width})
 }
 
+// fx reserves four footer rows and allows the draft half the remaining
+// height plus its current row. Short terminals show a single draft row.
+func draftPageRows(height int) int {
+	if content := height - 4; content > 4 {
+		return 1 + content/2
+	}
+	return 1
+}
+
+func verticalDelta(k key, rows int) int {
+	switch k {
+	case up:
+		return -1
+	case down:
+		return 1
+	case pageUp, selectPageUp:
+		return -max(1, rows)
+	case pageDown, selectPageDown:
+		return max(1, rows)
+	}
+	return 0
+}
+
+// Crossing either edge of a cyclic menu lands on the opposite end.
+func wrapSelection(index, delta, count int) int {
+	if count == 0 {
+		return 0
+	}
+	next := index + delta
+	if next < 0 {
+		return count - 1
+	}
+	if next >= count {
+		return 0
+	}
+	return next
+}
+
 // Layout is shared by the painter and arrow keys until an edit or resize.
 func (c *composer) layoutDraft(cols, firstWidth int) {
 	if c.rows != nil && cols == c.layoutCols && firstWidth == c.layoutFirstWidth {
@@ -177,8 +215,8 @@ func (c *composer) moveVisualRow(delta int) bool {
 		return false
 	}
 	i := draftRowAt(c.rows, c.cursor)
-	target := i + delta
-	if target < 0 || target >= len(c.rows) {
+	target := max(0, min(i+delta, len(c.rows)-1))
+	if target == i {
 		return false
 	}
 	c.moveToLine(c.rows[i], c.rows[target])

@@ -61,3 +61,28 @@ func TestDraftSoftBoundaryAndAtomicSkill(t *testing.T) {
 		t.Fatal("soft boundary belongs to following row", c.cursor)
 	}
 }
+
+func TestPageMovementAcrossWrappedRows(t *testing.T) {
+	var c composer
+	c.setDraft("abcdefghij\nx\nabcdefghij")
+	c.layoutDraft(7, 5)
+	c.cursor = 3
+	c.pageRows = 2
+	c.edit(pageDown)
+	if c.cursor != 12 {
+		t.Fatal(c.cursor)
+	} // the short middle line
+	c.edit(selectPageDown)
+	if lo, hi := c.selectedRange(); lo != 12 || hi != 21 {
+		t.Fatalf("selected %d..%d", lo, hi)
+	}
+	c.edit(selectPageUp)
+	if c.cursor != 12 || c.selecting {
+		t.Fatalf("cursor %d, selecting %v", c.cursor, c.selecting)
+	}
+	c.edit(pageUp)
+	c.edit(pageUp)
+	if c.cursor != 3 {
+		t.Fatal(c.cursor)
+	}
+}

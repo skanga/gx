@@ -30,6 +30,8 @@ const (
 	redoEdit
 	pageUp
 	pageDown
+	selectPageUp
+	selectPageDown
 	wheelUp
 	wheelDown
 	backTab
@@ -93,6 +95,7 @@ type composer struct {
 	preferredColumn   int
 	movingVertically  bool
 	rows              []draftRow
+	pageRows          int
 	layoutCols        int
 	layoutFirstWidth  int
 	autoSpaceCursor   int
@@ -177,6 +180,7 @@ func (c *composer) insertAtSelection(chars []rune, blocks []pasteBlock) bool {
 var selectionMotion = map[key]key{
 	selectLeft: left, selectRight: right, selectUp: up, selectDown: down,
 	selectDraftStart: draftStart, selectDraftEnd: draftEnd,
+	selectPageUp: pageUp, selectPageDown: pageDown,
 	selectParagraphUp: paragraphUp, selectParagraphDown: paragraphDown,
 	selectWordLeft: wordLeft, selectWordRight: wordRight, selectHome: home, selectEnd: end,
 }
@@ -191,7 +195,7 @@ func (c *composer) edit(k key) {
 		k = motion
 	}
 	start, stop := c.selectedRange()
-	if k != up && k != down && k != 14 && k != 16 {
+	if k != up && k != down && k != pageUp && k != pageDown && k != 14 && k != 16 {
 		c.movingVertically = false
 	}
 	if c.autoSpaceCursor != 0 {
@@ -283,6 +287,12 @@ func (c *composer) edit(k key) {
 		if !c.insertAtSelection(yank.text, yank.blocks) {
 			return
 		}
+	case pageUp, pageDown:
+		if !c.moveVisualRow(verticalDelta(k, c.pageRows)) {
+			c.movingVertically = false
+			c.selecting = start != stop
+			return
+		}
 	case up, 16:
 		if c.moveVisualRow(-1) {
 			break
@@ -324,7 +334,7 @@ func (c *composer) edit(k key) {
 		}
 	}
 	switch k {
-	case left, right, 2, 6, wordLeft, wordRight, home, end, draftStart, draftEnd, paragraphUp, paragraphDown, 1, 5, up, down, 14, 16:
+	case left, right, 2, 6, wordLeft, wordRight, home, end, draftStart, draftEnd, paragraphUp, paragraphDown, 1, 5, up, down, pageUp, pageDown, 14, 16:
 		c.selecting = extend && c.anchor != c.cursor
 	}
 	if k == 25 && len(yank.bound) != 0 {
