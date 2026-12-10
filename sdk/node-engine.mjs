@@ -125,7 +125,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
   const following = [];
   let nextFollowUp, lastTurnId, runningCalls = [], decidingRecovery = false;
   let resumable = false, savedTurnId = null, handedOff = false;
-  let active, closing, ended = false, seq = 0;
+  let active, closing, coreFailure, ended = false, seq = 0;
   function emit(type, fields = {}) {
     try { onEvent?.({ type, timestamp: performance.now(), ...fields }); } catch { /* Observers cannot stop the engine. */ }
   }
@@ -199,12 +199,15 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
   function rejectWaiting(error) {
     for (const entry of following.splice(0)) entry.reject(error);
   }
-  function fail(error) {
-    rejectWaiting(error);
+  function fail(error, code = 1) {
+    if (ended) return;
     ended = true;
+    if (code !== 0) coreFailure = error;
+    rejectWaiting(error);
     active?.controller.abort();
     for (const pending of requests.values()) pending.reject(error);
     requests.clear();
+    emit('runtime.exit', {code});
   }
   stream.on('error', fail);
   const closed = once(stream, 'close');
@@ -302,9 +305,11 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         } else pending.resolve(msg.result);
       }
     }
-    fail(new Error('gx core closed its output'));
+    fail(new Error('gx core closed its output'), closing ? 0 : 1);
   }
-  receive().catch(err => { fail(err); stream.destroy(err); });
+  emit('runtime.start');
+  emit('runtime.ready');
+  const received = receive().catch(err => { fail(err); stream.destroy(err); });
   let checkpointing;
   function maybeCheckpoint() {
     if (!journal || closing || handedOff || journalFailure || active || nextFollowUp) return;
@@ -328,13 +333,14 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
   }
   function close() {
     if (!closing) {
-      closing = closed;
+      // An unexpected disconnect already failed its pending operations.
+      closing = ended ? closed.catch(() => {}) : closed;
       rejectWaiting(new Error('gx engine closed'));
       active?.controller.abort();
       if (checkpointing) checkpointing.finally(() => stream.end());
       else stream.end();
     }
-    return closing.then(() => journal?.settled()).catch(error => {
+    return closing.then(() => received).then(() => journal?.settled()).catch(error => {
       if (error !== journalFailure) throw error;
       if (!journalFailureReported) {
         journalFailureReported = true;
@@ -374,7 +380,6 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     }
     registry = hostTools(tools);
     checkpointMeta.toolSchemaHash = registry.hash;
-    emit('runtime.start');
     const info = await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { notices: {} }, ...(tools !== undefined && { libfx: { tools: registry.descriptors } }) }, _meta: { fx: { terminal: false } } });
     if (journal && info.agentCapabilities?._meta?.fx?.journalWriter !== true) throw new Error('gx core does not support live journal writes');
     if (info.agentInfo?.version) checkpointMeta.libfxVersion = 'gx/' + info.agentInfo.version;
@@ -415,7 +420,6 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
       emit('journal.open', {events: journal.eventCount, checkpoint: journal.snapshot !== undefined, turns: restoredTurns, resumable});
       observation?.journal('journal.restore', {...journal.loaded, resumable, openTurnId: savedTurnId, lastTurnId: lastTurnId ?? null});
     }
-    emit('runtime.ready');
   } catch (err) {
     await close().catch(() => {});
     if (err.code === -32010) throw new FxJournalVersionError(err.message, { cause: err });
@@ -561,6 +565,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         let markReady;
         promptReady = new Promise(resolve => { markReady = resolve; });
         reply = Promise.resolve().then(() => preparePromptImages(blocks, controller.signal, resizeImage, writeCheckpointImage)).then(prepared => {
+          if (coreFailure) throw coreFailure;
           if (!prepared || controller.signal.aborted) return { stopReason: 'cancelled' };
           const response = submit(prepared);
           markReady(submitted);

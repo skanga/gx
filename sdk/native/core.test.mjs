@@ -951,3 +951,51 @@ test('journal.open describes the checkpoint and uncovered events after successfu
     } finally { await engine.close(); }
   }
 });
+
+test('native lifecycle events bracket the ACP session through concurrent closes', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-runtime-exit-'));
+  t.after(() => rm(workspace, {recursive: true, force: true}));
+  const trace = [];
+  const engine = await createGxEngine({nativeAddon: process.env.GX_NATIVE_ADDON,
+    workspace, stateDir: join(workspace, 'profile'), model: 'fixture', apiKey: 'fixture',
+    onEvent(event) {
+      if (event.type.startsWith('runtime.')) trace.push([event.type, event.code]);
+      else if (event.type === 'acp.send') trace.push(event.message.method);
+    },
+  });
+  await Promise.all([engine.close(), engine.close()]);
+  assert.deepEqual(trace, [['runtime.start', undefined], ['runtime.ready', undefined],
+    'initialize', 'session/new', ['runtime.exit', 0]]);
+});
+
+test('core exit during image preparation fails the turn, iterator and queued steer', {timeout: 5000}, async t => {
+  const exits = [];
+  const controller = new AbortController();
+  const {engine, responses} = await editorFixture(t, {
+    onEvent(event) {
+      if (event.type === 'runtime.exit') {
+        exits.push(event.code);
+        controller.abort();
+      }
+    },
+  });
+  const reading = Promise.withResolvers();
+  class SlowBlob extends Blob {
+    arrayBuffer() {
+      reading.resolve();
+      return new Promise(() => {});
+    }
+  }
+  const turn = engine.prompt([{type: 'image', data: new SlowBlob(['pixels'], {type: 'image/png'})}], {signal: controller.signal});
+  await reading.promise;
+  const expected = /gx core closed its output/;
+  const settled = Promise.all([
+    assert.rejects(turn.result, expected),
+    assert.rejects(turn[Symbol.asyncIterator]().next(), expected),
+    assert.rejects(turn.steer('hold'), expected),
+  ]);
+  responses.end();
+  await settled;
+  await engine.close();
+  assert.deepEqual(exits, [1]);
+});
