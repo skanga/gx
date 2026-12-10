@@ -380,7 +380,24 @@ Pass `tools` as an array of named tools or an object keyed by name to select the
 
 Mark a tool `writes: false` to let adjacent calls run together, up to 16 at a time. A tool declared `idempotent: true` defaults to this behavior. Other tools default to running alone. Set `writes: true` on an idempotent writer to make it wait for earlier calls and finish before later ones start. The model receives results in the order it requested them.
 
-JavaScript hosts with their own agent loop can use `createDurableAgentFactory` from `sdk/durable.mjs` to queue prompts, coordinate workers, and replay session output from a cursor. The harness contract is documented on that function. Pass the same `memory()` instance to agents that should share sessions for the lifetime of the process. The Node entry point exports `memory` and `wakeHandler`. The native gx engine uses its existing `createGxEngine` persistence API.
+JavaScript hosts with their own agent loop can use `createDurableAgentFactory` from `sdk/durable.mjs` to queue prompts, coordinate workers, and replay session output from a cursor. The harness contract is documented on that function. Pass the same `memory()` instance to agents that should share sessions for the lifetime of the process. The Node entry point exports `memory` and `wakeHandler`. Use `createGxAgent` from `sdk/node.mjs` for a durable agent backed by the native gx engine. Supply the same workspace, state directory, and model options as `createGxEngine`. Host tools must declare whether they are idempotent so an interrupted call can be recovered. The agent hands off work on SIGTERM by default. Use `handOffOnSigterm: false` when the host manages shutdown.
+
+```js
+import { createGxAgent, memory } from './sdk/node.mjs';
+
+const agent = createGxAgent({ workspace, stateDir, model, apiKey, durability: memory() });
+try {
+  const turn = agent.session('review').prompt('Summarize the failing test.', { messageId: 'review-1' });
+  for await (const event of turn) {
+    if (event.type === 'text_delta') process.stdout.write(event.delta);
+  }
+  await turn.result;
+} finally {
+  await agent.close();
+}
+```
+
+Without an explicit durability, gx chooses local Workflow storage under `GX_SESSIONS_DIR` (or a temporary directory) and Vercel storage on Vercel deployments.
 
 For storage across processes, `sdk/durable/world.mjs` accepts an application-supplied Workflow World. The `local()` and `vercel()` adapters in `sdk/durable/` load their Workflow packages on first use. For the fx reference versions, install `@workflow/world-local@5.1.1` for local storage or `@workflow/world-vercel@5.2.1` and `@vercel/oidc@3.8.10` for Vercel.
 

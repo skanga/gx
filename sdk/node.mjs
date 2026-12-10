@@ -1,9 +1,12 @@
+import { createDurableAgentFactory, checkHandOffBound } from './durable.mjs';
+import { gxHarness } from './gx-harness.mjs';
 import { connectEngine } from './node-engine.mjs';
 import { closeSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { Duplex } from 'node:stream';
 import { createInterface } from 'node:readline';
 import { Socket } from 'node:net';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -123,4 +126,80 @@ export async function createGxEngine(options) {
     if (readFailure) throw readFailure.error;
     throw error;
   }
+}
+
+const environments = new Map();
+function environmentDurability() {
+  const dir = process.env.VERCEL ? null : resolve(process.env.GX_SESSIONS_DIR || process.env.FX_SESSIONS_DIR || resolve(tmpdir(), 'libgx', 'sessions'));
+  if (!environments.has(dir)) {
+    const load = dir === null
+      ? import('./durable/vercel.mjs').then(({ vercel }) => vercel())
+      : import('./durable/local.mjs').then(({ local }) => local({ dir }));
+    environments.set(dir, load.catch(error => { environments.delete(dir); throw error; }));
+  }
+  return environments.get(dir);
+}
+const createDurableGxAgent = createDurableAgentFactory({
+  name: 'createGxAgent', label: 'gx agent', defaultShared: true,
+  defaultDurability: environmentDurability,
+  harness: gxHarness(createGxEngine, normalizeInstructions),
+});
+
+// How long a turn may run on after SIGTERM before it is cut off: half the
+// 500 ms a Vercel function gets, so the cut-off's writes fit in the rest.
+const sigtermHandOffMs = 250;
+// The agents that hand off on SIGTERM, each with its bound; one process
+// listener serves them all.
+const sigtermAgents = new Map();
+let sigtermHandingOff = false;
+
+/**
+ * An agent whose sessions survive crashes, timeouts and redeployments. It
+ * does no I/O until a session is used. On SIGTERM it hands its turns off
+ * (`agent.handOff()`) before the process exits, unless `handOffOnSigterm` is
+ * false.
+ */
+export function createGxAgent(options = {}) {
+  // Options that are not an object get the factory's own error.
+  if (!options || typeof options !== "object" || Array.isArray(options)) return createDurableGxAgent(options);
+  const { handOffOnSigterm = true, ...agentOptions } = options;
+  const within = sigtermBound(handOffOnSigterm);
+  const agent = createDurableGxAgent(agentOptions);
+  if (within !== null) watchSigterm(agent, within);
+  return agent;
+}
+
+// The bound `handOffOnSigterm` sets, in milliseconds, or null when it is off.
+function sigtermBound(option) {
+  if (option === false) return null;
+  if (option === true) return sigtermHandOffMs;
+  if (option === null || typeof option !== "object" || Array.isArray(option)) {
+    throw new TypeError("createGxAgent() handOffOnSigterm must be true, false, or { within }");
+  }
+  const { within = sigtermHandOffMs } = option;
+  return checkHandOffBound(within, "createGxAgent() handOffOnSigterm within");
+}
+
+// The agent hands off on SIGTERM until it closes.
+function watchSigterm(agent, within) {
+  if (sigtermAgents.size === 0) process.on("SIGTERM", handOffAll);
+  sigtermAgents.set(agent, within);
+  const close = agent.close.bind(agent);
+  agent.close = () => {
+    sigtermAgents.delete(agent);
+    if (sigtermAgents.size === 0 && !sigtermHandingOff) process.removeListener("SIGTERM", handOffAll);
+    return close();
+  };
+}
+
+// Hands every agent off, then raises SIGTERM again, so the process ends as it
+// would have without libfx: a listener that let libfx go first, such as
+// signal-exit's, sees the signal once libfx no longer listens, and Node.js
+// exits when no listener is left. An app's own listener sees it again.
+async function handOffAll() {
+  if (sigtermHandingOff) return;
+  sigtermHandingOff = true;
+  await Promise.allSettled([...sigtermAgents].map(([agent, within]) => agent.handOff({ within })));
+  process.removeListener("SIGTERM", handOffAll);
+  process.kill(process.pid, "SIGTERM");
 }

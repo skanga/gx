@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -495,4 +496,81 @@ func TestInterruptedSDKProcess(t *testing.T) {
 	}
 	_, err = engine.Prompt(context.Background(), "Recover after exit.")
 	t.Fatalf("expected provider request: %v", err)
+}
+
+// Exercise the public Node agent with independent Go workers and a deterministic model.
+func TestDurableNodeWorkers(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js unavailable")
+	}
+	root := t.TempDir()
+	addon := filepath.Join(root, "pipes.cjs")
+	if err := os.WriteFile(addon, []byte("let fd = 3; exports.openCore = () => Array.from({length: 4}, () => fd++);"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, "testdata/durable-workers.mjs", root, addon)
+	type worker struct{ input, output, queries, replies *os.File }
+	var workers []worker
+	for range 6 {
+		ends := make([]*os.File, 4)
+		for i := range ends {
+			read, write, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			local, remote := write, read
+			if i%2 == 1 {
+				local, remote = read, write
+			}
+			ends[i] = local
+			cmd.ExtraFiles = append(cmd.ExtraFiles, remote)
+		}
+		workers = append(workers, worker{ends[1], ends[0], ends[2], ends[3]})
+	}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range cmd.ExtraFiles {
+		f.Close()
+	}
+	var mu sync.Mutex
+	var bodies []string
+	done := make(chan struct{}, len(workers))
+	for _, w := range workers {
+		go func() {
+			defer func() { w.input.Close(); w.output.Close(); w.queries.Close(); w.replies.Close(); done <- struct{}{} }()
+			client := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
+				body, err := io.ReadAll(req.Body)
+				if err != nil {
+					return nil, err
+				}
+				if req.Method == http.MethodGet {
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture"}]}`))}, nil
+				}
+				mu.Lock()
+				bodies = append(bodies, string(body))
+				mu.Unlock()
+				if !bytes.Contains(body, []byte("Stored marker.")) {
+					return response(req, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"marker","type":"function","function":{"name":"remember","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`), nil
+				}
+				return response(req, `{"choices":[{"delta":{"content":"Recorded."},"finish_reason":"stop"}]}`), nil
+			})}
+			_ = sdk.ServeACP(ctx, w.input, w.output, sdk.Options{Workspace: root, StateDir: root, Model: "fixture", APIKey: "fixture", HTTPClient: client})
+		}()
+	}
+	err = cmd.Wait()
+	for range workers {
+		<-done
+	}
+	if err != nil {
+		t.Fatalf("%v: %s", err, out.String())
+	}
+	if len(bodies) != 3 || !strings.Contains(bodies[2], "First durable prompt.") || !strings.Contains(bodies[2], "Recorded.") || !strings.Contains(bodies[2], "Remember my earlier turn.") {
+		t.Fatalf("expected three model calls and restored conversation, got %d", len(bodies))
+	}
 }

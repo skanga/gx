@@ -131,3 +131,16 @@ export interface GxEngine {
 
 export function openCore(options: GxCoreOptions): Duplex;
 export function createGxEngine(options: GxEngineOptions): Promise<GxEngine>;
+
+type DurableHostTool = Extract<GxHostTool, { providerExecuted: true }>
+  | (Exclude<GxHostTool, { providerExecuted: true }> & { idempotent: boolean });
+export type GxAgentOptions = Omit<GxEngineOptions, 'tools' | 'onEvent' | 'sessionId' | 'persistence' | 'journalRecords' | 'journalSnapshot' | 'toolContext' | 'checkpointAfterBytes'> & {
+  tools?: readonly (DurableHostTool & { name: string })[] | Record<string, DurableHostTool & { name?: string }>;
+  onEvent?(event: { type: string; timestamp: number; [field: string]: unknown }): void;
+  name?: string;
+  durability?: import('./durable.mjs').Durability;
+  handOffOnSigterm?: boolean | { within?: number };
+};
+export function createGxAgent(options: GxAgentOptions): import('./durable.mjs').DurableAgent<
+  string | readonly GxPromptBlock[], { model?: string; instructions?: string | readonly string[] }
+>;

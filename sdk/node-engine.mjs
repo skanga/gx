@@ -112,7 +112,10 @@ function steeringText(input) {
 }
 
 // Use the same client over a native stream or an editor transport.
-export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes }) {
+export const durableEngine = Symbol('gx.durableEngine');
+export const durableSessionId = Symbol('gx.durableSessionId');
+
+export async function connectEngine(stream, { workspace, sessionId, [durableSessionId]: durableId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes }) {
   let registry, journal, journalFailure, journalFailureReported = false;
 
   const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '', model: model ?? '' };
@@ -151,7 +154,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     owner?.permissions.set(id, controller);
     let selected;
     try {
-      const choice = await confirm?.(params, signal);
+      const choice = await confirm?.(durableId ? { ...params, sessionId: durableId } : params, signal);
       selected = choice === true ? 'allow_once' : choice;
     } catch { /* A failed confirmation declines the request. */ }
     finally {
@@ -174,7 +177,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     const stopped = new Promise(resolve => { onAbort = () => resolve(); });
     signal.addEventListener('abort', onAbort, { once: true });
     try {
-      const options = { signal, sessionId, executionId: params.toolCallId, ...(toolContext !== undefined && { context: toolContext }) };
+      const options = { signal, sessionId: durableId ?? sessionId, executionId: params.toolCallId, ...(toolContext !== undefined && { context: toolContext }) };
       const value = await Promise.race([execute(params.input, options), stopped]);
       if (!signal.aborted) result = await hostResult(value, signal, writeCheckpointImage);
     } catch (err) {
@@ -292,15 +295,18 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       checkpointing.then(() => { if (!checkpointing) maybeCheckpoint(); });
       return;
     }
-    checkpointing = journal.checkpoint(checkpointAfterBytes ?? 1024 * 1024, async position => {
+    checkpointing = saveJournalCheckpoint(checkpointAfterBytes ?? 1024 * 1024).catch(error => {
+      emit('checkpoint.error', { error: error?.name ?? 'Error', message: error?.message ?? String(error) });
+    }).finally(() => { checkpointing = undefined; });
+  }
+  function saveJournalCheckpoint(threshold) {
+    return journal.checkpoint(threshold, async position => {
       const response = await request('libfx/snapshot', { sessionId, ...position, lastTurnId: position.lastTurnId ?? lastTurnId ?? '',
         checkpointMeta, namedImages: writeCheckpointImage !== undefined });
       return response.snapshot ? new Uint8Array(Buffer.from(response.snapshot, 'base64')) : null;
     }).then(saved => {
       if (saved) emit('checkpoint.save', saved);
-    }, error => {
-      emit('checkpoint.error', { error: error?.name ?? 'Error', message: error?.message ?? String(error) });
-    }).finally(() => { checkpointing = undefined; });
+    });
   }
   function close() {
     if (!closing) {
@@ -663,5 +669,13 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     const result = await request('libfx/checkpoint', { sessionId, checkpointMeta, ...(writeCheckpointImage && { namedImages: true }) });
     return new Uint8Array(Buffer.from(result.checkpoint, 'base64'));
   }
-  return { sessionId, prompt, resume, followUp, checkpoint, close };
+  return { sessionId, prompt, resume, followUp, checkpoint, close, [durableEngine]: {
+    get openTurn() { return resumable ? { id: savedTurnId, calls: runningCalls } : null; },
+    get exited() { return ended; },
+    settled: () => journal.settled(),
+    async saveCheckpoint() {
+      await checkpointing;
+      await saveJournalCheckpoint(0);
+    },
+  } };
 }

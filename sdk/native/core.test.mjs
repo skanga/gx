@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { Duplex, PassThrough } from 'node:stream';
 import { connectEngine } from '../node-engine.mjs';
-import { openCore, createGxEngine, createMemoryPersistence, FxFencedError, FxJournalVersionError } from '../node.mjs';
+import { openCore, createGxEngine, createGxAgent, memory, createMemoryPersistence, FxFencedError, FxJournalVersionError } from '../node.mjs';
 
 test('native Node core initializes, creates a session and reopens it', { timeout: 10000 }, async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'gx-node-workspace-'));
@@ -615,4 +615,24 @@ test('the SDK reports fx stop reasons and optional usage counters', async t => {
       cacheReadTokens: null, reasoningTokens: 1.5, total: 23 } } });
     assert.deepEqual(await turn.result, { stopReason: sdkName, usage: { inputTokens: 0, outputTokens: 23 } });
   }
+});
+
+test('durable native sessions require declared tool idempotency and preserve the stored failure on retry', {timeout: 10000}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'gx-durable-agent-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const options = { nativeAddon: process.env.GX_NATIVE_ADDON, workspace: dir, stateDir: join(dir, 'profile'),
+    model: 'fixture', apiKey: 'fixture', baseURL: 'offline://fixture/v1', durability: memory(), handOffOnSigterm: false };
+  assert.throws(() => createGxAgent({ ...options, tools: {
+    job: { description: 'job', inputSchema: {}, execute() {} },
+  } }), /idempotent/);
+  const agent = createGxAgent(options);
+  try {
+    const session = agent.session('offline');
+    assert.throws(() => session.prompt(''), /empty/);
+    const initial = await session.prompt('Try the offline provider.', {messageId: 'offline-1'}).result;
+    assert.equal(initial.stopReason, 'error');
+    const retry = await session.prompt('Try the offline provider.', {messageId: 'offline-1'}).result;
+    assert.equal(retry.repeated, true);
+    assert.deepEqual(retry.error, initial.error);
+  } finally { await agent.close(); }
 });
