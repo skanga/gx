@@ -326,3 +326,27 @@ func TestConvertIncompleteLegacySession(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertEarlierEventSchemas(t *testing.T) {
+	const id = "IerT7Kltrcr8"
+	for _, version := range []string{"1", "2", "omitted"} {
+		t.Run(version, func(t *testing.T) {
+			root := t.TempDir()
+			requireOK(t, os.CopyFS(root, os.DirFS("../../testdata/legacy-session")))
+			path := filepath.Join(root, "sessions", id, "events.jsonl")
+			events, err := os.ReadFile(path)
+			requireOK(t, err)
+			field := ""
+			if version != "omitted" {
+				field = `"schema_version":` + version + ","
+			}
+			events = bytes.ReplaceAll(events, []byte(`"schema_version":3,`), []byte(field))
+			requireOK(t, os.WriteFile(path, events, 0600))
+			report, err := ConvertLegacySessions(root)
+			requireOK(t, err)
+			if report.Converted != 1 || report.Unreadable != 0 {
+				t.Fatal(report)
+			}
+		})
+	}
+}

@@ -324,11 +324,13 @@ func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, 
 				return err
 			}
 			var frame struct {
-				Version int `json:"schema_version"`
+				Version *int `json:"schema_version"`
 				Seq     *uint64
 				Stamp   *int64 `json:"timestamp_ms"`
 				Event   map[string]json.RawMessage
 			}
+			version := 3 // fx defaults an omitted schema_version to the current journal schema.
+			frame.Version = &version
 			if err := json.Unmarshal(line, &frame); err != nil {
 				var syntax *json.SyntaxError
 				if errors.As(err, &syntax) {
@@ -336,8 +338,17 @@ func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, 
 				}
 				return legacyFormatError(fmt.Sprintf("events.jsonl line %d is not a valid event", seq))
 			}
-			if frame.Version != 3 || frame.Stamp == nil || frame.Seq == nil || len(frame.Event) != 1 {
+			if frame.Version == nil || version < 1 || version > 3 || frame.Stamp == nil || *frame.Stamp < 0 || frame.Seq == nil || *frame.Seq == 0 || len(frame.Event) != 1 {
 				return legacyFormatError(fmt.Sprintf("events.jsonl line %d is not a valid event", seq))
+			}
+			if data, ok := frame.Event["assistant"]; ok && version == 1 {
+				var reply struct {
+					Text   string
+					Replay json.RawMessage `json:"provider_replay"`
+				}
+				if json.Unmarshal(data, &reply) != nil || reply.Text == "" || (len(reply.Replay) > 0 && string(reply.Replay) != "null") {
+					return legacyFormatError(fmt.Sprintf("events.jsonl line %d is not a valid event", seq))
+				}
 			}
 			if *frame.Seq != uint64(seq) {
 				return legacyFormatError(fmt.Sprintf("events.jsonl line %d is out of order", seq))
