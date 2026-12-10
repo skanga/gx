@@ -32,15 +32,15 @@ export interface GxListModelsOptions {
 }
 export function listModels(options: GxListModelsOptions): Promise<string[]>;
 
-export type GxModelChoice = string | { id: string; effort?: string; fast?: boolean; ultrafast?: boolean };
+type ModelTuning = { effort?: string; fast?: boolean; ultrafast?: boolean };
+export type GxModelChoice = string | ({ id: string } & ModelTuning);
+type ModelOptions =
+  | ({ model?: string } & ModelTuning)
+  | { model: Exclude<GxModelChoice, string>; effort?: never; fast?: never; ultrafast?: never };
 
-export interface GxCoreOptions {
+export type GxCoreOptions = ModelOptions & {
   workspace: string;
   stateDir: string;
-  model?: GxModelChoice;
-  effort?: string;
-  fast?: boolean;
-  ultrafast?: boolean;
   provider?: 'chat' | 'codex';
   nativeAddon?: string;
   readCheckpointImage?(sha256: string): ArrayBuffer | ArrayBufferView | null | undefined |
@@ -67,7 +67,7 @@ export type GxHostTool =
       providerExecuted?: false; execute(input: any, execution: GxToolExecution): unknown }
   | { providerExecuted: true; execute?: never };
 
-export interface GxEngineOptions extends GxCoreOptions {
+export type GxEngineOptions = GxCoreOptions & {
   persistence?: Persistence;
   checkpointAfterBytes?: number;
   instructions?: string | readonly string[];
@@ -139,7 +139,7 @@ export function createGxEngine(options: GxEngineOptions): Promise<GxEngine>;
 
 type DurableHostTool = Extract<GxHostTool, { providerExecuted: true }>
   | (Exclude<GxHostTool, { providerExecuted: true }> & { idempotent: boolean });
-export type GxAgentOptions = Omit<GxEngineOptions, 'tools' | 'onEvent' | 'sessionId' | 'persistence' | 'journalRecords' | 'journalSnapshot' | 'toolContext' | 'checkpointAfterBytes'> & {
+export type GxAgentOptions = ModelOptions & Omit<GxEngineOptions, 'tools' | 'onEvent' | 'sessionId' | 'persistence' | 'journalRecords' | 'journalSnapshot' | 'toolContext' | 'checkpointAfterBytes'> & {
   tools?: readonly (DurableHostTool & { name: string })[] | Record<string, DurableHostTool & { name?: string }>;
   onEvent?(event: { type: string; timestamp: number; [field: string]: unknown }): void;
   name?: string;

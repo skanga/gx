@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"gx/internal/agent"
+	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
@@ -78,6 +79,13 @@ func openAgent(opts Options) (*agent.Agent, error) {
 	}
 	if opts.Model == "" && opts.SessionID == "" {
 		return nil, errors.New("model is required for a new session")
+	}
+	if opts.Effort != "" {
+		effort, err := model.ParseEffort(opts.Effort)
+		if err != nil {
+			return nil, err
+		}
+		opts.Effort = effort
 	}
 	if opts.Provider == "" {
 		opts.Provider = "chat"

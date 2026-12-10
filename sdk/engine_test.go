@@ -159,3 +159,42 @@ func TestHostInstructionMessages(t *testing.T) {
 		})
 	}
 }
+
+func TestModelEffortInChatRequest(t *testing.T) {
+	for _, tc := range []struct{ effort, want string }{
+		{"high", "high"}, {"custom-name", "custom-name"}, {"auto", ""}, {"default", ""}, {"Adaptive", ""},
+	} {
+		t.Run(tc.effort, func(t *testing.T) {
+			calls := 0
+			opts := sdk.Options{Workspace: t.TempDir(), StateDir: t.TempDir(), Model: "fixture", APIKey: "test", Effort: tc.effort}
+			opts.HTTPClient = &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+				if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+					return nil, errors.New("unexpected request: " + r.URL.Path)
+				}
+				calls++
+				var body map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					return nil, err
+				}
+				effort := string(body["reasoning_effort"])
+				want := ""
+				if tc.want != "" {
+					want = `"` + tc.want + `"`
+				}
+				if effort != want {
+					t.Errorf("request reasoning_effort = %s for option %q", effort, tc.effort)
+				}
+				return response(r, `{"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}`), nil
+			})}
+			e, err := sdk.Open(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			_, err = e.Prompt(context.Background(), "hi")
+			if err != nil || calls != 1 {
+				t.Fatalf("calls=%d err=%v", calls, err)
+			}
+		})
+	}
+}
