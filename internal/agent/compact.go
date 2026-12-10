@@ -64,6 +64,7 @@ func (a *Agent) compact(ctx context.Context, keep int, notice, trigger string, s
 		}
 		return false, nil
 	}
+	a.Session.PromptCache.Stop()
 	instructions, err := a.compactHooks(ctx, "PreCompact", trigger, 0, 0)
 	if err != nil {
 		return false, err

@@ -26,6 +26,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/netdiag"
 	"gx/internal/profile"
+	"gx/internal/promptcache"
 	"gx/internal/reviewrecord"
 )
 
@@ -289,11 +290,7 @@ func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history 
 		} else if field == "" {
 			field = "max_tokens"
 		}
-		limit := meta.MaxOutputTokens
-		if meta.ContextWindow != 0 && limit >= meta.ContextWindow {
-			limit = min(32768, meta.ContextWindow/8)
-		}
-		body[field] = limit
+		body[field] = requestOutputLimit(meta.MaxOutputTokens, meta.ContextWindow)
 	}
 	if c.responses() && len(meta.Efforts) > 0 {
 		body["include"] = []string{"reasoning.encrypted_content"}
@@ -398,6 +395,17 @@ func (p requestPurpose) cachePrompt() bool {
 }
 
 func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, purpose requestPurpose, ultra bool) (reply model.Message, resultErr error) {
+	warm := promptcache.From(ctx)
+	var generation uint64
+	if warm.Cache != nil && purpose.cachePrompt() {
+		var usage *model.Usage
+		generation, usage = warm.Cache.Begin()
+		if usage != nil && warm.Record != nil {
+			if err := warm.Record(usage); err != nil {
+				promptcache.Trace(ctx, "event=usage_not_saved err=%T", err)
+			}
+		}
+	}
 	history = model.WithholdDroppedImages(history)
 	title := purpose == titleRequest
 	var zero model.Message
@@ -531,6 +539,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			}
 		}
 	}
+	var adaptiveReasoning bool
 	hasEffort := effort != "" && effort != "auto"
 	if c.Protocol == "gateway" {
 		if limit, ok := options["max_tokens"]; ok {
@@ -556,10 +565,15 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			}
 			gatewayOptions[field] = c.Routing.Order
 		}
-		if hasEffort || fast {
+		useCatalogLimit := purpose.cachePrompt() && (c.currentCatalog() != nil || c.turnCatalog(ctx) != nil)
+		if hasEffort || fast || useCatalogLimit {
 			caps, err := c.modelCapabilities(ctx, name)
 			if err != nil {
 				return zero, err
+			}
+			adaptiveReasoning = len(caps.Efforts) > 0
+			if _, overridden := options["maxOutputTokens"]; purpose.cachePrompt() && !overridden && caps.MaxOutputTokens != 0 {
+				options["maxOutputTokens"] = requestOutputLimit(caps.MaxOutputTokens, caps.ContextWindow)
 			}
 			if effective := model.EffectiveEffort(caps.Efforts, effort); hasEffort && effective != "auto" {
 				options["reasoning"] = effective
@@ -874,6 +888,16 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	if strings.EqualFold(msg.ServedBy, "token-pass") && (err == nil || errors.Is(err, model.ErrOutputLimit)) {
 		c.observeGatewayPass(passTeam, true)
 	}
+	if warm.Cache != nil && purpose == conversationRequest && err == nil && c.Connection == nil && c.Protocol == "gateway" && strings.HasPrefix(name, "anthropic/") && resp.Request.Header.Get("Authorization") != "" {
+		// Budget-only thinking models can spend thousands of tokens even with
+		// a one-token reply cap. Only adaptive reasoning is eligible.
+		if sentEffort == "" || adaptiveReasoning {
+			snap, _ := resp.Request.Context().Value(gatewayPingAuthKey{}).(gatewayPingSnapshot)
+			if ping := c.gatewayCachePing(resp.Request, body, name); ping != nil && !snap.started.IsZero() {
+				warm.Cache.Arm(ctx, generation, snap.started, name, ping)
+			}
+		}
+	}
 	if purpose == checkpointRequest && msg.Gateway != nil {
 		msg.Gateway.ReasoningAnchor = anchor
 	}
@@ -1080,6 +1104,12 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			req.Header.Set("ai-language-model-streaming", "true")
 			req.Header.Set("x-vercel-gateway-extended-time", "true")
 			req.Header.Set("X-Title", "gx")
+			if method == http.MethodPost && !title {
+				setGatewaySessionHeaders(ctx, req.Header)
+				if promptcache.From(ctx).Cache != nil {
+					req = req.WithContext(context.WithValue(ctx, gatewayPingAuthKey{}, gatewayPingSnapshot{auth: gatewayAuth, started: time.Now()}))
+				}
+			}
 		}
 		var lease *helperCredential
 		if c.Connection != nil {
@@ -1364,6 +1394,13 @@ func userContent(m model.Message, codex bool) []object {
 		}
 	}
 	return parts
+}
+
+func requestOutputLimit(advertised, window uint32) uint32 {
+	if window > 0 && advertised >= window {
+		return min(32768, window/8)
+	}
+	return advertised
 }
 
 func recoveryOutputLimit(caps Capabilities) uint32 {

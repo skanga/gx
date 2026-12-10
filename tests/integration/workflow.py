@@ -239,6 +239,7 @@ parent_credit_models = []
 parent_draft_received = threading.Event()
 release_child_credit = threading.Event()
 checkpoint_requests = []
+warming_requests = []
 hosted_search_requests = []
 preview_target = threading.Event()
 preview_finish = threading.Event()
@@ -399,6 +400,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") in ("Bearer recover-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait", "Bearer sibling-credit-fixture"):
                 self.mcp_reply(200, b'{"data":[{"id":"native-model","tags":["tool-use"]},{"id":"alternate","tags":["tool-use"]}]}')
                 return
+            if self.headers.get("Authorization") == "Bearer warming-fixture":
+                self.mcp_reply(200, b'{"data":[{"id":"anthropic/claude-fable-5.2","tags":["tool-use"],"context_window":128000,"max_tokens":64000}]}')
+                return
             if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
                 self.mcp_reply(200, b'{"data":[{"id":"openai/gpt-6.1-sol","tags":["tool-use"],"context_window":400000,"reasoning_options":[{"type":"effort","values":["low","medium","high"]}]},{"id":"anthropic/claude-fable-5.2","tags":["tool-use","reasoning"],"context_window":400000}]}')
                 return
@@ -433,7 +437,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, b'{"token_pass":{}}')
             return
         if self.path == "/coding-agent/v1/credits":
-            if self.headers.get("Authorization") in ("Bearer refresh-picker-fixture","Bearer public-picker-fixture","Bearer ultra-fixture","Bearer search-fixture","Bearer other-fixture","Bearer termination-fixture","Bearer checkpoint-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait"):
+            if self.headers.get("Authorization") in ("Bearer refresh-picker-fixture","Bearer public-picker-fixture","Bearer ultra-fixture","Bearer search-fixture","Bearer other-fixture","Bearer termination-fixture","Bearer checkpoint-fixture","Bearer warming-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait"):
                 self.mcp_reply(200,b'{"token_pass":null}')
                 return
             assert self.headers.get("Authorization") != "Bearer device-native"
@@ -928,6 +932,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     b'data: {"type":"text-delta","delta":"Replacement answer."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n',
                 ]
                 self.mcp_reply(200, bodies[len(termination_requests)-1], "text/event-stream")
+                return
+            if self.headers.get("Authorization") == "Bearer warming-fixture":
+                warming_requests.append((request, self.headers.get("x-session-affinity")))
+                ping = request.get("maxOutputTokens") == 1
+                frames = [] if ping else [{"type": "text-delta", "delta": "Session continued."}]
+                frames.append({"type": "finish", "finishReason": {"unified": "length" if ping else "stop"},
+                               "usage": {"inputTokens": {"total": 99, "cacheRead": 0, "cacheWrite": 92},
+                                         "outputTokens": {"total": 1}}})
+                reply = "".join("data: " + json.dumps(f) + "\n\n" for f in frames)
+                self.mcp_reply(200, reply.encode(), "text/event-stream")
                 return
             if self.headers.get("Authorization") == "Bearer checkpoint-fixture":
                 checkpoint_requests.append(request)
@@ -10959,6 +10973,36 @@ def check_scheduled_checkpoint():
     t.close(terminate=True)
 
 check_scheduled_checkpoint()
+def check_idle_cache_warming():
+    state = tmp / "warming"
+    state.mkdir()
+    (state / "settings.json").write_text(json.dumps({"session_titles": False}))
+    trace = state / "warming.log"
+    env = dict(gateway_env, GX_PROVIDER="gateway", GX_HOME=str(state), AI_GATEWAY_API_KEY="warming-fixture",
+               GX_TEST_CACHE_WARMING_TTL_MS="1500", GX_TRACE_LOG=str(trace), GX_TRACE_SCOPES="cache_warming")
+    t = Terminal(model="anthropic/claude-fable-5.2", extra_env=env)
+    exchange(t, "Keep this conversation warm.")
+    t.wait_for(lambda: trace.exists() and "event=stopped reason=missed" in trace.read_text(), "idle ping completed")
+    (real, session_id), (ping, ping_session) = warming_requests
+    assert session_id and ping_session == session_id and real["maxOutputTokens"] == 64000
+    assert ping == dict(real, maxOutputTokens=1)
+    exchange(t, "Continue after the idle ping.")
+    t.close()
+    assert len(warming_requests) == 3
+    saved, = (state / "sessions").glob("*/" + session_id + ".json")
+    assert json.loads(saved.read_text())["ImportedUsage"] == {
+        "input_tokens": 99, "output_tokens": 1, "cache_read_tokens": 0, "cache_write_tokens": 92}
+
+    (state / "settings.json").write_text(json.dumps({"session_titles": False, "cache_warming": False}))
+    armed = trace.read_text().count("event=armed")
+    t = Terminal(resume=True, model="anthropic/claude-fable-5.2", extra_env=env)
+    exchange(t, "Continue with warming disabled.")
+    time.sleep(1.7)
+    t.close()
+    assert len(warming_requests) == 4 and trace.read_text().count("event=armed") == armed
+
+check_idle_cache_warming()
+
 search_state = tmp / "gateway-search-state"
 search_state.mkdir()
 (search_state / "settings.json").write_text(json.dumps({"session_titles": False}))

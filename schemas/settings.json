@@ -4,6 +4,7 @@
   "title": "gx profile settings",
   "type": "object",
   "properties": {
+    "cache_warming": {"type":"boolean","default":true,"description":"Keep an idle Claude Gateway prompt cache warm for up to 30 minutes."},
     "context": {"type":"boolean","description":"Load project instructions such as AGENTS.md."},
     "fast_mode": {"type":"boolean","description":"Use faster inference when the model supports it."},
     "auto_compact_percent": {"type":"integer","minimum":10,"maximum":80},
@@ -139,6 +140,7 @@
     "workspace": {
       "type": "object",
       "properties": {
+        "cache_warming": {"type":"boolean"},
         "context": {"$ref":"#/properties/context"},
         "fast_mode": {"$ref":"#/properties/fast_mode"},
         "auto_compact_percent": {"$ref":"#/properties/auto_compact_percent"},

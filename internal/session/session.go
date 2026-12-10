@@ -23,6 +23,7 @@ import (
 	"gx/internal/filelock"
 	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/promptcache"
 )
 
 type Operation struct {
@@ -82,7 +83,7 @@ type snapshot struct {
 	FXMissingChildLog bool `json:",omitempty"`
 
 	ImportedCheckpointMeta *CheckpointMeta            `json:",omitempty"`
-	ImportedUsage          *model.Usage               `json:",omitempty"` // Cumulative provider counts recorded by fx before import.
+	ImportedUsage          *model.Usage               `json:",omitempty"` // Provider usage recorded outside the retained messages (imports and cache warming).
 	ReportPrefix           *UpdateTurn                `json:",omitempty"`
 	UpdateTurn             *UpdateTurn                `json:",omitempty"`
 	MovedWebArtifacts      map[string]string          `json:",omitempty"`
@@ -149,6 +150,7 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
+	PromptCache        promptcache.Warmer
 	captureMaintenance *captureJob
 	forkCapture        *captureJob
 	webArtifactBytes   int
@@ -820,6 +822,7 @@ func (s *Session) SetModelSpeed(connection, id, effort string, fast, ultra *bool
 
 // With the session locked, save a selection before retiring its launch override.
 func (s *Session) commitSelection(next snapshot, selectedEffort bool) error {
+	s.PromptCache.Stop()
 	if next.ActiveAt == 0 {
 		s.state = next
 	} else if err := s.saveMetadata(next); err != nil {
@@ -1035,7 +1038,24 @@ func (s *Session) InOriginalWorkspace(repo string) bool {
 func (s *Session) TranscriptPath() string { return s.path }
 
 func (s *Session) ID() string { return s.id }
+
+// RecordCacheUsage saves usage from idle pings without adding a conversation message.
+func (s *Session) RecordCacheUsage(usage *model.Usage) error {
+	if usage == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	total := new(model.Usage)
+	total.Add(next.ImportedUsage)
+	total.Add(usage)
+	next.ImportedUsage = total
+	return s.saveMetadata(next)
+}
+
 func (s *Session) Close() error {
+	s.PromptCache.Close()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.captureMaintenance.finish()

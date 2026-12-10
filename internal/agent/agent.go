@@ -21,6 +21,7 @@ import (
 	"gx/internal/netdiag"
 	"gx/internal/permissions"
 	"gx/internal/profile"
+	"gx/internal/promptcache"
 	"gx/internal/provider"
 	"gx/internal/reviewrecord"
 	"gx/internal/runner"
@@ -139,6 +140,7 @@ type Agent struct {
 	childWorkID             string
 	children                *askChildren
 	parentApproval          func(context.Context, *workspace.Action, string) (bool, string, error)
+	CacheWarming            *bool
 	SessionTitles           *bool // Optional one-run override for generated titles.
 	HookActivation          profile.HookActivation
 	modeMu                  sync.RWMutex
@@ -651,7 +653,25 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 	}
+	if c, ok := a.Provider.(*provider.Client); ok && c.Protocol == "gateway" {
+		enabled := true
+		if a.CacheWarming != nil {
+			enabled = *a.CacheWarming
+		} else if a.Profile != "" {
+			enabled, _ = profile.WorkspacePreferenceEnabled(a.Profile, a.Workspace.LaunchDirectory, profile.CacheWarming)
+		}
+		if enabled {
+			ctx = promptcache.WithSession(ctx, &a.Session.PromptCache, a.Session.RecordCacheUsage)
+		} else {
+			a.Session.PromptCache.Stop()
+		}
+	} else {
+		a.Session.PromptCache.Stop()
+	}
 	ctx = model.WithConversationID(ctx, a.Session.ID())
+	if a.parentAgent != nil {
+		ctx = model.WithParentConversationID(ctx, a.parentAgent.Session.ID())
+	}
 	turnID := hookTurnNumber.Add(1)
 	ctx = netdiag.WithPosition(ctx, turnID, 0, a.parentAgent != nil)
 	progress := &turnProgress{start: time.Now(), input: model.TextTokens(prompt)}

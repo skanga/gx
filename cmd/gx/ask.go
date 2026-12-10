@@ -34,7 +34,7 @@ import (
 
 type askOverrides struct {
 	placement                    workspace.ToolPlacement
-	sessionTitles                *bool
+	sessionTitles, cacheWarming  *bool
 	theme                        string
 	hooks                        *bool
 	effort                       string
@@ -77,12 +77,14 @@ func (o *askOverrides) set(raw string) error {
 			return fmt.Errorf("invalid value for theme: %s", value)
 		}
 		o.theme = value
-	case profile.SessionTitles, "fast_mode", "ultrafast_mode", "provider_strict", "context", "experimental.hooks":
+	case profile.CacheWarming, profile.SessionTitles, "fast_mode", "ultrafast_mode", "provider_strict", "context", "experimental.hooks":
 		enabled := value == "on" || value == "true"
 		if !enabled && value != "off" && value != "false" {
 			return fmt.Errorf("invalid value for %s: %s (use true or false)", key, value)
 		}
 		switch key {
+		case profile.CacheWarming:
+			o.cacheWarming = &enabled
 		case profile.SessionTitles:
 			o.sessionTitles = &enabled
 		case "experimental.hooks":
@@ -589,7 +591,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		defer display.finishLine()
 	}
-	a := agent.Agent{SessionTitles: o.overrides.sessionTitles, HookActivation: profile.HookActivation{Override: o.overrides.hooks}, HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}
+	a := agent.Agent{CacheWarming: o.overrides.cacheWarming, SessionTitles: o.overrides.sessionTitles, HookActivation: profile.HookActivation{Override: o.overrides.hooks}, HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}
 	var sessionHooks agent.SessionHooks
 	defer sessionHooks.End(&a, "exit")
 	defer sessionHooks.Close()

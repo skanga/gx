@@ -355,6 +355,8 @@ const RexResumeRule = "rex_resume_rule"
 const MessageBackground = "message_background"
 const SlashMenuCategories = "slash_menu_categories"
 const CollapseToolCalls = "collapse_tool_calls"
+const CacheWarming = "cache_warming"
+
 const SessionTitles = "session_titles"
 const RexSessionRename = "rex_session_rename"
 
@@ -490,7 +492,7 @@ func JSONBoolSetting(storage, key string) (bool, bool, error) {
 
 // WorkspaceBoolPreference identifies global switches formerly saved per workspace.
 func WorkspaceBoolPreference(key string) bool {
-	return key == SessionTitles || key == SlashMenuCategories || key == CollapseToolCalls || key == MessageBackground || key == RexSessionRename
+	return key == CacheWarming || key == SessionTitles || key == SlashMenuCategories || key == CollapseToolCalls || key == MessageBackground || key == RexSessionRename
 }
 
 func WorkspacePreferenceEnabled(storage, repo, key string) (bool, error) {
@@ -546,7 +548,7 @@ func migrateWorkspaceBool(storage, key string, doc map[string]any) (bool, error)
 		}
 		changed = true
 	}
-	if !changed || key == MessageBackground || key == RexSessionRename {
+	if !changed || key == CacheWarming || key == MessageBackground || key == RexSessionRename {
 		return changed, nil
 	}
 	return true, backupMigratedPreference(storage, key)

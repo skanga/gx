@@ -129,7 +129,7 @@ var completionValues = map[string]string{
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
 }
 
-const configBoolKeys = "auto_upgrade collapse_tool_calls context experimental.hooks experimental.monitor experimental.sandbox_execution fast_mode message_background prompt_history.enabled provider_strict rex_resume_rule rex_session_rename session_titles slash_menu_categories sound.attention_required sound.max sound.turn_end status_line.context status_line.session status_line.workspace ultrafast_mode"
+const configBoolKeys = "auto_upgrade cache_warming collapse_tool_calls context experimental.hooks experimental.monitor experimental.sandbox_execution fast_mode message_background prompt_history.enabled provider_strict rex_resume_rule rex_session_rename session_titles slash_menu_categories sound.attention_required sound.max sound.turn_end status_line.context status_line.session status_line.workspace ultrafast_mode"
 
 func configKeys(writable bool) []string {
 	keys := strings.Fields(configBoolKeys)
