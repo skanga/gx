@@ -89,11 +89,14 @@ type parsedSessionArgs struct {
 // Read through the argument list after a bad flag so a later --json still
 // selects the diagnostic stream. A flag value and words after -- are literal.
 func sessionArgs(args []string, command string) (parsedSessionArgs, error) {
+	return parseCommandArgs(args, strings.Fields(completionFlags[command]))
+}
+
+func parseCommandArgs(args, allowed []string) (parsedSessionArgs, error) {
 	options := parsedSessionArgs{values: make(map[string]string), limit: 100}
 
 	var issue, countError error
 	badCursor := false
-	allowed := strings.Fields(completionFlags[command])
 	for i := 0; i < len(args); i++ {
 		word := args[i]
 		if word == "--" {

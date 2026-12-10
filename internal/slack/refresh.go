@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"gx/internal/filelock"
 	"gx/internal/gateway"
 )
 
@@ -121,9 +120,7 @@ func refresh(ctx context.Context, home string, out io.Writer, asJSON bool, origi
 	if err != nil {
 		return err
 	}
-	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	lock, err := filelock.ForPath(wait, path)
+	lock, err := installationLock(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -133,7 +130,7 @@ func refresh(ctx context.Context, home string, out io.Writer, asJSON bool, origi
 		return err
 	}
 	if r == nil {
-		return errors.New("no local Slack bot installation")
+		return errors.New("slack installation missing")
 	}
 	if r.Origin != origin {
 		return errors.New("Slack installation origin mismatch")

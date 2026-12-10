@@ -43,6 +43,7 @@ func TestCompletionCLI(t *testing.T) {
 		{[]string{"ask", "--instances"}, ""},
 		{[]string{"mcp", "add", "--env", "K=V", "sl"}, "slack\n"},
 		{[]string{"hook", "ls", "--j"}, "--json\n"},
+		{[]string{"slack", "--j"}, "--json\n"},
 		{[]string{"hooks", "trust", "--j"}, "--json\n"},
 		{[]string{"session", "recover", "--h"}, "--help\n"},
 		{[]string{"co"}, "completion\nconfig\n"},

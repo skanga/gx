@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/filelock"
 	"gx/internal/testutil"
 )
 
@@ -70,5 +71,18 @@ func TestInvalidInstallation(t *testing.T) {
 		if _, err := decode([]byte(raw)); err != invalidRecord {
 			t.Fatal("expected invalid record", err)
 		}
+	}
+}
+
+func TestStatusDuringInstallation(t *testing.T) {
+	home := testutil.Workspace(t)
+	writer, err := filelock.TryForPath(filepath.Join(home, "slack", "installation.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	var out bytes.Buffer
+	if err := Status(home, &out, true); err == nil || err.Error() != "lock busy" || out.Len() != 0 {
+		t.Fatalf("status during install: output %q, error %v", out.String(), err)
 	}
 }

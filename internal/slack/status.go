@@ -3,6 +3,7 @@ package slack
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"gx/internal/filelock"
 	"gx/internal/safepath"
 )
 
@@ -131,7 +133,26 @@ func load(home string) (*installation, error) {
 	return decode(b)
 }
 
+func installationLock(ctx context.Context, path string) (*os.File, error) {
+	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	lock, err := filelock.ForPath(wait, path)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil, errors.New("lock busy")
+	}
+	return lock, err
+}
+
 func Status(home string, out io.Writer, asJSON bool) error {
+	path, err := filepath.Abs(filepath.Join(home, "slack", "installation.json"))
+	if err != nil {
+		return err
+	}
+	lock, err := installationLock(context.Background(), path)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	r, err := load(home)
 	if err != nil {
 		return err

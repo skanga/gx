@@ -424,8 +424,8 @@ func run() error {
 		fmt.Println(upgradeHelp)
 		return nil
 	}
-	if verb == "help" && subcommand == "slack" || verb == "slack" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println("gx slack <install|status|refresh> [--json]\nAuthorize a workspace bot, inspect its installation, or renew its credentials.")
+	if verb == "help" && subcommand == "slack" || verb == "slack" && (len(command) == 1 || slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(slackHelp)
 		return nil
 	}
 	if verb == "help" && (subcommand == "mod" || subcommand == "mods") {
@@ -464,20 +464,26 @@ func run() error {
 		return upgradeCommand(ctx, storage, command[1:], os.Stdout, upgrade.Run)
 	}
 	if verb == "slack" {
-		if subcommand != "install" && subcommand != "status" && subcommand != "refresh" || len(command) > 3 || len(command) == 3 && command[2] != "--json" {
-			return &usageError{"usage: gx slack <install|status|refresh> [--json]"}
+		options, err := parseCommandArgs(command[1:], []string{"--json"})
+		_, asJSON := options.values["--json"]
+		if err == nil && (len(options.words) != 1 || !slices.Contains([]string{"install", "status", "refresh"}, options.words[0])) {
+			err = errors.New("invalid arguments")
 		}
+		if err != nil {
+			return sessionUsageFailure(os.Stdout, asJSON, "slack", "InvalidSlackArguments", slackUsage, err)
+		}
+		subcommand = options.words[0]
 		if subcommand != "status" {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			if subcommand == "install" {
 				return watchLoginTerminal(ctx, func(ctx context.Context) error {
-					return slack.Install(ctx, storage, os.Stdout, os.Stderr, len(command) == 3, mcp.OpenBrowser)
+					return slack.Install(ctx, storage, os.Stdout, os.Stderr, asJSON, mcp.OpenBrowser)
 				})
 			}
-			return slack.Refresh(ctx, storage, os.Stdout, len(command) == 3)
+			return slack.Refresh(ctx, storage, os.Stdout, asJSON)
 		}
-		return slack.Status(storage, os.Stdout, len(command) == 3)
+		return slack.Status(storage, os.Stdout, asJSON)
 	}
 	if verb == "usage" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -986,6 +992,17 @@ func run() error {
 }
 
 var errLoginHangup = errors.New("MCP login terminal disconnected")
+
+const slackUsage = "gx slack <install|status|refresh> [--json]"
+const slackHelp = slackUsage + `
+
+Manage a Slack bot installation on this computer.
+
+  install  Open Slack authorization in the browser and save the bot credentials
+  status   Show the local installation
+  refresh  Renew the bot credentials
+
+Use --json for machine-readable installation metadata.`
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == runner.BuiltinSubcommand {

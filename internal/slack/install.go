@@ -21,7 +21,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gx/internal/filelock"
 	"gx/internal/safepath"
 )
 
@@ -61,9 +60,7 @@ func install(ctx context.Context, home string, out, notes io.Writer, asJSON bool
 		}
 	}
 	path := filepath.Join(dir, "installation.json")
-	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
-	lock, err := filelock.ForPath(wait, path)
-	cancel()
+	lock, err := installationLock(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -88,7 +85,7 @@ func install(ctx context.Context, home string, out, notes io.Writer, asJSON bool
 		return err
 	}
 	defer ln.Close()
-	ctx, cancel = context.WithTimeout(ctx, 5*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	err = authorize(ctx, ln, origin, notes, open, func(code, verifier string) error {
 		form := url.Values{"client_id": {r.ClientID}, "code": {code}, "code_verifier": {verifier}, "redirect_uri": {config.text("redirect_uri")}}
