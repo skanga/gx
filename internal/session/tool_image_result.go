@@ -134,10 +134,10 @@ func decodeToolImages(handle string, data []byte) ([]model.Image, error) {
 	if err := json.Unmarshal(data, &stored); err != nil {
 		return nil, err
 	}
-	return unpackToolImages(handle, stored)
+	return unpackToolImages(handle, stored, nil)
 }
 
-func unpackToolImages(handle string, stored []storedToolImage) ([]model.Image, error) {
+func unpackToolImages(handle string, stored []storedToolImage, resolver *checkpointImageResolver) ([]model.Image, error) {
 	if len(stored) == 0 || len(stored) > 8 {
 		return nil, errors.New("invalid image result count")
 	}
@@ -145,10 +145,27 @@ func unpackToolImages(handle string, stored []storedToolImage) ([]model.Image, e
 	encodedBytes := 0
 	for _, im := range stored {
 		if im.Dropped {
-			if im.Type != "image" || !validArtifactDigest(im.Ref) || im.Data != nil || im.Size != nil || !attachment.SupportedImageType(im.MediaType) {
+			if (resolver != nil && !resolver.named) || im.Type != "image" || !validArtifactDigest(im.Ref) || im.Data != nil || im.Size != nil || !attachment.SupportedImageType(im.MediaType) {
 				return nil, errors.New("invalid dropped tool image")
 			}
 			images = append(images, model.Image{MediaType: im.MediaType, SourceRef: string(im.SourceRef), DroppedDigest: im.Ref})
+			continue
+		}
+		if resolver != nil && (im.Ref != "" || im.Size != nil) {
+			if im.Type != "image" || im.Data != nil {
+				return nil, invalidCheckpoint
+			}
+			image, err := resolver.describe(im.Ref, im.Size, im.MediaType)
+			if err != nil {
+				return nil, err
+			}
+			n := base64.StdEncoding.EncodedLen(*im.Size)
+			encodedBytes += n
+			if n > 5<<20 || encodedBytes > 8<<20 {
+				return nil, invalidCheckpoint
+			}
+			image.SourceRef = string(im.SourceRef)
+			images = append(images, image)
 			continue
 		}
 		var data string

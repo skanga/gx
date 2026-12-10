@@ -33,6 +33,10 @@ func (s *Session) SetImageWindow(window ImageWindow) {
 // apply updates a private history slice and returns changed message indexes
 // in ascending order. Open turns stay outside the retention calculation.
 func (w ImageWindow) apply(history []model.Message, open bool) []int {
+	return w.applyWithDescriptors(history, open, nil)
+}
+
+func (w ImageWindow) applyWithDescriptors(history []model.Message, open bool, descriptors map[string]checkpointImageDescriptor) []int {
 	if w.Images == 0 || w.Bytes == 0 {
 		return nil
 	}
@@ -57,10 +61,13 @@ func (w ImageWindow) apply(history []model.Message, open bool) []int {
 				outside = true
 				continue
 			}
-			if im.Base64 == "" {
+			n := descriptors[im.StoredDigest].size
+			if im.Base64 != "" {
+				n = base64.StdEncoding.DecodedLen(len(im.Base64)) - (len(im.Base64) - len(strings.TrimRight(im.Base64, "=")))
+			}
+			if n == 0 {
 				continue
 			}
-			n := base64.StdEncoding.DecodedLen(len(im.Base64)) - (len(im.Base64) - len(strings.TrimRight(im.Base64, "=")))
 			if !outside && count > 0 && n <= remaining {
 				count--
 				remaining -= n

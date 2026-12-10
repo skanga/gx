@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -10,37 +9,65 @@ import (
 	"gx/internal/model"
 )
 
-type checkpointCachedImage struct {
-	image model.Image
+type checkpointImageDescriptor struct {
 	size  int
-}
-type checkpointImageResolver struct {
-	named        bool
-	readImage    func(string) ([]byte, error)
-	cache        map[string]checkpointCachedImage
-	count, bytes int
+	media string
 }
 
-// Resolve and verify original pixels before adding them to the restored history.
-// The default fx journal window bounds the number and total size of images.
-func (r *checkpointImageResolver) resolve(name string, size *int, media string) (model.Image, error) {
-	var empty model.Image
-	digest, err := hex.DecodeString(name)
-	if !r.named || err != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != name || size == nil || *size <= 0 || *size > attachment.MaxImageBytes || !attachment.SupportedImageType(media) {
-		return empty, invalidCheckpoint
+type checkpointImageResolver struct {
+	named       bool
+	readImage   func(string) ([]byte, error)
+	descriptors map[string]checkpointImageDescriptor
+}
+
+// Record size and type while parsing. A host read is needed only if this
+// occurrence stays inside the image window after the whole history is known.
+func (r *checkpointImageResolver) describe(name string, size *int, media string) (model.Image, error) {
+	if !r.named || !validArtifactDigest(name) || size == nil || *size <= 0 || *size > attachment.MaxImageBytes || !attachment.SupportedImageType(media) {
+		return model.Image{}, invalidCheckpoint
 	}
-	r.count++
-	if r.count > maxWindowImages || *size > maxWindowBytes-r.bytes {
-		return empty, errors.New("checkpoint exceeds the image window")
+	desc := checkpointImageDescriptor{size: *size, media: media}
+	if prior, ok := r.descriptors[name]; ok && prior != desc {
+		return model.Image{}, invalidCheckpoint
 	}
-	r.bytes += *size
-	if cached, ok := r.cache[name]; ok {
-		im := cached.image
-		if im.MediaType != media || cached.size != *size {
-			return empty, invalidCheckpoint
+	r.descriptors[name] = desc
+	return model.Image{MediaType: media, StoredDigest: name}, nil
+}
+
+func (r *checkpointImageResolver) load(history []model.Message, window ImageWindow) error {
+	window.applyWithDescriptors(history, false, r.descriptors)
+	cache := make(map[string]model.Image)
+	var count, total int
+	for _, m := range history {
+		for i := range m.Images {
+			im := &m.Images[i]
+			name := im.StoredDigest
+			if name == "" {
+				continue
+			}
+			size := r.descriptors[name].size
+			count++
+			if count > maxWindowImages || size > maxWindowBytes-total {
+				return errors.New("checkpoint exceeds the image window")
+			}
+			total += size
+			pixels, ok := cache[name]
+			if !ok {
+				var err error
+				pixels, err = r.read(name, size, im.MediaType)
+				if err != nil {
+					return err
+				}
+				cache[name] = pixels
+			}
+			im.Base64, im.Width, im.Height = pixels.Base64, pixels.Width, pixels.Height
 		}
-		return im, nil
 	}
+	return nil
+}
+
+func (r *checkpointImageResolver) read(name string, size int, media string) (model.Image, error) {
+	var empty model.Image
 	if r.readImage == nil {
 		return empty, fmt.Errorf("checkpoint requires image %s", name)
 	}
@@ -48,17 +75,16 @@ func (r *checkpointImageResolver) resolve(name string, size *int, media string) 
 	if err != nil {
 		return empty, fmt.Errorf("read checkpoint image %s: %w", name, err)
 	}
-	if len(raw) != *size {
+	if len(raw) != size {
 		return empty, invalidCheckpoint
 	}
 	sum := sha256.Sum256(raw)
-	if !bytes.Equal(sum[:], digest) {
+	if hex.EncodeToString(sum[:]) != name {
 		return empty, invalidCheckpoint
 	}
 	img, err := attachment.ImageFromBytes("", raw)
 	if err != nil || img.MediaType != media {
 		return empty, invalidCheckpoint
 	}
-	r.cache[name] = checkpointCachedImage{img, *size}
 	return img, nil
 }

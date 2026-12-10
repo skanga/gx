@@ -196,7 +196,7 @@ func (s *Session) engineCheckpoint(meta CheckpointMeta, namedImages bool) ([]byt
 			if end > len(msgs) {
 				return nil, unsupportedHistory
 			}
-			step, err := s.checkpointBatch(req, msgs[i+1:end])
+			step, err := s.checkpointBatch(req, msgs[i+1:end], namedImages)
 			if err != nil {
 				return nil, err
 			}
@@ -207,7 +207,7 @@ func (s *Session) engineCheckpoint(meta CheckpointMeta, namedImages bool) ([]byt
 						size += len(*img.Data)
 					}
 					size += len(img.SourceRef)
-					if img.Dropped {
+					if img.Ref != "" {
 						version = max(version, 3)
 					}
 				}
@@ -346,11 +346,11 @@ func (s *Session) engineCheckpoint(meta CheckpointMeta, namedImages bool) ([]byt
 }
 
 func decodeEngineHistory(data []byte) (engineHistory, []model.Message, error) {
-	return decodeEngineHistoryWithImages(data, nil)
+	return decodeEngineHistoryWithImages(data, nil, ImageWindow{})
 }
 
 // readImage returns the original image bytes for a lowercase SHA-256 digest.
-func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, error)) (engineHistory, []model.Message, error) {
+func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, error), window ImageWindow) (engineHistory, []model.Message, error) {
 	var h engineHistory
 	if len(data) < checkpointHeader || len(data) > maxEngineCheckpoint || string(data[:4]) != "FXCP" || int(binary.LittleEndian.Uint32(data[8:])) != len(data)-checkpointHeader {
 		return h, nil, invalidCheckpoint
@@ -359,7 +359,7 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 	if version < 1 || version > 4 {
 		return h, nil, invalidCheckpoint
 	}
-	images := checkpointImageResolver{named: version >= 3, readImage: readImage, cache: make(map[string]checkpointCachedImage)}
+	images := checkpointImageResolver{named: version >= 3, readImage: readImage, descriptors: make(map[string]checkpointImageDescriptor)}
 	p := data[checkpointHeader:]
 	sum := sha256.Sum256(p)
 	if !bytes.Equal(sum[:], data[12:checkpointHeader]) {
@@ -454,12 +454,11 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 				if im.ID <= 0 || im.Blob != nil || im.Digest == nil || im.Ref != *im.Digest {
 					return h, nil, invalidCheckpoint
 				}
-				img, err := images.resolve(im.Ref, im.Size, im.Type)
+				img, err := images.describe(im.Ref, im.Size, im.Type)
 				if err != nil {
 					return h, nil, err
 				}
 				img.ID, img.SourceRef, img.Name = im.ID, string(im.Source), im.Path
-				img.StoredDigest = im.Ref
 				u.Images = append(u.Images, img)
 				continue
 			}
@@ -500,29 +499,7 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 		}
 		for stepIndex, step := range execution.Steps {
 			msgs = appendCheckpointSteering(msgs, steers[stepIndex])
-			for _, r := range step.Results {
-				for i := range r.Images {
-					im := &r.Images[i]
-					if im.Dropped {
-						if version < 3 {
-							return h, nil, invalidCheckpoint
-						}
-						continue
-					}
-					if im.Ref == "" && im.Size == nil {
-						continue
-					}
-					if im.Type != "image" || im.Data != nil || im.Size == nil || *im.Size > 5<<20 {
-						return h, nil, invalidCheckpoint
-					}
-					img, err := images.resolve(im.Ref, im.Size, im.MediaType)
-					if err != nil {
-						return h, nil, err
-					}
-					im.Data, im.Ref, im.Size = &img.Base64, "", nil
-				}
-			}
-			batch, ops, err := step.messages(calls)
+			batch, ops, err := step.messages(calls, &images)
 			if err != nil {
 				return h, nil, err
 			}
@@ -567,6 +544,9 @@ func decodeEngineHistoryWithImages(data []byte, readImage func(string) ([]byte, 
 			return h, nil, invalidCheckpoint
 		}
 	}
+	if err := images.load(msgs, window); err != nil {
+		return h, nil, err
+	}
 	return h, msgs, nil
 }
 
@@ -575,7 +555,10 @@ func (s *Session) RestoreEngineCheckpoint(data []byte) error {
 }
 
 func (s *Session) RestoreEngineCheckpointWithImages(data []byte, readImage func(string) ([]byte, error)) error {
-	h, msgs, err := decodeEngineHistoryWithImages(data, readImage)
+	s.mu.Lock()
+	window := s.imageWindow
+	s.mu.Unlock()
+	h, msgs, err := decodeEngineHistoryWithImages(data, readImage, window)
 	if err != nil {
 		return err
 	}

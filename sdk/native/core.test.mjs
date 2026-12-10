@@ -165,6 +165,36 @@ test('Node restores fx host images once by digest', { timeout: 10000 }, async t 
   } finally {
     await named.close();
   }
+  // This fx fixture refers to the same pixels in a prompt and a later tool
+  // result. A one-image window keeps only the tool occurrence.
+  for (const limit of [{ images: 1 }, { bytes: pixels.length - 1 }]) {
+    let reads = 0;
+    const narrow = await createGxEngine({ ...options, [Symbol.for('libfx.imageWindow')]: limit,
+      readCheckpointImage(name) {
+        reads++;
+        assert.equal(name, digest);
+        if (limit.bytes) throw new Error('evicted image is missing');
+        return pixels;
+      },
+      writeCheckpointImage() { throw new Error('restore must not write pixels'); },
+    });
+    try {
+      const exported = Buffer.from(await narrow.checkpoint());
+      const history = JSON.parse(exported.subarray(48, 48 + exported.readUInt32LE(44))).history;
+      assert.equal(history[0].user.images[0].dropped, true);
+      const toolImage = history[0].execution.tool_steps[0].tool_results[0].tool_images[0];
+      assert.equal(toolImage.source_ref, 'screen:1');
+      if (limit.bytes) assert.equal(toolImage.dropped, true);
+      else {
+        assert.equal(toolImage.inline_ref, digest);
+        assert.equal(toolImage.inline_size, pixels.length);
+        assert.equal(toolImage.data, undefined);
+      }
+      assert.equal(reads, limit.bytes ? 0 : 1);
+    } finally {
+      await narrow.close();
+    }
+  }
   await assert.rejects(createGxEngine({ ...options, readCheckpointImage: () => null }), /no image/);
   await assert.rejects(createGxEngine({ ...options, readCheckpointImage: () => Buffer.alloc(pixels.length) }), /invalid engine checkpoint/);
   await assert.rejects(createGxEngine({ ...options, readCheckpointImage: async () => { throw new Error('store offline'); } }), /store offline/);
