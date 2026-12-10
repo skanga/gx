@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -75,42 +76,79 @@ func ReadConfig(root string) (Config, error) {
 var profileName = regexp.MustCompile(`^[a-z0-9_-]{1,40}$`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
-// decode checks the exact JSON shape, including null values that encoding/json
-// would otherwise silently convert to empty strings, slices or maps.
-func decode(value any, dst any) error {
-	switch p := dst.(type) {
-	case *string:
-		s, ok := value.(string)
-		if !ok {
-			return errors.New("expected string")
-		}
-		*p = s
-	case *[]string:
-		items, ok := value.([]any)
-		if !ok {
-			return errors.New("expected array of strings")
-		}
-		for _, item := range items {
-			s, ok := item.(string)
-			if !ok {
-				return errors.New("expected string")
-			}
-			*p = append(*p, s)
-		}
-	case *int:
-		n, ok := value.(json.Number)
-		if !ok {
-			return errors.New("expected integer")
-		}
-		v, err := n.Int64()
-		if err != nil || v < 0 || v > 60000 {
-			return errors.New("invalid integer")
-		}
-		*p = int(v)
-	default:
-		return errors.New("unsupported sandbox setting type")
+func stringList(value any, label string) ([]string, error) {
+	items, ok := value.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s: must be an array of strings", label)
 	}
-	return nil
+	var values []string
+	for i, item := range items {
+		text, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s[%d]: must be a string", label, i)
+		}
+		values = append(values, text)
+	}
+	return values, nil
+}
+
+func parseProvider(value any, home string) ([]string, error) {
+	args, err := stringList(value, "provider")
+	if err != nil {
+		return nil, err
+	}
+	if len(args) == 0 {
+		return nil, errors.New("provider: must name a program")
+	}
+	for i, arg := range args {
+		if arg == "" {
+			return nil, fmt.Errorf("provider[%d]: must not be empty", i)
+		}
+	}
+	program := filepath.ToSlash(args[0])
+	if strings.HasPrefix(program, "~/") {
+		if home == "" {
+			return nil, errors.New("provider[0]: ~/ needs a home folder")
+		}
+		program = strings.TrimRight(filepath.ToSlash(home), "/") + program[1:]
+		args[0] = program
+	}
+	if strings.HasSuffix(program, "/") {
+		return nil, errors.New("provider[0]: must name a program")
+	}
+	if !filepath.IsAbs(program) && (strings.Contains(program, "/") || filepath.VolumeName(program) != "") {
+		return nil, errors.New("provider[0]: must be an absolute path or a bare program name")
+	}
+	return args, nil
+}
+
+func parseEnv(value any) ([]string, error) {
+	names, err := stringList(value, "env")
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for i, name := range names {
+		if len(name) > 64 {
+			return nil, fmt.Errorf("env[%d]: longer than 64 characters", i)
+		}
+		if !envName.MatchString(name) {
+			return nil, fmt.Errorf("env[%d]: %q is not an environment variable name", i, name)
+		}
+		key := name
+		if runtime.GOOS == "windows" {
+			key = strings.ToUpper(key)
+		}
+		switch key {
+		case "VERCEL_TOKEN", "VERCEL_AUTH_TOKEN", "VERCEL_OIDC_TOKEN":
+			return nil, fmt.Errorf("env[%d]: %q is a Vercel token name, and env refuses it", i, name)
+		}
+		if seen[key] {
+			return nil, fmt.Errorf("env[%d]: duplicate %q", i, name)
+		}
+		seen[key] = true
+	}
+	return names, nil
 }
 
 func folder(raw, home string) (string, error) {
@@ -147,7 +185,7 @@ func validateTarget(target string, profiles map[string][]string) error {
 	return nil
 }
 
-func ruleString(entry map[string]any, label, key string) (string, error) {
+func requiredConfigString(entry map[string]any, label, key string) (string, error) {
 	value, ok := entry[key]
 	if !ok {
 		return "", fmt.Errorf("%s.%s: required", label, key)
@@ -170,7 +208,7 @@ func parseRule(raw any, index int, profiles map[string][]string) (Rule, error) {
 			return Rule{}, fmt.Errorf("%s.%s: unknown key", label, key)
 		}
 	}
-	command, err := ruleString(entry, label, "command")
+	command, err := requiredConfigString(entry, label, "command")
 	if err != nil {
 		return Rule{}, err
 	}
@@ -178,7 +216,7 @@ func parseRule(raw any, index int, profiles map[string][]string) (Rule, error) {
 	if command == "" {
 		return Rule{}, fmt.Errorf("%s.command: must not be empty", label)
 	}
-	target, err := ruleString(entry, label, "runner")
+	target, err := requiredConfigString(entry, label, "runner")
 	if err != nil {
 		return Rule{}, err
 	}
@@ -193,105 +231,96 @@ func parseConfig(data []byte, home string) (Config, error) {
 	var obj map[string]any
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
-	if !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 8) || d.Decode(&obj) != nil || obj == nil {
-		return Config{}, errors.New("sandbox config must be a JSON object")
+	if !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 8) {
+		return Config{}, errors.New("config: not valid JSON")
 	}
-	for key, v := range obj {
+	if d.Decode(&obj) != nil || obj == nil {
+		return Config{}, errors.New("config: must be a JSON object")
+	}
+	keys := []string{"profiles", "provider", "provider_args", "grace_ms", "rules", "workspaces", "env", "remote", "include", "bring_back", "vcpus"}
+	for key := range obj {
+		if !slices.Contains(keys, key) {
+			return Config{}, fmt.Errorf("%s: unknown key", key)
+		}
+	}
+	// Profiles must be known before validating targets. Use the reference
+	// parser's field order so multiple mistakes produce a consistent first error.
+	for _, key := range keys {
+		v, exists := obj[key]
+		if !exists {
+			continue
+		}
 		var err error
 		switch key {
 		case "provider":
-			err = decode(v, &cfg.Provider)
-			if err == nil && (len(cfg.Provider) == 0 || slices.Contains(cfg.Provider, "")) {
-				err = errors.New("expected nonempty program and arguments")
-			}
-			if err == nil {
-				p := cfg.Provider[0]
-				if strings.HasPrefix(p, "~/") && home != "" {
-					p = filepath.ToSlash(home) + "/" + p[2:]
-				}
-				if strings.HasSuffix(p, "/") || strings.Contains(p, "/") && !filepath.IsAbs(p) {
-					err = errors.New("expected an absolute path or bare program name")
-				}
-				cfg.Provider[0] = p
-			}
+			cfg.Provider, err = parseProvider(v, home)
 		case "provider_args":
-			err = decode(v, &cfg.ProviderArgs)
+			cfg.ProviderArgs, err = stringList(v, key)
 		case "env":
-			err = decode(v, &cfg.Env)
-			seen := map[string]bool{}
-			for _, name := range cfg.Env {
-				if !envName.MatchString(name) || slices.Contains([]string{"VERCEL_TOKEN", "VERCEL_AUTH_TOKEN", "VERCEL_OIDC_TOKEN"}, name) || seen[name] {
-					err = errors.New("invalid, reserved or duplicate environment name")
-					break
-				}
-				seen[name] = true
-			}
+			cfg.Env, err = parseEnv(v)
 		case "grace_ms":
-			err = decode(v, &cfg.GraceMS)
-			if err == nil && cfg.GraceMS < 1000 {
-				err = errors.New("expected 1000 to 60000")
+			n, _ := v.(json.Number)
+			number, parseErr := n.Int64()
+			if parseErr != nil {
+				return Config{}, errors.New("grace_ms: must be an integer")
 			}
+			if number < 1000 || number > 60000 {
+				return Config{}, errors.New("grace_ms: must be from 1000 to 60000")
+			}
+			cfg.GraceMS = int(number)
 		case "vcpus":
-			err = decode(v, &cfg.VCPUs)
-			if err == nil && !slices.Contains([]int{1, 2, 4, 6, 8}, cfg.VCPUs) {
-				err = errors.New("expected 1, 2, 4, 6 or 8")
+			n, _ := v.(json.Number)
+			number, parseErr := n.Int64()
+			if parseErr != nil || !slices.Contains([]int64{1, 2, 4, 6, 8}, number) {
+				return Config{}, errors.New("vcpus: must be 1, 2, 4, 6, or 8")
 			}
-		case "profiles", "bring_back", "include":
-			var entries map[string][]string
-			entries, err = parseLists(key, v, home)
-			switch key {
-			case "profiles":
-				cfg.Profiles = entries
-			case "include":
-				cfg.Include = entries
-			case "bring_back":
-				cfg.BringBack = entries
-			}
+			cfg.VCPUs = int(number)
+		case "profiles":
+			cfg.Profiles, err = parseLists(key, v, home)
+		case "include":
+			cfg.Include, err = parseLists(key, v, home)
+		case "bring_back":
+			cfg.BringBack, err = parseLists(key, v, home)
 		case "remote":
 			cfg.Remote, err = parseDestination(v)
-		case "rules", "workspaces": // Targets are validated after all profiles have been read.
-		default:
-			err = errors.New("unknown key")
+		case "rules":
+			items, ok := v.([]any)
+			if !ok {
+				return Config{}, errors.New("rules: must be an array")
+			}
+			for i, v := range items {
+				rule, err := parseRule(v, i, cfg.Profiles)
+				if err != nil {
+					return Config{}, err
+				}
+				cfg.Rules = append(cfg.Rules, rule)
+			}
+		case "workspaces":
+			items, ok := v.(map[string]any)
+			if !ok {
+				return Config{}, errors.New("workspaces: must be an object")
+			}
+			cfg.Workspaces = map[string]string{}
+			for name, v := range items {
+				path, err := folder(name, home)
+				if err != nil {
+					return Config{}, fmt.Errorf("workspaces[%q]: %w", name, err)
+				}
+				if _, exists := cfg.Workspaces[path]; exists {
+					return Config{}, fmt.Errorf("workspaces[%q]: duplicate folder", name)
+				}
+				target, ok := v.(string)
+				if !ok {
+					return Config{}, fmt.Errorf("workspaces[%q]: must be a runner string", name)
+				}
+				if err := validateTarget(target, cfg.Profiles); err != nil {
+					return Config{}, fmt.Errorf("workspaces[%q]: %w", name, err)
+				}
+				cfg.Workspaces[path] = target
+			}
 		}
 		if err != nil {
-			return Config{}, fmt.Errorf("%s: %w", key, err)
-		}
-	}
-	if raw, exists := obj["rules"]; exists {
-		items, ok := raw.([]any)
-		if !ok {
-			return Config{}, errors.New("rules: must be an array")
-		}
-		for i, v := range items {
-			rule, err := parseRule(v, i, cfg.Profiles)
-			if err != nil {
-				return Config{}, err
-			}
-			cfg.Rules = append(cfg.Rules, rule)
-		}
-	}
-	if raw, exists := obj["workspaces"]; exists {
-		items, ok := raw.(map[string]any)
-		if !ok {
-			return Config{}, errors.New("workspaces: must be an object")
-		}
-		cfg.Workspaces = map[string]string{}
-		for name, v := range items {
-			path, err := folder(name, home)
-			if err != nil {
-				return Config{}, fmt.Errorf("workspaces[%q]: %w", name, err)
-			}
-			if _, exists := cfg.Workspaces[path]; exists {
-				return Config{}, fmt.Errorf("workspaces[%q]: duplicate folder", name)
-			}
-			target, ok := v.(string)
-			if !ok {
-				return Config{}, fmt.Errorf("workspaces[%q]: must be a runner string", name)
-			}
-			if err := validateTarget(target, cfg.Profiles); err != nil {
-				return Config{}, fmt.Errorf("workspaces[%q]: %w", name, err)
-			}
-			cfg.Workspaces[path] = target
+			return Config{}, err
 		}
 	}
 	delete(obj, "remote")
@@ -308,33 +337,36 @@ func parseConfig(data []byte, home string) (Config, error) {
 func parseLists(key string, raw any, home string) (map[string][]string, error) {
 	items, ok := raw.(map[string]any)
 	if !ok {
-		return nil, errors.New("expected object")
+		return nil, fmt.Errorf("%s: must be an object", key)
 	}
 	out := map[string][]string{}
 	for name, v := range items {
-		var values []string
-		if err := decode(v, &values); err != nil {
-			return nil, err
-		}
+		label := fmt.Sprintf("%s[%q]", key, name)
 		if key == "profiles" {
 			if !profileName.MatchString(name) {
-				return nil, errors.New("invalid profile name")
+				return nil, fmt.Errorf("%s: name must be 1 to 40 characters of a-z, 0-9, _, or -", label)
 			}
 		} else {
 			var err error
 			name, err = folder(name, home)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%s: %w", label, err)
 			}
 			if _, exists := out[name]; exists {
-				return nil, errors.New("duplicate folder")
+				return nil, fmt.Errorf("%s: duplicate folder", label)
 			}
+		}
+		values, err := stringList(v, label)
+		if err != nil {
+			return nil, err
+		}
+		if key != "profiles" {
 			if len(values) > 50 {
-				return nil, errors.New("too many paths")
+				return nil, fmt.Errorf("%s: must have at most 50 entries", label)
 			}
-			for _, path := range values {
+			for i, path := range values {
 				if err := validateRepoPath(path); err != nil {
-					return nil, err
+					return nil, fmt.Errorf("%s[%d]: %w", label, i, err)
 				}
 			}
 		}
@@ -345,17 +377,32 @@ func parseLists(key string, raw any, home string) (map[string][]string, error) {
 
 func parseDestination(raw any) (*Destination, error) {
 	fields, ok := raw.(map[string]any)
-	var dest Destination
-	if !ok || len(fields) != 7 {
-		return nil, errors.New("expected seven destination fields")
+	if !ok {
+		return nil, errors.New("remote: must be an object")
 	}
-	for k, p := range map[string]*string{"backend": &dest.Backend, "team_id": &dest.TeamID, "team_slug": &dest.TeamSlug, "project_id": &dest.ProjectID, "project_name": &dest.ProjectName, "user_id": &dest.UserID, "confirmed_at": &dest.ConfirmedAt} {
-		if err := decode(fields[k], p); err != nil {
-			return nil, fmt.Errorf("%s: %w", k, err)
+	var dest Destination
+	type destinationField struct {
+		name string
+		out  *string
+	}
+	keys := []destinationField{
+		{"backend", &dest.Backend}, {"team_id", &dest.TeamID}, {"team_slug", &dest.TeamSlug},
+		{"project_id", &dest.ProjectID}, {"project_name", &dest.ProjectName}, {"user_id", &dest.UserID}, {"confirmed_at", &dest.ConfirmedAt},
+	}
+	for key := range fields {
+		if !slices.ContainsFunc(keys, func(field destinationField) bool { return field.name == key }) {
+			return nil, fmt.Errorf("remote.%s: unknown key", key)
 		}
 	}
-	if dest.Backend != "vercel" {
-		return nil, errors.New("unknown remote backend")
+	for _, field := range keys {
+		text, err := requiredConfigString(fields, "remote", field.name)
+		if err != nil {
+			return nil, err
+		}
+		if field.name == "backend" && text != "vercel" {
+			return nil, errors.New(`remote.backend: must be "vercel"`)
+		}
+		*field.out = text
 	}
 	return &dest, nil
 }

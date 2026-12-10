@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -92,6 +94,88 @@ func TestSandboxWorkspaceDiagnostics(t *testing.T) {
 		want := fmt.Sprintf("workspaces[%q]: %s", tc.folder, tc.problem)
 		if _, err := parseConfig(data, ""); err == nil || err.Error() != want {
 			t.Errorf("got %v, want %s", err, want)
+		}
+	}
+}
+
+func TestSandboxProviderConfigDiagnostics(t *testing.T) {
+	home := t.TempDir()
+	for _, tc := range []struct{ data, home, want string }{
+		{`not json`, home, `config: not valid JSON`},
+		{`[]`, home, `config: must be a JSON object`},
+		{`{"grace_ms":999}`, home, `grace_ms: must be from 1000 to 60000`},
+		{`{"grace_ms":60001}`, home, `grace_ms: must be from 1000 to 60000`},
+		{`{"grace_ms":1.5}`, home, `grace_ms: must be an integer`},
+		{`{"grace_ms":"5000"}`, home, `grace_ms: must be an integer`},
+		{`{"provider":"sandbox"}`, home, `provider: must be an array of strings`},
+		{`{"provider":[]}`, home, `provider: must name a program`},
+		{`{"provider":[1]}`, home, `provider[0]: must be a string`},
+		{`{"provider":[""]}`, home, `provider[0]: must not be empty`},
+		{`{"provider":["/bin/x",""]}`, home, `provider[1]: must not be empty`},
+		{`{"provider":["bin/sandbox"]}`, home, `provider[0]: must be an absolute path or a bare program name`},
+		{`{"provider":["/bin/sandbox/"]}`, home, `provider[0]: must name a program`},
+		{`{"provider":["~/"]}`, home, `provider[0]: must name a program`},
+		{`{"provider":["~/bin/sandbox"]}`, "", `provider[0]: ~/ needs a home folder`},
+		{`{"provider_args":"--json"}`, home, `provider_args: must be an array of strings`},
+		{`{"env":"PATH"}`, home, `env: must be an array of strings`},
+		{`{"env":["1X"]}`, home, `env[0]: "1X" is not an environment variable name`},
+		{`{"env":["A-B"]}`, home, `env[0]: "A-B" is not an environment variable name`},
+		{`{"env":[""]}`, home, `env[0]: "" is not an environment variable name`},
+		{`{"env":["PATH","PATH"]}`, home, `env[1]: duplicate "PATH"`},
+		{`{"env":["VERCEL_TOKEN"]}`, home, `env[0]: "VERCEL_TOKEN" is a Vercel token name, and env refuses it`},
+		{`{"env":["PATH","VERCEL_AUTH_TOKEN"]}`, home, `env[1]: "VERCEL_AUTH_TOKEN" is a Vercel token name, and env refuses it`},
+		{`{"env":["VERCEL_OIDC_TOKEN"]}`, home, `env[0]: "VERCEL_OIDC_TOKEN" is a Vercel token name, and env refuses it`},
+		{`{"remote":"x"}`, home, `remote: must be an object`},
+		{`{"remote":{"backend":"vercel","extra":"x"}}`, home, `remote.extra: unknown key`},
+		{`{"remote":{"team_id":"t"}}`, home, `remote.backend: required`},
+		{`{"remote":{"backend":"aws"}}`, home, `remote.backend: must be "vercel"`},
+		{`{"remote":{"backend":"vercel"}}`, home, `remote.team_id: required`},
+		{`{"remote":{"backend":"vercel","team_id":1,"team_slug":"s","project_id":"p","project_name":"n","user_id":"u","confirmed_at":"c"}}`, home, `remote.team_id: must be a string`},
+		{`{"remote":{"backend":"vercel","team_id":"t","team_slug":"s","project_id":"p","project_name":"n","user_id":"u"}}`, home, `remote.confirmed_at: required`},
+		{`{"vcpus":3}`, home, `vcpus: must be 1, 2, 4, 6, or 8`},
+		{`{"vcpus":"4"}`, home, `vcpus: must be 1, 2, 4, 6, or 8`},
+		{`{"vcpus":10}`, home, `vcpus: must be 1, 2, 4, 6, or 8`},
+		{`{"profiles":[]}`, home, `profiles: must be an object`},
+		{`{"profiles":{"Media":[]}}`, home, `profiles["Media"]: name must be 1 to 40 characters of a-z, 0-9, _, or -`},
+		{`{"profiles":{"media":"--gpu"}}`, home, `profiles["media"]: must be an array of strings`},
+		{`{"include":[]}`, home, `include: must be an object`},
+		{`{"include":{"repo":[]}}`, home, `include["repo"]: folder must be absolute or start with ~/`},
+		{`{"include":{"~/a/../b":[]}}`, home, `include["~/a/../b"]: folder must not contain .. segments`},
+		{`{"include":{"~/a":"x"}}`, home, `include["~/a"]: must be an array of strings`},
+		{`{"include":{"~/a":[1]}}`, home, `include["~/a"][0]: must be a string`},
+		{`{"include":{"~/a":[""]}}`, home, `include["~/a"][0]: must not be empty`},
+		{`{"include":{"~/a":["/etc/hosts"]}}`, home, `include["~/a"][0]: must be a relative path`},
+		{`{"include":{"~/a":["b/../c"]}}`, home, `include["~/a"][0]: must not contain .. segments`},
+		{`{"include":{"~/a":[".git/config"]}}`, home, `include["~/a"][0]: must not contain a .git component`},
+		{`{"include":{"~/a":["x/.GIT/y"]}}`, home, `include["~/a"][0]: must not contain a .git component`},
+		{`{"bring_back":{"~/a":["/x"]}}`, home, `bring_back["~/a"][0]: must be a relative path`},
+		{`{"include":{"~/a":["."]}}`, home, `include["~/a"][0]: must not contain . segments`},
+		{`{"include":{"~/a":["./a"]}}`, home, `include["~/a"][0]: must not contain . segments`},
+		{`{"include":{"~/a":["a/./b"]}}`, home, `include["~/a"][0]: must not contain . segments`},
+		{`{"include":{"~/a":["a//b"]}}`, home, `include["~/a"][0]: must not contain empty segments`},
+		{`{"include":{"~/a":["zig-out/bin/"]}}`, home, `include["~/a"][0]: must not end with /`},
+		{`{"bring_back":{"~/a":["out/"]}}`, home, `bring_back["~/a"][0]: must not end with /`},
+		{`{"bring_back":{"~/a":["./x"]}}`, home, `bring_back["~/a"][0]: must not contain . segments`},
+	} {
+		if _, err := parseConfig([]byte(tc.data), tc.home); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: got %v, want %s", tc.data, err, tc.want)
+		}
+	}
+}
+
+func TestSandboxEnvNames(t *testing.T) {
+	long := strings.Repeat("A", 64)
+	cfg, err := parseConfig([]byte(`{"env":["`+long+`","VERCEL_PROJECT_ID"]}`), "")
+	if err != nil || len(cfg.Env) != 2 {
+		t.Fatalf("valid names: %v", err)
+	}
+	if _, err := parseConfig([]byte(`{"env":["`+long+`B"]}`), ""); err == nil || err.Error() != "env[0]: longer than 64 characters" {
+		t.Fatalf("oversize name: %v", err)
+	}
+	for _, data := range []string{`{"env":["vercel_token"]}`, `{"env":["Path","PATH"]}`} {
+		_, err := parseConfig([]byte(data), "")
+		if (err != nil) != (runtime.GOOS == "windows") {
+			t.Fatalf("case sensitivity on %s for %s: %v", runtime.GOOS, data, err)
 		}
 	}
 }

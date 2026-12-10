@@ -5469,18 +5469,24 @@ assert not (repo / "misplaced-sandbox-command").exists()
 requests.clear()
 
 # A malformed placement rule identifies the field before any command starts.
-(sandbox_dir / "config.json").write_text(json.dumps({"rules": [
-    {"command": "go test *", "runner": "remote"},
-    {"command": "*", "runner": "isolated:missing"}]}))
-steps = [("shell", {"command": "touch misplaced-sandbox-command"})]
-t = Terminal(extra_env=sandbox_env, flags=("-mode", "full-access"))
-t.send(b"Check the sandbox placement.")
-t.expect(b"Session continued.")
-t.expect(b"gx> ")
-t.close()
-assert 'rules[1].runner: profile "missing" is not in profiles' in requests[-1]["messages"][-1]["content"]
-assert not (repo / "misplaced-sandbox-command").exists()
-requests.clear()
+for config, diagnostic in [
+    ({"rules": [{"command": "go test *", "runner": "remote"},
+                {"command": "*", "runner": "isolated:missing"}]},
+     'rules[1].runner: profile "missing" is not in profiles'),
+    ({"remote": {"backend": "vercel", "team_id": 42}}, "remote.team_id: must be a string"),
+    ({"include": {"~/repo": ["src", ".git/config"]}},
+     'include["~/repo"][1]: must not contain a .git component'),
+]:
+    (sandbox_dir / "config.json").write_text(json.dumps(config))
+    steps = [("shell", {"command": "touch misplaced-sandbox-command"})]
+    t = Terminal(extra_env=sandbox_env, flags=("-mode", "full-access"))
+    t.send(b"Check the sandbox placement.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    t.close()
+    assert diagnostic in requests[-1]["messages"][-1]["content"]
+    assert not (repo / "misplaced-sandbox-command").exists()
+    requests.clear()
 
 # Reload is deferred until a captured shell runs. A tool call can request it too.
 requests.clear()
