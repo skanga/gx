@@ -1017,9 +1017,14 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	return nil
 }
 
-func (t *Terminal) activateProvider(next *provider.Client) error {
+func (t *Terminal) activateProvider(next *provider.Client, gatewaySource string) error {
 	next.Routing = t.Agent.Workspace.Routing.With(next.Routing)
 	connection, id := next.ConnectionID(), next.SelectedModel()
+	if gatewaySource != "" {
+		if err := profile.SelectGatewaySource(t.Storage, connection, id, gatewaySource); err != nil {
+			return err
+		}
+	}
 	if err := t.Agent.Session.SetModel(next.SessionConnectionID(), id); err != nil {
 		return err
 	}
@@ -1031,8 +1036,10 @@ func (t *Terminal) activateProvider(next *provider.Client) error {
 	t.FastOverride = nil
 	t.bindRequestSpeed(next, t.Agent.Session)
 	t.Agent.ClearGrants()
-	if err := profile.SelectProvider(t.Storage, next.Protocol, connection, id); err != nil {
-		t.print("Could not save the default provider: " + err.Error() + "\n")
+	if gatewaySource == "" {
+		if err := profile.SelectProvider(t.Storage, next.Protocol, connection, id); err != nil {
+			t.print("Could not save the default provider: " + err.Error() + "\n")
+		}
 	}
 	if err := t.Agent.Session.TrackLive(id); err != nil {
 		t.print(err.Error() + "\n")
@@ -2258,6 +2265,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		return false
 	}
 	var switching *provider.Client
+	var gatewaySource string
 	var keySetupDraft *composer
 	var restoreEcho func()
 	defer func() {
@@ -2268,7 +2276,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var switchCtx context.Context
 	startSwitch := func(protocol string, login bool, source string) {
 		target := t.NewProvider(protocol)
-		target.GoogleCredentialSource = source
+		gatewaySource = ""
+		if target.Protocol == "gateway" && target.Connection == nil {
+			gatewaySource = source
+		} else {
+			target.GoogleCredentialSource = source
+		}
 		ctx, stop := context.WithCancel(turns)
 		cancel, switchCtx, switching = stop, ctx, target
 		done = make(chan error, 1)
@@ -2320,6 +2333,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 
 		}
 		go func(result chan error) {
+			if protocol == "gateway" && source == "fx_login" {
+				if err := t.vercelDeviceLogin(ctx); err != nil {
+					result <- err
+					return
+				}
+				id, err := target.PrepareGatewaySource(ctx, t.Storage, source)
+				if err == nil {
+					target.SelectModel(id)
+				}
+				result <- err
+				return
+			}
 			if grokInput != nil {
 				err := gateway.GrokLogin(ctx, func(link string) {
 					t.print("Open this URL to sign in with Grok:\n" + link + "\nIf needed, paste the code shown by xAI.\n")
@@ -2355,11 +2380,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var teamAction string
 	var chosenTeam gateway.TeamSwitch
 	var teamTarget *provider.Client
-	startTeams := func(teamID string) {
+	startTeams := func(teamID string, oauth bool) {
 		ctx, stop := context.WithCancel(turns)
 		cancel = stop
 		done = make(chan error, 1)
 		teamAction = "list"
+		if oauth {
+			teamAction = "oauth"
+		}
 		var preferred string
 		if teamID != "" {
 			teamAction = "apply"
@@ -2397,7 +2425,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		}
 		if login && target == "gateway" {
-			startTeams("")
+			startTeams("", false)
 		} else {
 			startSwitch(target, login, "")
 		}
@@ -3651,7 +3679,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					err = switchCtx.Err()
 				}
 				if err == nil {
-					err = t.activateProvider(switching)
+					err = t.activateProvider(switching, gatewaySource)
 					if err == nil {
 						client = switching
 						if source := client.GoogleCredentialSource; source != "" {
@@ -3696,10 +3724,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				helpMenu = nil
 				browser = nil
 			}
-			if teamAction == "list" && errors.Is(err, gateway.ErrNoVercelLogin) && gateway.Credential() != "" {
+			if (teamAction == "list" || teamAction == "oauth") && errors.Is(err, gateway.ErrNoVercelLogin) {
+				signIn := teamAction == "oauth" || gateway.Credential() == ""
 				teamAction = ""
 				prefix = "gx> "
-				startSwitch("gateway", false, "")
+				if signIn {
+					startSwitch("gateway", true, "fx_login")
+				} else {
+					startSwitch("gateway", false, "")
+				}
 				continue
 			}
 			var change *agent.RecoveryPickerRequest
@@ -3777,7 +3810,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				action := teamAction
 				teamAction = ""
 				if err == nil {
-					if action == "list" {
+					if action == "list" || action == "oauth" {
 						picker = t.teamPicker(teamChoices)
 						prefix = picker.prefix()
 						t.drawPicker(picker, prefix)
@@ -3790,7 +3823,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						creditsReply = nil
 						teamTarget.SelectModel(chosenTeam.Model)
 						teamTarget.TrackGatewayProfile(t.Storage)
-						if e := t.activateProvider(teamTarget); e != nil {
+						if e := t.activateProvider(teamTarget, ""); e != nil {
 							t.print("Error: " + e.Error() + "\n")
 						} else {
 							client = teamTarget
@@ -4837,7 +4870,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 					picker = nil
 					prefix = "gx> "
-					startTeams(id)
+					startTeams(id, false)
 					continue
 				}
 				if picker.label == "Google credential" {
@@ -5418,8 +5451,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					picker.login = fields[0] == "/login"
 					prefix = picker.prefix()
 					t.drawPicker(picker, prefix)
+				case len(fields) == 3 && fields[1] == "gateway" && fields[2] == "oauth" && t.NewProvider("gateway").Connection == nil:
+					startTeams("", true)
 				case len(fields) == 2 && fields[0] == "/login" && (fields[1] == "gateway" || fields[1] == "vercel"):
-					startTeams("")
+					startTeams("", false)
 				case len(fields) == 2 && fields[1] == "google" && input.googleMethods && t.raw && !directLine:
 					input.set(fields[0] + " google ")
 					input.slash.update(&input)

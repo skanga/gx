@@ -203,23 +203,7 @@ func (t *Terminal) requestRecoveryChoice(ctx context.Context, child string, retr
 			if cause != "sign_in" && gateway.LocalRequestAuth().Source != "Vercel login" {
 				continue
 			}
-			err := gateway.DeviceLogin(ctx, func(page, code string) {
-				t.print(fmt.Sprintf("Open %s and verify code %s.\n", gateway.SafeLine(page), gateway.SafeLine(code)))
-			}, func(ctx context.Context, teams []gateway.LoginTeam, selected int) (int, error) {
-				q := agent.Question{Text: "Choose a Vercel team"}
-				for _, team := range teams {
-					q.Options = append(q.Options, agent.QuestionOption{Label: gateway.SafeLine(team.Slug)})
-				}
-				picker := choiceBatch(q, selected)
-				reply, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: true, batch: picker, response: make(chan string, 1)})
-				if err != nil {
-					return 0, err
-				}
-				if reply == "" {
-					return 0, context.Canceled
-				}
-				return picker.selected[0], nil
-			})
+			err := t.vercelDeviceLogin(ctx)
 			if err == nil {
 				return nil
 			}
@@ -231,6 +215,26 @@ func (t *Terminal) requestRecoveryChoice(ctx context.Context, child string, retr
 			return context.Canceled
 		}
 	}
+}
+
+func (t *Terminal) vercelDeviceLogin(ctx context.Context) error {
+	return gateway.DeviceLogin(ctx, func(page, code string) {
+		t.print(fmt.Sprintf("Open %s and verify code %s.\n", gateway.SafeLine(page), gateway.SafeLine(code)))
+	}, func(ctx context.Context, teams []gateway.LoginTeam, selected int) (int, error) {
+		q := agent.Question{Text: "Choose a Vercel team"}
+		for _, team := range teams {
+			q.Options = append(q.Options, agent.QuestionOption{Label: gateway.SafeLine(team.Slug)})
+		}
+		picker := choiceBatch(q, selected)
+		reply, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: true, batch: picker, response: make(chan string, 1)})
+		if err != nil {
+			return 0, err
+		}
+		if reply == "" {
+			return 0, context.Canceled
+		}
+		return picker.selected[0], nil
+	})
 }
 
 // The input loop knows whether the root scheduler currently owns its children.

@@ -163,6 +163,16 @@ func (client *Client) TrackGatewayProfile(storage string) {
 	}
 }
 
+// PrepareGatewaySource checks the selected account before changing the active credential.
+func (client *Client) PrepareGatewaySource(ctx context.Context, storage, source string) (string, error) {
+	saved, err := profile.Model(storage, client.ConnectionID())
+	if err != nil {
+		return "", err
+	}
+	client.TrackGatewayProfile(storage)
+	return gateway.ModelForSource(ctx, source, saved)
+}
+
 // PrepareSelection authenticates and resolves a usable model before changing any preferences.
 func (client *Client) PrepareSelection(ctx context.Context, storage string, reuse bool, present func(string)) (string, bool, error) {
 	client.TrackGatewayProfile(storage)

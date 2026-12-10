@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"gx/internal/gateway"
 	"gx/internal/profile"
 	"gx/internal/provider"
 )
@@ -26,16 +25,11 @@ func selectProvider(ctx context.Context, storage string, client *provider.Client
 }
 
 func selectGatewayLogin(ctx context.Context, storage string, client *provider.Client) error {
-	connection := client.ConnectionID()
-	saved, err := profile.Model(storage, connection)
+	model, err := client.PrepareGatewaySource(ctx, storage, "fx_login")
 	if err != nil {
 		return err
 	}
-	model, err := gateway.ModelForSource(ctx, "fx_login", saved)
-	if err != nil {
-		return err
-	}
-	if err := profile.SelectGatewaySource(storage, connection, model, "fx_login"); err != nil {
+	if err := profile.SelectGatewaySource(storage, client.ConnectionID(), model, "fx_login"); err != nil {
 		return err
 	}
 	fmt.Printf("Provider set to gateway. Model: %s.\n", model)

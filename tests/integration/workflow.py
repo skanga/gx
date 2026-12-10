@@ -12161,6 +12161,19 @@ if sys.platform.startswith("linux"):
     assert b"native-fixture" not in login.output
     assert (Path(gateway_env["GX_HOME"]) / "api-key").stat().st_mode & 0o777 == 0o600
     gateway_env.update(GX_OAUTH_CLIENT_ID="gx-fixture", GX_TEST_OAUTH_ISSUER_URL=gateway_env["GX_GATEWAY_BASE_URL"])
+    inline_home = tmp / "gateway-inline-login"
+    inline_env = dict(gateway_env, GX_HOME=str(inline_home), AI_GATEWAY_API_KEY="public-picker-fixture")
+    inline = Terminal(extra_env=inline_env)
+    inline.send(b"/login gateway oauth")
+    inline.expect(b"verify code ABCD-EFGH.")
+    inline.expect(b"Choose a Vercel team")
+    inline.expect(b"[2] second")
+    os.write(inline.fd, b"2")
+    inline.expect(b"Provider: gateway")
+    inline.expect(b"gx> ")
+    assert json.loads((inline_home / "settings.json").read_text())["credential_source"] == "fx_login"
+    assert json.loads((inline_home / "vercel-auth.json").read_text())["team_id"] == "team_two"
+    inline.close(terminate=True)
     settings = Path(gateway_env["GX_HOME"]) / "settings.json"
     previous = settings.read_bytes() if settings.exists() else None
     refused = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="native-fixture"), flags=("login", "vercel"),
