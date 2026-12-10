@@ -55,9 +55,11 @@ const persistence = {
       const {cursor} = await memory.append({expected:null, idempotencyKey:'prefix', data:Buffer.alloc(0)});
       await memory.saveCheckpoint({through:cursor, data:await readFile(join(workspace,'yielded.fxsn'))});
     }
-    if (scenario === 'resumeWrites') {
+    if (['resumeWrites','resumeDelta'].includes(scenario)) {
       const prior = JSON.parse(await readFile(join(workspace, 'gx-journal.json')));
-      prior.events = prior.events.slice(0, prior.events.findLastIndex(e => e.type === 'tool_result') + 1);
+      const end = prior.events.findLastIndex(e => scenario === 'resumeDelta' ? e.type === 'turn_progress' : e.type === 'tool_result');
+      if (scenario === 'resumeDelta') assert.ok(prior.events[end].base > 0);
+      prior.events = prior.events.slice(0, end + 1);
       await memory.append({expected:null, idempotencyKey:'seed', data:Buffer.from(JSON.stringify(prior))});
     }
     if (scenario === 'reopenWrites') return {journal: [{cursor: 'prior', data: await readFile(join(workspace, 'gx-journal.json'))}]};
@@ -75,7 +77,7 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
   ...(scenario === 'storedJournal' && {journalRecords: [await readFile(join(workspace,'named-journal.json'))]}),
   ...(['hostTools','autoYield'].includes(scenario) && { checkpointAfterBytes: 0 }),
   ...(['store','compactHistory','reopenHistory','fencedFile'].includes(scenario) && { persistence }),
-  ...(['hostTools','fencedWrite','reopenWrites','resumeWrites','autoYield','restoreAutoYield'].includes(scenario) && { persistence,
+  ...(['hostTools','fencedWrite','reopenWrites','resumeWrites','resumeDelta','autoYield','restoreAutoYield'].includes(scenario) && { persistence,
     tools: {
       read: { description: 'Concurrent reads', inputSchema: { type: 'object' }, idempotent: true,
         async execute({ index }) {
@@ -502,7 +504,7 @@ try {
     assert.equal(approvals, 0);
     await assert.rejects(readFile(join(workspace, 'fenced.txt')), {code:'ENOENT'});
     assert.deepEqual(journalEvents().map(e => e.type), ['turn_progress', 'turn_progress']);
-  } else if (scenario === 'resumeWrites') {
+  } else if (['resumeWrites','resumeDelta'].includes(scenario)) {
     const resumed = engine.resume({onAmbiguous() { assert.fail('all tool results were recorded'); }});
     assert.equal(resumed.id,'host-write');
     for await (const _ of resumed) {}

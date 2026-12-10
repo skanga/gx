@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export class FxFencedError extends Error {
   name = 'FxFencedError';
@@ -140,6 +140,37 @@ function eventVersion(type, data) {
   }
 }
 
+// Fingerprint only the fields omitted by an fx progress delta. Result
+// timestamps may be regenerated while rebuilding the same tool step.
+const progressLists = ['tool_steps', 'files', 'steering'];
+
+function fingerprint(value) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('base64');
+}
+
+function progressBase(progress) {
+  if (progress.user == null || !progressLists.every(key => Array.isArray(progress.execution?.[key]))) return;
+  return {
+    user: fingerprint(progress.user),
+    tool_steps: progress.execution.tool_steps.map(step => fingerprint({
+      ...step, tool_results: step.tool_results?.map(result => ({...result, created_at_ms: 0})),
+    })),
+    files: progress.execution.files.map(fingerprint),
+    steering: progress.execution.steering.map(fingerprint),
+  };
+}
+
+function incrementalProgress(progress, current, previous) {
+  if (!current || !previous || current.user !== previous.user) return;
+  const execution = {...progress.execution};
+  for (const key of progressLists) {
+    if (previous[key].some((hash, index) => hash !== current[key][index])) return;
+    execution[key] = execution[key].slice(previous[key].length);
+  }
+  const {user, ...delta} = progress;
+  return {...delta, execution};
+}
+
 // Load the host's cursor independently of the engine's event sequence. Host
 // cursors can name non-journal entries and need not be numbers.
 export async function openJournal(store) {
@@ -177,15 +208,19 @@ export async function openJournal(store) {
     }
   }
   const writer = randomUUID();
+  const wantsMarks = store.marks === true || store[Symbol.for('libfx.journalMarks')] === true;
   let chain = Promise.resolve();
-  let boundary, lastClosedId, journalModel;
+  let boundary, lastClosedId, journalModel, previousProgress;
   return {
     snapshot, records,
     settled: () => chain,
     async checkpoint(threshold, capture) {
+      await chain;
       if (!boundary || !store.saveCheckpoint || !tailBytes || tailBytes < threshold) return;
       const covered = tailBytes;
       const through = head;
+      // A resumed reader starts from the snapshot without the folded progress.
+      if (boundary === 'turn_yielded') previousProgress = undefined;
       const data = await capture({ journalSeq: seq, journalTurn: turn, yielded: boundary === 'turn_yielded', journalModel, lastTurnId: lastClosedId });
       if (!data) return;
       await store.saveCheckpoint({ through, data });
@@ -204,6 +239,19 @@ export async function openJournal(store) {
         }
         const event = { v: eventVersion(type, data), seq: seq + events.length + 1, turn, type, ...extra };
         if (data != null) event.data = data;
+        let current;
+        if (type === 'turn_progress') {
+          current = progressBase(data);
+          const delta = events.length === 0 && incrementalProgress(data, current, previousProgress);
+          if (delta) {
+            event.data = delta;
+            event.v = Math.max(2, turnVersion(delta));
+            event.base = previousProgress.seq;
+            event.steps = data.execution.tool_steps.length;
+          }
+          const model = data.route_model ?? data.authority?.model;
+          if (model) event.model = model;
+        }
         events.push(event);
         const marks = [];
         if (event.turnId) marks.push({ start: event.turnId });
@@ -217,7 +265,7 @@ export async function openJournal(store) {
         if (payload.length > 4 * 1024 * 1024) throw tooLarge();
         let result;
         try {
-          result = await store.append({ expected: head, idempotencyKey: writer + ':' + event.seq, data: payload, barrier: true, ...(store.marks && { marks }) });
+          result = await store.append({ expected: head, idempotencyKey: writer + ':' + event.seq, data: payload, barrier: true, ...(wantsMarks && { marks }) });
         } catch (cause) {
           if (cause?.code === 'FX_FENCED') throw cause;
           throw Object.assign(new Error('journal append failed', { cause }), { code: 'FX_JOURNAL_APPEND_FAILED' });
@@ -225,7 +273,11 @@ export async function openJournal(store) {
         if (!validCursor(result?.cursor)) throw new TypeError('invalid persistence append cursor');
         head = result.cursor;
         seq = event.seq;
-        if (type === 'turn_progress') journalModel = data.route_model ?? data.authority?.model;
+        if (type === 'turn_progress') {
+          previousProgress = current && {...current, seq};
+          journalModel = event.model;
+        }
+        if (type === 'turn_committed' || type === 'turn_progress_cleared' || type === 'history_replaced') previousProgress = undefined;
         if (type === 'turn_committed' || type === 'turn_progress_cleared') lastClosedId = turnId ?? '';
         if (type === 'turn_committed') turn++;
         tailBytes += payload.byteLength;

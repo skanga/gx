@@ -119,3 +119,40 @@ test('journal versions match the execution and image fields each event carries',
   const versions = store.records.flatMap(row => JSON.parse(Buffer.from(row.data)).events.map(event => event.v));
   assert.deepEqual(versions, [1, 3, 3, 4, 3, 2, 3, 5]);
 });
+
+test('progress extends the last stored execution only while its prefix matches', async () => {
+  const store = createMemoryPersistence();
+  const marks = [];
+  const journal = await openJournal({...store, [Symbol.for('libfx.journalMarks')]:true, append(input) {
+    marks.push(input.marks);
+    return store.append(input);
+  }});
+  const user = {text:'task', images:[{inline_ref:'stored'}]};
+  const step = (text, time) => ({tool_results:[{output:text, created_at_ms:time}]});
+  const progress = (steps, files = [], steering = []) => ({
+    user, execution:{schema_version:10, tool_steps:steps, files, steering}, tool_state:'none', route_model:'fixture',
+  });
+  const save = data => journal.append('turn_progress', data);
+  await save(progress([step('old', 1)]));
+  await journal.append('tool_intent', [{id:'next'}]);
+  await save(progress([step('old', 2), step('new', 3)], ['file'], ['guidance']));
+  await save(progress([step('changed', 2), step('new', 3)], ['file'], ['guidance']));
+  await save(progress([step('changed', 2), step('new', 3)], [], ['guidance']));
+  await journal.append('turn_yielded');
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const checkpoint = journal.checkpoint(0, async () => { entered.resolve(); await release.promise; return Uint8Array.of(0); });
+  await entered.promise;
+  await save(progress([step('changed', 2), step('new', 3)], [], ['guidance']));
+  release.resolve();
+  await checkpoint;
+  const events = store.records.flatMap(row => JSON.parse(Buffer.from(row.data)).events);
+  const delta = events[2];
+  assert.deepEqual(marks[2], [{step:'2:none'}]);
+  assert.deepEqual([delta.v, delta.base, delta.steps, delta.model], [2, 1, 2, 'fixture']);
+  assert.equal(delta.data.user, undefined);
+  assert.deepEqual(delta.data.execution, {schema_version:10, tool_steps:[step('new', 3)], files:['file'], steering:['guidance']});
+  for (const i of [0, 3, 4, 6]) {
+    assert.equal(events[i].base, undefined);
+    assert.deepEqual(events[i].data.user, user);
+  }
+});
