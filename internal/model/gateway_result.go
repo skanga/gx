@@ -58,7 +58,7 @@ func (m Message) RecoveredGatewayMessages() []Message {
 			}{"gx-local-call", len(messages[0].Calls), part.ProviderOptions}
 			encoded, _ := json.Marshal(ref)
 			replay.Parts = append(replay.Parts, encoded)
-			messages[0].Calls = append(messages[0].Calls, Call{ID: part.ToolCallID, Name: part.ToolName, Arguments: string(part.Input)})
+			messages[0].Calls = append(messages[0].Calls, Call{ID: part.ToolCallID, Name: part.ToolName, Arguments: string(part.Input), ProviderExecuted: true})
 		case "tool-result":
 			result, output, ok := ParseGatewayResult(raw)
 			if !ok {

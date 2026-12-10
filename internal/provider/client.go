@@ -23,6 +23,7 @@ import (
 
 	"gx/internal/gateway"
 	"gx/internal/googleauth"
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 	"gx/internal/netdiag"
 	"gx/internal/profile"
@@ -119,9 +120,19 @@ func (c *Client) requestBody(name, endpointHash string, history []model.Message,
 				if replay != nil && (replay.Model != name || replay.EndpointHash != endpointHash) {
 					replay = nil
 				}
+				if replay != nil && len(replay.Parts) > maxResponsesStateBytes {
+					return nil, responsesLimitError(c.Protocol, "ProviderStateTooLarge")
+				}
 				assistant, err := model.ResponsesAssistantInput(m.Content, replay)
 				if err != nil {
-					return nil, err
+					switch c.Protocol {
+					case "codex":
+						return nil, StreamDecodeError("InvalidOpenAICodexProviderState")
+					case "grok":
+						return nil, StreamDecodeError("InvalidXaiGrokProviderState")
+					default:
+						return nil, StreamDecodeError("InvalidProviderState")
+					}
 				}
 				items = append(items, assistant...)
 				for _, call := range m.Calls {
@@ -130,6 +141,9 @@ func (c *Client) requestBody(name, endpointHash string, history []model.Message,
 					}
 					if len(call.Arguments) > maxResponsesArgumentBytes {
 						return nil, responsesLimitError(c.Protocol, "ToolArgumentsTooLarge")
+					}
+					if !call.ProviderExecuted && (!strings.HasPrefix(strings.TrimLeft(call.Arguments, " \t\r\n"), "{") || !jsonwire.Valid([]byte(call.Arguments)) || !jsonwire.ValidWithinDepth(call.Arguments, 256)) {
+						return nil, StreamDecodeError("InvalidToolArguments")
 					}
 					items = append(items, object{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": call.Arguments})
 				}

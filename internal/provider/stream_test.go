@@ -668,3 +668,63 @@ func TestResponsesRepeatedToolSnapshots(t *testing.T) {
 		t.Fatal(msg.Calls, err)
 	}
 }
+
+func TestResponsesRequestValidatesSavedArguments(t *testing.T) {
+	for _, tc := range []struct {
+		args          string
+		hosted, valid bool
+	}{
+		{"[]", false, false}, {"42", false, false}, {"null", false, false}, {"true", false, false}, {`"text"`, false, false}, {"{]", false, false}, {"{} trailing", false, false}, {`{"x":1,"x":2}`, false, false},
+		{`{"x":` + strings.Repeat("[", 256) + strings.Repeat("]", 256) + "}", false, false},
+		{"[]", true, true}, {" \n{\"x\":[null]}\t", false, true},
+	} {
+		var gotRequest atomic.Bool
+		c := Client{Protocol: "codex", Model: "fixture", BaseURL: "http://fixture", APIKey: "synthetic", HTTP: localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotRequest.Store(true)
+			var req struct {
+				Input []struct{ Type, Arguments string }
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			found := false
+			for _, item := range req.Input {
+				if item.Type == "function_call" {
+					found = true
+					if item.Arguments != tc.args {
+						t.Errorf("replayed %q, want %q", item.Arguments, tc.args)
+					}
+				}
+			}
+			if !found {
+				t.Error("missing replayed function call")
+			}
+			fmt.Fprint(w, events(responseEnd))
+		}))}
+		history := []model.Message{{Role: "assistant", Calls: []model.Call{{ID: "id", Name: "read", Arguments: tc.args, ProviderExecuted: tc.hosted}}}, {Role: "tool", ToolCallID: "id", Content: "prior result"}, {Role: "user", Content: "continue"}}
+		_, err := c.Turn(context.Background(), history, nil, nil)
+		if gotRequest.Load() != tc.valid || tc.valid && err != nil || !tc.valid && err != StreamDecodeError("InvalidToolArguments") {
+			t.Fatalf("valid=%v, sent=%v, err=%v", tc.valid, gotRequest.Load(), err)
+		}
+	}
+}
+
+func TestResponsesReplayStateErrors(t *testing.T) {
+	for _, tc := range []struct{ protocol, tooLarge, invalid string }{
+		{"codex", "OpenAICodexProviderStateTooLarge", "InvalidOpenAICodexProviderState"},
+		{"grok", "XaiGrokProviderStateTooLarge", "InvalidXaiGrokProviderState"},
+		{"local", "ProviderStateTooLarge", "InvalidProviderState"},
+	} {
+		c := Client{Protocol: tc.protocol}
+		if tc.protocol == "local" {
+			c.Connection = &profile.ModProvider{Protocol: "openai-responses"}
+		}
+		for _, input := range []struct{ parts, code string }{{strings.Repeat(" ", (4<<20)+1), tc.tooLarge}, {`[{"type":"reasoning","type":"reasoning"}]`, tc.invalid}} {
+			history := []model.Message{{Role: "assistant", Codex: &model.CodexReplay{Parts: input.parts, Model: "m", EndpointHash: "origin"}}}
+			_, err := c.requestBody("m", "origin", history, nil)
+			if err != StreamDecodeError(input.code) {
+				t.Fatal(tc.protocol, input.code, err)
+			}
+		}
+	}
+}

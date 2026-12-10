@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"unicode/utf8"
+
+	"gx/internal/jsonwire"
 )
 
 // Default subscription endpoints identify the origin of saved Responses replay.
@@ -41,7 +43,7 @@ func ResponsesAssistantInput(content string, replay *CodexReplay) ([]map[string]
 	}
 	bad := errors.New("invalid Responses replay")
 	var parts []map[string]json.RawMessage
-	if len(replay.Parts) > 4<<20 || json.Unmarshal([]byte(replay.Parts), &parts) != nil || parts == nil {
+	if len(replay.Parts) > 4<<20 || !jsonwire.Valid([]byte(replay.Parts)) || !jsonwire.ValidWithinDepth(replay.Parts, 10000) || json.Unmarshal([]byte(replay.Parts), &parts) != nil || parts == nil {
 		return nil, bad
 	}
 	end := -1

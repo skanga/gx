@@ -5,6 +5,8 @@ import "testing"
 // Cases from fx's Responses replay tests in responses_protocol.zig.
 func TestResponsesReplayInvalidSpans(t *testing.T) {
 	for _, raw := range []string{
+		`[{"type":"reasoning","type":"message","phase":"commentary"}]`,
+		`[{"type":"reasoning","metadata":{"id":1,"id":2}}]`,
 		`[{"type":"message","offset":-1,"length":1}]`,
 		`[{"type":"message","offset":0,"length":6}]`,
 		`[{"type":"message","offset":6,"length":1}]`,

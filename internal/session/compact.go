@@ -285,12 +285,25 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 	history = appendContext(history, state.Messages[start:], state.Checkpoints)
 	// Older saves record tool failures only in the operation ledger.
 	failed := make(map[string]bool)
+	hosted := make(map[string]model.Call)
 	for _, op := range s.state.Operations {
+		// Imported sessions may record who ran the tool only in the result ledger.
+		legacy := op.Legacy
+		if legacy != nil && (legacy.ResultMetadata != nil && legacy.ProviderNative || len(legacy.ProviderResult) > 0 && string(legacy.ProviderResult) != "null") {
+			hosted[op.Call.ID] = op.Call
+		}
 		if op.Status != "completed" && op.Status != "started" {
 			failed[op.Call.ID] = true
 		}
 	}
 	for i, m := range history {
+		if len(hosted) > 0 && m.Role == "assistant" {
+			for j, c := range m.Calls {
+				if prior, ok := hosted[c.ID]; ok && prior.Name == c.Name && prior.Arguments == c.Arguments {
+					history[i].Calls[j].ProviderExecuted = true
+				}
+			}
+		}
 		if m.Role == "tool" && failed[m.ToolCallID] {
 			history[i].ToolFailed = true
 		}

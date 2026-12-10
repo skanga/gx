@@ -11,6 +11,21 @@ func TestRepairCheckpointArguments(t *testing.T) {
 	requireOK(t, err)
 	s := NewEphemeral(t.TempDir())
 	requireOK(t, s.RestoreEngineCheckpoint(data))
+	// The interrupted provider-owned call retains its non-object input on resume.
+	hosted := false
+	for _, m := range s.ContextMessages() {
+		for _, c := range m.Calls {
+			if c.Arguments == "[2]" {
+				if !c.ProviderExecuted {
+					t.Fatal("missing provider provenance", c)
+				}
+				hosted = true
+			}
+		}
+	}
+	if !hosted {
+		t.Fatal("no restored provider call in model context")
+	}
 	data, err = s.EngineCheckpoint()
 	requireOK(t, err)
 	h, _, err := decodeEngineHistory(data)

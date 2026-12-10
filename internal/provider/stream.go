@@ -27,6 +27,7 @@ const (
 	maxResponsesToolCalls     = 128
 	maxResponsesIdentityBytes = 1024
 	maxResponsesArgumentBytes = 4 << 20
+	maxResponsesStateBytes    = 4 << 20
 )
 
 func responsesLimitError(protocol, code string) StreamDecodeError {

@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gx/internal/model"
+	"gx/internal/session"
 )
 
 type codexResumeFixture struct{}
@@ -134,5 +137,30 @@ func TestCodexTurnRejectsOversizedToolBatch(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cmd.Dir, "unexpected.txt")); !os.IsNotExist(err) {
 		t.Fatal("workspace edit from rejected batch", err)
+	}
+}
+
+func TestCodexResumeInvalidLocalArguments(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s, err := session.Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := s.ID()
+	for _, m := range []model.Message{{Role: "user", Content: "original"}, {Role: "assistant", Calls: []model.Call{{ID: "c", Name: "read_file", Arguments: "[]"}}}, {Role: "tool", ToolCallID: "c", Content: "old result"}, {Role: "assistant", Content: "finished"}} {
+		if err := s.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--provider", "codex", "--model", "fixture", "--json", "continue")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+root, "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture.invalid", "GX_TEST_CODEX_REPLAY=resume-invalid")
+	raw, err := cmd.Output()
+	var r askResult
+	if err == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal(raw, &r) != nil || r.Error != "InvalidToolArguments" || len(r.Calls) != 0 || r.Recovery != nil {
+		t.Fatal(err, string(raw))
 	}
 }
