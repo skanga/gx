@@ -999,3 +999,84 @@ test('core exit during image preparation fails the turn, iterator and queued ste
   await engine.close();
   assert.deepEqual(exits, [1]);
 });
+
+test('closing during a prompt drains the cancellation journal before ending the core', {timeout: 5000}, async t => {
+  const requests = new PassThrough();
+  const responses = new PassThrough();
+  const frames = createInterface({input: requests})[Symbol.asyncIterator]();
+  requests.on('end', () => responses.end());
+  t.after(() => { requests.destroy(); responses.destroy(); });
+  const next = async () => JSON.parse((await frames.next()).value);
+  const send = frame => responses.write(JSON.stringify({jsonrpc: '2.0', ...frame}) + '\n');
+  const store = createMemoryPersistence();
+  const saving = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const opening = connectEngine(Duplex.from({writable: requests, readable: responses}), {
+    workspace: process.cwd(), checkpointAfterBytes: 0,
+    persistence: {...store, async saveCheckpoint(input) {
+      saving.resolve();
+      await release.promise;
+      await store.saveCheckpoint(input);
+    }},
+  });
+  send({id: (await next()).id, result: {agentCapabilities: {_meta: {fx: {journalWriter: true}}}}});
+  send({id: (await next()).id, result: {sessionId: 'close-test'}});
+  const engine = await opening;
+  const turn = engine.prompt('Wait for cancellation.');
+  const prompt = await next();
+  const closing = engine.close();
+  assert.equal((await next()).method, 'session/cancel');
+  assert.throws(() => engine.prompt('another turn'), /closed/);
+  send({id: 'commit', method: 'libgx/journal_append', params: {
+    sessionId: engine.sessionId, type: 'turn_committed', data: {}, barrier: true,
+  }});
+  assert.equal((await next()).result, true);
+  send({id: prompt.id, result: {stopReason: 'cancelled'}});
+  assert.equal((await turn.result).stopReason, 'cancelled');
+  const capture = await next();
+  assert.equal(capture.method, 'libfx/snapshot');
+  send({id: capture.id, result: {snapshot: 'AQI='}});
+  await saving.promise;
+  assert.equal(requests.writableEnded, false);
+  release.resolve();
+  await closing;
+  assert.deepEqual([...store.checkpoint.data], [1, 2]);
+});
+
+test('checkpoint calls from a send observer wait for their predecessor', async t => {
+  const nested = [];
+  let engine;
+  const fixture = await editorFixture(t, {onEvent(event) {
+    if (event.type === 'acp.send' && event.message.method === 'libfx/checkpoint' && nested.length < 4) {
+      nested.push(engine.checkpoint());
+    }
+  }});
+  engine = fixture.engine;
+  const first = engine.checkpoint();
+  for (let index = 0; index < 5; index++) {
+    const frame = await fixture.next();
+    assert.equal(frame.method, 'libfx/checkpoint');
+    assert.equal(nested.length, Math.min(index + 1, 4));
+    fixture.send({id: frame.id, result: {checkpoint: 'AQI='}});
+  }
+  for (const bytes of await Promise.all([first, ...nested])) assert.deepEqual([...bytes], [1, 2]);
+});
+
+test('a queued checkpoint rechecks whether a prompt is running', async t => {
+  const {engine, next, send} = await editorFixture(t);
+  const first = engine.checkpoint();
+  const queued = engine.checkpoint();
+  const turn = engine.prompt('Continue');
+  const capture = await next();
+  const prompt = await next();
+  assert.equal(capture.method, 'libfx/checkpoint');
+  assert.equal(prompt.method, 'session/prompt');
+  send({id: capture.id, result: {checkpoint: 'AQI='}});
+  assert.deepEqual([...(await first)], [1, 2]);
+  await assert.rejects(queued, /active turn/);
+  send({id: prompt.id, result: {stopReason: 'end_turn'}});
+  await turn.result;
+  const later = engine.checkpoint();
+  send({id: (await next()).id, result: {checkpoint: 'AwQ='}});
+  assert.deepEqual([...(await later)], [3, 4]);
+});

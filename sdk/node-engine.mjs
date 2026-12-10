@@ -138,7 +138,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
   }
   function request(method, params, beforeWrite) {
     return new Promise((resolve, reject) => {
-      if (ended || closing) throw new Error('gx engine closed');
+      if (ended || stream.writableEnded) throw new Error('gx engine closed');
       const id = ++seq;
       requests.set(id, { resolve, reject });
       try {
@@ -305,14 +305,14 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         } else pending.resolve(msg.result);
       }
     }
-    fail(new Error('gx core closed its output'), closing ? 0 : 1);
+    fail(new Error('gx core closed its output'), stream.writableEnded ? 0 : 1);
   }
   emit('runtime.start');
   emit('runtime.ready');
   const received = receive().catch(err => { fail(err); stream.destroy(err); });
-  let checkpointing;
+  let checkpointing, checkpointTail;
   function maybeCheckpoint() {
-    if (!journal || closing || handedOff || journalFailure || active || nextFollowUp) return;
+    if (!journal || ended || stream.writableEnded || handedOff || journalFailure || active || nextFollowUp) return;
     if (checkpointing) {
       // The next turn may finish while its predecessor is still being saved.
       checkpointing.then(() => { if (!checkpointing) maybeCheckpoint(); });
@@ -332,21 +332,30 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     });
   }
   function close() {
-    if (!closing) {
-      // An unexpected disconnect already failed its pending operations.
-      closing = ended ? closed.catch(() => {}) : closed;
-      rejectWaiting(new Error('gx engine closed'));
-      active?.controller.abort();
-      if (checkpointing) checkpointing.finally(() => stream.end());
-      else stream.end();
-    }
-    return closing.then(() => received).then(() => journal?.settled()).catch(error => {
-      if (error !== journalFailure) throw error;
-      if (!journalFailureReported) {
-        journalFailureReported = true;
-        throw error;
+    if (closing) return closing;
+    const turn = active;
+    const wasEnded = ended;
+    closing = Promise.resolve().then(async () => {
+      // A cancellation can still commit a journal record and start a checkpoint.
+      await turn?.result?.catch(() => {});
+      await checkpointTail;
+      while (checkpointing) await checkpointing;
+      stream.end();
+      if (wasEnded) await closed.catch(() => {});
+      else await closed;
+      await received;
+      try {
+        await journal?.settled();
+      } catch (error) {
+        if (error !== journalFailure || !journalFailureReported) {
+          journalFailureReported = true;
+          throw error;
+        }
       }
     });
+    rejectWaiting(new Error('gx engine closed'));
+    turn?.cancel();
+    return closing;
   }
   try {
     if (resizeImage !== undefined && typeof resizeImage !== 'function') throw new TypeError('resizeImage must be a function');
@@ -536,7 +545,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     const turn = { id: turnId, firstProgress: true, recovery, cancel, placedInputs: followUp ? [turnId] : [], push, tools: new Map(), permissions: new Map(), controller };
     function cancel({ reason } = {}) {
       if (reason !== undefined && reason !== 'handoff') throw new TypeError('invalid cancellation reason');
-      if (active !== turn || controller.signal.aborted || closing || ended) return;
+      if (active !== turn || controller.signal.aborted || ended) return;
       handedOff = reason === 'handoff';
       if (handedOff) rejectWaiting(new Error('gx engine handed off its session'));
       controller.abort();
@@ -600,6 +609,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
           maybeCheckpoint();
           advance();
         });
+      turn.result = result;
       result.catch(() => {});
     }
     return {
@@ -694,7 +704,20 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
       },
     };
   }
-  async function checkpoint() {
+  function checkpoint() {
+    const previous = checkpointTail;
+    let release;
+    const slot = new Promise(resolve => { release = resolve; });
+    checkpointTail = slot;
+    const run = previous ? previous.then(takeCheckpoint) : takeCheckpoint();
+    function finish() {
+      if (checkpointTail === slot) checkpointTail = undefined;
+      release();
+    }
+    run.then(finish, finish);
+    return run;
+  }
+  async function takeCheckpoint() {
     checkIdle();
     const result = await request('libfx/checkpoint', { sessionId, checkpointMeta, ...(writeCheckpointImage && { namedImages: true }) });
     return new Uint8Array(Buffer.from(result.checkpoint, 'base64'));
