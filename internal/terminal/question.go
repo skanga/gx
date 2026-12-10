@@ -282,7 +282,7 @@ func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, clien
 		t.checkChildModel(ctx, child, current, picked, reply)
 	}
 	if query != "" {
-		id, effort, fast, ultra, err := typedModelChoice(client, models, strings.Fields(query))
+		id, effort, fast, ultra, err := typedModelChoice(client, models, modelCommandArgs(models, query))
 		if err != nil {
 			return model.TurnSelection{}, err
 		}

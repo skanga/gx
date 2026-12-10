@@ -9,6 +9,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"gx/internal/mcp"
+	"gx/internal/provider"
 	"gx/internal/syntax"
 	"gx/internal/workspace"
 )
@@ -87,6 +88,7 @@ type composer struct {
 	launchOptions     func() []slashCommand
 	themeOptions      func() []slashCommand
 	effortOptions     func() ([]string, string)
+	modelOptions      func() ([]provider.CatalogModel, string, string)
 	providerOptions   func() ([]string, string)
 	googleMethods     bool
 	gatewayMethods    bool

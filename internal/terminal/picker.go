@@ -513,7 +513,7 @@ func (t *Terminal) nextModelStage(p *sessionPicker, current model.TurnSelection)
 			return t.modelStage(p, candidate, "Reasoning", levels, model.EffectiveEffort(levels, current.Effort), ""), model.TurnSelection{}
 		}
 	} else if p.label == "Reasoning" {
-		effort = choice
+		effort = pickedModelEffort(&candidate, current.Effort, choice, strings.TrimSpace(p.query) == "")
 	}
 	if candidate.Capabilities != nil && (candidate.Fast && !candidate.TokenPass || candidate.Ultrafast) {
 		if p.label != "Speed" {
@@ -650,17 +650,32 @@ func (t *Terminal) modelStage(parent *sessionPicker, candidate provider.CatalogM
 	return p
 }
 
-func (t *Terminal) typedModel(client *provider.Client, catalog []provider.CatalogModel, args []string) {
-	id, effort, fast, ultra, err := typedModelChoice(client, catalog, args)
+// Accepting the suggested level keeps a portable preference such as max.
+// Typing the level explicitly saves it even if it matches the suggestion.
+func pickedModelEffort(entry *provider.CatalogModel, wish, level string, untouched bool) string {
+	if untouched && entry != nil && entry.Capabilities != nil && model.EffectiveEffort(entry.Efforts, wish) == level {
+		return wish
+	}
+	return level
+}
+
+func (t *Terminal) typedModel(client *provider.Client, catalog []provider.CatalogModel, query string, keepEffort bool) {
+	id, effort, fast, ultra, err := typedModelChoice(client, catalog, modelCommandArgs(catalog, query))
 	if err != nil {
 		t.print(err.Error() + "\n")
 		return
+	}
+	if keepEffort {
+		effort = pickedModelEffort(inlineModel(catalog, id), t.Agent.Session.ReasoningEffort(), effort, true)
 	}
 	t.applyModelSpeed(client, id, effort, fast, ultra)
 }
 
 func typedModelChoice(client *provider.Client, catalog []provider.CatalogModel, args []string) (string, string, *bool, bool, error) {
 	const usage = "usage: /model <id> <effort> [normal|fast|ultrafast]"
+	if len(args) == 0 {
+		return "", "", nil, false, errors.New(usage)
+	}
 	id := args[0]
 	if len(id) > 1024 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
 		return "", "", nil, false, errors.New("Invalid model ID.")

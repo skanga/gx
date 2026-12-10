@@ -81,8 +81,8 @@ func (v *CompletionStatuses) Attention() string {
 }
 
 type ServerCompletion struct {
-	Name, Source, Description, Mod string
-	key                            inventoryKey
+	Name, Source, Description, Mod, Transport string
+	key                                       inventoryKey
 }
 
 func (row ServerCompletion) matches(s Server) bool {
@@ -192,7 +192,7 @@ func (v *CompletionStatuses) Servers(storage, cwd string, allowed profile.NameLi
 				}
 			}
 		}
-		result = append(result, ServerCompletion{Name: s.Name, Source: s.Source, Description: desc, Mod: s.Mod, key: inventoryKey{s.identity, s.Source, s.File, s.Status}})
+		result = append(result, ServerCompletion{Name: s.Name, Source: s.Source, Description: desc, Mod: s.Mod, Transport: s.Transport, key: inventoryKey{s.identity, s.Source, s.File, s.Status}})
 	}
 	return result
 }

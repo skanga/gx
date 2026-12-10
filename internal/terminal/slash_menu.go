@@ -60,25 +60,32 @@ var slashCommands = func() []slashCommand {
 }()
 
 type slashMenu struct {
-	skillCatalog    []workspace.Skill
-	hasSkills       bool
-	items           []slashCommand
-	selected, first int
-	dismissed       bool
-	command         string
-	moreArguments   bool
-	suffix          string
-	suffixVisible   bool
-	servers         []mcp.ServerCompletion
-	copySnapshot    *copyPickerSnapshot
-	copyLabels      []string
-	launchRows      []slashCommand
-	themeRows       []slashCommand
-	loaded          time.Time
-	watchServers    bool
-	effortRequested bool
-	effortAnchor    bool
-	effortHasLevels bool
+	skillCatalog            []workspace.Skill
+	hasSkills               bool
+	items                   []slashCommand
+	selected, first         int
+	dismissed               bool
+	command                 string
+	moreArguments           bool
+	suffix                  string
+	suffixVisible           bool
+	servers                 []mcp.ServerCompletion
+	copySnapshot            *copyPickerSnapshot
+	copyLabels              []string
+	launchRows              []slashCommand
+	themeRows               []slashCommand
+	loaded                  time.Time
+	watchServers            bool
+	catalogRequested        bool
+	effortAnchor            bool
+	modelPrefix, modelStage string
+	modelFlow               bool
+	keepModelEffort         bool
+	explicitModelEffort     bool
+	modelAnchor             bool
+	modelNotice             string
+	modelCatalogFailed      bool
+	effortHasLevels         bool
 }
 
 // Keep the labels and fingerprints, so an open picker need not retain the replies.
@@ -139,9 +146,21 @@ func (m *slashMenu) update(c *composer) {
 	if (m.command == "/effort") != effortMenu {
 		m.dismissed = false
 	}
-	if !effortMenu {
-		m.effortRequested, m.effortAnchor = false, false
+	modelMenu := name == "/model" && hasArg && c.modelOptions != nil
+	if (m.command == "/model") != modelMenu {
+		m.dismissed = false
 	}
+	if !effortMenu && !modelMenu {
+		m.catalogRequested = false
+	}
+	if !effortMenu {
+		m.effortAnchor = false
+	}
+	if !modelMenu {
+		m.modelAnchor, m.modelFlow, m.modelCatalogFailed = false, false, false
+		m.keepModelEffort, m.explicitModelEffort = false, false
+	}
+	m.modelNotice = ""
 	m.effortHasLevels = false
 	if name != "/launch" || !hasArg {
 		m.launchRows = nil
@@ -179,7 +198,7 @@ func (m *slashMenu) update(c *composer) {
 		return
 	}
 	providerMenu := (name == "/provider" || name == "/login") && c.providerOptions != nil
-	argumentMenu := effortMenu || copyMenu || hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
+	argumentMenu := modelMenu || effortMenu || copyMenu || hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
 		return
@@ -191,15 +210,21 @@ func (m *slashMenu) update(c *composer) {
 			m.copyLabels = nil
 		}
 	}
-	if effortMenu {
+	if effortMenu || modelMenu {
 		m.command = spelling
 	}
-	if m.dismissed || !copyMenu && !effortMenu && c.cursor != len(c.text) {
+	if m.dismissed || !copyMenu && !modelMenu && !effortMenu && c.cursor != len(c.text) {
 		return
 	}
 	if argumentMenu {
 		m.command = spelling
-		if effortMenu {
+		if modelMenu {
+			oldPrefix := m.modelPrefix
+			m.updateModelCompletions(c, arg)
+			if m.modelPrefix != oldPrefix || m.modelStage != "speed" {
+				m.keepModelEffort = false
+			}
+		} else if effortMenu {
 			levels, current := c.effortOptions()
 			m.effortHasLevels = len(levels) > 1
 			m.items, m.selected = effortCompletions(levels, current, arg, m.effortAnchor)
@@ -378,10 +403,10 @@ var mcpVerbs = []slashCommand{
 	{name: "list", description: "List configured servers"},
 	{name: "show", description: "Connect to a server and list its tools"},
 	{name: "add", description: "Add a server"},
-	{name: "remove", description: "Remove a server"},
+	{name: "remove", description: "Remove a server and its login"},
+	{name: "login", description: "Sign in to an HTTP server"},
+	{name: "logout", description: "Sign out of an HTTP server"},
 	{name: "approve", description: "Approve a project server"},
-	{name: "login", description: "Sign in to an MCP server"},
-	{name: "logout", description: "Sign out of an MCP server"},
 	{name: "reject", description: "Reject a project server"},
 }
 
@@ -434,7 +459,7 @@ func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) 
 		}
 		return
 	}
-	if load == nil || strings.ContainsAny(target, " \t") || strings.HasPrefix(target, "-") {
+	if load == nil || slices.ContainsFunc(strings.Fields(target), func(word string) bool { return strings.HasPrefix(word, "-") }) {
 		return
 	}
 	switch verb {
@@ -451,13 +476,23 @@ func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) 
 		if (verb == "approve" || verb == "reject") && server.Source != "project" {
 			continue
 		}
-		if strings.HasPrefix(server.Name, "-") || modelMatch(server.Name, target) == 0 {
+		if (verb == "login" || verb == "logout") && server.Transport == "stdio" {
 			continue
 		}
-		if server.Name == target {
-			m.selected = len(m.items)
+		score := menuMatch(target, 1, server.Name)
+		if strings.HasPrefix(server.Name, "-") || score == 0 {
+			continue
 		}
-		m.items = append(m.items, slashCommand{name: verb + " " + server.Name, description: server.Description})
+		m.items = append(m.items, slashCommand{name: verb + " " + server.Name, description: server.Description, rank: score})
+	}
+	if slices.ContainsFunc(m.items, func(row slashCommand) bool { return row.rank >= 3 }) {
+		m.items = slices.DeleteFunc(m.items, func(row slashCommand) bool { return row.rank < 3 })
+	}
+	for i, row := range m.items {
+		if strings.EqualFold(row.name, verb+" "+target) {
+			m.selected = i
+			break
+		}
 	}
 }
 
@@ -479,6 +514,9 @@ func (c *composer) refreshServerMenu() bool {
 }
 
 func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata bool) []string {
+	if m.modelNotice != "" && !m.dismissed && width > 0 && height > 0 {
+		return []string{clipPanelText(m.modelNotice, width)}
+	}
 	if m.effortHasLevels && !m.dismissed && len(m.items) == 0 && width > 0 && height > 0 {
 		return []string{clipPanelText("no matching effort", width)}
 	}
@@ -573,8 +611,29 @@ func (c *composer) slashKey(k key) bool {
 		}
 		return true
 	}
-	if k == 27 && m.command == "/effort" && !m.dismissed {
+	if m.command == "/model" && !m.dismissed && c.cursor == len(c.text) {
+		switch {
+		case m.modelFlow && k == left && m.modelStage != "":
+			return c.backModelColumn()
+		case m.modelFlow && k == ' ' && m.modelStage == "" && len(m.items) > 0 && strings.TrimSpace(string(c.text)) == m.modelPrefix+m.items[m.selected].name:
+			// A completed ID with only speed controls skips the effort column.
+			catalog, _, _ := c.modelOptions()
+			entry := inlineModel(catalog, m.items[m.selected].name)
+			if entry != nil && entry.Capabilities != nil && len(entry.Efforts) == 0 && len(inlineSpeeds(entry)) > 0 {
+				c.set(m.modelPrefix + entry.ID + " auto ")
+				c.slash.modelFlow = true
+				c.slash.update(c)
+				return true
+			}
+		case m.modelNotice != "" && k == '\t':
+			return true
+		case m.modelNotice == "loading models..." && k == '\r' && strings.TrimSpace(string(c.text)) == "/model":
+			return true
+		}
+	}
+	if k == 27 && (m.command == "/effort" || m.command == "/model") && !m.dismissed {
 		m.dismissed = true
+		m.keepModelEffort = false
 		m.items = nil
 		return true
 	}
@@ -617,6 +676,9 @@ func (c *composer) slashKey(k key) bool {
 		if m.copySnapshot != nil {
 			m.copySnapshot.moved = true
 		}
+		if m.command == "/model" {
+			m.modelFlow = true
+		}
 		delta := verticalDelta(k, c.pageRows)
 		m.selected = wrapSelection(m.selected, delta, len(m.items))
 	case 27:
@@ -626,6 +688,9 @@ func (c *composer) slashKey(k key) bool {
 		}
 		m.items = nil
 	case '\t', '\r', '\n':
+		if m.command == "/model" {
+			return c.completeModelKey(k)
+		}
 		item := m.items[m.selected]
 		if item.skill != nil {
 			start := len(c.text) - len([]rune(strings.TrimLeft(string(c.text), " \t\r\n")))
@@ -652,11 +717,13 @@ func (c *composer) slashKey(k key) bool {
 			return false
 		}
 		if k == '\t' {
+			openModel := m.command == "" && item.name == "/model"
 			openEffort := m.command == "" && item.name == "/effort"
 			if m.moreArguments || m.command == "" && item.takesArguments() {
 				command += " "
 			}
 			c.set(command)
+			c.slash.modelAnchor = openModel
 			c.slash.effortAnchor = openEffort
 			c.slash.update(c)
 			c.updateWorkspaceActions()

@@ -184,6 +184,9 @@ release_copy_reply = threading.Event()
 effort_catalog_started = threading.Event()
 release_effort_catalog = threading.Event()
 effort_catalog_requests = []
+model_completion_started = threading.Event()
+release_model_completion = threading.Event()
+model_completion_requests = []
 effort_turn_started = threading.Event()
 release_effort_turn = threading.Event()
 chat_catalog = [{"id": "local-chat"}, {"id": "fixture", "input_modalities": ["text", "image"]}]
@@ -476,6 +479,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             effort_catalog_requests.append(self.path)
             effort_catalog_started.set()
             release_effort_catalog.wait(15)
+        if self.headers.get("Authorization") == "Bearer model-completion-fixture":
+            model_completion_requests.append(self.path)
+            model_completion_started.set()
+            release_model_completion.wait(15)
         models = [
             dict(slug="fixture", visibility="list", supported_in_api=True, input_modalities=["text", "image"], additional_speed_tiers=["fast"],
                  supported_reasoning_levels=[{"effort": "minimal"}, {"effort": "high"}]),
@@ -3181,6 +3188,55 @@ editor_durable_recovery(1, reject_prompt="same process")
 editor_durable_recovery(1, reject_prompt="reload")
 steps = original_steps
 
+def check_inline_model():
+    env = {"GX_PROVIDER": "codex", "GX_API_KEY": "model-completion-fixture",
+           "GX_HOME": str(repo.parent / "inline-model-home")}
+    settings = Path(env["GX_HOME"]) / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"effort": "max"}))
+    t = Terminal(model="gpt-5.6-luna", extra_env=env)
+    try:
+        os.write(t.fd, b"/model\t")
+        t.wait_for(model_completion_started.is_set, "inline model catalog request")
+        t.expect(b"loading models...")
+        release_model_completion.set()
+        t.expect("❯ gpt-5.6-luna".encode())
+        os.write(t.fd, b"fix")
+        t.expect("❯ fixture".encode())
+        os.write(t.fd, b"\t")
+        t.expect(b"gx> /model fixture")
+        os.write(t.fd, b"\r")
+        t.expect("❯ high".encode())
+        os.write(t.fd, b"\r")
+        t.expect(b"gx> /model fixture high ")
+        t.expect("❯ fast".encode())
+        os.write(t.fd, b"\x1b[D")
+        t.expect("❯ high".encode())
+        os.write(t.fd, b"\r")
+        t.expect("❯ fast".encode())
+        os.write(t.fd, b"\x1b[A\t\r")
+        t.expect(b"Model: fixture")
+        assert json.loads(settings.read_text())["effort"] == "max"
+        t.send(b"/model fixture")
+        t.expect("❯ high".encode())
+        os.write(t.fd, b"h\t\r")
+        t.expect("❯ fast".encode())
+        os.write(t.fd, b"\x1b[A\r")
+        t.expect(b"Model: fixture")
+        assert json.loads(settings.read_text())["effort"] == "high"
+        t.send(b"Report the resumed reasoning effort.")
+        t.expect(b"Received effort high and tier default")
+        t.expect(b"7501;state=done")
+        os.write(t.fd, b"/model unlisted-fixture-model")
+        t.expect(b"no matching models")
+        os.write(t.fd, b"\r")
+        t.expect(b"Model: unlisted-fixture-model")
+        assert len(model_completion_requests) == 1, model_completion_requests
+    finally:
+        release_model_completion.set()
+        t.close(terminate=True)
+
+
 def check_inline_effort():
     env = {"GX_PROVIDER": "codex", "GX_API_KEY": "effort-catalog-fixture",
            "GX_HOME": str(repo.parent / "effort-completion-home")}
@@ -3222,7 +3278,7 @@ def check_inline_effort():
         t.send(b"Report the resumed reasoning effort.")
         t.expect(b"Received effort low")
         t.expect(b"7501;state=done")
-        t.send(b"/model fixture high")
+        t.send(b"/model fixture high normal")
         t.expect(b"Model: fixture")
     finally:
         t.close(terminate=True)
@@ -3276,6 +3332,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         t.expect(b"Permission mode: auto")
     if protocol == "codex" and not crash:
         check_inline_effort()
+        check_inline_model()
     if protocol == "codex":
         t.send(b"/effort medium")
         t.expect(b"Reasoning effort levels for fixture: default, minimal, high")
@@ -9720,7 +9777,7 @@ def check_shortcut_routes():
                 t.expect(b"Speed [")
                 t.send(b"normal")
             elif selection == "command":
-                t.send(b"/model openai/fixture")
+                t.send(b"/model openai/fixture default normal")
             else:
                 os.write(t.fd, b"\x1b[23~")
             t.expect(b"Model: openai/fixture")
@@ -11972,7 +12029,8 @@ def check_scheduled_checkpoint():
     assert effort_updates(block) == [("low", "Remember checkpoint turn 2.")]
     assert effort_updates(turn) == effort_updates(resumed) == [("low", "Remember checkpoint turn 7.")]
     def switch(model):
-        t.send(("/model " + model).encode())
+        level = " low" if model == "openai/gpt-6.1-sol" else ""
+        t.send(("/model " + model + level).encode())
         t.expect(("Model: " + model).encode())
         t.expect(b"gx> ")
     claude = "anthropic/claude-fable-5.2"

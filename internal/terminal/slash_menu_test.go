@@ -439,3 +439,33 @@ func TestInlineEffortUsesModelLevels(t *testing.T) {
 		t.Fatal("model without levels offered effort completion")
 	}
 }
+
+func TestSlashMCPServerTargets(t *testing.T) {
+	c := composer{loadServers: func() []mcp.ServerCompletion {
+		return []mcp.ServerCompletion{
+			{Name: "local-gateway", Transport: "stdio", Source: "project"},
+			{Name: "cloud-catalog", Transport: "http", Source: "profile"},
+			{Name: "cluster-gateway", Transport: "http", Source: "project"},
+		}
+	}}
+	for _, tc := range []struct {
+		line string
+		want []string
+	}{
+		{"/mcp login ", []string{"login cloud-catalog", "login cluster-gateway"}},
+		{"/mcp logout loc", nil},
+		{"/mcp show log", []string{"show cloud-catalog"}},
+		{"/mcp show clu gat", []string{"show cluster-gateway"}},
+		{"/mcp approve clu", []string{"approve cluster-gateway"}},
+	} {
+		c.set(tc.line)
+		c.slash.update(&c)
+		var got []string
+		for _, row := range c.slash.items {
+			got = append(got, row.name)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%q returned %v, want %v", tc.line, got, tc.want)
+		}
+	}
+}

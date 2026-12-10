@@ -553,7 +553,7 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 	if c.slash.copySnapshot != nil && !c.slash.dismissed {
 		c.checkCopySnapshot()
 	}
-	if len(c.slash.items) > 0 || (c.slash.copySnapshot != nil || c.slash.effortHasLevels) && !c.slash.dismissed {
+	if len(c.slash.items) > 0 || (c.slash.copySnapshot != nil || c.slash.effortHasLevels || c.slash.modelNotice != "") && !c.slash.dismissed {
 		rows = c.slash.rows(width-1, height-1, palette, t.slashMenuCategories)
 	}
 	// Use the available rows around the active line. The frame ends with
@@ -1937,6 +1937,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	supportsCatalogEffort := func() bool {
 		return client != nil && (client.Protocol == "codex" || client.Protocol == "gateway" || client.Protocol == "grok" || client.Connection != nil)
 	}
+	if client != nil {
+		input.modelOptions = func() ([]provider.CatalogModel, string, string) {
+			return catalog, t.Model, t.Agent.Session.ReasoningEffort()
+		}
+	}
 	input.effortOptions = func() ([]string, string) {
 		if !supportsCatalogEffort() {
 			return nil, ""
@@ -2472,7 +2477,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var shortcutCatalog chan catalogReply
 	var cancelShortcutCatalog context.CancelFunc
-	const inlineEffort = "inlineEffort"
+	const inlineCatalog = "inlineCatalog"
 	type catalogShortcut struct {
 		completeEffort bool
 		anchorEffort   bool
@@ -2492,7 +2497,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	defer stopShortcutCatalog()
 	loadCatalog := func(command string) {
-		if command == inlineEffort || workingTurn && (command == "Ctrl-T" || command == "Ctrl-P" || command == "preset" || strings.HasPrefix(command, "/model ") || strings.HasPrefix(command, "/effort ") || isSpeedCommand(command)) {
+		if command == inlineCatalog || workingTurn && (command == "Ctrl-T" || command == "Ctrl-P" || command == "preset" || strings.HasPrefix(command, "/model ") || strings.HasPrefix(command, "/effort ") || isSpeedCommand(command)) {
 			action := catalogShortcut{command: command, preset: preset, picker: picker}
 			if shortcutCatalog != nil && shortcutSession == t.Agent.Session && shortcutProvider == client && shortcutModelID == t.Model {
 				pendingShortcuts = append(pendingShortcuts, action)
@@ -2504,7 +2509,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			shortcutCatalog, cancelShortcutCatalog = reply, stop
 			shortcutSession, shortcutProvider, shortcutModelID = t.Agent.Session, client, t.Model
 			pendingShortcuts = []catalogShortcut{action}
-			if command != inlineEffort {
+			if command != inlineCatalog {
 				t.print("Loading models…\n")
 			}
 			go func(target *provider.Client) {
@@ -2561,7 +2566,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		default:
 			fields := strings.Fields(command)
 			if fields[0] == "/model" {
-				t.typedModel(client, catalog, fields[1:])
+				t.typedModel(client, catalog, strings.TrimPrefix(command, "/model"), false)
 			} else {
 				picker = t.effortPicker(catalog, fields[1:], false)
 			}
@@ -3190,14 +3195,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print("monitors of the earlier conversation were stopped\n")
 			redraw()
 		}
-		effortOpen := input.slash.command == "/effort" && !input.slash.dismissed
-		if !effortOpen && shortcutCatalog != nil && len(pendingShortcuts) == 1 && pendingShortcuts[0].command == inlineEffort {
+		catalogOpen := (input.slash.command == "/model" || input.slash.command == "/effort" && supportsCatalogEffort() && client.Connection == nil) && !input.slash.dismissed
+		if !catalogOpen && shortcutCatalog != nil && len(pendingShortcuts) == 1 && pendingShortcuts[0].command == inlineCatalog {
 			stopShortcutCatalog()
 			pendingShortcuts = nil
 		}
-		if effortOpen && !input.slash.effortRequested && supportsCatalogEffort() && client.Connection == nil && catalog == nil && waiting == nil && picker == nil {
-			input.slash.effortRequested = true
-			loadCatalog(inlineEffort)
+		if catalogOpen && !input.slash.catalogRequested && catalog == nil && waiting == nil && picker == nil {
+			input.slash.catalogRequested = true
+			loadCatalog(inlineCatalog)
 		}
 		var serverMenuTick <-chan time.Time
 		if t.raw && input.slash.watchServers && waiting == nil && pager == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
@@ -3543,13 +3548,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				catalog = reply.models
 				if reply.err == nil {
 					catalogLoaded = time.Now()
-				} else if len(pendingShortcuts) != 1 || pendingShortcuts[0].command != inlineEffort {
+				} else if len(pendingShortcuts) != 1 || pendingShortcuts[0].command != inlineCatalog {
 					t.print("Could not load models: " + gateway.SafeLine(reply.err.Error()) + "\n")
 				}
 			}
 			for _, action := range pendingShortcuts {
-				if action.command == inlineEffort {
-					if sameTarget && input.slash.command == "/effort" && !input.slash.dismissed {
+				if action.command == inlineCatalog {
+					if sameTarget && (input.slash.command == "/effort" || input.slash.command == "/model") && !input.slash.dismissed {
+						input.slash.modelCatalogFailed = reply.err != nil
 						input.slash.update(&input)
 					}
 					continue
@@ -3571,7 +3577,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				switch {
 				case strings.HasPrefix(action.command, "/model "):
-					t.typedModel(client, catalog, strings.Fields(action.command)[1:])
+					t.typedModel(client, catalog, strings.TrimPrefix(action.command, "/model"), false)
 				case reply.err != nil:
 					continue
 				case action.completeEffort:
@@ -5160,6 +5166,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 			}
+			keepModelEffort := !directLine && input.slash.keepModelEffort && !input.slash.dismissed
+			completeModel := input.slash.command == "/model" && !input.slash.dismissed
 			completeEffort := input.slash.command == "/effort" && !input.slash.dismissed
 			anchorEffort := input.slash.effortAnchor
 			var checkedCopyReplies []string
@@ -5635,9 +5643,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if len(fields) > 1 && fields[0] == "/model" && client != nil {
-				command := strings.Join(fields, " ")
-				if catalog != nil {
-					applyCatalog(command)
+				command := strings.TrimSpace(line)
+				if completeModel && catalog == nil && shortcutCatalog != nil && shortcutSession == t.Agent.Session && shortcutProvider == client && shortcutModelID == t.Model {
+					pendingShortcuts = append(pendingShortcuts, catalogShortcut{command: command})
+				} else if catalog != nil {
+					t.typedModel(client, catalog, strings.TrimPrefix(command, "/model"), keepModelEffort)
+					prefix = "gx> "
+					t.draw(prefix, &input)
 				} else {
 					loadCatalog(command)
 				}
