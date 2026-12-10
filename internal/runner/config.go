@@ -114,22 +114,78 @@ func decode(value any, dst any) error {
 }
 
 func folder(raw, home string) (string, error) {
-	if strings.HasPrefix(raw, "~/") && home != "" {
+	if strings.HasPrefix(raw, "~/") {
+		if home == "" {
+			return "", errors.New("~/ needs a home folder")
+		}
 		raw = filepath.ToSlash(home) + "/" + raw[2:]
 	}
-	if !filepath.IsAbs(filepath.FromSlash(raw)) || slices.Contains(strings.Split(raw, "/"), "..") {
-		return "", errors.New("expected absolute folder without ..")
+	if !filepath.IsAbs(raw) {
+		return "", errors.New("folder must be absolute or start with ~/")
 	}
-	return filepath.Clean(filepath.FromSlash(raw)), nil
+	if slices.Contains(strings.Split(filepath.ToSlash(raw), "/"), "..") {
+		return "", errors.New("folder must not contain .. segments")
+	}
+	return filepath.Clean(raw), nil
 }
 
-func validTarget(target string, profiles map[string][]string) bool {
-	if slices.Contains([]string{"local", "remote", "isolated", "isolated:default"}, target) {
-		return true
+func validateTarget(target string, profiles map[string][]string) error {
+	switch target {
+	case "local", "remote", "isolated", "isolated:default":
+		return nil
 	}
 	name, ok := strings.CutPrefix(target, "isolated:")
-	_, found := profiles[name]
-	return ok && found
+	if !ok {
+		return fmt.Errorf("unknown runner %q", target)
+	}
+	if !profileName.MatchString(name) {
+		return fmt.Errorf("profile name %q must be 1 to 40 characters of a-z, 0-9, _, or -", name)
+	}
+	if _, found := profiles[name]; !found {
+		return fmt.Errorf("profile %q is not in profiles", name)
+	}
+	return nil
+}
+
+func ruleString(entry map[string]any, label, key string) (string, error) {
+	value, ok := entry[key]
+	if !ok {
+		return "", fmt.Errorf("%s.%s: required", label, key)
+	}
+	text, ok := value.(string)
+	if !ok {
+		return "", fmt.Errorf("%s.%s: must be a string", label, key)
+	}
+	return text, nil
+}
+
+func parseRule(raw any, index int, profiles map[string][]string) (Rule, error) {
+	label := fmt.Sprintf("rules[%d]", index)
+	entry, ok := raw.(map[string]any)
+	if !ok {
+		return Rule{}, fmt.Errorf("%s: must be an object", label)
+	}
+	for key := range entry {
+		if key != "runner" && key != "command" {
+			return Rule{}, fmt.Errorf("%s.%s: unknown key", label, key)
+		}
+	}
+	command, err := ruleString(entry, label, "command")
+	if err != nil {
+		return Rule{}, err
+	}
+	command = strings.Trim(command, " \t\n\r\v\f")
+	if command == "" {
+		return Rule{}, fmt.Errorf("%s.command: must not be empty", label)
+	}
+	target, err := ruleString(entry, label, "runner")
+	if err != nil {
+		return Rule{}, err
+	}
+	if err = validateTarget(target, profiles); err != nil {
+		return Rule{}, fmt.Errorf("%s.runner: %w", label, err)
+	}
+	return Rule{Command: command, Runner: target}, nil
 }
 
 func parseConfig(data []byte, home string) (Config, error) {
@@ -204,30 +260,36 @@ func parseConfig(data []byte, home string) (Config, error) {
 	if raw, exists := obj["rules"]; exists {
 		items, ok := raw.([]any)
 		if !ok {
-			return Config{}, errors.New("rules: expected array")
+			return Config{}, errors.New("rules: must be an array")
 		}
 		for i, v := range items {
-			entry, ok := v.(map[string]any)
-			command, _ := entry["command"].(string)
-			target, _ := entry["runner"].(string)
-			command = strings.Trim(command, " \t\n\r\v\f")
-			if !ok || len(entry) != 2 || command == "" || !validTarget(target, cfg.Profiles) {
-				return Config{}, fmt.Errorf("invalid rules[%d]", i)
+			rule, err := parseRule(v, i, cfg.Profiles)
+			if err != nil {
+				return Config{}, err
 			}
-			cfg.Rules = append(cfg.Rules, Rule{command, target})
+			cfg.Rules = append(cfg.Rules, rule)
 		}
 	}
 	if raw, exists := obj["workspaces"]; exists {
 		items, ok := raw.(map[string]any)
 		if !ok {
-			return Config{}, errors.New("workspaces: expected object")
+			return Config{}, errors.New("workspaces: must be an object")
 		}
 		cfg.Workspaces = map[string]string{}
 		for name, v := range items {
 			path, err := folder(name, home)
-			target, _ := v.(string)
-			if err != nil || cfg.Workspaces[path] != "" || !validTarget(target, cfg.Profiles) {
-				return Config{}, fmt.Errorf("invalid workspace %q", name)
+			if err != nil {
+				return Config{}, fmt.Errorf("workspaces[%q]: %w", name, err)
+			}
+			if _, exists := cfg.Workspaces[path]; exists {
+				return Config{}, fmt.Errorf("workspaces[%q]: duplicate folder", name)
+			}
+			target, ok := v.(string)
+			if !ok {
+				return Config{}, fmt.Errorf("workspaces[%q]: must be a runner string", name)
+			}
+			if err := validateTarget(target, cfg.Profiles); err != nil {
+				return Config{}, fmt.Errorf("workspaces[%q]: %w", name, err)
 			}
 			cfg.Workspaces[path] = target
 		}
