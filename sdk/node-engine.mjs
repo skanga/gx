@@ -218,8 +218,10 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     return journal.append(type, data, extra, turnId, barrier).catch(error => {
       if (!journalFailure) {
         journalFailure = error;
-        observation?.journal('journal.error', {error: error.name, fenced: error.cause?.code === 'FX_FENCED' || error.code === 'FX_FENCED'});
-        emit('journal.error', {error: error.cause instanceof Error ? error.cause.name : 'Error'});
+        const cause = error.cause;
+        const name = cause instanceof Error ? cause.name : 'Error';
+        emit('journal.error', {error: name});
+        observation?.journal('journal.error', {error: name, fenced: cause?.code === 'FX_FENCED' || cause?.cause?.code === 'FX_FENCED'});
         active?.cancel();
         rejectWaiting(journalFailure);
       }

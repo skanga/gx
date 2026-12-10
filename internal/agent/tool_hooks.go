@@ -17,6 +17,7 @@ import (
 
 // All pre-tool notes precede post-tool notes, followed by the batch note.
 type toolHooks struct {
+	rerun               bool
 	capture             *turnCapture
 	agent               *Agent
 	preNotes, postNotes []string

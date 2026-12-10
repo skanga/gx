@@ -18,7 +18,7 @@ type HostTools struct {
 
 // The native fx runtime executes at most sixteen adjacent non-writing
 // host calls together. Each writer forms a group of its own.
-func (a *Agent) runHostBatch(ctx context.Context, calls []model.Call) error {
+func (a *Agent) runHostBatch(ctx context.Context, calls []model.Call, rerun bool) error {
 	for len(calls) > 0 {
 		n := 1
 		if a.HostTools.Concurrent[calls[0].Name] && calls[0].ArgumentError == "" {
@@ -26,7 +26,7 @@ func (a *Agent) runHostBatch(ctx context.Context, calls []model.Call) error {
 				n++
 			}
 		}
-		if err := a.runHostGroup(ctx, calls[:n]); err != nil {
+		if err := a.runHostGroup(ctx, calls[:n], rerun); err != nil {
 			return err
 		}
 		calls = calls[n:]
@@ -40,7 +40,7 @@ type hostOutcome struct {
 	err    error
 }
 
-func (a *Agent) runHostGroup(ctx context.Context, calls []model.Call) error {
+func (a *Agent) runHostGroup(ctx context.Context, calls []model.Call, rerun bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() {
@@ -68,7 +68,7 @@ func (a *Agent) runHostGroup(ctx context.Context, calls []model.Call) error {
 			a.ToolExecuting(call)
 		}
 		if a.Observer != nil {
-			a.Observer.BeginTool(call)
+			a.Observer.BeginTool(call, rerun)
 		}
 		ch := make(chan hostOutcome, 1)
 		results = append(results, ch)

@@ -7,9 +7,9 @@ import (
 	"gx/internal/model"
 )
 
-func (t *observedTurn) BeginTool(call model.Call) {
+func (t *observedTurn) BeginTool(call model.Call, rerun bool) {
 	b := captureBudget{enabled: t.capture, remaining: observerContentLimit}
-	t.emit("tool.start", object{"call": b.call(call), "rerun": false}, b.truncated)
+	t.emit("tool.start", object{"call": b.call(call), "rerun": rerun}, b.truncated)
 }
 
 func observedToolStatus(status string) string {

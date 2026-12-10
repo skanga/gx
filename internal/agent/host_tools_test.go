@@ -33,7 +33,7 @@ func TestCancelFullHostReadGroup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- a.runHostBatch(ctx, batch) }()
+	go func() { done <- a.runHostBatch(ctx, batch, false) }()
 	for i := 0; i < 16; i++ {
 		select {
 		case id := <-entered:

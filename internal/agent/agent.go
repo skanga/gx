@@ -110,7 +110,7 @@ type ObservedModelRequest struct {
 type TurnObserver interface {
 	BeginStep(uint64)
 	MCPObserver() mcp.Observer
-	BeginTool(model.Call)
+	BeginTool(call model.Call, rerun bool)
 	EndTool(model.Call, string, string, *model.Usage)
 	ToolResult(model.Call, string, string)
 	BeginPermission(model.Call)
@@ -1451,10 +1451,10 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		return answer, requestErr
 	}
-	executeBatch := func(ctx context.Context, calls []model.Call) (bool, error) {
+	executeBatch := func(ctx context.Context, calls []model.Call, rerun bool) (bool, error) {
 		learned := make(map[string]bool)
 		delivery.batch = make(map[string]uint64)
-		lifecycle := toolHooks{agent: a, capture: progress.capture}
+		lifecycle := toolHooks{agent: a, capture: progress.capture, rerun: rerun}
 		effectiveCalls := slices.Clone(calls)
 		if a.Journal != nil {
 			if err := journalProgress(journalStep, false); err != nil {
@@ -1469,7 +1469,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 		}
 		if a.HostTools != nil {
-			if err := a.runHostBatch(ctx, effectiveCalls); err != nil {
+			if err := a.runHostBatch(ctx, effectiveCalls, rerun); err != nil {
 				return false, err
 			}
 		} else {
@@ -1513,7 +1513,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		var stopped bool
 		err := a.Session.ReplayAmbiguous(rerunIDs, func(calls []model.Call) error {
 			var err error
-			stopped, err = executeBatch(ctx, calls)
+			stopped, err = executeBatch(ctx, calls, true)
 			return err
 		})
 		if err != nil || stopped {
@@ -1765,7 +1765,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if len(reply.Calls) == 0 && reply.OutputCut == nil {
 			return nil
 		}
-		stopped, err := executeBatch(ctx, reply.Calls)
+		stopped, err := executeBatch(ctx, reply.Calls, false)
 		if err != nil || stopped {
 			return err
 		}
@@ -2288,7 +2288,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		a.ToolExecuting(call)
 	}
 	if a.Observer != nil {
-		a.Observer.BeginTool(call)
+		a.Observer.BeginTool(call, lifecycle.rerun)
 		if call.Name == "vision" {
 			execCtx = model.WithVisionRequestObserver(execCtx, observeVisionRequest(a.Observer, call.ID))
 		}

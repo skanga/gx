@@ -769,3 +769,56 @@ test('an observed host tool links waits, MCP operations and child sessions to it
   assert.ok(!JSON.stringify(captured).includes('private'));
   assert.deepEqual(diagnosticHooks, []);
 });
+
+test('a recovered host tool reports the original call ID and its new execution', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-observe-rerun-'));
+  t.after(() => rm(workspace, {recursive:true, force:true}));
+  const fixture = new URL('../../internal/session/testdata/journal-lookup.json', import.meta.url);
+  const all = JSON.parse(await readFile(fixture, 'utf8'));
+  const intent = all.findIndex(event => event.type === 'tool_intent');
+  assert.ok(intent >= 0);
+  const events = [], calls = [];
+  const engine = await createGxEngine({workspace, stateDir:join(workspace, 'state'),
+    model:'fixture', apiKey:'fixture', baseURL:'offline://fixture/v1', nativeAddon:process.env.GX_NATIVE_ADDON,
+    journalRecords:[Buffer.from(JSON.stringify({format:'libfx-journal-v1', events:all.slice(0, intent + 1)}))],
+    observe:{onEvent:event => events.push(event)},
+    tools:{lookup:{description:'lookup', inputSchema:{}, execute(input, context) {
+      calls.push(context.observation.childObserve().parent);
+      return 'recovered';
+    }}},
+  });
+  try {
+    const turn = engine.resume({onAmbiguous:() => 'rerun'});
+    await assert.rejects(turn.result, /provider connection failed/);
+    assert.equal(calls.length, 1);
+    const start = events.find(event => event.type === 'turn.start');
+    const tool = events.find(event => event.type === 'tool.start');
+    assert.equal(start.turnId, 'open-two');
+    assert.equal(start.data.resumed, true);
+    assert.equal(tool.executionId, start.executionId);
+    assert.equal(tool.turnId, start.turnId);
+    assert.equal(tool.data.call.callId, 'saved-lookup');
+    assert.equal(calls[0].callId, tool.data.call.callId);
+    assert.equal(tool.data.rerun, true);
+  } finally { await engine.close(); }
+});
+
+test('journal observers receive the store error and fence status before any model request', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-observer-fence-'));
+  t.after(() => rm(workspace, {recursive:true, force:true}));
+  for (const wrapped of [false, true]) {
+    const events = [];
+    const fence = new FxFencedError('new writer');
+    const failure = wrapped ? new TypeError('store refused append', {cause:fence}) : fence;
+    const engine = await createGxEngine({workspace, stateDir:join(workspace, 'state'), model:'fixture',
+      apiKey:'fixture', nativeAddon:process.env.GX_NATIVE_ADDON, baseURL:'offline://fixture/v1',
+      observe:{onEvent:event => events.push(event)},
+      persistence:{load:async () => ({}), append:async () => {throw failure;}},
+    });
+    try {
+      await assert.rejects(engine.prompt('fail the first append').result, {code:'FX_JOURNAL_APPEND_FAILED'});
+      assert.deepEqual(events.filter(e => e.type === 'journal.error').map(e => e.data), [{error:failure.name, fenced:true}]);
+      assert.ok(!events.some(e => e.type === 'journal.commit' || e.type === 'model.start'));
+    } finally { await engine.close(); }
+  }
+});
