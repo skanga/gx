@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -113,7 +114,10 @@ func TestLegacyResumeRefusesUnsupportedRulesBeforePublishing(t *testing.T) {
 	requireOK(t, os.WriteFile(header, data, 0600))
 	rules := filepath.Join(dir, "permissions.json")
 	requireOK(t, os.WriteFile(rules, []byte(`{"schema_version":2,"rules":[{"decision":"deny"}]}`), 0600))
-	if _, err = OpenStoredID(root, repo, id); err == nil || !strings.Contains(err.Error(), "permission rules") {
+	if _, err = Inspect(root, repo, id, 0); err == nil || !strings.Contains(err.Error(), "permissions.json can't be read (InvalidPermissionState)") {
+		t.Fatalf("inspection error %v", err)
+	}
+	if _, err = OpenStoredID(root, repo, id); err == nil || !strings.Contains(err.Error(), "permissions.json can't be read (InvalidPermissionState)") {
 		t.Fatalf("unexpected error %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "sessions", repositoryKey(repo), id+".json")); !os.IsNotExist(err) {
@@ -125,6 +129,12 @@ func TestLegacyResumeRefusesUnsupportedRulesBeforePublishing(t *testing.T) {
 		t.Fatalf("lost legacy session: %+v", summary)
 	}
 
+	requireOK(t, os.WriteFile(rules, []byte(`{"schema_version":3,"next_generation":1,"rules":[]}`), 0600))
+	_, err = Inspect(root, repo, id, 0)
+	requireOK(t, err)
+	if _, err = OpenStoredID(root, repo, id); err == nil || !strings.Contains(err.Error(), "permissions.json can't be migrated") {
+		t.Fatalf("unknown permission schema import error %v", err)
+	}
 	requireOK(t, os.WriteFile(rules, []byte(`{"schema_version":2,"next_generation":1,"rules":[]}`), 0600))
 	remember := filepath.Join(root, "continue")
 	requireOK(t, os.Mkdir(remember, 0700))
@@ -462,5 +472,42 @@ func TestInspectAndListLegacyFrames(t *testing.T) {
 				t.Fatalf("inspect returned %d turns, %v", len(detail.History), err)
 			}
 		})
+	}
+}
+
+func TestMigrateLegacyCommandRules(t *testing.T) {
+	identity := func(backend, provenance string) permissionBytes {
+		var data []byte
+		for _, field := range []string{"fx-permission-state-v1", "go test", "/repo", "foreground", backend, "linux", provenance} {
+			data = binary.BigEndian.AppendUint64(data, uint64(len(field)))
+			data = append(data, field...)
+		}
+		return permissionBytes(data)
+	}
+	rules := []savedPermissionRule{
+		{1, "command", identity("none", "a"), "allowed", "allow", 1},
+		{2, "command", identity("sandbox", "b"), "denied", "deny", 2},
+		{3, "command", identity("none", "c"), "latest denial", "deny", 3},
+		{4, "command", identity("sandbox", "d"), "limited allow", "allow", 4},
+	}
+	path := filepath.Join(t.TempDir(), "permissions.json")
+	load := func(rules []savedPermissionRule) *savedPermissionState {
+		data, err := json.Marshal(savedPermissionState{Version: 1, Next: 5, Rules: rules})
+		requireOK(t, err)
+		requireOK(t, os.WriteFile(path, data, 0600))
+		p, err := readSavedPermissions(path)
+		requireOK(t, err)
+		return p
+	}
+	p := load(rules)
+	if p.Version != 2 || p.Next != 5 || len(p.Rules) != 1 {
+		t.Fatal(p)
+	}
+	r := p.Rules[0]
+	if r.ID != 2 || r.Generation != 3 || r.Decision != "deny" || r.Display != "latest denial" || !strings.Contains(string(r.Canonical), "fx-permission-state-v2") {
+		t.Fatal(r)
+	}
+	if got := load(rules[3:]); len(got.Rules) != 0 || got.Next != 5 {
+		t.Fatal(got)
 	}
 }

@@ -33,7 +33,32 @@ func CommandKey(command, cwd, execution string) ExactKey {
 	if osName == "darwin" {
 		osName = "macos"
 	}
+	return commandKeyForOS(command, cwd, execution, osName)
+}
+
+func commandKeyForOS(command, cwd, execution, osName string) ExactKey {
 	return encodeKey("command", "fx-permission-state-v2", command, cwd, execution, osName)
+}
+
+// MigrateCommandKey decodes the backend and target OS recorded by fx schema 1.
+func MigrateCommandKey(canonical string) (key ExactKey, backend string, ok bool) {
+	var fields [7]string
+	for i := range fields {
+		if len(canonical) < 8 {
+			return ExactKey{}, "", false
+		}
+		n := binary.BigEndian.Uint64([]byte(canonical[:8]))
+		canonical = canonical[8:]
+		if n > uint64(len(canonical)) {
+			return ExactKey{}, "", false
+		}
+		fields[i], canonical = canonical[:n], canonical[n:]
+	}
+	if canonical != "" || fields[0] != "fx-permission-state-v1" || fields[1] == "" || fields[2] == "" || (fields[3] != "foreground" && fields[3] != "background") || fields[5] == "" {
+		return ExactKey{}, "", false
+	}
+	key = commandKeyForOS(fields[1], fields[2], fields[3], fields[5])
+	return key, fields[4], key.Canonical != ""
 }
 
 func IsFileQuery(name string) bool {

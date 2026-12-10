@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 
 	"encoding/json"
@@ -87,6 +88,10 @@ func (p *savedPermissionState) valid() bool {
 }
 
 func readSavedPermissions(path string) (*savedPermissionState, error) {
+	return readLegacyPermissionFile(path, true)
+}
+
+func readLegacyPermissionFile(path string, migrate bool) (*savedPermissionState, error) {
 	f, err := openSnapshotFile(path)
 	if err != nil {
 		return nil, err
@@ -97,21 +102,87 @@ func readSavedPermissions(path string) (*savedPermissionState, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodeSavedPermissions(data)
+	if len(data) == 0 || len(data) > limit {
+		return nil, errors.New("permissions.json can't be read (PermissionStateTooLarge)")
+	}
+	var wire struct {
+		Version *uint8                `json:"schema_version"`
+		Next    uint64                `json:"next_generation"`
+		Rules   []savedPermissionRule `json:"rules"`
+	}
+	if !decodePermissionJSON(data, &wire) || wire.Version == nil {
+		return nil, errors.New("permissions.json can't be read (InvalidPermissionState)")
+	}
+	p := savedPermissionState{Version: 2, Next: wire.Next, Rules: wire.Rules}
+	if !p.valid() {
+		return nil, errors.New("permissions.json can't be read (InvalidPermissionState)")
+	}
+	if migrate && *wire.Version != 2 && (*wire.Version != 1 || !p.migrateLegacyRules()) {
+		return nil, errors.New("permissions.json can't be migrated (InvalidPermissionState)")
+	}
+	if !migrate {
+		p.Version = int(*wire.Version)
+	}
+	return p.nonEmpty(), nil
+}
+
+func decodePermissionJSON(data []byte, value any) bool {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.DisallowUnknownFields()
+	return len(data) <= 1<<20 && utf8.Valid(data) && d.Decode(value) == nil && d.Decode(new(json.RawMessage)) == io.EOF
 }
 
 func decodeSavedPermissions(data []byte) (*savedPermissionState, error) {
-	const limit = 1 << 20
 	var p savedPermissionState
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if len(data) > limit || !utf8.Valid(data) || d.Decode(&p) != nil || d.Decode(new(json.RawMessage)) != io.EOF || !p.valid() {
+	if !decodePermissionJSON(data, &p) || !p.valid() {
 		return nil, errors.New("gx cannot import these saved permission rules")
 	}
+	return p.nonEmpty(), nil
+}
+
+func (p *savedPermissionState) nonEmpty() *savedPermissionState {
 	if len(p.Rules) == 0 && p.Next == 1 {
-		return nil, nil
+		return nil
 	}
-	return &p, nil
+	return p
+}
+
+func (p *savedPermissionState) migrateLegacyRules() bool {
+	rules := make([]savedPermissionRule, 0, len(p.Rules))
+	seen := make(map[permissions.ExactKey]int)
+	for _, rule := range p.Rules {
+		if rule.Kind == "command" {
+			key, backend, ok := permissions.MigrateCommandKey(string(rule.Canonical))
+			if !ok {
+				return false
+			}
+			if rule.Decision == "allow" && backend != "none" {
+				continue
+			}
+			rule.Canonical = permissionBytes(key.Canonical)
+		}
+		i, exists := seen[rule.key()]
+		if !exists {
+			seen[rule.key()] = len(rules)
+			rules = append(rules, rule)
+			continue
+		}
+		old := &rules[i]
+		if rule.Decision != old.Decision {
+			if rule.Decision == "deny" {
+				*old = rule
+			}
+			continue
+		}
+		if rule.Generation > old.Generation || (rule.Generation == old.Generation && rule.Display < old.Display) {
+			old.Display = rule.Display
+		}
+		old.ID = min(old.ID, rule.ID)
+		old.Generation = max(old.Generation, rule.Generation)
+	}
+	slices.SortFunc(rules, func(a, b savedPermissionRule) int { return cmp.Compare(a.ID, b.ID) })
+	p.Rules = rules
+	return true
 }
 
 func (r savedPermissionRule) key() permissions.ExactKey {

@@ -568,6 +568,9 @@ func inspectLegacyMember(dir, id string, tail int, child bool) (Detail, error) {
 		result.trimHistory(tail)
 		return result, err
 	}
+	if _, err := readLegacyPermissionFile(filepath.Join(dir, "permissions.json"), false); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Detail{}, fmt.Errorf("session %s can't be read: %w; run `gx doctor`", id, err)
+	}
 	f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
 		return result, fmt.Errorf("session %s is corrupt; run `gx session recover %s`", id, id)
