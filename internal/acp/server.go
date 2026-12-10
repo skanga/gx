@@ -768,10 +768,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			return nil, &rpcError{-32600, "Session is busy"}
 		}
 		if p.Method == "libfx/restore" || p.Method == "libfx/restore_snapshot" {
+			var turns int
 			restore := v.a.Session.RestoreEngineCheckpointWithImages
 			if p.Method == "libfx/restore_snapshot" {
 				restore = func(data []byte, readImage func(string) ([]byte, error)) error {
-					return v.a.Session.RestoreJournal(data, a.JournalRecords, readImage)
+					var err error
+					turns, err = v.a.Session.OpenJournal(data, a.JournalRecords, readImage)
+					return err
 				}
 			}
 			if err := restore(a.Checkpoint, s.opts.ReadCheckpointImage); err != nil {
@@ -789,6 +792,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 			result := object{}
 			if p.Method == "libfx/restore_snapshot" {
+				result["turns"] = turns
 				if err := s.sessionInfo(v.a.Session); err != nil {
 					return nil, &rpcError{-32603, err.Error()}
 				}

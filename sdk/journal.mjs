@@ -211,8 +211,10 @@ export async function openJournal(store, onAppend, onCommit) {
   const view = header && new DataView(header.buffer, header.byteOffset, header.byteLength);
   let seq = view ? Number(view.getBigUint64(5, true)) : 0;
   let turn = view ? Number(view.getBigUint64(13, true)) : 1;
+  let eventCount = 0;
   for (const encoded of records) {
     for (const event of decodeRecord(Buffer.from(encoded, 'base64'))) {
+      eventCount++;
       seq = event.seq;
       turn = event.turn + Number(event.type === 'turn_committed');
     }
@@ -306,7 +308,7 @@ export async function openJournal(store, onAppend, onCommit) {
     await storeRecord(encoded, marks, firstSeq, count, barrier);
   }
   return {
-    snapshot, records, loaded: {cursor: head, lastSeq: seq},
+    snapshot, records, eventCount, loaded: {cursor: head, lastSeq: seq},
     settled: () => chain,
     async checkpoint(threshold, capture) {
       const settled = chain;

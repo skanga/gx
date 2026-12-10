@@ -381,9 +381,10 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId, ...(observer && { _meta: { fx: { hooks: { captureContent: observer.captureContent } } } }), ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
     if (observer && session._meta?.fx?.hooksVersion !== 1) throw new Error('Semantic hooks require a gx core with hooks version 1');
     if (!sessionId) sessionId = session.sessionId;
+    let restoredTurns = 0;
     if (bytes !== undefined || records?.length) {
       const journalRestore = journalSnapshot !== undefined || records !== undefined;
-      const { checkpointMeta: saved } = await request(journalRestore ? 'libfx/restore_snapshot' : 'libfx/restore', { sessionId, checkpoint: bytes, journalRecords: records }).catch(error => {
+      const { checkpointMeta: saved, turns } = await request(journalRestore ? 'libfx/restore_snapshot' : 'libfx/restore', { sessionId, checkpoint: bytes, journalRecords: records }).catch(error => {
         if (!journalRestore) throw error;
         if (error.code === -32011 || error.code === -32012) {
           const image = error.message;
@@ -404,12 +405,16 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
             throw error;
         }
       });
+      restoredTurns = turns;
       if (saved) {
         const changed = Object.keys(checkpointMeta).filter(key => saved[key] && saved[key] !== checkpointMeta[key]);
         if (changed.length) emit('checkpoint.mismatch', { sessionId: durableId ?? sessionId, changed, saved, current: { ...checkpointMeta } });
       }
     }
-    if (journal) observation?.journal('journal.restore', {...journal.loaded, resumable, openTurnId: savedTurnId, lastTurnId: lastTurnId ?? null});
+    if (journal) {
+      emit('journal.open', {events: journal.eventCount, checkpoint: journal.snapshot !== undefined, turns: restoredTurns, resumable});
+      observation?.journal('journal.restore', {...journal.loaded, resumable, openTurnId: savedTurnId, lastTurnId: lastTurnId ?? null});
+    }
     emit('runtime.ready');
   } catch (err) {
     await close().catch(() => {});

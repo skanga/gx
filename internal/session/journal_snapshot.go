@@ -30,6 +30,12 @@ func (s *Session) RestoreJournalSnapshot(data []byte, readImage func(string) ([]
 
 // RestoreJournal atomically installs a snapshot and the journal records following it.
 func (s *Session) RestoreJournal(data []byte, records [][]byte, readImage func(string) ([]byte, error)) error {
+	_, err := s.OpenJournal(data, records, readImage)
+	return err
+}
+
+// OpenJournal restores the journal and returns the number of entries in the folded history.
+func (s *Session) OpenJournal(data []byte, records [][]byte, readImage func(string) ([]byte, error)) (int, error) {
 	tail := journalTail{turn: 1}
 	var rest []byte
 	var lastID string
@@ -38,12 +44,12 @@ func (s *Session) RestoreJournal(data []byte, records [][]byte, readImage func(s
 	if data != nil || len(records) == 0 {
 		rest, lastID, version, err = tail.readSnapshot(data)
 		if err != nil {
-			return err
+			return 0, err
 		}
 	}
 	images := checkpointImageResolver{named: version >= 3, readImage: readImage, descriptors: make(map[string]checkpointImageDescriptor)}
 	if err := tail.replay(records); err != nil {
-		return err
+		return 0, err
 	}
 	images.named = images.named || tail.named
 	var open *journalOpenTurn
@@ -51,11 +57,11 @@ func (s *Session) RestoreJournal(data []byte, records [][]byte, readImage func(s
 		var err error
 		open, err = decodeJournalOpenTurn(tail.open, max(version, tail.progressVersion), &images, len(tail.calls) > 0)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		open.yielded = tail.yielded
 		if err := tail.addOutstanding(open, &images); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	s.mu.Lock()
@@ -66,7 +72,7 @@ func (s *Session) RestoreJournal(data []byte, records [][]byte, readImage func(s
 	if rest != nil {
 		h, msgs, err = parseEngineHistory(rest, &images)
 		if err != nil {
-			return err
+			return 0, err
 		}
 	}
 	images.named = version >= 3 || tail.named
@@ -75,16 +81,16 @@ func (s *Session) RestoreJournal(data []byte, records [][]byte, readImage func(s
 			h.History, h.operations, h.checkpoints, msgs = nil, nil, nil, nil
 		}
 		if len(h.History)+len(edit.turns) > 1024 {
-			return journalTooManyTurns
+			return 0, journalTooManyTurns
 		}
 		extra := engineHistory{History: edit.turns}
 		more, err := extra.decodeTurns(4, &images, nil)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if len(extra.checkpoints) > 0 {
 			if len(h.History) != 0 {
-				return unsupportedHistory
+				return 0, unsupportedHistory
 			}
 			h.checkpoints = extra.checkpoints
 		}
@@ -108,23 +114,26 @@ func (s *Session) RestoreJournal(data []byte, records [][]byte, readImage func(s
 	known := make(map[string]bool, len(h.operations))
 	for _, op := range h.operations {
 		if known[op.Call.ID] {
-			return invalidJournalSnapshot
+			return 0, invalidJournalSnapshot
 		}
 		known[op.Call.ID] = true
 	}
 	if open != nil {
 		for _, op := range open.operations {
 			if known[op.Call.ID] {
-				return invalidJournalSnapshot
+				return 0, invalidJournalSnapshot
 			}
 			known[op.Call.ID] = true
 		}
 		msgs = append(msgs, open.messages...)
 	}
 	if err := images.load(msgs); err != nil {
-		return err
+		return 0, err
 	}
-	return s.installHistory(h, msgs, open, tail.inputs)
+	if err := s.installHistory(h, msgs, open, tail.inputs); err != nil {
+		return 0, err
+	}
+	return len(h.History), nil
 }
 
 func (tail *journalTail) readSnapshot(data []byte) ([]byte, string, byte, error) {

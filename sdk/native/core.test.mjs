@@ -919,3 +919,35 @@ test('rich result limits distinguish image bytes from JSON overhead', async t =>
     }
   }
 });
+
+test('journal.open describes the checkpoint and uncovered events after successful restore', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-journal-open-'));
+  t.after(() => rm(workspace, {recursive: true, force: true}));
+  const fixtures = new URL('../../internal/session/testdata/', import.meta.url);
+  const snapshot = await readFile(new URL('journal-closed-one.fxsn', fixtures));
+  const lookup = JSON.parse(await readFile(new URL('journal-lookup.json', fixtures)));
+  for (const [checkpoint, count, expectedEvents, turns, resumable] of [
+    [false, 0, 0, 0, false],
+    [false, 4, 4, 1, false],
+    [true, 4, 0, 1, false],
+    [true, 7, 3, 1, true],
+  ]) {
+    const opens = [];
+    const persistence = {
+      async load() {
+        const data = Buffer.from(JSON.stringify({format: 'libfx-journal-v1', events: lookup.slice(0, count)}));
+        return {checkpoint: checkpoint ? {through: 'snap', data: snapshot} : null, journal: [{cursor: 'tail', data}]};
+      },
+      append() { assert.fail('opening the journal wrote to it'); },
+    };
+    const engine = await createGxEngine({nativeAddon: process.env.GX_NATIVE_ADDON, workspace,
+      stateDir: join(workspace, 'profile'), model: 'fixture', apiKey: 'fixture', persistence,
+      onEvent({type, timestamp, ...detail}) {
+        if (type === 'journal.open') opens.push(detail);
+      },
+    });
+    try {
+      assert.deepEqual(opens, [{events: expectedEvents, checkpoint, turns, resumable}]);
+    } finally { await engine.close(); }
+  }
+});
