@@ -380,6 +380,8 @@ Pass `tools` as an array of named tools or an object keyed by name to select the
 
 Mark a tool `writes: false` to let adjacent calls run together, up to 16 at a time. A tool declared `idempotent: true` defaults to this behavior. Other tools default to running alone. Set `writes: true` on an idempotent writer to make it wait for earlier calls and finish before later ones start. The model receives results in the order it requested them.
 
+For an xterm.js frontend connected to a gx process through a pseudoterminal, import `xtermAdapter` from `sdk/xterm.mjs`. Forward PTY output to `adapter.write(bytes)`, send both `adapter.onData(send)` and `adapter.onKeyData(send)` to the PTY, and use `adapter.onResize(({ cols, rows }) => resize(cols, rows))` to update its dimensions. Each subscription returns an unsubscribe function. The Node entry point also exports the adapter.
+
 To discover AI Gateway language model IDs before opening an engine, import `listModels` from `sdk/node.mjs` and call `await listModels({ apiKey })`. It returns the IDs in sorted order and accepts an optional `fetch` implementation.
 
 A Node prompt accepts text, resources, and up to eight PNG, JPEG, GIF, or WebP images.

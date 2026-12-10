@@ -1,3 +1,6 @@
+export { encodeXtermKeyEvent, xtermAdapter } from './xterm.mjs';
+export type { GxKeyEventLike, GxTerminalAdapter, GxXtermLike } from './xterm.mjs';
+
 import type { Duplex } from 'node:stream';
 
 export class FxJournalVersionError extends Error { readonly code: 'FX_JOURNAL_VERSION' }

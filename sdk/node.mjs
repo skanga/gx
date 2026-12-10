@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export { createMemoryPersistence, FxFencedError, FxJournalVersionError } from './journal.mjs';
+export { encodeXtermKeyEvent, xtermAdapter } from './xterm.mjs';
 export { listModels } from './models.mjs';
 
 const require = createRequire(import.meta.url);

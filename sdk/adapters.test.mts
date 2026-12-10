@@ -1,4 +1,5 @@
 // Strict TypeScript consumer of the public SDK entry points.
+import { xtermAdapter } from "./xterm.mjs";
 import { createMcpAdapter, type McpClient } from "./mcp.mjs";
 import { createSkillsAdapter, loadSkillFile, type SkillResource } from "./skills-node.mjs";
 
@@ -41,3 +42,13 @@ if (false) {
   // @ts-expect-error Resource bodies must be text.
   createSkillsAdapter([{ name: "broken", instructions: "", resources: [{ uri: "a", text: 1 }] }]);
 }
+
+const screen: string[] = [];
+const terminal = xtermAdapter({
+  cols: 80, rows: 24,
+  write(text) { screen.push(text); },
+  onData() { return { dispose() {} }; },
+  onResize() { return { dispose() {} }; },
+});
+terminal.write(new TextEncoder().encode("gx> "));
+if (screen.join("") !== "gx> ") throw new Error("missing terminal output");
