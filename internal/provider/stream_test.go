@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
 func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, error) {
@@ -137,6 +138,34 @@ func TestTurnHistoryAndCancellation(t *testing.T) {
 				t.Fatalf("got %v", err)
 			}
 		})
+	}
+}
+
+func TestInvalidStreamFrameCodes(t *testing.T) {
+	for _, tc := range []struct{ protocol, configured, duplicate, deep string }{
+		{"chat", "", "InvalidChunk", "JsonTooDeep"},
+		{"codex", "", "InvalidOpenAICodexSseEvent", "InvalidOpenAICodexSseEvent"},
+		{"local", "openai-responses", "InvalidResponsesEvent", "InvalidResponsesEvent"},
+		{"local", "anthropic-messages", "InvalidEvent", "JsonTooDeep"},
+	} {
+		for _, input := range []struct{ wire, code string }{
+			{`{"type":"a","type":"b"}`, tc.duplicate}, {strings.Repeat("[", 65), tc.deep},
+		} {
+			client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, events(input.wire))
+			}))
+			c := Client{BaseURL: "http://fixture", HTTP: client, Protocol: tc.protocol, Model: "fixture", APIKey: "synthetic"}
+			if tc.configured != "" {
+				c.Connection = &profile.ModProvider{Name: "local", Protocol: tc.configured, BaseURL: "http://localhost/v1"}
+			}
+			_, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil)
+			var code StreamDecodeError
+			var retry *model.RetryFailure
+			if !errors.As(err, &code) || string(code) != input.code || errors.As(err, &retry) {
+				t.Fatalf("%s/%s: want %s, got %v", tc.protocol, tc.configured, input.code, err)
+			}
+		}
 	}
 }
 

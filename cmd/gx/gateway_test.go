@@ -92,7 +92,8 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 	}
 	if reply := os.Getenv("GX_TEST_FINAL_REPLY"); reply != "" {
 		data, _ := json.Marshal(map[string]string{"type": "text-delta", "id": "answer", "delta": reply})
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + string(data) + "\n\ndata: " + `{"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"))}, nil
+		prefix := os.Getenv("GX_TEST_GATEWAY_STREAM_PREFIX")
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(prefix + "data: " + string(data) + "\n\ndata: " + `{"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"))}, nil
 	}
 	var req struct {
 		Reasoning       string
@@ -323,6 +324,51 @@ func TestGatewayUnreadableStream(t *testing.T) {
 				}
 			} else if err == nil || n != 3 || cmd.ProcessState.ExitCode() != 1 || r.Error != "MalformedGatewaySseEvent" || r.Recovery == nil || r.Recovery.Message != "⚠ Network interrupted · unreadable reply · stopped after 3 attempts" {
 				t.Fatal(n, err, string(out))
+			}
+		})
+	}
+}
+
+func TestGatewayStreamEventValidation(t *testing.T) {
+	for _, tc := range []struct{ name, prefix, trace string }{
+		{"duplicate", "data: " + `{"type":"start","metadata":{"key":0,"key":1}}` + "\n\n", "event type=duplicate_key"},
+		{"depth", "data: " + strings.Repeat("[", 65) + strings.Repeat("]", 65) + "\n\n", "event type=too_deep"},
+		{"ignored", "data: 12\n\ndata: [1]\n\ndata: null\n\ndata: " + `{"type":22}` + "\n\ndata: " + strings.Repeat("[", 64) + strings.Repeat("]", 64) + "\n\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, structured := range []bool{false, true} {
+				tracePath := filepath.Join(t.TempDir(), "trace")
+				args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--provider", "gateway", "--model", "fixture", "--no-save"}
+				if structured {
+					args = append(args, "--json")
+				}
+				cmd := exec.Command(os.Args[0], append(args, "hello")...)
+				cmd.Dir = t.TempDir()
+				cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_CREDITS={}", "GX_TRACE_LOG="+tracePath, "GX_TEST_GATEWAY_STREAM_PREFIX="+tc.prefix, "GX_TEST_FINAL_REPLY=recovered")
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
+				if tc.trace == "" {
+					if err != nil || !strings.Contains(string(out), "recovered") {
+						t.Fatal(err, string(out), stderr.String())
+					}
+					continue
+				}
+				if err == nil || cmd.ProcessState.ExitCode() != 1 {
+					t.Fatal(err, string(out), stderr.String())
+				}
+				if structured {
+					var r askResult
+					if json.Unmarshal(out, &r) != nil || r.Error != "InvalidGatewaySseEvent" || r.Recovery != nil || stderr.Len() != 0 {
+						t.Fatal(string(out), stderr.String())
+					}
+				} else if stderr.String() != "gx: unreadable reply\n" {
+					t.Fatal(stderr.String())
+				}
+				trace, err := os.ReadFile(tracePath)
+				if err != nil || strings.Count(string(trace), tc.trace) != 1 || !strings.Contains(string(trace), "[core] command error err=InvalidGatewaySseEvent") {
+					t.Fatal(err, string(trace))
+				}
 			}
 		})
 	}

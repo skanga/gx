@@ -361,11 +361,29 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				OutputTokens struct{ Total, Reasoning *int64 }
 			}
 		}
-		if err := decodeStreamEvent(data, &event); err != nil {
+		if err := validateStreamEvent(data); err != nil {
+			if errors.Is(err, errInvalid) {
+				trace := debugtrace.OpenContext(ctx, "")
+				if err == errStreamTooDeep {
+					trace.Line("sse", "event type=too_deep bytes=%d max_depth=%d", len(data), maxStreamEventDepth)
+				} else {
+					trace.Line("sse", "event type=duplicate_key bytes=%d", len(data))
+				}
+				trace.Close()
+				return zero, StreamDecodeError("InvalidGatewaySseEvent")
+			}
 			return zero, err
 		}
+		// A metadata-only frame can still identify the generation.
+		decodeErr := json.Unmarshal([]byte(data), &event)
 		if generation == "" {
 			generation = gatewayGenerationID(event.ProviderMetadata)
+		}
+		if event.Type == "" {
+			continue
+		}
+		if decodeErr != nil {
+			return zero, errInvalid
 		}
 		var toolName string
 		if len(event.ToolName) != 0 && json.Unmarshal(event.ToolName, &toolName) != nil {

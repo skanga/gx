@@ -23,6 +23,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"gx/internal/agent"
 	"gx/internal/attachment"
+	"gx/internal/debugtrace"
 	"gx/internal/gateway"
 	"gx/internal/mcp"
 	"gx/internal/model"
@@ -963,6 +964,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		ProviderErrorCode() string
 	}
 	if errors.As(err, &coded) {
+		trace := debugtrace.OpenContext(ctx, storage)
+		trace.Line("core", "command error err=%s", coded.ProviderErrorCode())
+		trace.Close()
 		failure := fail(1, coded.ProviderErrorCode(), coded)
 		if o.json || o.events {
 			return errors.Join(errReported, failure)

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"unicode/utf8"
@@ -19,7 +20,14 @@ type StreamDecodeError string
 func (e StreamDecodeError) ProviderErrorCode() string { return string(e) }
 
 func (e StreamDecodeError) Error() string {
-	if e == "MalformedInteractionsEvent" {
+	switch e {
+	case "JsonTooDeep":
+		return "json too deep"
+	case "InvalidChunk":
+		return "invalid chunk"
+	case "InvalidEvent":
+		return "invalid event"
+	case "MalformedInteractionsEvent":
 		return "malformed interactions event"
 	}
 	return "unreadable reply"
@@ -44,16 +52,51 @@ func (c *Client) malformedStreamCode() StreamDecodeError {
 	}
 }
 
+// Responses providers classify both structural failures as invalid events.
+func (c *Client) invalidStreamCode(err error) StreamDecodeError {
+	switch {
+	case c.grok():
+		return "InvalidXaiGrokSseEvent"
+	case c.Protocol == "codex":
+		return "InvalidOpenAICodexSseEvent"
+	case c.responses():
+		return "InvalidResponsesEvent"
+	case errors.Is(err, errStreamTooDeep):
+		return "JsonTooDeep"
+	case c.google() || c.anthropic():
+		return "InvalidEvent"
+	default:
+		return "InvalidChunk"
+	}
+}
+
 // A damaged JSON frame is retryable. A complete but ambiguous or excessively
 // nested value is a protocol violation and must end the turn.
-func decodeStreamEvent(data string, event any) error {
-	if jsonwire.ExceedsDepth(data, 64) {
-		return errInvalid
+func validateStreamEvent(data string) error {
+	if jsonwire.ExceedsDepth(data, maxStreamEventDepth) {
+		return errStreamTooDeep
 	}
 	if !utf8.ValidString(data) || !json.Valid([]byte(data)) {
 		return &model.RetryFailure{Cause: "unreadable", Label: "Unreadable reply", Err: errors.New("malformed JSON in provider stream")}
 	}
-	if !jsonwire.ValidWithinDepth(data, 64) || json.Unmarshal([]byte(data), event) != nil {
+	if !jsonwire.ValidWithinDepth(data, maxStreamEventDepth) {
+		return errStreamDuplicateKey
+	}
+	return nil
+}
+
+const maxStreamEventDepth = 64
+
+var (
+	errStreamTooDeep      = fmt.Errorf("%w: excessive nesting", errInvalid)
+	errStreamDuplicateKey = fmt.Errorf("%w: duplicate key", errInvalid)
+)
+
+func decodeStreamEvent(data string, event any) error {
+	if err := validateStreamEvent(data); err != nil {
+		return err
+	}
+	if json.Unmarshal([]byte(data), event) != nil {
 		return errInvalid
 	}
 	return nil

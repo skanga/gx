@@ -927,6 +927,9 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
+	if errors.Is(err, errStreamTooDeep) || errors.Is(err, errStreamDuplicateKey) {
+		return msg, c.invalidStreamCode(err)
+	}
 	var streamRetry *model.RetryFailure
 	if errors.As(err, &streamRetry) {
 		streamRetry.Fast = options["service_tier"] == "priority"
