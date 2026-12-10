@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"testing"
 
@@ -95,5 +96,30 @@ func TestJournalSnapshotLoadsOnlyRetainedImages(t *testing.T) {
 	s := NewEphemeral(t.TempDir())
 	if err := s.RestoreJournalSnapshot(corrupt, func(string) ([]byte, error) { t.Fatal("queried image store for corrupt snapshot"); return nil, nil }); err == nil {
 		t.Fatal("accepted corrupt snapshot")
+	}
+}
+
+// Each damaged suffix follows a genuine fx intent. Validation must finish
+// before the fresh session acquires history or a pending tool operation.
+func TestInvalidJournalTailLeavesSessionFresh(t *testing.T) {
+	raw, err := os.ReadFile("testdata/journal-lookup.json")
+	requireOK(t, err)
+	var events []json.RawMessage
+	requireOK(t, json.Unmarshal(raw, &events))
+	snapshot, err := os.ReadFile("testdata/journal-closed-one.fxsn")
+	requireOK(t, err)
+	for _, suffix := range []string{
+		`{"v":2,"seq":9,"turn":2,"type":"turn_yielded"}`,
+		`{"v":2,"seq":8,"turn":1,"type":"turn_yielded"}`,
+		`{"v":2,"seq":8,"turn":2,"type":"turn_progress","base":5,"data":null}`,
+		`{"v":2,"seq":8,"turn":2,"type":"tool_result","data":{"id":"saved-lookup","name":"lookup","status":"success"}}`,
+		`{"v":6,"seq":8,"turn":2,"type":"turn_yielded"}`,
+	} {
+		record, err := json.Marshal(map[string]any{"format": "libfx-journal-v1", "events": append(events[4:7:7], json.RawMessage(suffix))})
+		requireOK(t, err)
+		s := NewEphemeral(t.TempDir())
+		if s.RestoreJournal(snapshot, [][]byte{record}, nil) == nil || s.HasPendingTurn() || len(s.Messages()) != 0 || len(s.Operations()) != 0 {
+			t.Fatalf("damaged suffix accepted or partially applied: %s", suffix)
+		}
 	}
 }

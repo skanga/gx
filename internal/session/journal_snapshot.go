@@ -17,52 +17,72 @@ var ErrNewerEngineFormat = errors.New("saved state was written by a newer fx")
 type journalOpenTurn struct {
 	messages   []model.Message
 	operations []Operation
+	yielded    bool
 	crashes    uint8
 }
 
 // RestoreJournalSnapshot installs the history and yielded turn together. The
 // snapshot covers a journal prefix; replay of later records is a separate step.
 func (s *Session) RestoreJournalSnapshot(data []byte, readImage func(string) ([]byte, error)) error {
-	const header = 22
-	if len(data) < header || len(data) > maxEngineCheckpoint || string(data[:4]) != "FXSN" {
-		return invalidJournalSnapshot
-	}
-	version := data[4]
-	if version > 4 {
-		return ErrNewerEngineFormat
-	}
-	seq, turn := binary.LittleEndian.Uint64(data[5:]), binary.LittleEndian.Uint64(data[13:])
-	const maxPosition = 1<<53 - 1
-	n := int(data[21])
-	if version == 0 || seq == 0 || seq > maxPosition || turn == 0 || turn > maxPosition || n > 128 || n > len(data)-header || !utf8.Valid(data[header:header+n]) {
-		return invalidJournalSnapshot
-	}
-	lastID := string(data[header : header+n])
-	rest := data[header+n:]
-	images := checkpointImageResolver{named: version >= 3, readImage: readImage, descriptors: make(map[string]checkpointImageDescriptor)}
-	var open *journalOpenTurn
-	if version > 1 {
-		if len(rest) < 4 {
-			return invalidJournalSnapshot
-		}
-		length := uint64(binary.LittleEndian.Uint32(rest))
-		if length == 0 || length > uint64(len(rest)-4) {
-			return invalidJournalSnapshot
-		}
-		var err error
-		open, err = decodeJournalOpenTurn(rest[4:4+length], version, &images)
+	return s.RestoreJournal(data, nil, readImage)
+}
+
+// RestoreJournal atomically installs a snapshot and the journal records following it.
+func (s *Session) RestoreJournal(data []byte, records [][]byte, readImage func(string) ([]byte, error)) error {
+	tail := journalTail{turn: 1}
+	var rest []byte
+	var lastID string
+	var version byte
+	var err error
+	if data != nil || len(records) == 0 {
+		rest, lastID, version, err = tail.readSnapshot(data)
 		if err != nil {
 			return err
 		}
-		rest = rest[4+length:]
+	}
+	images := checkpointImageResolver{named: version >= 3, readImage: readImage, descriptors: make(map[string]checkpointImageDescriptor)}
+	if err := tail.replay(records); err != nil {
+		return err
+	}
+	images.named = images.named || tail.named
+	var open *journalOpenTurn
+	if tail.open.Progress != nil {
+		var err error
+		open, err = decodeJournalOpenTurn(tail.open, max(version, tail.progressVersion), &images, len(tail.calls) > 0)
+		if err != nil {
+			return err
+		}
+		open.yielded = tail.yielded
+		if err := tail.addOutstanding(open, &images); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
 	window := s.imageWindow
 	s.mu.Unlock()
-	h, msgs, err := parseEngineHistory(rest, &images)
-	if err != nil {
-		return err
+	var h engineHistory
+	var msgs []model.Message
+	if rest != nil {
+		h, msgs, err = parseEngineHistory(rest, &images)
+		if err != nil {
+			return err
+		}
 	}
+	images.named = version >= 3 || tail.named
+	for _, saved := range tail.committed {
+		extra := engineHistory{History: []checkpointTurn{saved}}
+		more, err := extra.decodeTurns(4, &images, nil)
+		if err != nil {
+			return err
+		}
+		h.History = append(h.History, saved)
+		h.operations = append(h.operations, extra.operations...)
+		msgs = append(msgs, more...)
+	}
+	if tail.lastID != nil {
+		lastID = *tail.lastID
+	}
+
 	window.applyWithDescriptors(msgs, false, images.descriptors)
 	h.lastClosedID = lastID
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -72,15 +92,19 @@ func (s *Session) RestoreJournalSnapshot(data []byte, readImage func(string) ([]
 			break
 		}
 	}
-	if open != nil {
-		known := make(map[string]bool, len(h.operations))
-		for _, op := range h.operations {
-			known[op.Call.ID] = true
+	known := make(map[string]bool, len(h.operations))
+	for _, op := range h.operations {
+		if known[op.Call.ID] {
+			return invalidJournalSnapshot
 		}
+		known[op.Call.ID] = true
+	}
+	if open != nil {
 		for _, op := range open.operations {
 			if known[op.Call.ID] {
 				return invalidJournalSnapshot
 			}
+			known[op.Call.ID] = true
 		}
 		msgs = append(msgs, open.messages...)
 	}
@@ -90,15 +114,48 @@ func (s *Session) RestoreJournalSnapshot(data []byte, readImage func(string) ([]
 	return s.installHistory(h, msgs, open)
 }
 
-func decodeJournalOpenTurn(raw []byte, version byte, images *checkpointImageResolver) (*journalOpenTurn, error) {
-	var envelope struct {
-		TurnID   json.RawMessage
-		Crashes  json.RawMessage
-		Progress json.RawMessage
+func (tail *journalTail) readSnapshot(data []byte) ([]byte, string, byte, error) {
+	const header = 22
+	if len(data) < header || len(data) > maxEngineCheckpoint || string(data[:4]) != "FXSN" {
+		return nil, "", 0, invalidJournalSnapshot
 	}
-	if json.Unmarshal(raw, &envelope) != nil {
-		return nil, invalidJournalSnapshot
+	version := data[4]
+	if version > 4 {
+		return nil, "", 0, ErrNewerEngineFormat
 	}
+	seq, turn := binary.LittleEndian.Uint64(data[5:]), binary.LittleEndian.Uint64(data[13:])
+	const maxPosition = 1<<53 - 1
+	n := int(data[21])
+	if version == 0 || seq == 0 || seq > maxPosition || turn == 0 || turn > maxPosition || n > 128 || n > len(data)-header || !utf8.Valid(data[header:header+n]) {
+		return nil, "", 0, invalidJournalSnapshot
+	}
+	lastID := string(data[header : header+n])
+	rest := data[header+n:]
+
+	tail.seq, tail.turn, tail.yielded = seq, turn, true
+	if version > 1 {
+		if len(rest) < 4 {
+			return nil, "", 0, invalidJournalSnapshot
+		}
+		length := uint64(binary.LittleEndian.Uint32(rest))
+		if length == 0 || length > uint64(len(rest)-4) {
+			return nil, "", 0, invalidJournalSnapshot
+		}
+		if json.Unmarshal(rest[4:4+length], &tail.open) != nil || tail.open.Progress == nil {
+			return nil, "", 0, invalidJournalSnapshot
+		}
+		rest = rest[4+length:]
+	}
+	return rest, lastID, version, nil
+}
+
+type journalEnvelope struct {
+	TurnID   json.RawMessage
+	Crashes  json.RawMessage
+	Progress json.RawMessage
+}
+
+func decodeJournalOpenTurn(envelope journalEnvelope, version byte, images *checkpointImageResolver, announced bool) (*journalOpenTurn, error) {
 	var id string
 	if envelope.TurnID != nil && (json.Unmarshal(envelope.TurnID, &id) != nil || id == "" || len(id) > 128) {
 		return nil, invalidJournalSnapshot
@@ -122,7 +179,7 @@ func decodeJournalOpenTurn(raw []byte, version byte, images *checkpointImageReso
 	// A snapshot contains no tool intents. A response whose calls never
 	// reached the journal cannot carry its tentative assistant text forward.
 	partial := saved.partial
-	if progress.ToolState == "uncertain" {
+	if progress.ToolState == "uncertain" && !announced {
 		partial = ""
 	}
 	turn := checkpointTurn{Kind: "assistant", User: progress.User, Execution: progress.Execution, Assistant: &partial}

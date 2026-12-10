@@ -15,12 +15,23 @@ const sent = [];
 let runningCalls, resize, storeImage;
 const secondRead = Promise.withResolvers();
 const hostTrace = [];
+async function journalOptions() {
+  if (!scenario.startsWith('journal')) return {};
+  const fixture = name => readFile(new URL('../../internal/session/testdata/' + name, import.meta.url));
+  const opts = {tools: {lookup: {description: 'Saved lookup', inputSchema: {type: 'object'},
+    execute() { assert.fail('saved lookup ran again'); }}}};
+  if (scenario !== 'journalFull') {
+    opts.journalSnapshot = await fixture(scenario === 'journalSnapshot' ? 'journal-open-two.fxsn' : 'journal-closed-one.fxsn');
+  }
+  if (scenario !== 'journalSnapshot') {
+    const events = JSON.parse(await fixture('journal-lookup.json'));
+    const range = { journalIntent: [4, 7], journalResult: [4, 8], journalFull: [0, 10] }[scenario];
+    opts.journalRecords = events.slice(...range).map(event => Buffer.from(JSON.stringify({format: 'libfx-journal-v1', events: [event]})));
+  }
+  return opts;
+}
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
-  ...(scenario === 'journalSnapshot' && {
-    journalSnapshot: await readFile(new URL('../../internal/session/testdata/journal-open-two.fxsn', import.meta.url)),
-    tools: { lookup: { description: 'Saved lookup', inputSchema: { type: 'object' },
-      execute() { assert.fail('completed lookup ran again'); } } },
-  }),
+  ...await journalOptions(),
   ...(scenario === 'hostTools' && {
     tools: {
       read: { description: 'Concurrent reads', inputSchema: { type: 'object' }, idempotent: true,
@@ -411,9 +422,11 @@ try {
     assert.equal(other.length, 0);
     assert.equal(approvals, 0);
     await assert.rejects(readFile(join(workspace, 'unconfirmed.txt')), { code: 'ENOENT' });
-  } else if (scenario === 'journalSnapshot') {
+  } else if (scenario.startsWith('journal')) {
     assert.equal((await engine.prompt('duplicate', { turnId: 'closed-one' }).result).stopReason, 'end_turn');
-    const resumed = engine.resume();
+    const ambiguous = [];
+    const resumed = engine.resume({ onAmbiguous(call) { ambiguous.push(call); } });
+    assert.deepEqual(ambiguous, scenario === 'journalIntent' ? [{executionId: 'saved-lookup', name: 'lookup', input: {}}] : []);
     assert.equal(resumed.id, 'open-two');
     let text = '';
     for await (const event of resumed) if (event.type === 'text_delta') text += event.delta;

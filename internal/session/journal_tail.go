@@ -1,0 +1,222 @@
+package session
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"gx/internal/model"
+)
+
+type journalTail struct {
+	committed              []checkpointTurn
+	lastID                 *string
+	progressVersion        byte
+	seq, turn, progressSeq uint64
+	open                   journalEnvelope
+	calls                  []checkpointCall
+	results                map[string]checkpointResult
+	yielded, named         bool
+}
+type journalEvent struct {
+	V, Seq, Turn         uint64
+	Type                 string
+	Data, TurnID, Inputs json.RawMessage
+	Base                 *uint64
+}
+
+func (t *journalTail) replay(records [][]byte) error {
+	total := 0
+	for _, raw := range records {
+		total += len(raw)
+		var record struct {
+			Format string
+			Events []journalEvent
+		}
+		if total > maxEngineCheckpoint || json.Unmarshal(raw, &record) != nil || record.Format != "libfx-journal-v1" || record.Events == nil {
+			return invalidJournalSnapshot
+		}
+		for _, e := range record.Events {
+			if e.V > 5 {
+				return ErrNewerEngineFormat
+			}
+			if e.Seq != t.seq+1 || e.Turn != t.turn || e.V == 0 {
+				return invalidJournalSnapshot
+			}
+			if e.V == 1 && (e.Base != nil || e.Type == "tool_result") || e.Base != nil && e.Type != "turn_progress" {
+				return invalidJournalSnapshot
+			}
+			if e.Inputs != nil {
+				return fmt.Errorf("journal input placement: %w", unsupportedHistory)
+			}
+			if err := t.apply(e); err != nil {
+				return err
+			}
+			t.seq = e.Seq
+			t.named = t.named || e.V >= 3
+		}
+	}
+	return nil
+}
+
+func (t *journalTail) apply(e journalEvent) error {
+	t.yielded = false
+	if e.Type != "turn_progress" && e.Type != "turn_committed" && e.Type != "turn_progress_cleared" && t.open.Progress == nil {
+		return invalidJournalSnapshot
+	}
+	switch e.Type {
+	case "turn_committed", "turn_progress_cleared":
+		if e.Type == "turn_committed" {
+			var saved checkpointTurn
+			if json.Unmarshal(e.Data, &saved) != nil {
+				return invalidJournalSnapshot
+			}
+			if saved.Kind == "compacted_summary" {
+				return unsupportedHistory
+			}
+			t.committed = append(t.committed, saved)
+			t.turn++
+		} else if e.Data != nil {
+			return invalidJournalSnapshot
+		}
+		var last string
+		if t.open.TurnID != nil && (json.Unmarshal(t.open.TurnID, &last) != nil || len(last) == 0 || len(last) > 128) {
+			return invalidJournalSnapshot
+		}
+		t.lastID = &last
+		t.open = journalEnvelope{}
+		t.progressSeq = 0
+		t.progressVersion = 0
+		t.calls = nil
+		t.results = nil
+	case "turn_progress":
+		t.progressVersion = 4
+		if len(e.Data) == 0 || e.Data[0] != '{' && string(e.Data) != "null" {
+			return invalidJournalSnapshot
+		}
+		if e.Base != nil {
+			if t.progressSeq == 0 || *e.Base != t.progressSeq {
+				return invalidJournalSnapshot
+			}
+			if string(e.Data) != "null" {
+				merged, err := mergeJournalProgress(t.open.Progress, e.Data)
+				if err != nil {
+					return err
+				}
+				e.Data = merged
+			}
+		} else if t.open.Progress == nil {
+			t.open.TurnID = e.TurnID
+		}
+		t.open.Progress = e.Data
+		t.progressSeq = e.Seq
+	case "tool_intent":
+		var calls []checkpointCall
+		if json.Unmarshal(e.Data, &calls) != nil || len(calls) == 0 {
+			return invalidJournalSnapshot
+		}
+		for _, c := range calls {
+			if c.ID == "" || c.Name == "" || !json.Valid([]byte(c.Arguments)) {
+				return invalidJournalSnapshot
+			}
+		}
+		t.calls = append(t.calls, calls...)
+	case "tool_result":
+		if string(e.Data) == "null" {
+			return nil
+		}
+		var r struct {
+			ID, Name, Status string
+			Output           *string
+			Images           []storedToolImage
+		}
+		if json.Unmarshal(e.Data, &r) != nil || r.ID == "" || r.Name == "" || r.Output == nil || (r.Status != "success" && r.Status != "failure") {
+			return invalidJournalSnapshot
+		}
+		for _, c := range t.calls {
+			if c.ID != r.ID {
+				continue
+			}
+			if t.results == nil {
+				t.results = make(map[string]checkpointResult)
+			}
+			if _, ok := t.results[r.ID]; !ok {
+				n := len(*r.Output)
+				t.results[r.ID] = checkpointResult{ID: r.ID, Name: r.Name, Status: r.Status, Output: r.Output, Images: r.Images, OutputBytes: n, StoredBytes: n}
+			}
+			break
+		}
+	case "turn_yielded":
+		if e.Data != nil {
+			return invalidJournalSnapshot
+		}
+		t.yielded = true
+	case "turn_resumed":
+		var info struct{ Crashes *uint8 }
+		if json.Unmarshal(e.Data, &info) != nil || info.Crashes == nil {
+			return invalidJournalSnapshot
+		}
+		t.open.Crashes, _ = json.Marshal(*info.Crashes)
+	default:
+		return fmt.Errorf("journal event %q: %w", e.Type, unsupportedHistory)
+	}
+	return nil
+}
+
+func mergeJournalProgress(base, delta json.RawMessage) (json.RawMessage, error) {
+	type object = map[string]json.RawMessage
+	var old, next, priorExec, nextExec object
+	if json.Unmarshal(base, &old) != nil || json.Unmarshal(delta, &next) != nil || next["user"] != nil || old["user"] == nil || json.Unmarshal(old["execution"], &priorExec) != nil || json.Unmarshal(next["execution"], &nextExec) != nil {
+		return nil, invalidJournalSnapshot
+	}
+	for _, key := range []string{"tool_steps", "files", "steering"} {
+		var a, b []json.RawMessage
+		if json.Unmarshal(priorExec[key], &a) != nil || a == nil || json.Unmarshal(nextExec[key], &b) != nil || b == nil {
+			return nil, invalidJournalSnapshot
+		}
+		nextExec[key], _ = json.Marshal(append(a, b...))
+	}
+	next["execution"], _ = json.Marshal(nextExec)
+	next["user"] = old["user"]
+	return json.Marshal(next)
+}
+
+func (t *journalTail) addOutstanding(open *journalOpenTurn, images *checkpointImageResolver) error {
+	seen := map[string]bool{}
+	for _, m := range open.messages {
+		for _, c := range m.Calls {
+			seen[c.ID] = true
+		}
+	}
+	step := checkpointStep{}
+	for _, c := range t.calls {
+		if seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		step.Calls = append(step.Calls, c)
+		r, ok := t.results[c.ID]
+		if !ok {
+			out := unfinishedToolResult
+			r = checkpointResult{ID: c.ID, Name: c.Name, Status: "failure", Output: &out, OutputBytes: len(out), StoredBytes: len(out)}
+		}
+		step.Results = append(step.Results, r)
+	}
+	if len(step.Calls) == 0 {
+		return nil
+	}
+	last := &open.messages[len(open.messages)-1]
+	step.Assistant = &last.InterruptedReply
+	msgs, ops, err := step.messages(make(map[string]model.Call), images)
+	if err != nil {
+		return err
+	}
+	for i := range ops {
+		if _, ok := t.results[ops[i].Call.ID]; !ok {
+			ops[i].Status = "uncertain"
+		}
+	}
+	last.InterruptedReply = ""
+	open.messages = append(open.messages, msgs...)
+	open.operations = append(open.operations, ops...)
+	return nil
+}

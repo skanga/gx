@@ -613,7 +613,8 @@ func (s *Session) installHistory(h engineHistory, msgs []model.Message, open *jo
 	if open != nil {
 		next.Operations = append(next.Operations, open.operations...)
 		next.Interrupted = false
-		next.TurnYielded = true
+		next.TurnYielded = open.yielded
+		next.TurnRunning = !open.yielded
 		next.SuspendedSystem = new(string)
 		next.TurnCrashes = open.crashes
 	}

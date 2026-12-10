@@ -1,0 +1,317 @@
+[
+  {
+    "v": 1,
+    "seq": 1,
+    "turn": 1,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "user": {
+        "text": "Baseline prompt",
+        "images": []
+      },
+      "assistant_source": "",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "retrying_request",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 0,
+      "outstanding_reservation": true
+    },
+    "model": "snapshot/model",
+    "turnId": "closed-one"
+  },
+  {
+    "v": 2,
+    "seq": 2,
+    "turn": 1,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "assistant_source": "Finished baseline",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "retrying_request",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 1,
+      "outstanding_reservation": false
+    },
+    "base": 1,
+    "steps": 0,
+    "model": "snapshot/model"
+  },
+  {
+    "v": 2,
+    "seq": 3,
+    "turn": 1,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "assistant_source": "Finished baseline",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "delivering_response",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 1,
+      "outstanding_reservation": false
+    },
+    "base": 2,
+    "steps": 0,
+    "model": "snapshot/model"
+  },
+  {
+    "v": 1,
+    "seq": 4,
+    "turn": 1,
+    "type": "turn_committed",
+    "data": {
+      "kind": "assistant",
+      "user": {
+        "text": "Baseline prompt",
+        "images": []
+      },
+      "assistant": "Finished baseline",
+      "provider_replay": null,
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": {
+          "started_at_ms": 1796905951966,
+          "completed_at_ms": 1796905952005,
+          "thinking_duration_ms": 4,
+          "turn_duration_ms": 39,
+          "token_progress": {
+            "input_tokens": 4,
+            "output_tokens": 1,
+            "input_exact": false,
+            "output_exact": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "v": 1,
+    "seq": 5,
+    "turn": 2,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "user": {
+        "text": "Continue snapshot work",
+        "images": []
+      },
+      "assistant_source": "",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "retrying_request",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 0,
+      "outstanding_reservation": true
+    },
+    "model": "snapshot/model",
+    "turnId": "open-two"
+  },
+  {
+    "v": 2,
+    "seq": 6,
+    "turn": 2,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "assistant_source": "",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "retrying_request",
+      "tool_state": "uncertain",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 1,
+      "outstanding_reservation": false
+    },
+    "base": 5,
+    "steps": 0,
+    "model": "snapshot/model"
+  },
+  {
+    "v": 1,
+    "seq": 7,
+    "turn": 2,
+    "type": "tool_intent",
+    "data": [
+      {
+        "id": "saved-lookup",
+        "name": "lookup",
+        "arguments_json": "{}",
+        "provider_result": null
+      }
+    ]
+  },
+  {
+    "v": 2,
+    "seq": 8,
+    "turn": 2,
+    "type": "tool_result",
+    "data": {
+      "id": "saved-lookup",
+      "name": "lookup",
+      "status": "success",
+      "output": "saved lookup result"
+    }
+  },
+  {
+    "v": 2,
+    "seq": 9,
+    "turn": 2,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "assistant_source": "",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [
+          {
+            "assistant": null,
+            "provider_replay": null,
+            "tool_calls": [
+              {
+                "id": "saved-lookup",
+                "name": "lookup",
+                "arguments_json": "{}",
+                "provider_result": null
+              }
+            ],
+            "tool_results": [
+              {
+                "tool_call_id": "saved-lookup",
+                "tool_name": "lookup",
+                "status": "success",
+                "output": "saved lookup result",
+                "output_handle": null,
+                "preview": null,
+                "output_bytes": 19,
+                "stored_output_bytes": 19,
+                "truncated": false,
+                "provider_native": false,
+                "review_feedback": false,
+                "created_at_ms": 1796905952023,
+                "permission_feedback": [],
+                "committed_file_presentation": null,
+                "command_output_replay": null,
+                "command_process_presentation": null,
+                "terminal_action_presentation": null
+              }
+            ]
+          }
+        ],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "retrying_request",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 0,
+      "outstanding_reservation": true
+    },
+    "base": 6,
+    "steps": 1,
+    "model": "snapshot/model"
+  },
+  {
+    "v": 1,
+    "seq": 10,
+    "turn": 2,
+    "type": "turn_yielded"
+  }
+]

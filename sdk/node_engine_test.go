@@ -35,7 +35,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 18; run++ {
+	for run := 0; run < 21; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -71,6 +71,15 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 17 {
 			scenario = "journalSnapshot"
+		}
+		if run == 20 {
+			scenario = "journalFull"
+		}
+		if run == 18 {
+			scenario = "journalIntent"
+		}
+		if run == 19 {
+			scenario = "journalResult"
 		}
 		if run == 16 {
 			scenario = "hostTools"
@@ -127,13 +136,17 @@ func TestNodeEngineTurns(t *testing.T) {
 				return nil, err
 			}
 			requests++
-			if scenario == "journalSnapshot" {
-				for _, text := range []string{"Continue snapshot work", "saved lookup result", "Baseline prompt", "Finished baseline"} {
+			if strings.HasPrefix(scenario, "journal") {
+				result := "saved lookup result"
+				if scenario == "journalIntent" {
+					result = "may have partly run"
+				}
+				for _, text := range []string{"Continue snapshot work", result, "Baseline prompt", "Finished baseline"} {
 					if bytes.Count(body, []byte(text)) != 1 {
 						t.Errorf("resumed request missing or repeating %q", text)
 					}
 				}
-				if bytes.Contains(body, []byte("Resuming from unexpected session interruption.")) {
+				if scenario == "journalSnapshot" && bytes.Contains(body, []byte("Resuming from unexpected session interruption.")) {
 					t.Error("yielded turn counted as a crash")
 				}
 				return response(r, `{"choices":[{"delta":{"content":"Resumed on gx."},"finish_reason":"stop"}]}`), nil

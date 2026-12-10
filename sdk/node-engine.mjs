@@ -115,7 +115,7 @@ export class FxJournalVersionError extends Error {
 }
 
 // Use the same client over a native stream or an editor transport.
-export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot }) {
+export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot, journalRecords }) {
   let registry;
   const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '', model: model ?? '' };
   const requests = new Map();
@@ -259,6 +259,18 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     if (resizeImage !== undefined && typeof resizeImage !== 'function') throw new TypeError('resizeImage must be a function');
     if (writeCheckpointImage !== undefined && typeof writeCheckpointImage !== 'function') throw new TypeError('writeCheckpointImage must be a function');
     if (initialCheckpoint !== undefined && journalSnapshot !== undefined) throw new TypeError('specify either checkpoint or journalSnapshot');
+    let records;
+    if (journalRecords !== undefined) {
+      if (sessionId || initialCheckpoint !== undefined || !Array.isArray(journalRecords)) throw new TypeError('journalRecords requires an array and a fresh session');
+      let size = 0;
+      records = journalRecords.map(record => {
+        if (!(record instanceof ArrayBuffer || ArrayBuffer.isView(record))) throw new TypeError('expected journal record bytes');
+        const bytes = record instanceof ArrayBuffer ? Buffer.from(record) : Buffer.from(record.buffer, record.byteOffset, record.byteLength);
+        size += bytes.length;
+        if (size > 4 * 1024 * 1024) throw new RangeError('journal records are too large');
+        return bytes.toString('base64');
+      });
+    }
     const initial = journalSnapshot === undefined ? initialCheckpoint : journalSnapshot;
     let bytes;
     if (initial !== undefined) {
@@ -276,8 +288,8 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     if (info.agentInfo?.version) checkpointMeta.libfxVersion = 'gx/' + info.agentInfo.version;
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId, ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
     if (!sessionId) sessionId = session.sessionId;
-    if (bytes !== undefined) {
-      const { checkpointMeta: saved } = await request(journalSnapshot === undefined ? 'libfx/restore' : 'libfx/restore_snapshot', { sessionId, checkpoint: bytes });
+    if (bytes !== undefined || records?.length) {
+      const { checkpointMeta: saved } = await request(journalSnapshot === undefined && records === undefined ? 'libfx/restore' : 'libfx/restore_snapshot', { sessionId, checkpoint: bytes, journalRecords: records });
       if (saved) {
         const changed = Object.keys(checkpointMeta).filter(key => saved[key] && saved[key] !== checkpointMeta[key]);
         if (changed.length) emit('checkpoint.mismatch', { sessionId, changed, saved, current: { ...checkpointMeta } });

@@ -501,6 +501,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	var a struct {
 		ImageWindow                    json.RawMessage
 		NamedImages                    bool
+		JournalRecords                 [][]byte
 		Checkpoint                     []byte
 		CheckpointMeta                 json.RawMessage
 		ID, Text                       string
@@ -753,7 +754,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if p.Method == "libfx/restore" || p.Method == "libfx/restore_snapshot" {
 			restore := v.a.Session.RestoreEngineCheckpointWithImages
 			if p.Method == "libfx/restore_snapshot" {
-				restore = v.a.Session.RestoreJournalSnapshot
+				restore = func(data []byte, readImage func(string) ([]byte, error)) error {
+					return v.a.Session.RestoreJournal(data, a.JournalRecords, readImage)
+				}
 			}
 			if err := restore(a.Checkpoint, s.opts.ReadCheckpointImage); err != nil {
 				if errors.Is(err, session.ErrNewerEngineFormat) {
