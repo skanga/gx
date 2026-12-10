@@ -78,6 +78,28 @@ func readBoolSetting(root, name string) (bool, bool, string, error) {
 	return false, false, "", invalid
 }
 
+// PromptHistoryEnabled includes the legacy gx preference and the current
+// workspace override. An unreadable preference disables history for the run.
+func PromptHistoryEnabled(root, repo string) (bool, error) {
+	values, _, err := ProfileFlags(root, repo)
+	if err != nil {
+		return false, err
+	}
+	return values["prompt_history.enabled"], nil
+}
+
+func SetPromptHistory(root string, value *bool) (bool, error) {
+	changed, err := setProfileFlag(root, "prompt_history", "enabled", value, true)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Lstat(filepath.Join(root, HistorySetting)); errors.Is(err, os.ErrNotExist) {
+		return changed, nil
+	}
+	retired, err := SetBoolSetting(root, HistorySetting, nil)
+	return changed || retired, err
+}
+
 func SetBoolSetting(root, name string, enabled *bool) (bool, error) {
 	return setBoolSetting(root, name, enabled, "")
 }
@@ -194,7 +216,6 @@ type SettingsLayer struct {
 	Routing                 GatewayRouting
 	Ultrafast               *bool
 	Sound                   map[string]bool
-	StatusLine              map[string]bool
 	EffortWarning           string
 	Effort                  string
 	EnabledMCP, DisabledMCP []string
@@ -209,18 +230,19 @@ type settingsLayer struct {
 	FirstToolChoice json.RawMessage `json:"first_call_tool_choice"`
 	ReviewModel     json.RawMessage `json:"review_model"`
 	RoutingSettings
-	Sound       json.RawMessage `json:"sound"`
-	Permission  json.RawMessage `json:"permission"`
-	Ultrafast   *bool           `json:"ultrafast_mode"`
-	StatusLine  json.RawMessage `json:"status_line"`
-	Directories json.RawMessage `json:"additional_directories"`
-	Effort      json.RawMessage `json:"effort"`
-	EnabledMCP  []string        `json:"enabledMcpjsonServers"`
-	DisabledMCP []string        `json:"disabledMcpjsonServers"`
-	AllMCP      bool            `json:"enableAllProjectMcpServers"`
-	Placement   json.RawMessage `json:"tool_placement"`
-	Limits      json.RawMessage `json:"context_limits"`
-	Authorities json.RawMessage `json:"skill_symlink_authorities"`
+	Sound         json.RawMessage `json:"sound"`
+	Permission    json.RawMessage `json:"permission"`
+	Ultrafast     *bool           `json:"ultrafast_mode"`
+	PromptHistory json.RawMessage `json:"prompt_history"`
+	StatusLine    json.RawMessage `json:"status_line"`
+	Directories   json.RawMessage `json:"additional_directories"`
+	Effort        json.RawMessage `json:"effort"`
+	EnabledMCP    []string        `json:"enabledMcpjsonServers"`
+	DisabledMCP   []string        `json:"disabledMcpjsonServers"`
+	AllMCP        bool            `json:"enableAllProjectMcpServers"`
+	Placement     json.RawMessage `json:"tool_placement"`
+	Limits        json.RawMessage `json:"context_limits"`
+	Authorities   json.RawMessage `json:"skill_symlink_authorities"`
 }
 
 func SettingsJSON(storage string) (json.RawMessage, error) {
@@ -296,10 +318,6 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 		origin := []string{"global", "workspace"}[index]
 		entry := SettingsLayer{FirstToolChoice: layer.FirstToolChoice, ReviewModel: layer.ReviewModel, Routing: layer.RoutingSettings.Effective(), Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
 		entry.Sound, err = soundFields(layer.Sound)
-		if err != nil {
-			return nil, err
-		}
-		entry.StatusLine, err = statusLineFields(layer.StatusLine, index == 0)
 		if err != nil {
 			return nil, err
 		}
@@ -535,17 +553,21 @@ func migrateWorkspaceBool(storage, key string, doc map[string]any) (bool, error)
 	if !changed || key == MessageBackground || key == RexSessionRename {
 		return changed, nil
 	}
+	return true, backupMigratedPreference(storage, key)
+}
+
+func backupMigratedPreference(storage, key string) error {
 	// editSettings still holds the profile writer lock. Keep the original
 	// bytes recoverable before committing any removals.
 	original, err := SettingsJSON(storage)
 	if err != nil {
-		return false, err
+		return err
 	}
 	dir, err := settingsBackupDir(storage)
 	if err != nil {
-		return false, err
+		return err
 	}
-	return true, replaceFile(filepath.Join(dir, "settings.json.preference-migration."+key+".json"), original)
+	return replaceFile(filepath.Join(dir, "settings.json.preference-migration."+key+".json"), original)
 }
 
 func SetJSONBoolSetting(root, key string, value *bool) (bool, error) {
@@ -745,18 +767,12 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 	if err != nil || !changed {
 		return false, err
 	}
-	data, err := json.MarshalIndent(obj, "", "  ")
+	data, err := encodeSettings(original, obj)
 	if err != nil {
 		return false, err
 	}
 	if len(data)+1 > maxSettingsBytes {
-		data, err = json.Marshal(obj)
-		if err != nil {
-			return false, err
-		}
-		if len(data)+1 > maxSettingsBytes {
-			return false, ErrSettingsTooLarge
-		}
+		return false, ErrSettingsTooLarge
 	}
 	if original != nil {
 		_ = copySettings(root, "backup", original, 5)

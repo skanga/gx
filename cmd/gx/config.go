@@ -41,6 +41,14 @@ var inspectedSettings = map[string]string{
 	"yolo_acknowledged":          "gx manages it",
 }
 
+func configLaunchDir() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(cwd)
+}
+
 func storedConfigEntries(root, key string, global, workspace bool) ([]configEntry, error) {
 	raw, err := profile.SettingsJSON(root)
 	if err != nil || raw == nil {
@@ -50,11 +58,7 @@ func storedConfigEntries(root, key string, global, workspace bool) ([]configEntr
 	if err := json.Unmarshal(raw, &layers); err != nil {
 		return nil, err
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	repo, err := filepath.EvalSymlinks(repositoryRoot(cwd))
+	repo, err := configLaunchDir()
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +78,9 @@ func storedConfigEntries(root, key string, global, workspace bool) ([]configEntr
 			children := false
 			for child, childValue := range objectFields(value) {
 				children = true
+				if name == "prompt_history" && child != "enabled" || name == "status_line" && !slices.Contains([]string{"context", "session", "workspace"}, child) {
+					continue
+				}
 				add(name+"."+child, childValue)
 			}
 			if children || (key != "" && name != key && !strings.HasPrefix(name, key+".")) {
@@ -89,12 +96,67 @@ func storedConfigEntries(root, key string, global, workspace bool) ([]configEntr
 			entries = append(entries, configEntry{Key: name, Value: v, Origin: layer.origin, Workspace: layer.workspace, File: configSettingsPath(root)})
 		}
 		for name, value := range objectFields(layer.raw) {
-			if _, ok := inspectedSettings[name]; (ok || profile.WorkspaceBoolPreference(name)) && name != "permission_mode" && (key == "" || name == key || strings.HasPrefix(key, name+".")) {
+			if _, ok := inspectedSettings[name]; (ok || profile.WorkspaceBoolPreference(name) || name == "status_line" || name == "prompt_history") && name != "permission_mode" && (key == "" || name == key || strings.HasPrefix(key, name+".")) {
 				add(name, value)
 			}
 		}
 	}
 	return entries, nil
+}
+
+// Effective gets retain first-seen key order and label each value with the
+// highest layer that supplied it. Missing fields follow in default order.
+func effectiveFlagEntries(entries []configEntry, key string, values map[string]bool) []configEntry {
+	keys := []string{"status_line.context", "status_line.session", "status_line.workspace"}
+	if key == historyKey || key == "prompt_history" {
+		keys = []string{historyKey}
+	}
+	order := make([]string, 0, len(keys))
+	for _, e := range entries {
+		if !slices.Contains(order, e.Key) {
+			order = append(order, e.Key)
+		}
+	}
+
+	for _, k := range keys {
+		if (key == k || strings.HasPrefix(k, key+".")) && !slices.Contains(order, k) {
+			order = append(order, k)
+		}
+	}
+	result := make([]configEntry, 0, len(order))
+	for _, k := range order {
+		value := values[k]
+		selected := configEntry{Key: k, Value: value, Origin: "default"}
+		for _, e := range entries {
+			if e.Key != k {
+				continue
+			}
+			if !slices.Contains(keys, k) {
+				selected = e
+				continue
+			}
+			if v, ok := configBoolValue(e.Value); ok && v == value {
+				selected = e
+			}
+		}
+		result = append(result, selected)
+	}
+	return result
+}
+
+func configBoolValue(value any) (bool, bool) {
+	switch raw := value.(type) {
+	case bool:
+		return raw, true
+	case json.RawMessage:
+		switch string(raw) {
+		case "true":
+			return true, true
+		case "false":
+			return false, true
+		}
+	}
+	return false, false
 }
 
 func configSettingsPath(root string) string {
@@ -107,11 +169,7 @@ func configSettingsPath(root string) string {
 // Preserve the order and values from the settings file for scoped reads.
 // Effective reads replace malformed switches with their boolean defaults.
 func experimentalConfigEntries(root, key string, effective, global, workspace bool) ([]configEntry, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	repo, err := filepath.EvalSymlinks(cwd)
+	repo, err := configLaunchDir()
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +408,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	head, _, _ := strings.Cut(key, ".")
 	owner, inspected := inspectedSettings[head]
-	if len(words) > 1 && !inspected && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.ReviewModelSetting && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && !experimentalKey && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
+	if len(words) > 1 && key != "prompt_history" && !inspected && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.ReviewModelSetting && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && !experimentalKey && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
 			known := configKeys(false)
@@ -387,7 +445,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
-		if key == "" || inspected || profile.WorkspaceBoolPreference(key) {
+		if key == "" || inspected || statusKey || key == "prompt_history" || key == historyKey || profile.WorkspaceBoolPreference(key) {
 			rawEntries, err := storedConfigEntries(root, key, global, workspace)
 			if err != nil {
 				return err
@@ -600,7 +658,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		}
 		if !workspace {
 			for _, k := range []string{"context", "fast_mode", historyKey} {
-				if key != "" && key != k {
+				if key != "" && key != k && !(key == "prompt_history" && k == historyKey) {
 					continue
 				}
 				name := settingFile(k)
@@ -609,7 +667,14 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					return err
 				}
 				if set {
-					entries = append(entries, configEntry{k, value, "global", filepath.Join(root, name), "", ""})
+					entry := configEntry{k, value, "global", filepath.Join(root, name), "", ""}
+					if k == historyKey {
+						if !slices.ContainsFunc(entries, func(e configEntry) bool { return e.Key == k && e.Origin == "global" }) {
+							entries = append([]configEntry{entry}, entries...)
+						}
+					} else {
+						entries = append(entries, entry)
+					}
 				}
 			}
 		}
@@ -653,7 +718,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		if key == "" || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || statusKey || soundKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+		if key == "" || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || soundKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return err
@@ -693,13 +758,6 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				if (key == "" || key == profile.UltrafastSetting) && layer.Ultrafast != nil {
 					entry.Key, entry.Value = profile.UltrafastSetting, *layer.Ultrafast
 					entries = append(entries, entry)
-				}
-				for _, k := range slices.Sorted(maps.Keys(layer.StatusLine)) {
-					full := "status_line." + k
-					if key == "" || key == "status_line" || key == full {
-						entry.Key, entry.Value = full, layer.StatusLine[k]
-						entries = append(entries, entry)
-					}
 				}
 				for _, k := range slices.Sorted(maps.Keys(layer.Sound)) {
 					full := "sound." + k
@@ -760,6 +818,22 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
+		if op == "get" && !global && !workspace && (statusKey || key == historyKey || key == "prompt_history") {
+			repo, err := configLaunchDir()
+			if err != nil {
+				return err
+			}
+			values, malformed, err := profile.ProfileFlags(root, repo)
+			if err != nil {
+				return err
+			}
+			if !asJSON {
+				for _, layer := range malformed {
+					fmt.Fprintln(os.Stderr, "gx: config "+layer+": malformed_settings")
+				}
+			}
+			entries = effectiveFlagEntries(entries, key, values)
+		}
 		if op == "get" && soundKey && !global && !workspace {
 			defaults := profile.DefaultSound().Fields()
 			for _, k := range slices.Sorted(maps.Keys(defaults)) {
@@ -809,7 +883,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					}
 				}
 				entries = unique
-			} else if experimentalKey || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
+			} else if key == "prompt_history" || experimentalKey || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -853,7 +927,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
+			if op == "list" || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)
@@ -903,6 +977,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	if key == "sound" {
 		return fail("RefusedConfigSetting", "set sound.attention_required, sound.max, or sound.turn_end")
+	}
+	if key == "prompt_history" {
+		return fail("RefusedConfigSetting", "can't change prompt_history with gx config; set prompt_history.enabled")
 	}
 	if key == "status_line" {
 		return fail("RefusedConfigSetting", "set status_line.context, status_line.session, or status_line.workspace")
@@ -1046,8 +1123,11 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		if soundKey {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetSoundField(root, strings.TrimPrefix(key, "sound."), enabled)
+		} else if key == historyKey {
+			file = configSettingsPath(root)
+			changed, err = profile.SetPromptHistory(root, enabled)
 		} else if statusKey {
-			file = filepath.Join(root, profile.SettingsFile)
+			file = configSettingsPath(root)
 			changed, err = profile.SetStatusLine(root, strings.TrimPrefix(key, "status_line."), enabled)
 		} else if key == "provider_strict" || experimentalKey || key == profile.AutoUpgrade || key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
 			file = filepath.Join(root, profile.SettingsFile)

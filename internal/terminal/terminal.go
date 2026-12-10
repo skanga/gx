@@ -1695,7 +1695,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.print("Rex session naming disabled: " + err.Error() + "\n")
 		t.rexSessionRename = false
 	}
-	historyEnabled, _, err := profile.BoolSetting(t.Storage, profile.HistorySetting)
+	historyEnabled, err := profile.PromptHistoryEnabled(t.Storage, t.Repo)
 	if err != nil {
 		t.print("Prompt history disabled: " + err.Error() + "\n")
 	}
@@ -4277,7 +4277,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					if key == "history" {
 						v := !historyEnabled
 						err = t.changeSetting("settings", "prompt_history", onOff(historyEnabled), onOff(v), "setting", func() error {
-							if _, err := profile.SetBoolSetting(t.Storage, profile.HistorySetting, &v); err != nil {
+							if _, err := profile.SetPromptHistory(t.Storage, &v); err != nil {
 								return err
 							}
 							historyEnabled = v

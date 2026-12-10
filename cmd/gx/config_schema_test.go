@@ -533,3 +533,51 @@ func TestConfigReadFailures(t *testing.T) {
 	run(0, "list", "--workspace", "--json")
 	run(0, "list", "--global", "--json")
 }
+
+func TestGroupedConfigAndHistoryMigration(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	raw := fmt.Sprintf(`{"status_line":{"workspace":true},"prompt_history":{"enabled":true},"workspaces":{%q:{"status_line":{"workspace":false,"session":true},"prompt_history":{"enabled":false}}}}`, dir)
+	path := filepath.Join(home, "settings.json")
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "config"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v %s", args, err, out)
+		}
+		return string(out)
+	}
+	if got := run("get", "status_line"); got != "status_line.workspace=true\nstatus_line.session=true\nstatus_line.context=false\n" {
+		t.Fatal(got)
+	}
+	if got := run("get", "status_line.workspace", "--workspace"); got != "false\n" {
+		t.Fatal(got)
+	}
+	if got := run("get", "prompt_history"); got != "prompt_history.enabled=false\n" {
+		t.Fatal(got)
+	}
+	run("set", "prompt_history.enabled", "true")
+	if got := run("get", "prompt_history"); got != "prompt_history.enabled=true\n" {
+		t.Fatal(got)
+	}
+	prev, err := os.ReadFile(filepath.Join(home, "backups", "settings.json.preference-migration.prompt_history_enabled.json"))
+	if err != nil || string(prev) != raw {
+		t.Fatalf("migration snapshot: %s %v", prev, err)
+	}
+	run("unset", "prompt_history.enabled")
+	if err := os.WriteFile(filepath.Join(home, "prompt-history.enabled"), []byte("false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("get", "prompt_history"); got != "prompt_history.enabled=false\n" {
+		t.Fatal(got)
+	}
+	run("set", "prompt_history.enabled", "true")
+	if _, err := os.Stat(filepath.Join(home, "prompt-history.enabled")); !os.IsNotExist(err) {
+		t.Fatalf("legacy history preference: %v", err)
+	}
+}

@@ -102,3 +102,16 @@ func TestMalformedSettingsCopies(t *testing.T) {
 		t.Fatal(recovered)
 	}
 }
+
+func TestEncodeSettingsKeepsExistingMemberOrder(t *testing.T) {
+	original := []byte(`{"z":[{"y":1,"a":2},false],"q":{},"old":0,"b":1}`)
+	doc := map[string]any{
+		"z": []any{map[string]any{"y": 3, "a": 2}, map[string]any{"k": 1}, false},
+		"q": []any{true}, "b": map[string]any{"new": "value"}, "added": 42,
+	}
+	got, err := encodeSettings(original, doc)
+	want := `{"z":[{"y":3,"a":2},{"k":1},false],"q":[true],"b":{"new":"value"},"added":42}`
+	if err != nil || string(got) != want {
+		t.Fatalf("encoded %s: %v", got, err)
+	}
+}
