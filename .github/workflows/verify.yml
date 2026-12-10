@@ -54,14 +54,17 @@ jobs:
   race:
     name: Race tests / linux-amd64
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      # CLI tests spawn hundreds of race-instrumented subprocesses.
+      GORACE: atexit_sleep_ms=0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test -race -count=1 ./...
+      - run: go test -race -timeout=20m -count=1 ./...
 
   binaries:
     name: Build / ${{ matrix.goos }}-${{ matrix.goarch }}
