@@ -541,7 +541,7 @@ func WorkspacePreferenceEnabled(storage, repo, key string) (bool, error) {
 	return enabled, nil
 }
 
-func migrateWorkspaceBool(storage, key string, doc map[string]any) (bool, error) {
+func removeWorkspaceOverrides(key string, doc map[string]any) bool {
 	workspaces, _ := doc["workspaces"].(map[string]any)
 	changed := false
 	for path, raw := range workspaces {
@@ -555,6 +555,11 @@ func migrateWorkspaceBool(storage, key string, doc map[string]any) (bool, error)
 		}
 		changed = true
 	}
+	return changed
+}
+
+func migrateWorkspaceBool(storage, key string, doc map[string]any) (bool, error) {
+	changed := removeWorkspaceOverrides(key, doc)
 	if !changed || key == CacheWarming || key == MessageBackground || key == RexSessionRename {
 		return changed, nil
 	}

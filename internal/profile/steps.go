@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"gx/internal/filelock"
+	"gx/internal/jsonwire"
 )
 
 const StepSetting = "max_agent_steps"
@@ -54,7 +56,7 @@ func ParseLimit(key, raw string) (uint64, bool) {
 	}
 }
 
-func SavedLimit(root, key string) (uint64, bool, error) {
+func legacyLimit(root, key string) (uint64, bool, error) {
 	path := filepath.Join(root, key)
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -75,32 +77,132 @@ func SavedLimit(root, key string) (uint64, bool, error) {
 	return 0, false, fmt.Errorf("invalid saved setting %s", key)
 }
 
-func SaveLimit(root, key string, value *uint64) (bool, error) {
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return false, err
+var numericKeys = [...]string{StepSetting, ToolBytesSetting, CompactSetting}
+
+type LimitEntry struct {
+	Key, Origin, File, Workspace string
+	Raw                          json.RawMessage
+}
+
+// LimitEntries returns global then workspace values. Inspection retains invalid
+// values, while runtime callers skip a layer with invalid numeric settings.
+func LimitEntries(root, repo, key string, effective bool) ([]LimitEntry, error) {
+	read := StoredSettingsJSON
+	if effective {
+		read = SettingsJSON
 	}
-	path := filepath.Join(root, key)
-	lock, err := filelock.Try(path + ".lock")
+	raw, err := read(root)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	defer lock.Close()
-	n, set, err := SavedLimit(root, key)
-	if err != nil {
-		return false, err
-	}
-	if value == nil {
-		if !set {
-			return false, nil
+	var doc struct{ Workspaces map[string]json.RawMessage }
+	if len(raw) != 0 {
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, err
 		}
-		if err = os.Remove(path); err != nil {
+	}
+	repo = WorkspaceKey(doc.Workspaces, repo)
+	var entries []LimitEntry
+	for _, layer := range []struct {
+		origin, workspace string
+		raw               json.RawMessage
+	}{
+		{"global", "", raw}, {"workspace", repo, doc.Workspaces[repo]},
+	} {
+		start := len(entries)
+		seen := map[string]bool{}
+		valid := true
+		for k, v := range jsonwire.ObjectFields(layer.raw) {
+			if !NumericSetting(k) {
+				continue
+			}
+			seen[k] = true
+			if _, ok := ParseLimit(k, string(v)); !ok {
+				valid = false
+			}
+			if key == "" || key == k {
+				entries = append(entries, LimitEntry{Key: k, Raw: v, File: SettingsFile, Origin: layer.origin, Workspace: layer.workspace})
+			}
+		}
+		if effective && !valid {
+			entries = entries[:start]
+		}
+		if layer.origin == "global" {
+			for _, k := range numericKeys {
+				if seen[k] || key != "" && key != k {
+					continue
+				}
+				n, set, err := legacyLimit(root, k)
+				if err != nil {
+					return nil, err
+				}
+				if set {
+					entries = append(entries, LimitEntry{Key: k, Raw: json.RawMessage(strconv.FormatUint(n, 10)), File: k, Origin: "global"})
+				}
+			}
+		}
+	}
+	return entries, nil
+}
+
+func SaveLimit(root, key string, value *uint64) (bool, error) {
+	path := filepath.Join(root, key)
+	_, legacy, err := legacyLimit(root, key)
+	if err != nil {
+		return false, err
+	}
+	if legacy {
+		// Coordinate the migration with versions that still write the sidecar.
+		lock, err := filelock.Try(path + ".lock")
+		if err != nil {
 			return false, err
 		}
-		return true, filelock.SyncDir(root)
+		defer lock.Close()
+		_, legacy, err = legacyLimit(root, key)
+		if err != nil {
+			return false, err
+		}
 	}
-	if set && *value == n {
-		return false, nil
+	removeLegacy := func() error {
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		legacy = false
+		return filelock.SyncDir(root)
 	}
-	err = replaceFile(path, []byte(strconv.FormatUint(*value, 10)+"\n"))
-	return err == nil, err
+	changed, err := editSettings(root, nil, value != nil, func(doc map[string]any) (bool, error) {
+		old, exists := doc[key]
+		migrated := removeWorkspaceOverrides(key, doc)
+		changed := exists || migrated
+		if value == nil {
+			delete(doc, key)
+		} else {
+			number := json.Number(strconv.FormatUint(*value, 10))
+			doc[key] = number
+			changed = old != number || migrated
+		}
+		for _, k := range numericKeys {
+			if v, exists := doc[k]; exists {
+				number, _ := v.(json.Number)
+				if _, ok := ParseLimit(k, number.String()); !ok {
+					return false, ErrInvalidSettingsFormat
+				}
+			}
+		}
+		// Removing a shadowed legacy file first keeps its old value from
+		// reappearing if the process exits just after committing the JSON.
+		if value == nil && exists && legacy {
+			if err := removeLegacy(); err != nil {
+				return false, err
+			}
+		}
+		return changed, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if legacy {
+		return true, removeLegacy()
+	}
+	return changed, nil
 }

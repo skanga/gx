@@ -56,19 +56,6 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Fatal("schema command wrote to profile", err)
 	}
-	for _, key := range []string{"max_agent_steps", "max_tool_result_bytes"} {
-		run(0, "config", "set", key, "4_294_967_295")
-		if got := run(2, "config", "set", key, "4294967296", "--json"); !strings.Contains(got, "InvalidConfigValue") {
-			t.Fatal(got)
-		}
-		if got := run(2, "ask", "--config", key+"=4294967296", "hello"); !strings.Contains(got, "invalid value for "+key) {
-			t.Fatal(got)
-		}
-		if got := run(0, "config", "get", key); strings.TrimSpace(got) != "4294967295" {
-			t.Fatal(got)
-		}
-		run(0, "config", "unset", key)
-	}
 	if got := run(0, "config", "get", "first_call_tool_choice", "--json"); !strings.Contains(got, `"origin":"default"`) || !strings.Contains(got, `"value":"auto"`) {
 		t.Fatal(got)
 	}
@@ -123,6 +110,19 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 		}
 		run(1, "config", "get", "session_titles", "--workspace", "--json")
 		run(0, "config", "unset", "session_titles")
+	}
+	for _, key := range []string{"max_agent_steps", "max_tool_result_bytes"} {
+		run(0, "config", "set", key, "4_294_967_295")
+		if got := run(2, "config", "set", key, "4294967296", "--json"); !strings.Contains(got, "InvalidConfigValue") {
+			t.Fatal(got)
+		}
+		if got := run(2, "ask", "--config", key+"=4294967296", "hello"); !strings.Contains(got, "invalid value for "+key) {
+			t.Fatal(got)
+		}
+		if got := run(0, "config", "get", key); strings.TrimSpace(got) != "4294967295" {
+			t.Fatal(got)
+		}
+		run(0, "config", "unset", key)
 	}
 	for _, key := range []string{"sandbox_team", "sandbox_project"} {
 		run(1, "config", "get", key)
@@ -768,5 +768,66 @@ func TestInvalidShortcutInspectionAndRepair(t *testing.T) {
 	run(0, "unset", "shortcuts.ctrl+u")
 	if out := run(0, "get", "shortcuts.alt+m"); out != "/model\n" {
 		t.Fatal(out)
+	}
+}
+
+func TestNumericProfileSettings(t *testing.T) {
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_MAX_AGENT_STEPS=")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v %s", args, err, out)
+		}
+		return string(out)
+	}
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy := filepath.Join(home, "max_agent_steps")
+	write(legacy, "11\n")
+	if got := run("config", "get", "max_agent_steps"); strings.TrimSpace(got) != "11" {
+		t.Fatal(got)
+	}
+	path := filepath.Join(home, "settings.json")
+	data, err := json.Marshal(map[string]any{"max_agent_steps": 5, "workspaces": map[string]any{repo: map[string]any{"max_agent_steps": 8, "max_tool_result_bytes": 4096}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(path, string(data))
+	write(filepath.Join(repo, ".gx.json"), `{"max_agent_steps":3}`)
+	for _, step := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"config", "get", "max_agent_steps", "--global", "--json"}, `"value":5`},
+		{[]string{"config", "get", "max_agent_steps", "--workspace", "--json"}, `"value":8`},
+		{[]string{"status", "--json"}, `"agent_step_limit":8`},
+		{[]string{"config", "set", "max_agent_steps", "9", "--json"}, `"file":"$GX_HOME/settings.json"`},
+		{[]string{"status", "--json"}, `"agent_step_limit":9`},
+		{[]string{"config", "get", "max_tool_result_bytes", "--workspace", "--json"}, `"value":4096`},
+	} {
+		got := run(step.args...)
+		if !strings.Contains(got, step.want) {
+			t.Fatalf("%v: %s", step.args, got)
+		}
+	}
+	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("legacy file after migration: %v", err)
+	}
+	write(legacy, "12\n")
+	run("config", "unset", "max_agent_steps")
+	if got := run("config", "get", "max_agent_steps"); strings.TrimSpace(got) != "3" {
+		t.Fatal(got)
 	}
 }

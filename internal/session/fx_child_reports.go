@@ -77,10 +77,12 @@ func (f fxFamily) restoreReports(state *snapshot, source, parent string) error {
 		return nil
 	}
 	limit := uint64(profile.DefaultToolBytes)
-	if saved, ok, err := profile.SavedLimit(filepath.Dir(filepath.Dir(source)), profile.ToolBytesSetting); err != nil {
+	settings, err := profile.LimitEntries(filepath.Dir(filepath.Dir(source)), state.workspace(), profile.ToolBytesSetting, true)
+	if err != nil {
 		return err
-	} else if ok {
-		limit = saved
+	}
+	for _, entry := range settings {
+		limit, _ = profile.ParseLimit(entry.Key, string(entry.Raw))
 	}
 	var ordered []fxPendingReport
 	for _, r := range f.pending {

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"gx/internal/gateway"
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/schemas"
@@ -85,7 +86,7 @@ func storedConfigEntries(root, key string, global, workspace, effective bool) ([
 				return
 			}
 			children := false
-			for child, childValue := range objectFields(value) {
+			for child, childValue := range jsonwire.ObjectFields(value) {
 				children = true
 				if name == "prompt_history" && child != "enabled" || name == "status_line" && !slices.Contains([]string{"context", "session", "workspace"}, child) {
 					continue
@@ -108,7 +109,7 @@ func storedConfigEntries(root, key string, global, workspace, effective bool) ([
 		if !effective && profile.HasRetiredSkillMatch(layer.raw) {
 			refusedKeys = configKeys(false)
 		}
-		for name, value := range objectFields(layer.raw) {
+		for name, value := range jsonwire.ObjectFields(layer.raw) {
 			if name == "$schema" || name == "workspaces" {
 				continue
 			}
@@ -251,7 +252,7 @@ func experimentalConfigEntries(root, key string, effective, global, workspace bo
 		var add func(string, json.RawMessage)
 		add = func(k string, raw json.RawMessage) {
 			hasChildren := false
-			for child, value := range objectFields(raw) {
+			for child, value := range jsonwire.ObjectFields(raw) {
 				hasChildren = true
 				add(k+"."+child, value)
 			}
@@ -281,7 +282,7 @@ func experimentalConfigEntries(root, key string, effective, global, workspace bo
 			}
 		}
 		empty := true
-		for leaf, value := range objectFields(layer.Raw) {
+		for leaf, value := range jsonwire.ObjectFields(layer.Raw) {
 			empty = false
 			k := "experimental." + leaf
 			if (key == "" || key == "experimental" || key == k) && (savedExperiment(k) || slices.Contains(experimentalConfigKeys, k)) {
@@ -669,17 +670,24 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			entries = append(entries, rows...)
 		}
 		if !global && !workspace && (key == "" || key == "context" || profile.NumericSetting(key)) {
-			settings, file, err := profile.ProjectSettings(".")
+			settings, file, err := profile.ProjectSettingsJSON(".")
 			if err != nil {
 				return fail("InvalidProjectConfig", err.Error())
 			}
-			raw := string(settings["context"])
-			if (key == "" || key == "context") && (raw == "true" || raw == "false") {
-				entries = append(entries, configEntry{"context", raw == "true", "project", file, "", ""})
-			}
-			for _, k := range []string{profile.StepSetting, profile.ToolBytesSetting} {
-				if value, ok := profile.ParseLimit(k, string(settings[k])); ok && (key == "" || key == k) {
-					entries = append(entries, configEntry{k, value, "project", file, "", ""})
+			for k, value := range jsonwire.ObjectFields(settings) {
+				if key != "" && key != k {
+					continue
+				}
+				raw := string(value)
+				switch k {
+				case "context":
+					if raw == "true" || raw == "false" {
+						entries = append(entries, configEntry{k, raw == "true", "project", file, "", ""})
+					}
+				case profile.StepSetting, profile.ToolBytesSetting:
+					if n, ok := profile.ParseLimit(k, raw); ok {
+						entries = append(entries, configEntry{k, n, "project", file, "", ""})
+					}
 				}
 			}
 		}
@@ -750,16 +758,29 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		for _, k := range []string{profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting} {
-			if workspace || (key != "" && key != k) {
-				continue
-			}
-			n, set, err := profile.SavedLimit(root, k)
+		if key == "" || profile.NumericSetting(key) {
+			repo, err := configLaunchDir()
 			if err != nil {
 				return err
 			}
-			if set {
-				entries = append(entries, configEntry{k, n, "global", filepath.Join(root, k), "", ""})
+			limits, err := profile.LimitEntries(root, repo, key, op == "get" && !workspace && !global)
+			if err != nil {
+				return err
+			}
+			for _, l := range limits {
+				if global && l.Origin != "global" || workspace && l.Origin != "workspace" {
+					continue
+				}
+				file := configSettingsPath(root)
+				if l.File != profile.SettingsFile {
+					file = filepath.Join(root, l.File)
+				}
+				entries = append(entries, configEntry{Key: l.Key, Value: l.Raw, Origin: l.Origin, File: file, Workspace: l.Workspace})
+			}
+		}
+		for _, k := range []string{profile.StepSetting, profile.CompactSetting} {
+			if workspace || (key != "" && key != k) {
+				continue
 			}
 			if name := profile.LimitEnv(k); name != "" && !global {
 				if v, ok := profile.ParseLimit(k, strings.TrimSpace(os.Getenv(name))); ok {
@@ -1139,6 +1160,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			limit = &n
 			value = n
 		}
+		file = configSettingsPath(root)
 		changed, err = profile.SaveLimit(root, key, limit)
 	} else {
 		var enabled *bool

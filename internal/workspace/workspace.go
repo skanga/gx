@@ -219,13 +219,20 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 		return nil, err
 	}
 	w.OmitInstructions = (!set && string(settings["context"]) == "false") || (set && !enabled)
+	limits, err := profile.LimitEntries(storage, primary, "", true)
+	if err != nil {
+		return nil, err
+	}
 	for _, key := range []string{profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting} {
-		n, set, err := profile.SavedLimit(storage, key)
-		if err != nil {
-			return nil, err
-		}
-		if !set && key != profile.CompactSetting {
+		var n uint64
+		var set bool
+		if key != profile.CompactSetting {
 			n, set = profile.ParseLimit(key, string(settings[key]))
+		}
+		for _, limit := range limits {
+			if limit.Key == key {
+				n, set = profile.ParseLimit(key, string(limit.Raw))
+			}
 		}
 		if name := profile.LimitEnv(key); name != "" {
 			if override, ok := profile.ParseLimit(key, strings.TrimSpace(os.Getenv(name))); ok {

@@ -1,8 +1,10 @@
 package jsonwire
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"iter"
 	"strings"
 )
 
@@ -48,4 +50,22 @@ func ValidWithinDepth(raw string, maxDepth int) bool {
 	}
 	_, err := d.Token()
 	return err == io.EOF
+}
+
+// ObjectFields iterates over the members of a JSON object in source order.
+func ObjectFields(raw json.RawMessage) iter.Seq2[string, json.RawMessage] {
+	return func(yield func(string, json.RawMessage) bool) {
+		d := json.NewDecoder(bytes.NewReader(raw))
+		if tok, _ := d.Token(); tok != json.Delim('{') {
+			return
+		}
+		for d.More() {
+			tok, err := d.Token()
+			key, ok := tok.(string)
+			var value json.RawMessage
+			if err != nil || !ok || d.Decode(&value) != nil || !yield(key, value) {
+				return
+			}
+		}
+	}
 }

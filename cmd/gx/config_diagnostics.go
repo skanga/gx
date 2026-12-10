@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"iter"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"gx/internal/jsonwire"
 	"gx/internal/profile"
 	"gx/schemas"
 )
@@ -45,24 +44,6 @@ func (u unknownSetting) String() string {
 		msg += " (did you mean " + suggestion + "?)"
 	}
 	return msg
-}
-
-// Preserve file order so adjacent diagnostics follow the settings being edited.
-func objectFields(raw json.RawMessage) iter.Seq2[string, json.RawMessage] {
-	return func(yield func(string, json.RawMessage) bool) {
-		d := json.NewDecoder(bytes.NewReader(raw))
-		if tok, _ := d.Token(); tok != json.Delim('{') {
-			return
-		}
-		for d.More() {
-			tok, err := d.Token()
-			key, ok := tok.(string)
-			var value json.RawMessage
-			if err != nil || !ok || d.Decode(&value) != nil || !yield(key, value) {
-				return
-			}
-		}
-	}
 }
 
 // Profile controls may appear in project files copied from another checkout.
@@ -112,7 +93,7 @@ func settingsWarnings(storage string) []string {
 		issues = append(issues, "config user: "+issue)
 	}
 	raw, file, _ := profile.ProjectSettingsJSON(".")
-	for key := range objectFields(raw) {
+	for key := range jsonwire.ObjectFields(raw) {
 		if projectSettingFix(key, file) != "" {
 			issues = append(issues, "config project: "+ignoredSettingDetail(key))
 		}
@@ -144,13 +125,13 @@ func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorks
 	names := append(schemas.PropertyNames(false, ""), schemas.PropertyNames(false, "workspace")...)
 	names = append(names, schemas.PropertyNames(true, "")...)
 	scan := func(raw json.RawMessage, file string, workspace *string) {
-		for key, value := range objectFields(raw) {
+		for key, value := range jsonwire.ObjectFields(raw) {
 			check(key, "", file, workspace, names)
 			fields := children[key]
 			if fields == nil {
 				continue
 			}
-			for sub := range objectFields(value) {
+			for sub := range jsonwire.ObjectFields(value) {
 				if key == "experimental" && (sub == "google" || sub == "mods") {
 					continue
 				}
@@ -175,9 +156,9 @@ func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorks
 				root = canonical
 			}
 			if !allWorkspaces {
-				root = profile.WorkspaceKey(maps.Collect(objectFields(layers.Workspaces)), root)
+				root = profile.WorkspaceKey(maps.Collect(jsonwire.ObjectFields(layers.Workspaces)), root)
 			}
-			for path, local := range objectFields(layers.Workspaces) {
+			for path, local := range jsonwire.ObjectFields(layers.Workspaces) {
 				if allWorkspaces || path == root {
 					scan(local, file, &path)
 				}
@@ -187,7 +168,7 @@ func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorks
 	if !globalOnly && !workspaceOnly {
 		project, name, _ := profile.ProjectSettingsJSON(cwd)
 		scan(project, name, nil)
-		for key := range objectFields(project) {
+		for key := range jsonwire.ObjectFields(project) {
 			if fix := projectSettingFix(key, name); fix != "" {
 				ignored = append(ignored, ignoredProjectSetting{name, key, fix})
 			}
@@ -239,7 +220,7 @@ func shortcutConfigEntries(storage, chord, field string, effective bool) ([]conf
 		}
 		entries = append(entries, configEntry{Key: key, Value: value, Origin: "global", File: configSettingsPath(storage)})
 	}
-	for name, value := range objectFields(doc.Shortcuts) {
+	for name, value := range jsonwire.ObjectFields(doc.Shortcuts) {
 		if chord != "" {
 			canonical, err := profile.ShortcutChord(name)
 			if err != nil || canonical != chord {
@@ -248,7 +229,7 @@ func shortcutConfigEntries(storage, chord, field string, effective bool) ([]conf
 		}
 		key := "shortcuts." + name
 		if len(value) > 0 && value[0] == '{' {
-			for prop, val := range objectFields(value) {
+			for prop, val := range jsonwire.ObjectFields(value) {
 				if field == "" || prop == field {
 					add(key+"."+prop, val)
 				}
