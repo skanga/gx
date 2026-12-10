@@ -308,8 +308,8 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 		return inputEvent{}, false
 	}
 	code, fields, _ := strings.Cut(sequence[2:len(sequence)-1], ";")
-	mods, event, _ := strings.Cut(fields, ":")
-	if event != "" && event != "1" && event != "2" {
+	mods, event, qualified := strings.Cut(fields, ":")
+	if qualified && event != "1" && event != "2" {
 		return inputEvent{}, false
 	}
 	if code == "27" {
@@ -318,11 +318,121 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 			return inputEvent{key: 27}, true
 		}
 	}
-	_, err := strconv.ParseUint(code, 10, 32)
-	return inputEvent{ignoredKey: true}, err == nil
+	n, err := strconv.ParseUint(code, 10, 32)
+	if err != nil {
+		return inputEvent{}, false
+	}
+	// Kitty assigns private codes to keypad characters. Caps Lock and
+	// Num Lock do not change what they type.
+	modifier := uint64(1)
+	if fields != "" {
+		modifier, err = strconv.ParseUint(mods, 10, 16)
+		if err != nil || modifier == 0 || modifier > 256 {
+			return inputEvent{ignoredKey: true}, true
+		}
+	}
+	bits := (modifier - 1) & 63
+	if bits <= 15 {
+		if name := kittyNavigation[n]; name != "" {
+			return inputEvent{key: navigationKey(name, int(bits))}, true
+		}
+		switch n {
+		case 57421:
+			return inputEvent{key: pageUp}, true
+		case 57422:
+			return inputEvent{key: pageDown}, true
+		case 57426:
+			switch {
+			case bits&8 != 0:
+				return inputEvent{key: 11}, true
+			case bits&6 != 0:
+				return inputEvent{key: deleteWordRight}, true
+			case bits == 0:
+				return inputEvent{key: del}, true
+			}
+		}
+	}
+	if n == 9 {
+		if bits&1 != 0 {
+			return inputEvent{key: backTab}, true
+		}
+		return inputEvent{key: 9}, true
+	}
+	if n == 127 {
+		switch {
+		case bits&8 != 0:
+			return inputEvent{key: 21}, true
+		case bits&6 != 0:
+			return inputEvent{key: deleteWordLeft}, true
+		default:
+			return inputEvent{key: 127}, true
+		}
+	}
+	if n == 13 || n == 57414 && bits <= 15 {
+		if bits&3 != 0 {
+			return inputEvent{key: 10}, true
+		}
+		return inputEvent{key: 13}, true
+	}
+	if bits <= 1 {
+		switch {
+		case n >= 57399 && n <= 57408:
+			return inputEvent{key: key('0' + n - 57399)}, true
+		case n >= 57409 && n <= 57413:
+			return inputEvent{key: key("./*-+"[n-57409])}, true
+		case n == 57415:
+			return inputEvent{key: '='}, true
+		}
+	}
+	return inputEvent{ignoredKey: true}, true
+}
+
+var kittyNavigation = map[uint64]string{
+	57352: "up", 57353: "down", 57417: "left", 57418: "right",
+	57419: "up", 57420: "down", 57423: "home", 57424: "end",
+}
+
+// The four columns give plain, Alt, Ctrl and Super movement. Shift extends
+// the resulting movement into a selection.
+var navigationMoves = map[string][4]key{
+	"left":  {left, wordLeft, wordLeft, home},
+	"right": {right, wordRight, wordRight, end},
+	"up":    {up, paragraphUp, up, draftStart},
+	"down":  {down, paragraphDown, down, draftEnd},
+	"home":  {home, home, draftStart, draftStart},
+	"end":   {end, end, draftEnd, draftEnd},
+}
+
+func navigationKey(name string, bits int) key {
+	column := 0
+	switch {
+	case bits&8 != 0:
+		column = 3
+	case bits&2 != 0:
+		column = 1
+	case bits&4 != 0:
+		column = 2
+	}
+	move := navigationMoves[name][column]
+	if bits&1 != 0 {
+		return kittySelection[move]
+	}
+	return move
+}
+
+var kittySelection = map[key]key{
+	left: selectLeft, right: selectRight, up: selectUp, down: selectDown,
+	home: selectHome, end: selectEnd, wordLeft: selectWordLeft, wordRight: selectWordRight,
+	draftStart: selectDraftStart, draftEnd: selectDraftEnd,
+	paragraphUp: selectParagraphUp, paragraphDown: selectParagraphDown,
 }
 
 var escapeKeys = map[string]key{
+	// SS3 reports from terminals in application-keypad mode.
+	"\x1bOp": '0', "\x1bOq": '1', "\x1bOr": '2', "\x1bOs": '3', "\x1bOt": '4',
+	"\x1bOu": '5', "\x1bOv": '6', "\x1bOw": '7', "\x1bOx": '8', "\x1bOy": '9',
+	"\x1bOj": '*', "\x1bOk": '+', "\x1bOl": ',', "\x1bOm": '-', "\x1bOn": '.', "\x1bOo": '/',
+	"\x1bOX": '=', "\x1bOM": '\r', "\x1bOA": up, "\x1bOB": down, "\x1bOC": right, "\x1bOD": left,
 	"\x1b\x1b[A": paragraphUp, "\x1b\x1b[B": paragraphDown,
 	"\x1b\x1bOA": paragraphUp, "\x1b\x1bOB": paragraphDown,
 	"\x1b[1;2D": selectLeft, "\x1b[1;2C": selectRight, "\x1b[1;2A": selectUp, "\x1b[1;2B": selectDown,

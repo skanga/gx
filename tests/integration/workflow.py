@@ -9179,6 +9179,18 @@ def check_shortcut_routes():
             path.write_text(good)
             turn()
             check_key(True)
+
+        # Kitty keypad reports and application-keypad SS3 bytes type into
+        # the composer. Release events and Ctrl-modified digits contribute no text.
+        os.write(t.fd, b"keypad-\x1b[57400;129u\x1b[57413;1:1u\x1b[57412;1:3u\x1b[57408;5u\x1bOy\x1bOX\x1bOp")
+        t.expect(b"gx> keypad-1+9=0")
+        os.write(t.fd, b"\x1bOD\x1b[57409;2u\x1bOC\x1b[57414;5u")
+        t.expect(b"Fixture speed reply.")
+        assert "keypad-1+9=.0" in json.dumps(ultrafast_requests[-1]["prompt"][-1])
+        os.write(t.fd, b"ss3-enter\x1bOM")
+        t.expect(b"Fixture speed reply.")
+        assert "ss3-enter" in json.dumps(ultrafast_requests[-1]["prompt"][-1])
+
     finally:
         t.close(terminate=True)
 
