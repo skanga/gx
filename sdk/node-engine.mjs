@@ -38,30 +38,43 @@ async function* coreMessages(stream) {
   if (buffered) throw new Error('core output ended within a message');
 }
 
+function toolStartInput(rawInput) {
+  if (rawInput == null) return {};
+  const bytes = Buffer.from(JSON.stringify(rawInput));
+  const limit = 64 * 1024;
+  if (bytes.length <= limit) return { input: rawInput };
+  let end = limit;
+  while ((bytes[end] & 0xc0) === 0x80) end--;
+  return { inputTruncated: true, inputPreview: bytes.toString('utf8', 0, end) };
+}
+
 function turnEvent(update, tools) {
   const id = update.toolCallId;
   const text = update.content?.text;
   switch (update.sessionUpdate) {
     case 'agent_message_chunk':
-      if (text) return { type: 'text_delta', delta: text };
+      if (text && !text.startsWith('[context]')) return { type: 'text_delta', delta: text };
       break;
     case 'agent_thought_chunk':
       if (text) return { type: 'reasoning_delta', delta: text };
       break;
     case 'user_message_chunk':
-      if (text) {
+      if (update.content?.type === 'text') {
         const inputId = update._meta?.fx?.steering?.inputId;
-        return { type: 'user_message', text, ...(inputId && { id: inputId }) };
+        return { type: 'user_message', text, ...(typeof inputId === 'string' && { id: inputId }) };
       }
       break;
-    case 'tool_call':
-      if (tools.has(id)) break;
-      tools.set(id, update.name ?? update.title ?? 'tool');
-      return { type: 'tool_start', id, name: tools.get(id), input: update.rawInput };
+    case 'tool_call': {
+      const started = tools.has(id);
+      const name = update.name || update.toolName || update.title || 'tool';
+      tools.set(id, name);
+      if (!started) return { type: 'tool_start', id, name, ...toolStartInput(update.rawInput) };
+      break;
+    }
     case 'tool_call_update':
       if (update.status === 'completed' || update.status === 'failed') {
         const content = update.content?.find(item => item.content?.type === 'text')?.content.text;
-        return { type: 'tool_end', id, name: tools.get(id) ?? 'tool', content, isError: update.status === 'failed' };
+        return { type: 'tool_end', id, name: tools.get(id) ?? 'tool', ...(content !== undefined && { content }), isError: update.status === 'failed' };
       }
   }
 }
@@ -354,8 +367,11 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
         if (iteratorTaken) throw new Error('a turn has only one event consumer');
         iteratorTaken = true;
         const reader = events[Symbol.asyncIterator]();
+        let finished = false;
         return {
+          [Symbol.asyncIterator]() { return this; },
           async next() {
+            if (finished) return { done: true };
             const item = await reader.next();
             if (item.done) {
               await result;
@@ -366,11 +382,13 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
             resumeOutput?.();
             return { done: false, value: item.value.event };
           },
-          async return() {
+          async return(value) {
+            finished = true;
             cancel();
-            return { done: true };
+            return { done: true, value };
           },
           async throw(reason) {
+            finished = true;
             cancel();
             throw reason;
           },

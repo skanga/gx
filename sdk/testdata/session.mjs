@@ -9,17 +9,18 @@ const [workspace, sessionId, scenario] = process.argv.slice(2);
 const readable = new Socket({ fd: 3, readable: true, writable: false });
 const writable = new Socket({ fd: 4, readable: false, writable: true });
 writable.once('finish', () => writable.destroy());
-let approvals = 0, turn, abortOnSend;
+let approvals = 0, turn, abortOnSend, pressure;
 const sent = [];
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
   onEvent(event) {
+    if (event.type === 'output.backpressure') pressure?.resolve(event);
     if (event.type === 'acp.send') {
       sent.push(event.message.method);
       if (event.message.method === 'session/prompt') abortOnSend?.abort();
     }
   },
   workspace, sessionId, checkpoint: scenario === 'restore' ? await readFile(join(workspace, 'saved.fxcp')) : undefined, confirm: async ({ toolCall }) => {
-    assert.equal(toolCall.title.includes('read_file'), true);
+    assert.equal(toolCall.title.includes(scenario === 'pressure' ? 'write_file' : 'read_file'), true);
     approvals++;
     if (scenario === 'yield' && !sessionId) {
       const a = turn.yield();
@@ -40,6 +41,33 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
     return true;
   },
 });
+async function testOutputPressure() {
+  pressure = Promise.withResolvers();
+  const slow = engine.prompt('Stream all the chunks.');
+  assert.equal((await pressure.promise).bufferedEvents, 256);
+  let output = '';
+  for await (const event of slow) if (event.type === 'text_delta') output += event.delta;
+  assert.equal(output, 'chunk界'.repeat(400));
+  assert.equal((await slow.result).stopReason, 'end_turn');
+  pressure = Promise.withResolvers();
+  const unread = engine.prompt('Wait to be cancelled.');
+  await pressure.promise;
+  unread.cancel();
+  assert.equal((await unread.result).stopReason, 'cancelled');
+  const reused = engine.prompt('Use the session again.');
+  const events = [];
+  for await (const event of reused) events.push(event);
+  assert.deepEqual(events, [{ type: 'text_delta', delta: 'Reused.' }]);
+  const write = engine.prompt('Write the file in full.');
+  const starts = [];
+  for await (const event of write) if (event.type === 'tool_start') starts.push(event);
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].inputTruncated, true);
+  assert.equal('input' in starts[0], false);
+  assert.ok(Buffer.byteLength(starts[0].inputPreview) <= 65536);
+  assert.equal(await readFile(join(workspace, 'preview.txt'), 'utf8'), '界'.repeat(24000));
+}
+
 async function testYield() {
   assert.throws(() => engine.prompt('invalid', {yieldAt: -1}), /yieldAt/);
   turn = sessionId ? engine.resume({ yieldAt: 1 }) : engine.prompt('Read note twice.', {turnId: 'yield-turn'});
@@ -89,7 +117,7 @@ async function testConversation() {
   for await (const event of turn) events.push(event);
   const result = await turn.result;
   assert.equal(result.stopReason, 'end_turn');
-  assert.equal(events.filter(e => e.type === 'text_delta').map(e => e.delta).join(''), scenario === 'crash' ? '[context] Checked.' : 'Checked.');
+  assert.equal(events.filter(e => e.type === 'text_delta').map(e => e.delta).join(''), scenario === 'crash' ? '' : 'Checked.');
   if (sessionId && scenario === 'handoff') {
     assert.deepEqual(events.filter(e => e.type === 'user_message'), [{ type: 'user_message', id: 'saved-steer', text: 'Guidance across handoff.' }]);
     await assert.rejects(engine.followUp([{ type: 'image' }]), /text blocks/);
@@ -151,7 +179,8 @@ try {
     assert.ok(saved instanceof Uint8Array);
     assert.equal(Buffer.from(saved.subarray(0, 4)).toString(), 'FXCP');
     if (scenario === 'checkpoint') await writeFile(join(workspace, 'saved.fxcp'), saved);
-  } else if (scenario === 'yield') await testYield();
+  } else if (scenario === 'pressure') await testOutputPressure();
+  else if (scenario === 'yield') await testYield();
   else await testConversation();
   console.log(engine.sessionId);
 } finally {

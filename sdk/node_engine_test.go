@@ -32,7 +32,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 7; run++ {
+	for run := 0; run < 8; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -63,6 +63,9 @@ func TestNodeEngineTurns(t *testing.T) {
 				scenario = "restore"
 			}
 		}
+		if run == 7 {
+			scenario = "pressure"
+		}
 		requests := 0
 		client := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Path == "/v1/models" {
@@ -73,6 +76,30 @@ func TestNodeEngineTurns(t *testing.T) {
 				return nil, err
 			}
 			requests++
+			if scenario == "pressure" {
+				if requests == 3 || requests == 5 {
+					return response(r, `{"choices":[{"delta":{"content":"Reused."},"finish_reason":"stop"}]}`), nil
+				}
+				if requests == 4 {
+					call := `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"write","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"preview.txt\",\"content\":\"BODY\"}"}}]},"finish_reason":"tool_calls"}]}`
+					return response(r, strings.Replace(call, "BODY", strings.Repeat("界", 24000), 1)), nil
+				}
+				delta := "data: " + `{"choices":[{"delta":{"content":"chunk界"}}]}` + "\n\n"
+				finish := "data: " + `{"choices":[{"delta":{},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+				reader, writer := io.Pipe()
+				go func() {
+					defer writer.Close()
+					if _, err := io.WriteString(writer, strings.Repeat(delta, 400)); err != nil {
+						return
+					}
+					if bytes.Contains(body, []byte("Wait to be cancelled.")) {
+						<-r.Context().Done()
+					} else {
+						io.WriteString(writer, finish)
+					}
+				}()
+				return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil
+			}
 			if bytes.Contains(body, []byte("Guidance to withdraw.")) {
 				t.Error("withdrawn instruction reached the model")
 			}
@@ -173,6 +200,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if (run == 5 && requests != 2) || (run == 6 && requests != 1) {
 			t.Fatalf("checkpoint scenario %d made %d requests", run, requests)
+		}
+		if run == 7 && requests != 5 {
+			t.Fatalf("output pressure scenario made %d requests", requests)
 		}
 		if run == 1 && requests != 5 {
 			t.Fatalf("recovery and four follow-ups made %d requests", requests)

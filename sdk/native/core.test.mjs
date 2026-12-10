@@ -303,6 +303,29 @@ test('a slow turn reader bounds unread output and cancellation releases the pipe
     const largeReader = turn[Symbol.asyncIterator]();
     assert.equal((await largeReader.next()).value.delta, text);
     assert.equal((await largeReader.next()).done, true);
+    turn = engine.prompt('tool previews');
+    const previewPrompt = await next();
+    const exact = { v: 'x'.repeat(65536 - Buffer.byteLength(JSON.stringify({ v: '' }))) };
+    const inputs = [exact, { v: exact.v + 'x' }, { v: '😀'.repeat(40000) }, null];
+    for (const [index, rawInput] of inputs.entries()) {
+      send({ method: 'session/update', params: { sessionId: 'pressure', update: {
+        sessionUpdate: 'tool_call', toolCallId: String(index), toolName: 'probe', rawInput,
+      } } });
+    }
+    send({ id: previewPrompt.id, result: { stopReason: 'end_turn', usage: {} } });
+    const previews = [];
+    for await (const event of turn) previews.push(event);
+    assert.equal(previews.length, inputs.length);
+    assert.deepEqual(previews[0], { type: 'tool_start', id: '0', name: 'probe', input: exact });
+    assert.deepEqual(previews[3], { type: 'tool_start', id: '3', name: 'probe' });
+    for (const index of [1, 2]) {
+      const preview = previews[index];
+      assert.equal(preview.inputTruncated, true);
+      assert.equal('input' in preview, false);
+      assert.ok(JSON.stringify(inputs[index]).startsWith(preview.inputPreview));
+      assert.ok(Buffer.byteLength(preview.inputPreview) <= 65536);
+      assert.ok(Buffer.byteLength(preview.inputPreview) > 65532);
+    }
     // Throwing into an iterator cancels even with a read already pending.
     turn = engine.prompt('wait');
     const prompt = await next();

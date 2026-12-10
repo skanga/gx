@@ -30,7 +30,8 @@ export interface GxEngineOptions extends GxCoreOptions {
 export type GxTurnEvent =
   | { type: 'text_delta' | 'reasoning_delta'; delta: string }
   | { type: 'user_message'; text: string; id?: string }
-  | { type: 'tool_start'; id: string; name: string; input?: unknown }
+  | { type: 'tool_start'; id: string; name: string; input?: unknown; inputTruncated?: undefined; inputPreview?: undefined }
+  | { type: 'tool_start'; id: string; name: string; input?: undefined; inputTruncated: true; inputPreview: string }
   | { type: 'tool_end'; id: string; name: string; content?: string; isError: boolean };
 
 export interface GxTurn extends AsyncIterable<GxTurnEvent> {

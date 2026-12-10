@@ -374,7 +374,7 @@ try {
 }
 ```
 
-Each turn has one event reader. Consume it while the model is answering. If the reader falls behind, gx pauses delivery at 256 unread events or 1 MiB of buffered frames. A larger individual frame can be delivered on its own. Breaking out of the loop cancels the turn. Pass an already-aborted signal to skip a prompt without contacting the provider.
+Each turn has one event reader. Consume it while the model is answering. If the reader falls behind, gx pauses delivery at 256 unread events or 1 MiB of buffered frames. A larger individual frame can be delivered on its own. A `tool_start` event includes the full input up to 64 KiB of JSON. Larger inputs have `inputTruncated: true` and a UTF-8 `inputPreview`. The tool receives the full input. Breaking out of the loop cancels the turn. Pass an already-aborted signal to skip a prompt without contacting the provider.
 
 Pass the saved `engine.sessionId` as `sessionId` to reopen the conversation.
 After a process exits during a model request, call `engine.resume()` on the
