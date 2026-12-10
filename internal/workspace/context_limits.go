@@ -121,11 +121,14 @@ func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedR
 	if info.Size() > emergencyContextBytes {
 		return "", w.instructionOmission(sourcePath, rel, "oversized rule file", fmt.Sprintf("keep the rule file smaller than %d bytes", emergencyContextBytes)), nil
 	}
-	content, err := boundedFileText(f, info, limit)
+	content, hasContent, err := boundedFileText(f, info, limit)
 	if err != nil {
 		return readError(err)
 	}
-	if w.AllowInstruction != nil && strings.TrimSpace(content) != "" {
+	if !hasContent {
+		return "", "", nil
+	}
+	if w.AllowInstruction != nil {
 		allow, err := w.AllowInstruction(sourcePath, info)
 		if err != nil {
 			return "", "", err
@@ -142,7 +145,7 @@ func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedR
 			w.ContextNotice(fmt.Sprintf("[context] project instruction file \"%s\" truncated: observed=%d bytes effective=%d bytes source=%s; override with --context-limit %s=BYTES|off", model.ContextScalar(sourcePath), observed, limit, source, instructionFile))
 		}
 	}
-	if rule != nil && strings.TrimSpace(content) != "" {
+	if rule != nil {
 		size, mtime, ctime, inode := instructionFileMetadata(f, info)
 		// fx stores this native-endian Wyhash as an exactly representable JSON number.
 		var data [32]byte
@@ -239,17 +242,21 @@ func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule
 
 // Validate the resource through the safety ceiling and retain a line-safe
 // prefix. The lookahead completes a UTF-8 sequence crossing that ceiling.
-func boundedFileText(f *os.File, info os.FileInfo, limit int) (string, error) {
+func boundedFileText(f *os.File, info os.FileInfo, limit int) (string, bool, error) {
 	reader := bufio.NewReader(io.LimitReader(f, emergencyContextBytes+utf8.UTFMax-1))
 	var body strings.Builder
 	observed := 0
+	hasContent := false
 	for int64(observed) < info.Size() && observed < emergencyContextBytes {
 		r, size, err := reader.ReadRune()
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if r == 0 || r == utf8.RuneError && size == 1 {
-			return "", fmt.Errorf("%s contains binary data", f.Name())
+			return "", false, fmt.Errorf("%s contains binary data", f.Name())
+		}
+		if r != ' ' && r != '\t' && r != '\r' && r != '\n' {
+			hasContent = true
 		}
 		observed += size
 		if observed <= limit {
@@ -258,10 +265,10 @@ func boundedFileText(f *os.File, info os.FileInfo, limit int) (string, error) {
 	}
 	final, err := f.Stat()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if final.Size() != info.Size() || !final.ModTime().Equal(info.ModTime()) {
-		return "", fmt.Errorf("%s changed during read", f.Name())
+		return "", false, fmt.Errorf("%s changed during read", f.Name())
 	}
 	prefix := body.String()
 	if int64(len(prefix)) < info.Size() {
@@ -269,7 +276,7 @@ func boundedFileText(f *os.File, info os.FileInfo, limit int) (string, error) {
 			prefix = prefix[:newline+1]
 		}
 	}
-	return prefix, nil
+	return prefix, hasContent, nil
 }
 
 func (limits ContextLimits) VisionOutputBytes() int {

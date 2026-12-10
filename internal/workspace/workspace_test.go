@@ -678,3 +678,36 @@ func TestNoopWriteKeepsFileIdentity(t *testing.T) {
 		t.Fatalf("no-op replaced the file: %v", err)
 	}
 }
+
+func TestInstructionContentBeyondPrefix(t *testing.T) {
+	w := testWorkspace(t)
+	if err := w.ContextLimits.Set("project_instruction_file_bytes=4"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(w.Root, "src", "draft.png")
+	for _, tc := range []struct {
+		name, body, content string
+		loaded, truncated   bool
+	}{
+		{"blank", " \t\r\n   ", "", false, false},
+		{"late", "        LATE", "", true, true},
+		{"nonbreaking space", "\u00a0", "\u00a0", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			put(t, w, "src/AGENTS.md", tc.body)
+			loads := 0
+			w.AllowInstruction = func(string, os.FileInfo) (bool, error) { loads++; return true, nil }
+			rules, markers, err := w.AttachmentRules(nil, []string{path})
+			wantLoads := 0
+			if tc.loaded {
+				wantLoads = 1
+			}
+			if err != nil || len(rules) != wantLoads || loads != wantLoads || strings.Contains(markers, "truncated") != tc.truncated {
+				t.Fatalf("rules=%v loads=%d markers=%q err=%v", rules, loads, markers, err)
+			}
+			if tc.loaded && (rules[0].Content != tc.content || rules[0].Source.Stamp == 0) {
+				t.Fatalf("rule=%+v", rules[0])
+			}
+		})
+	}
+}

@@ -283,7 +283,7 @@ func (a *Action) readSkillContent(maxResult uint64) (string, error) {
 	}
 	fileLimit, fileSource := a.workspace.ContextLimits.Resolve(skillFile, 1<<20)
 	chunkLimit, chunkSource := a.workspace.ContextLimits.Resolve(skillChunk, 20<<10)
-	body, err := boundedFileText(f, resourceInfo, fileLimit)
+	body, _, err := boundedFileText(f, resourceInfo, fileLimit)
 	if err != nil {
 		return "", err
 	}
