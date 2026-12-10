@@ -1209,7 +1209,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	firstChoicePending := checkpoint.Step == 0 && a.Workspace.FirstToolChoice == "none"
 	var submitted, visionRequired bool
-	journalProgress := func(step uint64) error {
+	journalProgress := func(step uint64, afterCompaction bool) error {
 		if a.Journal == nil {
 			return nil
 		}
@@ -1221,6 +1221,13 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err != nil {
 			return err
 		}
+		if afterCompaction {
+			history, err := a.Session.JournalHistory()
+			if err != nil {
+				return err
+			}
+			return a.Journal("compacted_progress", map[string]json.RawMessage{"history": history, "progress": data})
+		}
 		return a.Journal("turn_progress", data)
 	}
 	journalStep := checkpoint.Step
@@ -1229,7 +1236,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		defer func() { progress.compaction += time.Since(start) }()
 		changed, err := a.compact(ctx, keep, "", "auto", sent)
 		if changed && err == nil {
-			err = journalProgress(journalStep)
+			err = journalProgress(journalStep, true)
 			delivery.prior, delivery.current = a.Session.ScopedRuleStamps()
 		}
 		if keep > 0 && errors.Is(err, ErrCompactHookBlocked) {
@@ -1248,7 +1255,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				partial.Reset()
 			}
 		}
-		if err := journalProgress(journalStep); err != nil {
+		if err := journalProgress(journalStep, false); err != nil {
 			return model.Message{}, err
 		}
 		requestCtx, stop, err := a.Session.StartRequest(ctx, partial.String())
@@ -1444,7 +1451,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		lifecycle := toolHooks{agent: a, capture: progress.capture}
 		effectiveCalls := slices.Clone(calls)
 		if a.Journal != nil {
-			if err := journalProgress(journalStep); err != nil {
+			if err := journalProgress(journalStep, false); err != nil {
 				return false, err
 			}
 			intents := make([]map[string]any, 0, len(calls))
@@ -1513,7 +1520,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		journalStep = step
 		if submitted && a.ShouldYield != nil && a.ShouldYield() {
-			if err := journalProgress(step); err != nil {
+			if err := journalProgress(step, false); err != nil {
 				return err
 			}
 			held := session.UpdateTurn{Step: step, System: system, StartNote: startNote, TeamNote: teamNote}

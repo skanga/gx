@@ -286,3 +286,25 @@ func TestJournalSnapshotWritesNamedOpenImagesAndClosedPrefix(t *testing.T) {
 		t.Fatal("snapshot covered pending input")
 	}
 }
+
+func TestJournalSnapshotAfterActiveCompaction(t *testing.T) {
+	data, err := os.ReadFile("testdata/journal-open-two.fxsn")
+	requireOK(t, err)
+	s := NewEphemeral(t.TempDir())
+	requireOK(t, s.RestoreJournalSnapshot(data, nil))
+	requireOK(t, s.SaveCheckpoint(0, len(s.Messages()), "lookup already finished", CompactionFollowUp{}, ""))
+	saved, err := s.JournalSnapshot(12, 2, "closed-one", true, CheckpointMeta{}, "snapshot/model", false)
+	requireOK(t, err)
+	reopened := NewEphemeral(t.TempDir())
+	requireOK(t, reopened.RestoreJournalSnapshot(saved, nil))
+	id, pending, last := reopened.ClientTurns()
+	if !pending || id != "open-two" || last != "closed-one" || len(reopened.Operations()) != 0 {
+		t.Fatalf("open=%q pending=%t last=%q operations=%d", id, pending, last, len(reopened.Operations()))
+	}
+	for _, msg := range reopened.Messages() {
+		if msg.Role == "user" && msg.Content == "Continue snapshot work" {
+			return
+		}
+	}
+	t.Fatal("compacted snapshot lost the active prompt")
+}

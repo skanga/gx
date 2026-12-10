@@ -217,7 +217,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
         }
         const { type, data } = msg.params;
         const extra = {};
-        if (type === 'turn_progress') {
+        if (type === 'turn_progress' || type === 'compacted_progress') {
           if (active.firstProgress && active.id) extra.turnId = active.id;
           active.firstProgress = false;
           if (active.placedInputs.length) extra.inputs = active.placedInputs.splice(0);

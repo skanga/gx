@@ -81,3 +81,23 @@ test('checkpoint saves preserve the suffix and retry failed writes', async () =>
   await journal.checkpoint(0, capture);
   assert.equal(attempts, 3);
 });
+
+test('compaction replaces history and open progress at one durable cursor', async () => {
+  const store = createMemoryPersistence();
+  const journal = await openJournal(store);
+  const progress = {execution:{tool_steps:[]}, tool_state:'none'};
+  await journal.append('turn_progress', progress, {turnId:'active'});
+  await journal.append('tool_result', {id:'finished'});
+  await journal.append('compacted_progress', {history:[], progress});
+  assert.equal(store.records.length, 3);
+  const {events} = JSON.parse(Buffer.from(store.records[2].data));
+  assert.deepEqual(events.map(e => [e.type, e.seq, e.turn]), [
+    ['history_replaced', 3, 1], ['turn_progress', 4, 1],
+  ]);
+  const [encoded] = await encodeRestoreRecords(store.records);
+  const result = JSON.parse(Buffer.from(encoded,'base64')).events[1];
+  assert.equal(result.data, null);
+  assert.equal(result.answeredId, 'finished');
+  await journal.append('turn_committed', {});
+  assert.equal(JSON.parse(Buffer.from(store.records[3].data)).events[0].seq, 5);
+});

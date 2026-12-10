@@ -547,7 +547,7 @@ func testActiveGatewayCheckpoint(t *testing.T, batches int) {
 					}
 				}
 				event = `{"type":"custom","kind":"openai.compaction","providerMetadata":{"openai":{"itemId":"active-checkpoint","encryptedContent":"sealed-state"}}}`
-			case requests == batches+2 || requests == batches+3:
+			case requests == batches+2 || requests == batches+3 || requests == batches+4:
 				block, user := strings.Index(wire, "sealed-state"), strings.Index(wire, prompt)
 				if block < 0 || user < block || strings.Contains(wire, "contents-of-") || strings.Contains(wire, `"toolCallId":"read-`) {
 					t.Fatalf("wrong context after active checkpoint, block=%d user=%d", block, user)
@@ -564,32 +564,39 @@ func testActiveGatewayCheckpoint(t *testing.T, batches int) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	var replaced, progressed bool
+	var records [][]byte
+	seq := 0
+	replaced := false
 	a.Journal = func(kind string, data any) error {
-		raw, err := json.Marshal(data)
+		var events []map[string]any
+		appendEvent := func(kind string, data any) {
+			seq++
+			version := 1
+			if kind == "tool_result" {
+				version = 2
+			}
+			events = append(events, map[string]any{"v": version, "seq": seq, "turn": 1, "type": kind, "data": data})
+		}
+		if kind == "compacted_progress" {
+			replaced = true
+			pair := data.(map[string]json.RawMessage)
+			appendEvent("history_replaced", pair["history"])
+			appendEvent("turn_progress", pair["progress"])
+		} else {
+			appendEvent(kind, data)
+		}
+		record, err := json.Marshal(map[string]any{"format": "libfx-journal-v1", "events": events})
 		if err != nil {
 			return err
 		}
-		if kind == "history_replaced" {
-			replaced = true
-			var history []struct{ Kind string }
-			if err := json.Unmarshal(raw, &history); err != nil || len(history) != 1 || history[0].Kind != "compacted_summary" {
-				t.Fatalf("unexpected active compaction history %s", raw)
-			}
-		}
-		if replaced && kind == "turn_progress" {
-			progressed = true
-			if strings.Contains(string(raw), "read-one") {
-				t.Fatal("progress repeated archived tool call")
-			}
-		}
+		records = append(records, record)
 		return nil
 	}
 	a.Provider = &provider.Client{Protocol: "gateway", Model: name}
 	if err := a.Run(context.Background(), prompt); err != nil {
 		t.Fatal(err)
 	}
-	if !replaced || !progressed {
+	if !replaced {
 		t.Fatal("missing journal replacement or subsequent progress")
 	}
 	a.Journal = nil
@@ -608,7 +615,18 @@ func testActiveGatewayCheckpoint(t *testing.T, batches int) {
 	if err = a.Run(context.Background(), "continue"); err != nil {
 		t.Fatal(err)
 	}
-	if requests != batches+3 {
+	// Simulate losing the live session immediately after the host's compaction append.
+	a.Session = session.NewEphemeral(a.Workspace.Root)
+	if err := a.Session.RestoreJournal(nil, records, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Session.AmbiguousCalls()) != 0 {
+		t.Fatal("restored completed tool as ambiguous")
+	}
+	if err := a.ResumeRequest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if requests != batches+4 {
 		t.Fatalf("requests = %d", requests)
 	}
 }

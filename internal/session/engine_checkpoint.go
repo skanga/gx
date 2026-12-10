@@ -99,7 +99,15 @@ func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedIm
 		h.Meta, _ = json.Marshal(meta)
 	}
 	h.Usage.Add(state.ImportedUsage)
-	for _, m := range msgs {
+	usageMessages := msgs
+	if state.SuspendedSystem != nil && encoding != journalSingleTurn {
+		start := lastUserIndex(msgs)
+		if start < 0 {
+			return nil, unsupportedHistory
+		}
+		usageMessages = msgs[:start]
+	}
+	for _, m := range usageMessages {
 		h.Usage.Add(m.Usage)
 	}
 	if encoding != journalSingleTurn && len(state.Checkpoints) > 0 {
@@ -110,13 +118,13 @@ func (s *Session) encodeEngineTurns(state snapshot, meta CheckpointMeta, namedIm
 		h.History = append(h.History, checkpointTurn{Kind: "compacted_summary", CompactedSummary: summary})
 		msgs = retained
 	}
-	if encoding == journalClosedHistory && state.SuspendedSystem != nil {
+	if encoding != journalSingleTurn && state.SuspendedSystem != nil {
 		start := lastUserIndex(msgs)
 		if start < 0 {
 			return nil, unsupportedHistory
 		}
 		msgs = msgs[:start]
-		end := lastUserIndex(state.Messages)
+		end := len(usageMessages)
 		n := len(state.TurnSeals)
 		state.Interrupted = n > 0 && state.TurnSeals[n-1].End == end && state.TurnSeals[n-1].Interrupted
 	}

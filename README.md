@@ -434,6 +434,7 @@ Pass a host store as `persistence` to `createGxEngine` to record a live turn. gx
 
 A store can also implement `saveCheckpoint({ through, data })`. By default gx saves a snapshot after at least 1 MiB of journal records, when a turn ends or yields with no input waiting. Set `checkpointAfterBytes: 0` to save at every eligible turn boundary. `through` is the last journal cursor covered by the snapshot. Return the snapshot and any records after that cursor from `load()`. A failed checkpoint save emits `checkpoint.error` and gx retries at a later boundary.
 
+When gx compacts an active turn, it saves the summary and the remaining tool steps in one journal append. gx can resume from that record. For handoff to fx after compaction within a turn, use a checkpoint saved when the turn yields. With the raw journal alone, the local fx reference build can report a tool already covered by the summary as ambiguous.
 
 The Node SDK exports `createMemoryPersistence()` for tests and interchange with fx. The store copies each append, rejects a competing writer with `FxFencedError`, and returns the original cursor for a retried write. To import a host store into gx, pass the bytes and records returned by its `load()` method. The journal can be an async iterable of `{ cursor, data }` records.
 

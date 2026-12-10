@@ -16,6 +16,8 @@ type journalTail struct {
 	lastID                 *string
 	progressVersion        byte
 	seq, turn, progressSeq uint64
+	replacementSeq         uint64
+	elidedResults          map[string]bool
 	open                   journalEnvelope
 	calls                  []checkpointCall
 	results                map[string]checkpointResult
@@ -28,7 +30,7 @@ type journalHistoryEdit struct {
 
 type journalEvent struct {
 	V, Seq, Turn         uint64
-	Type                 string
+	Type, AnsweredID     string
 	Data, TurnID, Inputs json.RawMessage
 	Base                 *uint64
 }
@@ -79,6 +81,9 @@ func (t *journalTail) apply(e journalEvent) error {
 			return invalidJournalSnapshot
 		}
 		t.history = append(t.history, journalHistoryEdit{turns: history, replace: true})
+		if len(history) > 0 && history[0].Kind == "compacted_summary" && t.open.Progress != nil {
+			t.replacementSeq = e.Seq
+		}
 	case "input_accepted":
 		kind := "steer"
 		wire := struct {
@@ -130,6 +135,7 @@ func (t *journalTail) apply(e journalEvent) error {
 		}
 		t.calls = nil
 		t.results = nil
+		t.elidedResults = nil
 	case "turn_progress":
 		t.progressVersion = 4
 		if len(e.Data) == 0 || e.Data[0] != '{' && string(e.Data) != "null" {
@@ -148,6 +154,16 @@ func (t *journalTail) apply(e journalEvent) error {
 			}
 		} else if t.open.Progress == nil {
 			t.open.TurnID = e.TurnID
+		}
+		// A replacement with a full progress record installs both sides of
+		// the compaction cut. The progress owns the retained tool steps.
+		if t.replacementSeq != 0 && e.Seq == t.replacementSeq+1 && e.Base == nil {
+			t.calls = slices.DeleteFunc(t.calls, func(call checkpointCall) bool {
+				_, finished := t.results[call.ID]
+				return finished || t.elidedResults[call.ID]
+			})
+			t.results = nil
+			t.elidedResults = nil
 		}
 		t.open.Progress = e.Data
 		t.progressSeq = e.Seq
@@ -175,6 +191,12 @@ func (t *journalTail) apply(e journalEvent) error {
 		t.calls = append(t.calls, calls...)
 	case "tool_result":
 		if string(e.Data) == "null" {
+			if e.AnsweredID != "" {
+				if t.elidedResults == nil {
+					t.elidedResults = make(map[string]bool)
+				}
+				t.elidedResults[e.AnsweredID] = true
+			}
 			return nil
 		}
 		var r struct {

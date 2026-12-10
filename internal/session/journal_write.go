@@ -114,15 +114,9 @@ func (s *Session) JournalSnapshot(seq, turn uint64, lastID string, yielded bool,
 	version := byte(1)
 	var open []byte
 	if yielded {
-		start := len(view.Messages) - 1
-		for start >= 0 && view.Messages[start].Role != "user" {
-			start--
-		}
+		start := lastUserIndex(view.Messages)
 		if start < 0 {
 			return nil, invalidJournalSnapshot
-		}
-		if n := len(view.Checkpoints); n > 0 && view.Checkpoints[n-1].End > start {
-			return nil, nil
 		}
 		var step uint64
 		if view.UpdateTurn != nil {
@@ -169,9 +163,6 @@ func (s *Session) JournalSnapshot(seq, turn uint64, lastID string, yielded bool,
 		if payload.Execution.Version >= 11 {
 			version = 4
 		}
-		view.Messages = view.Messages[:start]
-		n := len(view.TurnSeals)
-		view.Interrupted = n > 0 && view.TurnSeals[n-1].End == start && view.TurnSeals[n-1].Interrupted
 	}
 	history, err := s.encodeEngineTurns(view, meta, namedImages, binaryHistory)
 	if err != nil {

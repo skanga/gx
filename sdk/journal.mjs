@@ -83,7 +83,12 @@ export async function encodeRestoreRecords(source, snapshot) {
       if (Number.isSafeInteger(e?.seq) && e.seq <= covered && snapshot !== undefined) continue;
       const closes = e?.type === 'turn_committed' || e?.type === 'turn_progress_cleared';
       if (closes || e?.type === 'turn_progress') {
-        for (const r of results) r.data = null;
+        for (const r of results) {
+          // The Go replay reader still needs the identity when compaction
+          // removes the step that had answered this intent.
+          if (typeof r.data?.id === 'string') r.answeredId = r.data.id;
+          r.data = null;
+        }
         results = [];
         if (closes || e.base === undefined) {
           for (const p of progress) p.data = null;
@@ -164,8 +169,17 @@ export async function openJournal(store) {
     },
     append(type, data, extra = {}, turnId) {
       chain = chain.then(async () => {
-        const event = { v: type === 'tool_result' ? 2 : type === 'turn_resumed' ? 5 : 1, seq: seq + 1, turn, type, ...extra };
+        // The old open turn and the new summary cover some of the same tool
+        // calls. Replace both in one host write so every durable cursor is resumable.
+        const events = [];
+        if (type === 'compacted_progress') {
+          events.push({ v: 1, seq: seq + 1, turn, type: 'history_replaced', data: data.history });
+          type = 'turn_progress';
+          data = data.progress;
+        }
+        const event = { v: type === 'tool_result' ? 2 : type === 'turn_resumed' ? 5 : 1, seq: seq + events.length + 1, turn, type, ...extra };
         if (data != null) event.data = data;
+        events.push(event);
         const marks = [];
         if (event.turnId) marks.push({ start: event.turnId });
         for (const id of event.inputs ?? []) marks.push({ placed: id });
@@ -174,7 +188,7 @@ export async function openJournal(store) {
         if (type === 'turn_yielded') marks.push({ yield: true });
         if (type === 'input_accepted') marks.push({ accepted: data.id });
         if (type === 'input_withdrawn') marks.push({ withdrawn: data.id });
-        const payload = Buffer.from(JSON.stringify({ format, events: [event] }));
+        const payload = Buffer.from(JSON.stringify({ format, events }));
         if (payload.length > 4 * 1024 * 1024) throw tooLarge();
         let result;
         try {
@@ -185,7 +199,7 @@ export async function openJournal(store) {
         }
         if (!validCursor(result?.cursor)) throw new TypeError('invalid persistence append cursor');
         head = result.cursor;
-        seq++;
+        seq = event.seq;
         if (type === 'turn_progress') journalModel = data.route_model ?? data.authority?.model;
         if (type === 'turn_committed' || type === 'turn_progress_cleared') lastClosedId = turnId ?? '';
         if (type === 'turn_committed') turn++;

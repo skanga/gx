@@ -46,18 +46,19 @@ type compactionRequest struct {
 }
 
 func (a *Agent) Compact(ctx context.Context, notice string) (bool, error) {
-	return a.compact(ctx, 4, notice, "manual", nil)
+	changed, err := a.compact(ctx, 4, notice, "manual", nil)
+	if err != nil || !changed || a.Journal == nil {
+		return changed, err
+	}
+	history, err := a.Session.JournalHistory()
+	if err != nil {
+		return changed, err
+	}
+	return changed, a.Journal("history_replaced", history)
 }
 
 func (a *Agent) compact(ctx context.Context, keep int, notice, trigger string, sent *compactionRequest) (compacted bool, compactErr error) {
 	defer func() {
-		if compacted && compactErr == nil && a.Journal != nil {
-			history, err := a.Session.JournalHistory()
-			if err == nil {
-				err = a.Journal("history_replaced", history)
-			}
-			compactErr = err
-		}
 		if errors.Is(compactErr, context.Canceled) {
 			compactErr = ErrCompactionCancelled
 		}
