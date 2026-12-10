@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -49,5 +52,30 @@ func TestProviderSelectionCLI(t *testing.T) {
 	invoke(0, "", endpoint, "provider", "chat")
 	if got := invoke(0, "", endpoint, "config", "get", "provider"); got != "chat" {
 		t.Fatal(got)
+	}
+}
+
+func TestSelectConfiguredProviderWithWorkspaceModel(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	p := filepath.Join(home, "settings.json")
+	cfg := fmt.Sprintf(`{"providers":{"remote":{"protocol":"openai-chat-completions","base_url":"https://unused.invalid","auth":{"type":"bearer","env":"GX_TEST_UNSET"}}},"workspaces":{%q:{"provider":"remote","models":{"remote":"workspace-model"}}}}`, repo)
+	if err := os.WriteFile(p, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "provider", "remote")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_TEST_UNSET=")
+	raw, err := cmd.CombinedOutput()
+	if err != nil || string(raw) != "Provider set to remote.\n" {
+		t.Fatalf("%v %s", err, raw)
+	}
+	raw, err = os.ReadFile(p)
+	var saved struct {
+		Provider   string
+		Models     map[string]string
+		Workspaces map[string]struct{ Models map[string]string }
+	}
+	if err != nil || json.Unmarshal(raw, &saved) != nil || saved.Provider != "remote" || saved.Models["remote"] != "workspace-model" || saved.Workspaces[repo].Models["remote"] != "workspace-model" {
+		t.Fatalf("saved %s (%v)", raw, err)
 	}
 }

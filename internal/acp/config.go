@@ -277,7 +277,7 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 			return s.catalogError(target, err)
 		}
 		catalog = rows
-		saved, err := profile.Model(s.opts.Storage, target.ConnectionID())
+		saved, err := profile.WorkspaceModel(s.opts.Storage, v.a.Workspace.Root, target.ConnectionID())
 		if err != nil {
 			return &rpcError{-32603, err.Error()}
 		}

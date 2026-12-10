@@ -73,25 +73,19 @@ func FastDefault(root, repo, connection string) (bool, string, error) {
 	}{
 		{"global", data}, {"workspace", doc.Workspaces[WorkspaceKey(doc.Workspaces, repo)]},
 	} {
-		var modelID, legacyID string
+		if len(layer.data) == 0 {
+			continue
+		}
+		fields, err := parseModelSettings(layer.data)
+		if err != nil {
+			return false, "", err
+		}
 		for key, val := range jsonwire.ObjectFields(layer.data) {
-			switch key {
-			case "fast_mode_model_bound":
+			if key == "fast_mode_model_bound" {
 				bound, bindingOrigin = string(val) == "true", layer.origin
-			case "models":
-				for name, raw := range jsonwire.ObjectFields(val) {
-					if canonicalProvider(name) == protocol {
-						_ = json.Unmarshal(raw, &modelID)
-					}
-				}
-			case legacyModelKey(protocol):
-				_ = json.Unmarshal(val, &legacyID)
 			}
 		}
-		if modelID == "" {
-			modelID = legacyID
-		}
-		if modelID != "" {
+		if modelID := fields.modelID(protocol); modelID != "" {
 			savedModel, modelOrigin = modelID, layer.origin
 		}
 	}

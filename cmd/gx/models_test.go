@@ -373,3 +373,33 @@ func TestGatewayModelsCLI(t *testing.T) {
 		})
 	}
 }
+
+func TestAskWorkspaceModelOnLaunchAndResume(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	save := func(id string) {
+		t.Helper()
+		raw := fmt.Sprintf(`{"provider":"codex","models":{"chat":"global"},"workspaces":{%q:{"provider":"chat","models":{"chat":%q}}}}`, repo, id)
+		if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func(want string, args ...string) {
+		t.Helper()
+		argv := append([]string{"-test.run=^TestAskProcess$", "--", "ask", "--json"}, args...)
+		cmd := exec.Command(os.Args[0], append(argv, "hello")...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_PROVIDER=", "GX_MODEL=", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture/v1", "GX_HOME="+home)
+		raw, err := cmd.CombinedOutput()
+		var r askResult
+		if err != nil || json.Unmarshal(raw, &r) != nil || r.Final != "answered by "+want {
+			t.Fatalf("ask %v: %v %s", args, err, raw)
+		}
+	}
+	save("workspace")
+	ask("workspace")
+	save("changed")
+	ask("workspace", "--resume", "last")
+	ask("override", "--model", "override", "--resume", "last")
+	ask("workspace", "--resume", "last")
+	ask("changed", "--no-save")
+}

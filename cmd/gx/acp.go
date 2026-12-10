@@ -105,7 +105,20 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		return profile.WorkspacePermissionMode(storage, cwd)
 	}
 	opts.Open = func(ctx context.Context, cwd, id string) (*agent.Agent, error) {
-		client := newClient(initial)
+		protocol := initial
+		if explicit == "" {
+			saved, err := profile.WorkspaceProvider(storage, cwd)
+			if err != nil {
+				return nil, err
+			}
+			if saved != "" {
+				protocol = saved
+			}
+			if !slices.Contains(names, protocol) {
+				return nil, fmt.Errorf("unknown provider %q", protocol)
+			}
+		}
+		client := newClient(protocol)
 		w, err := workspace.OpenConfigured(cwd, client.AuthPath, storage, cwd, launch.directories)
 		if err != nil {
 			return nil, err
@@ -138,7 +151,7 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 			client.Model = client.SavedModel(s)
 		}
 		if client.Model == "" {
-			client.Model, err = profile.Model(storage, client.ConnectionID())
+			client.Model, err = profile.WorkspaceModel(storage, cwd, client.ConnectionID())
 		}
 		if client.Model == "" && client.Protocol == "google" && client.Connection == nil {
 			client.Model = provider.GoogleDefaultModel

@@ -718,26 +718,40 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				entries = append([]configEntry{entry}, entries...)
 			}
 		}
-		if !workspace && (key == "" || modelKey || key == "provider") {
-			fields, err := profile.ReadModelSettings(root)
+		if key == "" || modelKey || key == "provider" {
+			dir, err := configLaunchDir()
 			if err != nil {
 				return err
 			}
-			for _, field := range fields {
-				k, v := field.Key, field.Value
-				if key == "" || key == k || key == "models" && strings.HasPrefix(k, "models.") {
-					entries = append(entries, configEntry{k, v, "global", filepath.Join(root, profile.SettingsFile), "", ""})
-				}
+			if global {
+				dir = ""
 			}
-			if fields.Value("provider") == "" && (key == "" || key == "provider") {
-				selected, err := profile.SelectedProvider(root)
+			fields, local, err := profile.ReadModelLayers(root, dir)
+			if err != nil {
+				return err
+			}
+			if !workspace && fields.Value("provider") == "" && (key == "" || key == "provider") {
+				selected, err := profile.WorkspaceProvider(root, "")
 				if err != nil {
 					return err
 				}
 				if selected != "" {
 					entries = append(entries, configEntry{"provider", selected, "global", filepath.Join(root, profile.ModelsFile), "", ""})
-				} else if key == "provider" && !global {
+				} else if key == "provider" && !global && local.Value("provider") == "" {
 					entries = append(entries, configEntry{"provider", "chat", "default", "", "", ""})
+				}
+			}
+			for _, layer := range []struct {
+				fields       profile.ModelSettings
+				origin, path string
+			}{{fields, "global", ""}, {local, "workspace", dir}} {
+				if workspace && layer.origin == "global" || global && layer.origin == "workspace" {
+					continue
+				}
+				for _, field := range layer.fields {
+					if key == "" || key == field.Key || key == "models" && strings.HasPrefix(field.Key, "models.") {
+						entries = append(entries, configEntry{Key: field.Key, Value: field.Value, Origin: layer.origin, Workspace: layer.path, File: configSettingsPath(root)})
+					}
 				}
 			}
 		}

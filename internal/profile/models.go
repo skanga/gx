@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gx/internal/model"
-	"strings"
 )
 
 const ModelsFile = "model-preferences.json"
@@ -56,6 +56,10 @@ func ReadModelSettings(root string) (ModelSettings, error) {
 	if err != nil || data == nil {
 		return nil, err
 	}
+	return parseModelSettings(data)
+}
+
+func parseModelSettings(data json.RawMessage) (ModelSettings, error) {
 	if !json.Valid(data) {
 		return nil, errors.New("invalid profile settings")
 	}
@@ -122,19 +126,62 @@ func legacyModelKey(name string) string {
 	return ""
 }
 
+// ReadModelLayers reads only the profile and its entry for this workspace.
+func ReadModelLayers(root, workspace string) (global, local ModelSettings, err error) {
+	raw, err := SettingsJSON(root)
+	if err != nil || len(raw) == 0 {
+		return nil, nil, err
+	}
+	global, err = parseModelSettings(raw)
+	if err != nil || workspace == "" {
+		return global, nil, err
+	}
+	var doc struct{ Workspaces map[string]json.RawMessage }
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, nil, err
+	}
+	if layer := doc.Workspaces[WorkspaceKey(doc.Workspaces, workspace)]; layer != nil {
+		local, err = parseModelSettings(layer)
+	}
+	return global, local, err
+}
+
+func (fields ModelSettings) modelID(name string) string {
+	for i := len(fields) - 1; i >= 0; i-- {
+		k, ok := strings.CutPrefix(fields[i].Key, "models.")
+		if ok && canonicalProvider(k) == name {
+			return fields[i].Value
+		}
+	}
+	return fields.Value(legacyModelKey(name))
+}
+
+func modelWorkspace() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(cwd)
+}
+
 func Model(root, connection string) (string, error) {
-	fields, err := ReadModelSettings(root)
+	cwd, err := modelWorkspace()
+	if err != nil {
+		return "", err
+	}
+	return WorkspaceModel(root, cwd, connection)
+}
+
+func WorkspaceModel(root, workspace, connection string) (string, error) {
+	global, local, err := ReadModelLayers(root, workspace)
 	if err != nil {
 		return "", err
 	}
 	name, _, _ := strings.Cut(connection, ":")
-	for i := len(fields) - 1; i >= 0; i-- {
-		k, ok := strings.CutPrefix(fields[i].Key, "models.")
-		if ok && canonicalProvider(k) == name {
-			return fields[i].Value, nil
-		}
+	if id := local.modelID(name); id != "" {
+		return id, nil
 	}
-	if id := fields.Value(legacyModelKey(name)); id != "" {
+	if id := global.modelID(name); id != "" {
 		return id, nil
 	}
 	ids, err := modelPreferences(root)
@@ -180,9 +227,20 @@ func SelectGatewaySource(root, connection, id, source string) error {
 }
 
 func SelectedProvider(root string) (string, error) {
-	fields, err := ReadModelSettings(root)
+	cwd, err := modelWorkspace()
 	if err != nil {
 		return "", err
+	}
+	return WorkspaceProvider(root, cwd)
+}
+
+func WorkspaceProvider(root, workspace string) (string, error) {
+	fields, local, err := ReadModelLayers(root, workspace)
+	if err != nil {
+		return "", err
+	}
+	if name := local.Value("provider"); name != "" {
+		return canonicalProvider(name), nil
 	}
 	if name := fields.Value("provider"); name != "" {
 		return canonicalProvider(name), nil

@@ -9,6 +9,23 @@ import (
 )
 
 func selectProvider(ctx context.Context, storage string, client *provider.Client) error {
+	if c := client.Connection; c != nil {
+		id, err := profile.Model(storage, client.ConnectionID())
+		if err != nil {
+			return err
+		}
+		if id == "" && len(c.Models) > 0 {
+			id = c.Models[0].ID
+		}
+		if id == "" {
+			return fmt.Errorf("no model is selected for this connection; save one under %q in settings.json", "models")
+		}
+		if err := profile.SelectProvider(storage, client.Protocol, client.ConnectionID(), id); err != nil {
+			return err
+		}
+		fmt.Printf("Provider set to %s.\n", client.Protocol)
+		return nil
+	}
 	model, already, err := client.PrepareSelection(ctx, storage, true, func(message string) { fmt.Println(message) })
 	if err != nil {
 		return err

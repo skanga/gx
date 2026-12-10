@@ -795,3 +795,24 @@ func TestEditorLoadsLiteralLegacySessionID(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorOpensEachWorkspaceWithItsOwnModel(t *testing.T) {
+	home, first, second := t.TempDir(), t.TempDir(), t.TempDir()
+	raw := fmt.Sprintf(`{"provider":"chat","models":{"chat":"global","codex":"other"},"workspaces":{%q:{"provider":"codex","codex_model":"workspace"}}}`, first)
+	if err := os.WriteFile(filepath.Join(home, profile.SettingsFile), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	factory := func(name string) *provider.Client { return &provider.Client{Protocol: name} }
+	opts := editorOptions(home, "ask", true, "", nil, nil, "chat", "", []string{"chat", "codex"}, factory, editorLaunch{})
+	for _, tc := range []struct{ dir, name, id string }{{first, "codex", "workspace"}, {second, "chat", "global"}} {
+		a, err := opts.Open(context.Background(), tc.dir, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := a.Provider.(*provider.Client)
+		a.Session.Close()
+		if c.Protocol != tc.name || c.Model != tc.id {
+			t.Fatalf("workspace %s got %s %s", tc.dir, c.Protocol, c.Model)
+		}
+	}
+}

@@ -647,7 +647,13 @@ func run() error {
 		}
 		*protocol = subcommand
 	} else if *protocol == "" && storage != "" {
-		saved, err := profile.SelectedProvider(storage)
+		var saved string
+		var err error
+		if verb == "acp" {
+			saved, err = profile.WorkspaceProvider(storage, "")
+		} else {
+			saved, err = profile.SelectedProvider(storage)
+		}
 		if err != nil && verb == "doctor" {
 			configErr = errors.Join(configErr, err)
 		} else if err != nil {
