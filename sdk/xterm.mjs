@@ -74,8 +74,9 @@ function installXtermShortcutHandler(term, callback) {
     event.stopImmediatePropagation();
     callback(data);
   };
-  element.addEventListener("keydown", keydown, true);
-  return () => element.removeEventListener("keydown", keydown, true);
+  const options = { capture: true };
+  element.addEventListener("keydown", keydown, options);
+  return () => element.removeEventListener("keydown", keydown, options);
 }
 
 function xtermSelectionOwnsShortcut(term, event) {

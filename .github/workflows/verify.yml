@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test sdk/durable.test.mjs sdk/journal.test.mjs sdk/chatgpt.test.mjs sdk/grok.test.mjs sdk/mcp.test.mjs sdk/models.test.mjs sdk/skills.test.mjs sdk/subscription.test.mjs sdk/xterm.test.mjs
+      - run: node --test sdk/durable.test.mjs sdk/journal.test.mjs sdk/chatgpt.test.mjs sdk/grok.test.mjs sdk/mcp.test.mjs sdk/models.test.mjs sdk/model-choice.test.mjs sdk/skills.test.mjs sdk/subscription.test.mjs sdk/xterm.test.mjs
       - name: Check SDK adapter declarations
         if: runner.os == 'Linux'
         run: npm exec --yes --package=typescript@5.9.3 -- tsc --noEmit --strict --module nodenext --target es2022 --exactOptionalPropertyTypes --noUncheckedIndexedAccess sdk/adapters.test.mts sdk/durable/*.d.mts
