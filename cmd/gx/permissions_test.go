@@ -128,3 +128,53 @@ func TestPermissionModeAcrossLaunches(t *testing.T) {
 	check("", "ask") // Existing gx profile default takes precedence over global JSON.
 
 }
+
+func TestPermissionInspectionUsesWorkspaceSettings(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _ := json.Marshal(repo)
+	settings := `{"permission":{"read":"allow"},"workspaces":{` + string(path) + `:{"permission":{"bash":{"echo one":"allow","echo two":"allow"},"edit":"deny","web_fetch":{"domain:example.com":"allow","domain:*":"allow","bad":"ask"},"mcp_\u001btest":"allow"}}}}`
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(input string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_BASE_URL=http://fixture", "GX_MODEL=fixture", "GX_HOME="+home)
+		cmd.Stdin = strings.NewReader(input)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v: %s", args, err, out)
+		}
+		return string(out)
+	}
+	out := run("", "permissions", "--json")
+	var snapshot struct{ Rules []profile.Rule }
+	if err := json.Unmarshal([]byte(out), &snapshot); err != nil || len(snapshot.Rules) != 7 || snapshot.Rules[0].Pattern != "echo one" || snapshot.Rules[2].Action != "deny" || snapshot.Rules[6].Permission != "mcp_\x1btest" {
+		t.Fatal(out, err)
+	}
+	out = run("", "permissions")
+	if !strings.Contains(out, " - deny edit -> *") || !strings.Contains(out, `allow mcp_\x1btest -> *`) || strings.ContainsRune(out, 27) {
+		t.Fatal(out)
+	}
+	out = run("/allowlist view effective\n/quit\n")
+	for _, line := range []string{"effective persistent allow rules:", `mcp_\x1btest: *`, "commands:\n    echo one, echo two", "web-fetch domains:\n    domain:example.com", "global rules are shadowed by workspace settings", "ignored 2 malformed web_fetch rules"} {
+		if !strings.Contains(out, line) {
+			t.Fatalf("missing %q in %s", line, out)
+		}
+	}
+	if strings.Contains(out, "edit:") || strings.Contains(out, "domain:*") {
+		t.Fatal(out)
+	}
+	out = run("/allowlist view global\n/quit\n")
+	if !strings.Contains(out, "read: workspace") || strings.Contains(out, "echo one") {
+		t.Fatal(out)
+	}
+}

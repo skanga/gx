@@ -1472,7 +1472,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 	case "/permissions":
 		if len(fields) == 1 {
 			t.print("Permission mode: " + t.Agent.PermissionMode() + "\n")
-			if err := t.printRules("effective"); err != nil {
+			if err := t.printRules(); err != nil {
 				t.print(err.Error() + "\n")
 			}
 			grants := t.Agent.SessionGrants()

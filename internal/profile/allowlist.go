@@ -66,13 +66,20 @@ func readRuleFile(root string) (ruleFile, error) {
 }
 
 func Rules(root, repo, scope string) ([]Rule, error) {
+	rules, _, err := legacyRuleScope(root, repo, scope)
+	return rules, err
+}
+
+func legacyRuleScope(root, repo, scope string) ([]Rule, string, error) {
 	file, err := readRuleFile(root)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	local := file.Workspaces[WorkspaceKey(file.Workspaces, repo)]
+	origin := "global"
 	rules := file.Global
 	if scope == "workspace" || (scope == "effective" && len(local) > 0) {
+		origin = "workspace"
 		rules = local
 	}
 	for _, r := range rules {
@@ -87,10 +94,10 @@ func Rules(root, repo, scope string) ([]Rule, error) {
 			valid = r.Pattern == "*"
 		}
 		if !valid || r.Action != "allow" {
-			return nil, fmt.Errorf("unsupported permission rule in %s", RulesFile)
+			return nil, "", fmt.Errorf("unsupported permission rule in %s", RulesFile)
 		}
 	}
-	return rules, nil
+	return rules, origin, nil
 }
 
 // Serialize the read-modify-replace so concurrent clients cannot lose a rule.

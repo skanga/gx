@@ -141,12 +141,44 @@ func EffectivePermissionRules(storage, repo string) (PermissionRules, error) {
 	if err != nil {
 		return nil, err
 	}
+	rules, _, err := permissionScope(storage, repo, "effective", layers)
+	return rules, err
+}
+
+// AllowlistView reports which rules are visible in this scope and whether
+// workspace rules take precedence over a populated global scope.
+func AllowlistView(storage, repo, scope string) (rules PermissionRules, shadowed bool, err error) {
+	layers, err := readSettingsLayers(storage, repo)
+	if err != nil {
+		return nil, false, err
+	}
+	rules, origin, err := permissionScope(storage, repo, scope, layers)
+	if err != nil || scope == "workspace" {
+		return rules, false, err
+	}
+	if scope == "global" && len(rules) != 0 {
+		_, origin, err = permissionScope(storage, repo, "effective", layers)
+		return rules, origin == "workspace", err
+	}
+	if scope == "effective" && origin == "workspace" {
+		global, _, err := permissionScope(storage, repo, "global", layers)
+		return rules, len(global) > 0, err
+	}
+	return rules, false, nil
+}
+
+func permissionScope(storage, repo, scope string, layers []settingsLayer) (PermissionRules, string, error) {
 	for i := len(layers) - 1; i >= 0; i-- {
-		if raw := layers[i].Permission; raw != nil {
-			return parsePermissionRules(raw)
+		origin := "global"
+		if i == 1 {
+			origin = "workspace"
+		}
+		if raw := layers[i].Permission; raw != nil && (scope == "effective" || scope == origin) {
+			rules, err := parsePermissionRules(raw)
+			return rules, origin, err
 		}
 	}
-	return Rules(storage, repo, "effective")
+	return legacyRuleScope(storage, repo, scope)
 }
 
 func parsePermissionRules(raw json.RawMessage) (PermissionRules, error) {

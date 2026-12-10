@@ -3,7 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"gx/internal/permissions"
+	"gx/internal/gateway"
 	"gx/internal/profile"
 	"io"
 	"os"
@@ -29,7 +29,7 @@ func showPermissions(args []string, mode, storage string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	rules, err := profile.Rules(storage, repo, "effective")
+	rules, err := profile.EffectivePermissionRules(storage, repo)
 	if err != nil {
 		return err
 	}
@@ -45,7 +45,7 @@ func showPermissions(args []string, mode, storage string, out io.Writer) error {
 				if err != nil {
 					return err
 				}
-				_, err = fmt.Fprintln(out, "  "+permissions.RuleText(r))
+				_, err = fmt.Fprintf(out, " - %s %s -> %s\n", r.Action, gateway.SafeLine(r.Permission), gateway.SafeLine(r.Pattern))
 			}
 		}
 		if err != nil {

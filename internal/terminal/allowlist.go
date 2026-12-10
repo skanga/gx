@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"gx/internal/gateway"
 	"gx/internal/permissions"
 	"gx/internal/profile"
 )
@@ -19,8 +20,8 @@ func nextWord(line string) (string, string) {
 	return line[:i], strings.TrimSpace(line[i:])
 }
 
-func (t *Terminal) printRules(scope string) error {
-	rules, err := profile.Rules(t.Storage, t.Repo, scope)
+func (t *Terminal) printRules() error {
+	rules, err := profile.EffectivePermissionRules(t.Storage, t.Repo)
 	if err != nil {
 		return err
 	}
@@ -28,10 +29,89 @@ func (t *Terminal) printRules(scope string) error {
 		t.print("Configured rules: (none)\n")
 		return nil
 	}
-	t.print("Configured rules (" + scope + "):\n")
+	t.print("Configured rules (effective):\n")
 	for _, r := range rules {
-		t.print("  " + permissions.RuleText(r) + "\n")
+		t.print("  " + gateway.SafeLine(permissions.RuleText(r)) + "\n")
 	}
+	return nil
+}
+
+func (t *Terminal) showAllowlist(scope string) error {
+	rules, shadowed, err := profile.AllowlistView(t.Storage, t.Repo, scope)
+	if err != nil {
+		return err
+	}
+	var tools []string
+	byTool := make(map[string][]string)
+	var commands, urls, domains []string
+	malformed := 0
+	for _, rule := range rules {
+		if rule.Permission == "web_fetch" {
+			if rule.Action == "allow" {
+				if canonical, ok := profile.WebFetchDomainPattern(rule.Pattern); !ok || canonical != rule.Pattern {
+					malformed++
+				} else {
+					domains = append(domains, rule.Pattern)
+				}
+			} else if rule.Pattern != "*" && (!strings.HasPrefix(rule.Pattern, "domain:") || len(strings.TrimSuffix(rule.Pattern, ".")) > 260) {
+				malformed++
+			}
+			continue
+		}
+		if rule.Action != "allow" {
+			continue
+		}
+		pattern := gateway.SafeLine(rule.Pattern)
+		switch rule.Permission {
+		case "bash":
+			commands = append(commands, pattern)
+		case "url":
+			urls = append(urls, pattern)
+		default:
+			if _, exists := byTool[rule.Permission]; !exists {
+				tools = append(tools, rule.Permission)
+			}
+			switch rule.Permission {
+			case "edit", "read", "glob", "grep":
+				if pattern == "*" {
+					pattern = "workspace"
+				}
+			}
+			byTool[rule.Permission] = append(byTool[rule.Permission], pattern)
+		}
+	}
+	var lines []string
+	if len(tools) > 0 {
+		lines = append(lines, "  tools:")
+		for _, name := range tools {
+			lines = append(lines, "    "+gateway.SafeLine(name)+": "+strings.Join(byTool[name], ", "))
+		}
+	}
+	for _, section := range []struct {
+		name     string
+		patterns []string
+	}{{"commands", commands}, {"urls", urls}, {"web-fetch domains", domains}} {
+		if len(section.patterns) > 0 {
+			lines = append(lines, "  "+section.name+":", "    "+strings.Join(section.patterns, ", "))
+		}
+	}
+	body := scope + " persistent allow rules:"
+	if len(lines) == 0 {
+		body += " (none)"
+	} else {
+		body += "\n" + strings.Join(lines, "\n")
+	}
+	if shadowed {
+		body += "\nglobal rules are shadowed by workspace settings"
+	}
+	if malformed > 0 {
+		noun := "rules"
+		if malformed == 1 {
+			noun = "rule"
+		}
+		body += fmt.Sprintf("\nignored %d malformed web_fetch %s; expected domain:<canonical-hostname>", malformed, noun)
+	}
+	t.print(body + "\n")
 	return nil
 }
 
@@ -46,7 +126,7 @@ func (t *Terminal) allowlist(line string) error {
 		if rest != "effective" && rest != "workspace" && rest != "global" {
 			return fmt.Errorf("usage: /allowlist view [effective|workspace|global]")
 		}
-		return t.printRules(rest)
+		return t.showAllowlist(rest)
 	}
 	scope := "workspace"
 	if op == "workspace" || op == "global" {
@@ -104,7 +184,7 @@ func (t *Terminal) allowlist(line string) error {
 	if err := profile.UpdateRules(t.Storage, t.Repo, scope, edit); err != nil {
 		return err
 	}
-	return t.printRules(scope)
+	return t.showAllowlist(scope)
 }
 
 func parseAllowlistRule(kind, pattern string) (profile.Rule, error) {
