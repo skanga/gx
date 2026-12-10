@@ -17,6 +17,51 @@ import (
 	"gx/internal/retrieval"
 )
 
+// ToolboxActivity describes a lookup or MCP call for the terminal and ask views.
+// Key identifies the lookup independently of its printable label.
+type ToolboxActivity struct {
+	Kind, Key, Verb, Subject string
+}
+
+func DescribeToolboxActivity(call model.Call, started bool, result string) (ToolboxActivity, bool) {
+	if strings.HasPrefix(call.Name, "mcp_") {
+		verb := "Ran MCP"
+		if started {
+			verb = "Running MCP"
+		}
+		return ToolboxActivity{"mcp", call.Name, verb, call.Name}, true
+	}
+	if call.Name != "toolbox" {
+		return ToolboxActivity{}, false
+	}
+	var args struct {
+		Open, Kind, Server string
+		Search             *string
+	}
+	if json.Unmarshal([]byte(call.Arguments), &args) != nil {
+		return ToolboxActivity{}, false
+	}
+	if args.Search != nil {
+		verb := "Searched toolbox"
+		if started {
+			verb = "Searching toolbox"
+		}
+		return ToolboxActivity{"toolbox search", args.Server + ":" + *args.Search, verb, *args.Search}, true
+	}
+	if args.Open == "" {
+		return ToolboxActivity{}, false
+	}
+	kind := "tool open"
+	if args.Kind == "skill" || (args.Kind == "" && (filepath.IsAbs(args.Open) || strings.HasPrefix(args.Open, "skill:") || IsSkillContent(result))) {
+		kind = "skill open"
+	}
+	verb := "Opened"
+	if started {
+		verb = "Opening"
+	}
+	return ToolboxActivity{kind, args.Open, verb, args.Open}, true
+}
+
 type toolboxSearch struct {
 	cursor string
 	query  string

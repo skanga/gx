@@ -192,3 +192,37 @@ func TestExplorationPatternsAndFolders(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestToolboxFailureInMixedGroup(t *testing.T) {
+	var g toolGroup
+	call := model.Call{Name: "toolbox", Arguments: `{"open":"format","kind":"tool"}`}
+	g.add(call, "", "completed", "<skill_content name=\"format\">", nil)
+	g.add(model.Call{Name: "mcp_example_format"}, "", "error", "Invalid input", nil)
+	if got := g.text(false); got != "● Opened a tool\n├ Opened format\n└ Failed mcp_example_format · Invalid input\n" {
+		t.Fatal(got)
+	}
+	if got := g.text(true); got != "● Opened a tool · 1 failed\n" {
+		t.Fatal(got)
+	}
+	g.add(call, "", "completed", "", nil)
+	if got := g.text(true); got != "● Opened tools\n" {
+		t.Fatal(got)
+	}
+}
+
+func TestDeniedToolboxCallsPreserveReason(t *testing.T) {
+	var g toolGroup
+	open := model.Call{Name: "toolbox", Arguments: `{"open":"format","kind":"tool"}`}
+	g.add(open, "", "denied", "approval declined", nil)
+	if got := g.text(true); !strings.Contains(got, "Denied format") {
+		t.Fatal(got)
+	}
+	g.add(model.Call{Name: "mcp_example_format"}, "", "cancelled", "", nil)
+	if got := g.header(true); got != "● 1 denied · 1 cancelled\n" {
+		t.Fatal(got)
+	}
+	g.add(open, "", "completed", "", nil)
+	if got := g.header(true); got != "● Opened a tool · 1 denied · 1 cancelled\n" {
+		t.Fatal(got)
+	}
+}

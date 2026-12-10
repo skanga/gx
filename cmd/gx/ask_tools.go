@@ -507,32 +507,6 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 				label = "Stopping " + program
 			}
 		}
-	case "toolbox":
-		var args struct {
-			Open, Kind, Server string
-			Search             *string
-		}
-		if json.Unmarshal([]byte(call.Arguments), &args) == nil {
-			switch {
-			case args.Search != nil:
-				kind, key = "toolbox search", args.Server+":"+*args.Search
-				verb := "Searched"
-				if status == "started" {
-					verb = "Searching"
-				}
-				label = strings.TrimSpace(verb + " toolbox " + printableSetting(*args.Search))
-			case args.Open != "":
-				kind, key = "tool open", args.Open
-				if args.Kind == "skill" || (args.Kind == "" && (filepath.IsAbs(args.Open) || strings.HasPrefix(args.Open, "skill:") || workspace.IsSkillContent(result))) {
-					kind = "skill open"
-				}
-				verb := "Opened"
-				if status == "started" {
-					verb = "Opening"
-				}
-				label = verb + " " + printableSetting(args.Open)
-			}
-		}
 	case "read_tool_result":
 		var args askResultSelector
 		if json.Unmarshal([]byte(call.Arguments), &args) == nil {
@@ -580,8 +554,9 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 			label = verb + " " + printableSetting(filepath.Base(edit.Path))
 		}
 	default:
-		if strings.HasPrefix(call.Name, "mcp_") {
-			kind, key, label = "mcp", call.Name, "Ran MCP "+printableSetting(call.Name)
+		if activity, ok := workspace.DescribeToolboxActivity(call, status == "started", result); ok {
+			kind, key = activity.Kind, activity.Key
+			label = strings.TrimSpace(activity.Verb + " " + printableSetting(activity.Subject))
 		}
 	}
 	if status == "completed" && call.Name == "shell" {

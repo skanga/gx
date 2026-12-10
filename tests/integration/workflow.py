@@ -52,11 +52,14 @@ steps = [
 
 
 def stream(protocol, index, answer="Session continued.", prompt_tokens=None):
-    if index < len(steps):
-        if isinstance(steps[index], list):
+    step = steps[index] if index < len(steps) else None
+    if isinstance(step, str):
+        answer, step = step, None
+    if step is not None:
+        if isinstance(step, list):
             assert protocol == "chat"
-            return chat_tool_batch(steps[index])
-        name, args = steps[index]
+            return chat_tool_batch(step)
+        name, args = step
         if callable(args):
             args = args(requests[-1])
         call = dict(name=name, arguments=json.dumps(args))
@@ -69,7 +72,7 @@ def stream(protocol, index, answer="Session continued.", prompt_tokens=None):
     else:
         item = {"type": "message", "content": [{"type": "output_text", "text": answer}]}
     if protocol == "chat":
-        reason = "tool_calls" if index < len(steps) else "stop"
+        reason = "tool_calls" if step is not None else "stop"
         data = [json.dumps({"choices": [{"delta": delta, "finish_reason": reason}]})]
         if prompt_tokens is not None:
             data.append(json.dumps({"choices": [], "usage": {"prompt_tokens": prompt_tokens}}))
@@ -14056,8 +14059,12 @@ for mode in ("full-access", "auto", "full-access"):
     wire.write_text("")
     steps.extend([("toolbox", {"open":"mcp_fixture_list"}),
                   ("toolbox", {"run":"mcp_fixture_list", "arguments":{}})])
-    exchange(t, "Open and call the list tool.")
-    steps.append(None)  # The final assistant reply also consumed a request index.
+    # A redraw can replay an earlier reply while this turn is still working.
+    reply = f"Finished checking permission mode at step {len(steps)}."
+    steps.append(reply)
+    t.send(b"Open and call the list tool.")
+    t.expect(reply.encode())
+    t.expect(b"gx> ")
     opened, called = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"][-2:]
     if mode == "auto":
         assert opened == "Nothing named mcp_fixture_list is in the toolbox menu. Use toolbox search to find it.", opened
@@ -14536,7 +14543,7 @@ for selected in (True, False):
         t.send(b"Call the typed fixture.")
         t.expect(b"Allow? [y/N]")
         t.send(b"y")  # open the tool definition
-        t.expect(b"[mcp_fixture_echo]")
+        t.expect("MCP tool · mcp_fixture_echo".encode())
         t.expect(b"Allow this MCP tool call?")
         t.expect(b'"count":9007199254740993')
         assert "tools/call" not in wire.read_text()
@@ -14837,6 +14844,18 @@ t.expect(b"Session continued.")
 t.close(finished=True)
 assert len(requests) == 6 and b"STDIO_ECHO_OK" not in t.output
 
+# The interactive transcript and a reopened session present the same group.
+requests.clear()
+t = Terminal(flags=("--full-access",))
+t.send(b"Exercise the interactive toolbox group.")
+t.expect(b"Searched the toolbox, used an MCP tool, opened a skill, and more")
+t.expect(b"Session continued.")
+t.close()
+t = Terminal(resume=True, first_output=b"Session continued.")
+assert b"Searched the toolbox, used an MCP tool, opened a skill, and more" in t.output
+assert b"STDIO_ECHO_OK" not in t.output
+t.close(terminate=True)
+
 # Server lists apply both to the provider menu and to an explicit toolbox run.
 for servers, reaches in [([], False), (["fixture"], True)]:
     agent_dir = repo / ".gx" / "agents" / "mcp-reviewer"
@@ -15051,7 +15070,7 @@ t = Terminal(flags=("--ask",))
 t.send(b"Find echo, call it, then call fresh.")
 t.expect(b"Allow? [y/N]")
 t.send(b"y")  # approve the initial toolbox search
-t.expect(b"[mcp_fixture_echo]")
+t.expect("MCP tool · mcp_fixture_echo".encode())
 t.expect(b"Allow this MCP tool call?")
 trigger.touch()
 deadline = time.monotonic() + 5
@@ -15059,7 +15078,7 @@ while not Path(str(trigger) + ".observed").exists():
     assert time.monotonic() < deadline, wire.read_text()
     time.sleep(.01)
 t.send(b"y")
-t.expect(b"[mcp_fixture_fresh]")
+t.expect("MCP tool · mcp_fixture_fresh".encode())
 t.expect(b"Allow this MCP tool call?")
 assert "no longer available" in requests[-1]["messages"][-1]["content"]
 assert "tools/call" not in wire.read_text()
@@ -15076,7 +15095,7 @@ requests.clear()
 steps = [("toolbox", {"run": alias, "arguments": typed})]
 t = Terminal(flags=("--ask",))
 t.send(b"Try the fixture echo tool.")
-t.expect(b"[mcp_fixture_echo]")
+t.expect("MCP tool · mcp_fixture_echo".encode())
 t.expect(b"Allow this MCP tool call?")
 t.send(b"n")
 t.expect(b"Session continued.")

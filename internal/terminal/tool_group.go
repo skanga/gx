@@ -23,27 +23,30 @@ type toolCount struct {
 }
 
 type toolGroup struct {
-	palette                  syntax.Palette
-	exploration              map[string]*explorationRow
-	webRows                  map[int]bool
-	fetchRows                map[int]bool
-	fetches                  map[string]*fetchPages
-	fetchFailed, fetchDenied int
-	linkFiles                bool
-	counts                   map[string]*toolCount
-	order                    []string
-	failedRows               int
-	ran                      bool
-	command                  commandAttempts
-	refused                  refusedCommands
-	rows                     []string
-	published                bool
-	entry                    int
-	lastKey                  string
-	repeats                  int
-	files                    map[string]*fileStoryRow
-	programs                 map[string]string
-	jobs                     map[string]shellStoryRow
+	palette                      syntax.Palette
+	exploration                  map[string]*explorationRow
+	webRows                      map[int]bool
+	fetchRows                    map[int]bool
+	fetches                      map[string]*fetchPages
+	fetchFailed, fetchDenied     int
+	linkFiles                    bool
+	counts                       map[string]*toolCount
+	order                        []string
+	failedRows                   int
+	toolboxFailed, toolboxDenied int
+	toolboxCancelled             int
+	lastToolboxFailures          int
+	ran                          bool
+	command                      commandAttempts
+	refused                      refusedCommands
+	rows                         []string
+	published                    bool
+	entry                        int
+	lastKey                      string
+	repeats                      int
+	files                        map[string]*fileStoryRow
+	programs                     map[string]string
+	jobs                         map[string]shellStoryRow
 }
 
 type fileStoryRow struct {
@@ -56,6 +59,11 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	if status == "denied" {
 		result = permissions.DenialSummary(result)
 	}
+	if activity, ok := workspace.DescribeToolboxActivity(c, false, result); ok {
+		g.addToolbox(activity, status, result)
+		return
+	}
+	g.lastToolboxFailures = 0
 	if c.Name == "shell" {
 		g.addShell(c, status, result)
 		return
@@ -182,6 +190,41 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	g.rows = append(g.rows, row)
 }
 
+func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, result string) {
+	g.command = commandAttempts{}
+	g.refused = refusedCommands{}
+	g.lastKey, g.repeats = "", 0
+	subject := statusLine(activity.Subject, 100)
+	label := strings.TrimSpace(activity.Verb + " " + subject)
+	if status == "completed" {
+		g.count(activity.Kind).n++
+		g.lastToolboxFailures = 0
+	} else {
+		verb := "Failed"
+		switch status {
+		case "denied":
+			verb = "Denied"
+			g.toolboxDenied++
+			g.lastToolboxFailures = 0
+		case "cancelled", "interrupted":
+			verb = "Cancelled"
+			g.toolboxCancelled++
+			g.lastToolboxFailures = 0
+		default:
+			g.toolboxFailed++
+			g.lastToolboxFailures++
+		}
+		if activity.Kind == "toolbox search" {
+			subject = "toolbox search " + subject
+		}
+		label = strings.TrimSpace(verb + " " + subject)
+		if reason := statusLine(result, 150); reason != "" {
+			label += " · " + g.palette.Paint("tool_stderr", reason)
+		}
+	}
+	g.rows = append(g.rows, label)
+}
+
 func (g *toolGroup) count(name string) *toolCount {
 	if g.counts == nil {
 		g.counts = make(map[string]*toolCount)
@@ -197,17 +240,33 @@ func (g *toolGroup) count(name string) *toolCount {
 
 func (g toolGroup) header(collapsed bool) string {
 	if len(g.order) == 0 {
+		if len(g.rows) == 1 {
+			return "● " + g.rows[0] + "\n"
+		}
+		var states []string
+		if g.toolboxFailed > 0 {
+			states = append(states, recapCount(g.toolboxFailed, "call failed", "calls failed"))
+		}
+		if g.toolboxDenied > 0 {
+			states = append(states, fmt.Sprintf("%d denied", g.toolboxDenied))
+		}
+		if g.toolboxCancelled > 0 {
+			states = append(states, fmt.Sprintf("%d cancelled", g.toolboxCancelled))
+		}
+		if len(states) > 0 {
+			return "● " + strings.Join(states, " · ") + "\n"
+		}
 		return ""
 	}
 	names := []string{}
-	for _, name := range []string{"edit_file", "write_file", "shell", "read_file"} {
+	for _, name := range []string{"edit_file", "write_file", "shell", "mcp", "tool open", "skill open", "toolbox search", "read_file"} {
 		if g.counts[name] != nil {
 			names = append(names, name)
 		}
 	}
 	for _, name := range g.order {
 		switch name {
-		case "edit_file", "write_file", "shell", "read_file":
+		case "edit_file", "write_file", "shell", "mcp", "tool open", "skill open", "toolbox search", "read_file":
 		default:
 			names = append(names, name)
 		}
@@ -282,6 +341,19 @@ func (g toolGroup) header(collapsed bool) string {
 			} else if len(names) == 1 && c.first != "" {
 				part = "ran " + c.first
 			}
+		case "toolbox search":
+			part = "searched the toolbox"
+		case "tool open", "skill open":
+			noun, _, _ := strings.Cut(name, " ")
+			part = "opened a " + noun
+			if c.n > 1 {
+				part = "opened " + noun + "s"
+			}
+		case "mcp":
+			part = "used an MCP tool"
+			if c.n > 1 {
+				part = "used MCP tools"
+			}
 		case "web_search":
 			site := c.first
 			if c.different {
@@ -308,6 +380,15 @@ func (g toolGroup) header(collapsed bool) string {
 		row += " ✗"
 	} else if g.ran && !g.hasRunningJob() {
 		row += " ✓"
+	}
+	if collapsed && g.lastToolboxFailures > 0 {
+		row += fmt.Sprintf(" · %d failed", g.lastToolboxFailures)
+	}
+	if g.toolboxDenied > 0 {
+		row += fmt.Sprintf(" · %d denied", g.toolboxDenied)
+	}
+	if g.toolboxCancelled > 0 {
+		row += fmt.Sprintf(" · %d cancelled", g.toolboxCancelled)
 	}
 	return "● " + row + "\n"
 }
@@ -410,6 +491,9 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 	if !t.raw {
 		return false
 	}
+	if _, ok := workspace.DescribeToolboxActivity(c, true, ""); ok {
+		return true
+	}
 	switch c.Name {
 	case "subagent":
 		return subagentMessageTarget(c) != ""
@@ -486,6 +570,8 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 			} else if c.Name == "shell" {
 				sh := shellRunForDisplay(c.Arguments)
 				t.progress.phase = t.group.shellActivity(sh)
+			} else if activity, ok := workspace.DescribeToolboxActivity(c, true, ""); ok {
+				t.progress.phase = strings.TrimSpace(activity.Verb + " " + statusLine(activity.Subject, 100))
 			} else if c.Name == "monitor" {
 				t.progress.phase = monitorRow(c.Arguments, status)
 			} else if c.Name == "web_search" {
@@ -521,6 +607,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		t.group.command = commandAttempts{}
 		t.group.refused = refusedCommands{}
 		t.group.lastKey, t.group.repeats = "", 0
+		t.group.lastToolboxFailures = 0
 		t.group.count("search").n++
 		t.group.explore(handle, "Searched web results for", query, query, "")
 	} else {
