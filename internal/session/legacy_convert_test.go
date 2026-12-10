@@ -56,7 +56,7 @@ func TestConvertStandaloneFileEvidence(t *testing.T) {
 			other := NewEphemeral(repo)
 			requireOK(t, other.RestoreEngineCheckpoint(data))
 			messages := other.Messages()
-			if len(messages) != 2 || !reflect.DeepEqual(messages[0].FileEvidence, files) || len(other.Operations()) != 0 {
+			if len(messages) != 2 || messages[0].FileEvidence == nil || !reflect.DeepEqual(*messages[0].FileEvidence, files) || len(other.Operations()) != 0 {
 				t.Fatalf("restored messages = %+v, operations = %+v", messages, other.Operations())
 			}
 		})

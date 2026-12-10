@@ -184,7 +184,7 @@ type Message struct {
 	ChildMail            bool              `json:",omitempty"` // Child-authored steering retains its untrusted message frame.
 	TurnSummary          *TurnSummary      `json:",omitempty"`
 	SentAtMS             int64             `json:",omitempty"` // Local transcript metadata for user and steering messages.
-	FileEvidence         []FileEvidence    `json:",omitempty"`
+	FileEvidence         *[]FileEvidence   `json:",omitempty"` // An imported turn may explicitly record zero files.
 	WorkspaceCaptures    []json.RawMessage `json:",omitempty"`
 	ModelCalls           []CallRecord      `json:",omitempty"`
 	GenerationID         string            `json:",omitempty"`
@@ -311,12 +311,15 @@ func (m Message) Clone() Message {
 		summary := *m.TurnSummary
 		m.TurnSummary = &summary
 	}
-	m.FileEvidence = slices.Clone(m.FileEvidence)
-	for i, file := range m.FileEvidence {
-		if file.NewPath != nil {
-			newPath := *file.NewPath
-			m.FileEvidence[i].NewPath = &newPath
+	if m.FileEvidence != nil {
+		files := slices.Clone(*m.FileEvidence)
+		for i, file := range files {
+			if file.NewPath != nil {
+				newPath := *file.NewPath
+				files[i].NewPath = &newPath
+			}
 		}
+		m.FileEvidence = &files
 	}
 	m.WorkspaceCaptures = slices.Clone(m.WorkspaceCaptures)
 	for i := range m.WorkspaceCaptures {

@@ -814,7 +814,9 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				partial = ""
 				step = InspectStep{}
 			}
-			prompt.FileEvidence = end.Files
+			if end.Files != nil {
+				prompt.FileEvidence = &end.Files
+			}
 			if stopped {
 				messages = appendFXRunningMessages(state, messages, running, seenCalls)
 			}

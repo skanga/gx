@@ -155,6 +155,10 @@ type Detail struct {
 // Derive the file list from the recorded operation, including a tool run
 // through toolbox. Reading the current checkout would change historical facts.
 func (e *TurnExecution) recordFile(op Operation) {
+	switch op.Status {
+	case "started", "cancelled", "uncertain":
+		return
+	}
 	var action string
 	switch op.Call.Name {
 	case "read_file":
@@ -196,7 +200,7 @@ func (e *TurnExecution) recordFile(op Operation) {
 			}
 		}
 	}
-	e.Files = append(e.Files, FileEvidence{Path: path, CallID: op.Call.ID, Tool: op.Call.Name, Action: action, Status: status, FullFileView: op.FullFileView})
+	e.Files = append(e.Files, FileEvidence{Path: path, CallID: op.Call.ID, Tool: op.Call.Name, Action: action, Status: status, FullFileView: status == "success" && action == "read" && op.FullFileView})
 }
 
 func (t *InspectTurn) interrupt(operations map[string]Operation) {
@@ -411,8 +415,10 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				result.History = append(result.History, *turn)
 			}
 			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, workID: m.ChildWorkID, Images: []TurnImage{}}, Execution: &TurnExecution{SchemaVersion: 3, ModelCalls: m.ModelCalls, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
-			hasSavedFiles = len(m.FileEvidence) > 0
-			turn.Execution.Files = append(turn.Execution.Files, m.FileEvidence...)
+			hasSavedFiles = m.FileEvidence != nil
+			if hasSavedFiles {
+				turn.Execution.Files = append(turn.Execution.Files, (*m.FileEvidence)...)
+			}
 			if m.ImportedInterruption {
 				turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
 				if d := m.InterruptionDetails; d != nil {

@@ -34,6 +34,44 @@ func TestRestoreFXEngineCheckpoint(t *testing.T) {
 	}
 }
 
+func TestCheckpointRecordsNativeFileOperations(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.Append(model.Message{Role: "user", Content: "fix the test"}))
+	calls := []model.Call{
+		{ID: "r", Name: "read_file", Arguments: `{"path":"sum.go"}`},
+		{ID: "e", Name: "edit_file", Arguments: `{"path":"sum.go"}`},
+	}
+	for _, c := range calls {
+		requireOK(t, s.Append(model.Message{Role: "assistant", Calls: []model.Call{c}}))
+		requireOK(t, s.Start(c, "allowed"))
+		if c.ID == "r" {
+			requireOK(t, s.FinishRead(c.ID, "completed", "old content", true, nil))
+		} else {
+			requireOK(t, s.Finish(c.ID, "completed", "edited", nil))
+		}
+	}
+	requireOK(t, s.Append(model.Message{Role: "assistant", Content: "fixed"}))
+	detail, err := Inspect(root, repo, s.ID(), 0)
+	requireOK(t, err)
+	files := detail.History[0].Execution.Files
+	if len(files) != 2 || !files[0].FullFileView || !files[0].Stale || files[1].CallID != "e" {
+		t.Fatal(files)
+	}
+	data, err := s.EngineCheckpoint()
+	requireOK(t, err)
+	for i := 0; i < 2; i++ {
+		other := NewEphemeral(repo)
+		requireOK(t, other.RestoreEngineCheckpoint(data))
+		saved := other.Messages()[0].FileEvidence
+		if saved == nil || !reflect.DeepEqual(*saved, files) {
+			t.Fatalf("file history after restore %d = %+v, want %+v", i+1, saved, files)
+		}
+		data, err = other.EngineCheckpoint()
+		requireOK(t, err)
+	}
+}
+
 // fx's encoder wrote this fixture after decoding a gx checkpoint with two
 // parallel reads. It includes both a successful result and a failed result.
 func TestRestoreFXToolCheckpoint(t *testing.T) {
@@ -44,6 +82,9 @@ func TestRestoreFXToolCheckpoint(t *testing.T) {
 	msgs := s.Messages()
 	if len(msgs) != 5 || len(msgs[1].Calls) != 2 || msgs[1].Content != "checking" || msgs[2].Content != "found" || !msgs[3].ToolFailed || msgs[3].ToolCallID != "b" || msgs[4].Content != "world" {
 		t.Fatalf("restored tool batch: %+v", msgs)
+	}
+	if files := msgs[0].FileEvidence; files == nil || len(*files) != 0 {
+		t.Fatalf("reference checkpoint recorded an empty file list, got %v", files)
 	}
 	ops := s.Operations()
 	if len(ops) != 2 || ops[0].Status != "completed" || ops[1].Status != "error" || ops[1].Call.Arguments != `{"path":"b"}` || ops[1].Result != "missing" {
