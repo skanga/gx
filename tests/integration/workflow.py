@@ -1250,7 +1250,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     self.mcp_reply(status, json.dumps({"error":{"code":code}}).encode())
                 return
             if self.headers.get("Authorization") == "Bearer startup-fixture":
-                assert self.headers.get("ai-language-model-id") == "deepseek/deepseek-v4.1-flash"
+                startup_models.append(self.headers.get("ai-language-model-id"))
                 assert request["providerOptions"] == {"gateway":{"caching":"auto"}}
                 self.mcp_reply(200, b'data: {"type":"text-delta","delta":"Startup fixture answered."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n', "text/event-stream")
                 return
@@ -10405,7 +10405,9 @@ steps = []
 # Resume a saved group from a different member. An unsaved instance has no
 # record, but quitting from it still gives a usable resume command.
 group_state = tmp / "group-state"
-group_env = {"GX_HOME": str(group_state)}
+group_state.mkdir()
+(group_state / "settings.json").write_text(json.dumps({"provider": "chat"}))
+group_env = {"GX_HOME": str(group_state), "GX_PROVIDER": ""}
 host = Terminal(extra_env=group_env)
 exchange(host, "First grouped conversation.")
 first = host.status(1, True)
@@ -10509,7 +10511,7 @@ assert requests[-1]["model"] == "reader-pick" and requests[-1]["reasoning_effort
 host.close(resume_id=first)
 
 # Process model selection applies to the first instance and its siblings.
-(group_state / "settings.json").write_text(json.dumps({"models": {"chat": "provider-model"}}))
+(group_state / "settings.json").write_text(json.dumps({"provider": "chat", "models": {"chat": "provider-model"}}))
 for env_model, model_flags, expected in [
     ("environment-model", (), "environment-model"),
     ("environment-model", ("--model", "flag-model"), "flag-model"),
@@ -10538,9 +10540,9 @@ for env_model, model_flags, expected in [
 for protocol in ("chat", "codex", "local"):
     model_state = tmp / ("model-restart-" + protocol)
     model_state.mkdir()
-    model_env = {"GX_HOME": str(model_state)}
+    model_env = {"GX_HOME": str(model_state), "GX_PROVIDER": ""}
     model_settings = model_state / "settings.json"
-    config = {"models": {protocol: "original-default"}}
+    config = {"provider": protocol, "models": {protocol: "original-default"}}
     if protocol == "local":
         model_env["GX_FIXTURE_CONFIGURED_HTTP"] = "1"
         port = server.server_port if server else 80
@@ -12663,10 +12665,19 @@ assert set(saved_team_answers["teams"].values()) == {"has_pass"}
 
 startup_env = dict(gateway_env, GX_HOME=str(tmp / "gateway-start-state"), GX_PROVIDER="gateway",
                    GX_MODEL="", AI_GATEWAY_API_KEY="startup-fixture")
-for resume in (False, True):
-    t = Terminal(resume=resume, extra_env=startup_env)
+startup_state = Path(startup_env["GX_HOME"])
+startup_state.mkdir()
+(startup_state / "settings.json").write_text(json.dumps({"provider": "gateway"}))
+startup_models = []
+for resume, provider_override, expected_model in [
+    (False, "gateway", "deepseek/deepseek-v4.1-flash"),
+    (True, "", "deepseek/deepseek-v4.1-flash"),
+    (True, "gateway", "google/gemini-4-neon"),
+]:
+    t = Terminal(resume=resume, extra_env=dict(startup_env, GX_PROVIDER=provider_override))
     t.send(b"Confirm startup model.")
     t.expect(b"Startup fixture answered.")
+    assert startup_models[-1] == expected_model, (resume, provider_override, startup_models)
     t.expect(b"gx> ")
     t.close(terminate=True)
 
