@@ -1,4 +1,4 @@
-import { openJournal, encodeRestoreRecords, FxJournalVersionError } from './journal.mjs';
+import { openJournal, encodeRestoreRecords, copyJournalSnapshot, FxJournalVersionError } from './journal.mjs';
 export { FxJournalVersionError };
 import { promptBlocks, preparePromptImages } from './prompt-input.mjs';
 import { hostTools, hostResult } from './host-tools.mjs';
@@ -211,11 +211,11 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     return journal.append(type, data, extra, turnId, barrier).catch(error => {
       if (!journalFailure) {
         journalFailure = error;
-        emit('journal.error', {error:error instanceof Error ? error.name : 'Error'});
+        emit('journal.error', {error: error.cause instanceof Error ? error.cause.name : 'Error'});
         active?.cancel();
-        rejectWaiting(error);
+        rejectWaiting(journalFailure);
       }
-      throw error;
+      throw journalFailure;
     });
   }
   async function receive() {
@@ -333,6 +333,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       journalSnapshot = journal.snapshot;
       records = journal.records;
     }
+    if (persistence === undefined && journalSnapshot !== undefined) journalSnapshot = copyJournalSnapshot(journalSnapshot);
     if (journalRecords !== undefined) {
       if (sessionId || initialCheckpoint !== undefined) throw new TypeError('journalRecords requires a fresh session');
       records = await encodeRestoreRecords(journalRecords, journalSnapshot);
@@ -356,7 +357,22 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId, ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
     if (!sessionId) sessionId = session.sessionId;
     if (bytes !== undefined || records?.length) {
-      const { checkpointMeta: saved } = await request(journalSnapshot === undefined && records === undefined ? 'libfx/restore' : 'libfx/restore_snapshot', { sessionId, checkpoint: bytes, journalRecords: records });
+      const journalRestore = journalSnapshot !== undefined || records !== undefined;
+      const { checkpointMeta: saved } = await request(journalRestore ? 'libfx/restore_snapshot' : 'libfx/restore', { sessionId, checkpoint: bytes, journalRecords: records }).catch(error => {
+        if (!journalRestore || error.code !== -32602) throw error;
+        switch (error.message) {
+          case 'libfx journal is too large':
+          case 'libfx journal holds more than 1024 turns':
+            throw Object.assign(new RangeError(error.message, {cause: error}), {code: 'FX_JOURNAL_TOO_LARGE'});
+          case 'libfx journal events are out of order':
+          case 'Invalid libfx journal':
+          case 'invalid engine checkpoint':
+          case 'unsupported history in engine checkpoint':
+            throw Object.assign(new Error(error.message, {cause: error}), {code: 'FX_JOURNAL_INVALID'});
+          default:
+            throw error;
+        }
+      });
       if (saved) {
         const changed = Object.keys(checkpointMeta).filter(key => saved[key] && saved[key] !== checkpointMeta[key]);
         if (changed.length) emit('checkpoint.mismatch', { sessionId, changed, saved, current: { ...checkpointMeta } });

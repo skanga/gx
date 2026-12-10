@@ -515,7 +515,8 @@ try {
     assert.equal(engine.resume(), null);
   } else if (['fencedWrite','fencedFile','fencedProgress'].includes(scenario)) {
     const turn = engine.prompt('Reject this tool before it executes.');
-    await assert.rejects(turn.result, {code: 'FX_FENCED'});
+    const fenced = error => error.code === 'FX_JOURNAL_APPEND_FAILED' && error.cause instanceof FxFencedError;
+    await Promise.all([assert.rejects(turn.result, fenced), assert.rejects(async () => { for await (const _ of turn) {} }, fenced)]);
     assert.deepEqual(hostTrace, []);
     assert.equal(approvals, 0);
     await assert.rejects(readFile(join(workspace, 'fenced.txt')), {code:'ENOENT'});

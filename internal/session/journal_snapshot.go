@@ -9,7 +9,8 @@ import (
 	"gx/internal/model"
 )
 
-var invalidJournalSnapshot = errors.New("invalid journal snapshot")
+var invalidJournalSnapshot = errors.New("Invalid libfx journal")
+var journalTooManyTurns = errors.New("libfx journal holds more than 1024 turns")
 
 // ErrNewerEngineFormat identifies a checkpoint or journal snapshot from a newer engine.
 var ErrNewerEngineFormat = errors.New("saved state was written by a newer fx")
@@ -74,7 +75,7 @@ func (s *Session) RestoreJournal(data []byte, records [][]byte, readImage func(s
 			h.History, h.operations, h.checkpoints, msgs = nil, nil, nil, nil
 		}
 		if len(h.History)+len(edit.turns) > 1024 {
-			return invalidJournalSnapshot
+			return journalTooManyTurns
 		}
 		extra := engineHistory{History: edit.turns}
 		more, err := extra.decodeTurns(4, &images, nil)

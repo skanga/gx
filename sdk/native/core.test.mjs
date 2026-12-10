@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { Duplex, PassThrough } from 'node:stream';
 import { connectEngine } from '../node-engine.mjs';
-import { openCore, createGxEngine, createMemoryPersistence, FxJournalVersionError } from '../node.mjs';
+import { openCore, createGxEngine, createMemoryPersistence, FxFencedError, FxJournalVersionError } from '../node.mjs';
 
 test('native Node core initializes, creates a session and reopens it', { timeout: 10000 }, async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'gx-node-workspace-'));
@@ -172,6 +172,48 @@ test('native Node opens fx journal snapshots and distinguishes newer formats', a
   await assert.rejects(createGxEngine({ ...options, journalSnapshot: snapshot }), newer);
   await assert.rejects(createGxEngine({ ...options, checkpoint }), newer);
   await assert.rejects(createGxEngine({ ...options, journalSnapshot: snapshot, checkpoint }), TypeError);
+});
+
+test('opening a persisted journal reports malformed, out-of-order and oversized history', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-journal-errors-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const options = { workspace, stateDir: join(workspace, 'state'), nativeAddon: process.env.GX_NATIVE_ADDON,
+    model: 'fixture', apiKey: 'fixture', baseURL: 'offline://fixture/v1' };
+  async function restore(events) {
+    const data = Buffer.from(JSON.stringify({ format: 'libfx-journal-v1', events }));
+    return createGxEngine({ ...options, persistence: {
+      load: async () => ({ journal: [{ cursor: 'first', data }] }),
+      append: async () => assert.fail('restore appended to the source'),
+    } });
+  }
+  const event = { v: 1, seq: 1, turn: 1, type: 'history_replaced', data: [] };
+  await assert.rejects(restore([event, event]), {code: 'FX_JOURNAL_INVALID', message: /out of order/});
+  await assert.rejects(restore([{...event, type: 'unknown'}]), {code: 'FX_JOURNAL_INVALID'});
+  await assert.rejects(restore([{...event, data: Array(1025).fill({})}]), {code: 'FX_JOURNAL_TOO_LARGE'});
+  await assert.rejects(restore([{...event, padding: 'x'.repeat(4 * 1024 * 1024)}]), {code: 'FX_JOURNAL_TOO_LARGE'});
+  await assert.rejects(restore([{...event, v: 6}]), FxJournalVersionError);
+  await (await restore([event])).close();
+});
+
+test('a stale engine and its event iterator report the same fenced append', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-journal-fence-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const persistence = createMemoryPersistence();
+  const engine = await createGxEngine({ workspace, stateDir: join(workspace, 'state'),
+    model: 'fixture', apiKey: 'fixture', baseURL: 'offline://fixture/v1',
+    nativeAddon: process.env.GX_NATIVE_ADDON, persistence });
+  try {
+    await persistence.append({ expected: null, idempotencyKey: 'other-writer', barrier: true,
+      data: Buffer.from(JSON.stringify({format: 'libfx-journal-v1', events: []})) });
+    const turn = engine.prompt('Read the file.');
+    const fenced = error => error.code === 'FX_JOURNAL_APPEND_FAILED' && error.cause instanceof FxFencedError;
+    await Promise.all([
+      assert.rejects(turn.result, fenced),
+      assert.rejects(async () => { for await (const _ of turn) {} }, fenced),
+    ]);
+    assert.equal(persistence.records.length, 1);
+    assert.throws(() => engine.prompt('Retry on the stale engine.'), fenced);
+  } finally { await engine.close(); }
 });
 
 test('Node restores fx host images once by digest', { timeout: 10000 }, async t => {

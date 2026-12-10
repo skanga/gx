@@ -2,7 +2,7 @@ package session
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"slices"
 	"strings"
 
@@ -43,15 +43,21 @@ func (t *journalTail) replay(records [][]byte) error {
 			Format string
 			Events []journalEvent
 		}
-		if total > maxEngineCheckpoint || json.Unmarshal(raw, &record) != nil || record.Format != "libfx-journal-v1" || record.Events == nil {
+		if total > maxEngineCheckpoint {
+			return errors.New("libfx journal is too large")
+		}
+		if json.Unmarshal(raw, &record) != nil || record.Format != "libfx-journal-v1" || record.Events == nil {
 			return invalidJournalSnapshot
 		}
 		for _, e := range record.Events {
 			if e.V > 5 {
 				return ErrNewerEngineFormat
 			}
-			if e.Seq != t.seq+1 || e.Turn != t.turn || e.V == 0 {
+			if e.V == 0 {
 				return invalidJournalSnapshot
+			}
+			if e.Seq != t.seq+1 || e.Turn != t.turn {
+				return errors.New("libfx journal events are out of order")
 			}
 			if e.V == 1 && (e.Base != nil || e.Type == "tool_result") || e.Base != nil && e.Type != "turn_progress" {
 				return invalidJournalSnapshot
@@ -77,8 +83,11 @@ func (t *journalTail) apply(e journalEvent) error {
 	switch e.Type {
 	case "history_replaced":
 		var history []checkpointTurn
-		if json.Unmarshal(e.Data, &history) != nil || history == nil || len(history) > 1024 {
+		if json.Unmarshal(e.Data, &history) != nil || history == nil {
 			return invalidJournalSnapshot
+		}
+		if len(history) > 1024 {
+			return journalTooManyTurns
 		}
 		t.history = append(t.history, journalHistoryEdit{turns: history, replace: true})
 		if len(history) > 0 && history[0].Kind == "compacted_summary" && t.open.Progress != nil {
@@ -232,7 +241,7 @@ func (t *journalTail) apply(e journalEvent) error {
 		}
 		t.open.Crashes, _ = json.Marshal(*info.Crashes)
 	default:
-		return fmt.Errorf("journal event %q: %w", e.Type, unsupportedHistory)
+		return invalidJournalSnapshot
 	}
 	return nil
 }

@@ -46,6 +46,25 @@ test('a paginated store can return a record spanning the snapshot boundary', asy
   await assert.rejects(encodeRestoreRecords([Buffer.from('{"format":"libfx-journal-v6"}')]), FxJournalVersionError);
 });
 
+test('loading a paginated store captures its checkpoint before consuming the tail', async () => {
+  const snapshot = await fixture('journal-closed-one.fxsn');
+  const backing = Buffer.from(snapshot);
+  async function* journal() {
+    backing.fill(0);
+    yield { cursor: 'tail', data: record([]) };
+  }
+  const store = { ...createMemoryPersistence(), load: async () => ({
+    checkpoint: { through: 'prefix', data: backing }, journal: journal(),
+  }) };
+  const loaded = await openJournal(store);
+  assert.deepEqual(Buffer.from(loaded.snapshot), snapshot);
+  let readTail = false;
+  store.load = async () => ({ checkpoint: {through: 'prefix', data: Buffer.alloc(4 * 1024 * 1024 + 1)},
+    journal: (async function* () { readTail = true; })() });
+  await assert.rejects(openJournal(store), {code: 'FX_JOURNAL_TOO_LARGE'});
+  assert.equal(readTail, false);
+});
+
 test('superseded progress does not count against the restore budget', async () => {
   const progress = { v: 1, type: 'turn_progress', turn: 1, seq: 1, data: { text: 'x'.repeat(4 * 1024 * 1024) } };
   const replacement = { ...progress, seq: 2, data: { text: 'current' } };

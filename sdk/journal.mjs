@@ -112,7 +112,7 @@ export async function encodeRestoreRecords(source, snapshot) {
 }
 
 function tooLarge() {
-  return Object.assign(new RangeError('journal records are too large'), { code: 'FX_JOURNAL_TOO_LARGE' });
+  return Object.assign(new RangeError('libfx journal is too large'), { code: 'FX_JOURNAL_TOO_LARGE' });
 }
 
 function namesImage(images) {
@@ -171,6 +171,13 @@ function incrementalProgress(progress, current, previous) {
   return {...delta, execution};
 }
 
+// Keep the snapshot independent of buffers an asynchronous store may reuse.
+export function copyJournalSnapshot(value) {
+  const data = bytes(value);
+  if (data.byteLength > 4 * 1024 * 1024) throw tooLarge();
+  return data.slice();
+}
+
 // Load the host's cursor independently of the engine's event sequence. Host
 // cursors can name non-journal entries and need not be numbers.
 export async function openJournal(store, onAppend) {
@@ -178,10 +185,13 @@ export async function openJournal(store, onAppend) {
   if (typeof store?.load !== 'function' || typeof store?.append !== 'function') throw new TypeError('persistence requires load and append');
   const saved = await store.load();
   if (!saved || typeof saved !== 'object') throw new TypeError('invalid persistence load result');
-  const snapshot = saved.checkpoint?.data;
+  let snapshot;
   const validCursor = value => typeof value === 'string' && value.length > 0 && value.length <= 1024;
   let head = saved.checkpoint?.through ?? null;
-  if (saved.checkpoint != null && (!validCursor(head) || snapshot == null)) throw new TypeError('invalid persistence checkpoint');
+  if (saved.checkpoint != null) {
+    if (!validCursor(head)) throw new TypeError('invalid persistence checkpoint cursor');
+    snapshot = copyJournalSnapshot(saved.checkpoint.data);
+  }
   let tailBytes = 0;
   async function* pages() {
     for await (const record of saved.journal ?? []) {
@@ -211,7 +221,7 @@ export async function openJournal(store, onAppend) {
   const wantsMarks = store.marks === true || store[Symbol.for('libfx.journalMarks')] === true;
   let chain = Promise.resolve();
   let boundary, lastClosedId, journalModel, previousProgress;
-  let pending = [], failed = false;
+  let pending = [], failure;
   function prepare({type, data, extra, turnId}) {
     // The old open turn and the new summary cover some of the same tool
     // calls. Replace both in one host write so every durable cursor is resumable.
@@ -260,13 +270,7 @@ export async function openJournal(store, onAppend) {
   async function storeRecord(encoded, marks, firstSeq, count, barrier) {
     const payload = Buffer.from(recordPrefix + encoded.join(',') + ']}');
     onAppend?.({events:count, barrier});
-    let result;
-    try {
-      result = await store.append({expected:head, idempotencyKey:writer + ':' + firstSeq, data:payload, barrier, ...(wantsMarks && {marks})});
-    } catch (cause) {
-      if (cause?.code === 'FX_FENCED') throw cause;
-      throw Object.assign(new Error('journal append failed', {cause}), {code:'FX_JOURNAL_APPEND_FAILED'});
-    }
+    const result = await store.append({expected:head, idempotencyKey:writer + ':' + firstSeq, data:payload, barrier, ...(wantsMarks && {marks})});
     if (!validCursor(result?.cursor)) throw new TypeError('invalid persistence append cursor');
     head = result.cursor;
     tailBytes += payload.byteLength;
@@ -318,7 +322,7 @@ export async function openJournal(store, onAppend) {
       return { through, bytes: data.byteLength };
     },
     append(type, data, extra = {}, turnId, barrier = true) {
-      if (failed) return chain;
+      if (failure) return chain;
       pending.push({type, data, extra, turnId, barrier});
       if (pending.length === 1) {
         chain = chain.then(async () => {
@@ -326,9 +330,9 @@ export async function openJournal(store, onAppend) {
           pending = [];
           await flush(batch);
         }).catch(error => {
-          failed = true;
           pending = [];
-          throw error;
+          failure ??= Object.assign(new Error('libfx journal append failed', {cause: error}), {code: 'FX_JOURNAL_APPEND_FAILED'});
+          throw failure;
         });
       }
       return chain;
