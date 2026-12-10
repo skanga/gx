@@ -24,6 +24,10 @@ const configUsage = "gx config [list|get <key>|set <key> <value>|unset <key>|sch
 
 var experimentalConfigKeys = []string{profile.HooksSetting, profile.MonitorSetting, profile.SandboxExecution, profile.WorkspaceCaptureSetting}
 
+func savedExperiment(key string) bool {
+	return key == "experimental.mods" || key == "experimental.google"
+}
+
 // These settings are inspected through config and changed by their owning command.
 var inspectedSettings = map[string]string{
 	profile.FirstCallToolChoice:  "",
@@ -121,7 +125,16 @@ func experimentalConfigEntries(root, key string, effective, global, workspace bo
 		if global && layer.Origin != "global" || workspace && layer.Origin != "workspace" {
 			continue
 		}
-		add := func(k string, raw json.RawMessage) {
+		var add func(string, json.RawMessage)
+		add = func(k string, raw json.RawMessage) {
+			hasChildren := false
+			for child, value := range objectFields(raw) {
+				hasChildren = true
+				add(k+"."+child, value)
+			}
+			if hasChildren {
+				return
+			}
 			e := configEntry{Key: k, Value: raw, Origin: layer.Origin, Workspace: layer.Workspace, File: configSettingsPath(root)}
 			if len(raw) > 0 && raw[0] == '"' {
 				var text string
@@ -130,7 +143,11 @@ func experimentalConfigEntries(root, key string, effective, global, workspace bo
 				}
 			}
 			entries = append(entries, e)
-			if !effective || k == "experimental" {
+			if !effective {
+				return
+			}
+			if !slices.Contains(experimentalConfigKeys, k) {
+				resolved[k] = e
 				return
 			}
 			if value, ok := layer.Flags[k]; ok {
@@ -144,7 +161,7 @@ func experimentalConfigEntries(root, key string, effective, global, workspace bo
 		for leaf, value := range objectFields(layer.Raw) {
 			empty = false
 			k := "experimental." + leaf
-			if (key == "" || key == "experimental" || key == k) && slices.Contains(experimentalConfigKeys, k) {
+			if (key == "" || key == "experimental" || key == k) && (savedExperiment(k) || slices.Contains(experimentalConfigKeys, k)) {
 				add(k, value)
 			}
 		}
@@ -293,7 +310,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	if op == "schema" {
 		return schemas.Write(out, project)
 	}
-	experimentalKey := len(words) > 1 && (words[1] == "experimental" || slices.Contains(experimentalConfigKeys, words[1]))
+	experimentalKey := len(words) > 1 && (words[1] == "experimental" || savedExperiment(words[1]) || slices.Contains(experimentalConfigKeys, words[1]))
 	modelKey := len(words) > 1 && (slices.Contains([]string{"models", "model", "grok_model", "codex_model"}, words[1]) || strings.HasPrefix(words[1], "models."))
 	limitKey := len(words) > 1 && (words[1] == "context_limits" || strings.HasPrefix(words[1], "context_limits."))
 	shortcutKey := len(words) > 1 && (words[1] == "shortcuts" || strings.HasPrefix(words[1], "shortcuts."))
@@ -731,7 +748,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		}
 		if op == "get" {
 			if len(entries) == 0 {
-				if inspected || workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+				if inspected || savedExperiment(key) || workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
 				var v any = key != "provider_strict" && key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
@@ -765,7 +782,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					}
 				}
 				entries = unique
-			} else if key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
+			} else if experimentalKey || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -1007,6 +1024,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			changed, err = profile.SetStatusLine(root, strings.TrimPrefix(key, "status_line."), enabled)
 		} else if key == "provider_strict" || experimentalKey || key == profile.AutoUpgrade || key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
 			file = filepath.Join(root, profile.SettingsFile)
+			if experimentalKey {
+				file = configSettingsPath(root)
+			}
 			changed, err = profile.SetJSONBoolSetting(root, key, enabled)
 		} else {
 			changed, err = profile.SetBoolSetting(root, name, enabled)

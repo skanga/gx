@@ -83,6 +83,8 @@ func (o *askOverrides) set(raw string) error {
 		case "context":
 			o.context = &enabled
 		}
+	case "experimental.google", "experimental.mods":
+		return fmt.Errorf("can't change %s with --config; this setting is saved with gx config set, never for one run", key)
 	case "sandbox_team", "sandbox_project":
 		return errors.New("the sandbox destination is saved with gx config set, never for one run")
 	default:

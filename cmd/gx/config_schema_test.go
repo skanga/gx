@@ -105,9 +105,23 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	if got := strings.TrimSpace(run(0, "config", "get", "experimental.hooks")); got != "false" {
 		t.Fatal(got)
 	}
-	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"experimental":{"mods":true}}`), 0600); err != nil {
-		t.Fatal(err)
+	for _, key := range []string{"experimental.mods", "experimental.google"} {
+		if got := run(1, "config", "get", key, "--json"); !strings.Contains(got, "ConfigKeyNotSet") {
+			t.Fatal(got)
+		}
+		run(0, "config", "set", key, "on")
+		if got := run(0, "config", "get", key, "--json"); !strings.Contains(got, `"value":true`) || !strings.Contains(got, `"origin":"global"`) {
+			t.Fatal(got)
+		}
+		if got := run(2, "config", "set", key, "maybe", "--json"); !strings.Contains(got, "InvalidConfigValue") {
+			t.Fatal(got)
+		}
+		run(0, "config", "unset", key)
+		if got := run(2, "ask", "--config", key+"=true", "hello"); !strings.Contains(got, "saved with gx config set") {
+			t.Fatal(got)
+		}
 	}
+	run(0, "config", "set", "experimental.mods", "true")
 	run(0, "config", "set", "experimental.hooks", "on")
 	if got := strings.TrimSpace(run(0, "config", "get", "experimental.hooks", "--global")); got != "true" {
 		t.Fatal(got)
