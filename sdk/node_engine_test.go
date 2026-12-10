@@ -137,6 +137,9 @@ func TestNodeEngineTurns(t *testing.T) {
 			if run < 5 && run != 2 && !bytes.Contains(body, []byte("content from file")) {
 				t.Error("tool result missing from conversation")
 			}
+			if run == 2 {
+				return response(r, `{"choices":[{"delta":{"content":"[context] Checked."},"finish_reason":"stop"}]}`), nil
+			}
 			return response(r, `{"choices":[{"delta":{"content":"Checked."},"finish_reason":"stop"}]}`), nil
 		})}
 		input, childWrite, err := os.Pipe()

@@ -19,7 +19,7 @@ export interface GxCheckpointMeta { libfxVersion: string; toolSchemaHash: string
 export interface GxEngineOptions extends GxCoreOptions {
   sessionId?: string;
   checkpoint?: ArrayBuffer | ArrayBufferView;
-  onEvent?(event: { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown } | { type: 'checkpoint.mismatch'; timestamp: number; sessionId: string; changed: (keyof GxCheckpointMeta)[]; saved: GxCheckpointMeta; current: GxCheckpointMeta }): void;
+  onEvent?(event: { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown } | { type: 'output.backpressure'; timestamp: number; bufferedBytes: number; bufferedEvents: number } | { type: 'output.discarded'; timestamp: number; reason: 'cancelled'; bytes: number } | { type: 'checkpoint.mismatch'; timestamp: number; sessionId: string; changed: (keyof GxCheckpointMeta)[]; saved: GxCheckpointMeta; current: GxCheckpointMeta }): void;
   confirm?(params: {
     sessionId: string;
     toolCall: { toolCallId: string; title: string; [key: string]: unknown };

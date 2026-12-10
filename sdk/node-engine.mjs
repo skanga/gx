@@ -1,15 +1,49 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
+
+// Read one ACP frame at a time. The caller can stop pulling while its turn
+// consumer catches up, including between two frames in a single pipe read.
+async function* coreMessages(stream) {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const limit = 64 * 1024 * 1024;
+  let storage = Buffer.alloc(0), buffered = 0;
+  for await (const chunk of stream) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    let start = 0;
+    while (start < bytes.length) {
+      const end = bytes.indexOf(10, start);
+      const part = bytes.subarray(start, end < 0 ? bytes.length : end);
+      const length = buffered + part.length;
+      if (length + (end < 0 ? 0 : 1) > limit) throw new RangeError('core output message exceeds 64 MiB');
+      let frame = part;
+      if (buffered || end < 0) {
+        if (storage.length < length) {
+          const grown = Buffer.allocUnsafe(Math.min(limit, Math.max(length, storage.length * 2, 4096)));
+          storage.copy(grown, 0, 0, buffered);
+          storage = grown;
+        }
+        part.copy(storage, buffered);
+        buffered = length;
+        if (end < 0) break;
+        frame = storage.subarray(0, length);
+      }
+      if (length) yield { message: JSON.parse(decoder.decode(frame)), size: length + 1 };
+      buffered = 0;
+      if (storage.length > 1024 * 1024) storage = Buffer.alloc(0);
+      start = end + 1;
+    }
+  }
+  if (buffered) throw new Error('core output ended within a message');
+}
 
 function turnEvent(update, tools) {
   const id = update.toolCallId;
   const text = update.content?.text;
   switch (update.sessionUpdate) {
     case 'agent_message_chunk':
-      if (text && !text.startsWith('[context]')) return { type: 'text_delta', delta: text };
+      if (text) return { type: 'text_delta', delta: text };
       break;
     case 'agent_thought_chunk':
       if (text) return { type: 'reasoning_delta', delta: text };
@@ -49,29 +83,36 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
   const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '741638a5', model: model ?? '' };
   const requests = new Map();
   const following = [];
-  let nextFollowUp;
+  let nextFollowUp, lastTurnId;
   let resumable = false, savedTurnId = null, handedOff = false;
   let active, closing, ended = false, seq = 0;
   function emit(type, fields = {}) {
     onEvent?.({ type, timestamp: performance.now(), ...fields });
   }
-  function send(frame) {
+  function send(frame, beforeWrite) {
     const message = { jsonrpc: '2.0', ...frame };
     emit('acp.send', { message });
+    if (beforeWrite && !beforeWrite()) return false;
     stream.write(JSON.stringify(message) + '\n');
+    return true;
   }
-  function request(method, params) {
+  function request(method, params, beforeWrite) {
     return new Promise((resolve, reject) => {
       if (ended || closing) throw new Error('gx engine closed');
       const id = ++seq;
       requests.set(id, { resolve, reject });
-      try { send({ id, method, params }); }
-      catch (err) { requests.delete(id); reject(err); }
+      try {
+        if (!send({ id, method, params }, beforeWrite)) {
+          requests.delete(id);
+          resolve({ stopReason: 'cancelled', usage: {} });
+        }
+      } catch (err) { requests.delete(id); reject(err); }
     });
   }
   async function permission({ id, params }, owner) {
     const controller = new AbortController();
     const signal = owner ? AbortSignal.any([controller.signal, owner.controller.signal]) : controller.signal;
+    if (signal.aborted) return;
     owner?.permissions.set(id, controller);
     let selected;
     try {
@@ -91,17 +132,15 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
   function fail(error) {
     rejectWaiting(error);
     ended = true;
+    active?.controller.abort();
     for (const pending of requests.values()) pending.reject(error);
     requests.clear();
   }
   stream.on('error', fail);
   const closed = once(stream, 'close');
   closed.catch(() => {});
-  const lines = createInterface({ input: stream });
-  lines.on('close', () => fail(new Error('gx core closed its output')));
-  lines.on('line', line => {
-    try {
-      const msg = JSON.parse(line);
+  async function receive() {
+    for await (const { message: msg, size } of coreMessages(stream)) {
       emit('acp.receive', { message: msg });
       if (msg.method === 'session/request_permission') {
         permission(msg, active).catch(err => stream.destroy(err));
@@ -115,11 +154,12 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
         if (update.sessionUpdate === 'session_info_update' && typeof state?.resumable === 'boolean') {
           resumable = state.resumable;
           savedTurnId = state.turnId || null;
+          lastTurnId = state.lastTurnId || null;
           nextFollowUp = state.nextFollowUp;
         }
         if (active) {
           const event = turnEvent(update, active.tools);
-          if (event) active.events.push(event);
+          if (event) await active.push(event, size);
         }
       } else if (msg.method && msg.id != null) {
         send({ id: msg.id, error: { code: -32601, message: 'Unsupported client method' } });
@@ -129,8 +169,10 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
         if (msg.error) pending.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
         else pending.resolve(msg.result);
       }
-    } catch (err) { stream.destroy(err); }
-  });
+    }
+    fail(new Error('gx core closed its output'));
+  }
+  receive().catch(err => { fail(err); stream.destroy(err); });
   function close() {
     if (!closing) {
       closing = closed;
@@ -172,9 +214,11 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     if (handedOff) throw new Error('gx engine handed off its session; reopen it to continue');
     if (active) throw new Error('gx engine already has an active turn');
   }
-  function prompt(input, { signal, turnId = randomUUID(), yieldAt } = {}) {
+  function prompt(input, { signal, turnId = 'turn_' + randomUUID(), yieldAt } = {}) {
     checkIdle();
     if (typeof turnId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(turnId)) throw new TypeError('invalid turnId');
+    if (resumable && turnId === savedTurnId) return start([], signal, turnId, true, false, yieldAt);
+    if (turnId === lastTurnId) return start([], signal, turnId, false, false, yieldAt, true);
     const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
     if (!Array.isArray(blocks) || !blocks.length) throw new TypeError('expected prompt text or content blocks');
     return start(blocks, signal, turnId, false, false, yieldAt);
@@ -186,7 +230,9 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     return startFollowUp(nextFollowUp, signal, yieldAt);
   }
   function startFollowUp(id, signal, yieldAt) {
+    const wasAborted = signal?.aborted;
     const turn = start([], signal, id, false, true, yieldAt);
+    if (wasAborted) return turn;
     if (nextFollowUp === id) nextFollowUp = undefined;
     if (following[0]?.id === id) following.shift().resolve(turn);
     return turn;
@@ -219,34 +265,72 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     });
     return Object.assign(started, { id, accepted });
   }
-  function start(blocks, signal, turnId, recovery, followUp = false, yieldAt) {
+  function start(blocks, signal, turnId, recovery, followUp = false, yieldAt, alreadyEnded = false) {
     if (yieldAt !== undefined && (!Number.isSafeInteger(yieldAt) || yieldAt <= 0)) {
       throw new TypeError('yieldAt must be a positive integer in milliseconds since the epoch');
     }
-    let yieldRequest;
+    if (signal !== undefined && (typeof signal?.addEventListener !== 'function' || typeof signal?.removeEventListener !== 'function')) {
+      throw new TypeError('prompt signal must be an AbortSignal');
+    }
+    let yieldRequest, iteratorTaken = false, submitted = false;
     const events = new Readable({ objectMode: true, read() {} });
     const controller = new AbortController();
-    const turn = { events, tools: new Map(), permissions: new Map(), controller };
-    active = turn;
+    let bufferedBytes = 0, bufferedEvents = 0, discardedBytes = 0;
+    let resumeOutput, pressureReported = false;
+    controller.signal.addEventListener('abort', () => resumeOutput?.(), { once: true });
+    async function push(event, size) {
+      while (!controller.signal.aborted && bufferedEvents &&
+             (bufferedEvents >= 256 || bufferedBytes + size > 1024 * 1024)) {
+        const room = new Promise(resolve => { resumeOutput = resolve; });
+        if (!pressureReported) {
+          pressureReported = true;
+          emit('output.backpressure', { bufferedBytes, bufferedEvents });
+        }
+        await room;
+        resumeOutput = undefined;
+      }
+      if (controller.signal.aborted) {
+        discardedBytes += size;
+        return;
+      }
+      bufferedEvents++;
+      bufferedBytes += size;
+      events.push({ event, size });
+    }
+    const turn = { push, tools: new Map(), permissions: new Map(), controller };
     function cancel({ reason } = {}) {
       if (reason !== undefined && reason !== 'handoff') throw new TypeError('invalid cancellation reason');
       if (active !== turn || controller.signal.aborted || closing || ended) return;
       handedOff = reason === 'handoff';
       if (handedOff) rejectWaiting(new Error('gx engine handed off its session'));
       controller.abort();
-      send({ method: 'session/cancel', params: { sessionId, _meta: { fx: { handoff: handedOff } } } });
+      if (submitted) send({ method: 'session/cancel', params: { sessionId, _meta: { fx: { handoff: handedOff } } } });
     }
-    const result = request('session/prompt', { sessionId, prompt: blocks, _meta: { fx: { turnId, continueRecovery: recovery, followUp, yieldAt } } })
-      .finally(() => {
-        active = undefined;
-        signal?.removeEventListener('abort', cancel);
-        controller.abort();
-        events.push(null);
-        advance();
-      });
-    result.catch(() => {});
-    signal?.addEventListener('abort', cancel, { once: true });
-    if (signal?.aborted) cancel();
+    let result;
+    if (alreadyEnded || signal?.aborted) {
+      controller.abort();
+      events.push(null);
+      result = Promise.resolve({ stopReason: alreadyEnded ? 'end_turn' : 'cancelled', usage: {} });
+    } else {
+      active = turn;
+      signal?.addEventListener('abort', cancel, { once: true });
+      const params = { sessionId, prompt: blocks, _meta: { fx: { turnId, continueRecovery: recovery, followUp, yieldAt } } };
+      result = request('session/prompt', params, () => {
+        // The acp.send observer can cancel before the frame reaches the core.
+        submitted = !controller.signal.aborted;
+        return submitted;
+      })
+        .then(reply => controller.signal.aborted ? { ...reply, stopReason: 'cancelled' } : reply)
+        .finally(() => {
+          active = undefined;
+          if (discardedBytes) emit('output.discarded', { reason: 'cancelled', bytes: discardedBytes });
+          signal?.removeEventListener('abort', cancel);
+          controller.abort();
+          events.push(null);
+          advance();
+        });
+      result.catch(() => {});
+    }
     return {
       id: turnId, cancel, result,
       yield() {
@@ -266,9 +350,31 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
         const reply = await request('libfx/withdraw', { sessionId, id });
         return reply.result;
       },
-      async *[Symbol.asyncIterator]() {
-        try { yield* events; await result; }
-        finally { cancel(); }
+      [Symbol.asyncIterator]() {
+        if (iteratorTaken) throw new Error('a turn has only one event consumer');
+        iteratorTaken = true;
+        const reader = events[Symbol.asyncIterator]();
+        return {
+          async next() {
+            const item = await reader.next();
+            if (item.done) {
+              await result;
+              return { done: true };
+            }
+            bufferedEvents--;
+            bufferedBytes -= item.value.size;
+            resumeOutput?.();
+            return { done: false, value: item.value.event };
+          },
+          async return() {
+            cancel();
+            return { done: true };
+          },
+          async throw(reason) {
+            cancel();
+            throw reason;
+          },
+        };
       },
     };
   }

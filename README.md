@@ -374,14 +374,18 @@ try {
 }
 ```
 
+Each turn has one event reader. Consume it while the model is answering. If the reader falls behind, gx pauses delivery at 256 unread events or 1 MiB of buffered frames. A larger individual frame can be delivered on its own. Breaking out of the loop cancels the turn. Pass an already-aborted signal to skip a prompt without contacting the provider.
+
 Pass the saved `engine.sessionId` as `sessionId` to reopen the conversation.
 After a process exits during a model request, call `engine.resume()` on the
 reopened session. It returns a streaming turn, or `null` when there is no
 unfinished work. To transfer an active turn deliberately, call
 `turn.cancel({ reason: "handoff" })`, await `turn.result`, and close the
 engine before opening its session in the next host. A resumed JavaScript
-turn retains its original ID. A turn started without a host ID returns
-`null` for its ID.
+turn retains its original ID. A new prompt gets an ID automatically. Passing the same explicit `turnId`
+continues the matching open turn or acknowledges the last completed
+turn with empty usage and no further model call. Older sessions and turns
+started outside the JavaScript SDK can have a null ID.
 
 Call `await turn.yield()` to request a pause before the next model request.
 The call acknowledges the request. Await `turn.result` to see whether the

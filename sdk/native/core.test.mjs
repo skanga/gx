@@ -236,3 +236,85 @@ test('a withdrawn editor permission aborts only its own confirmation', { timeout
     requests.end();
   }
 });
+
+test('a slow turn reader bounds unread output and cancellation releases the pipe', { timeout: 10000 }, async () => {
+  const requests = new PassThrough();
+  const responses = new PassThrough();
+  const frames = createInterface({ input: requests })[Symbol.asyncIterator]();
+  const next = async () => JSON.parse((await frames.next()).value);
+  const wire = frame => JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n';
+  const send = frame => responses.write(wire(frame));
+  let pressure, discarded, cancelOnPressure, turn, confirmations = 0;
+  const connected = connectEngine(Duplex.from({ writable: requests, readable: responses }), {
+    workspace: process.cwd(),
+    confirm() { confirmations++; return true; },
+    onEvent(event) {
+      if (event.type === 'output.backpressure') {
+        pressure.resolve(event);
+        if (cancelOnPressure) turn.cancel();
+      }
+      if (event.type === 'output.discarded') discarded = event.bytes;
+    },
+  });
+  try {
+    send({ id: (await next()).id, result: { agentInfo: {} } });
+    send({ id: (await next()).id, result: { sessionId: 'pressure' } });
+    const engine = await connected;
+    const delta = text => wire({ method: 'session/update', params: { sessionId: 'pressure',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+    for (const [part, count, cancel] of [['界', 300, false], ['😀'.repeat(4096), 80, true]]) {
+      pressure = Promise.withResolvers();
+      cancelOnPressure = cancel;
+      turn = engine.prompt('stream');
+      const prompt = await next();
+      const payload = Array.from({ length: count }, (_, i) => part + i);
+      const permission = cancel ? wire({ id: 41, method: 'session/request_permission', params: {
+        sessionId: 'pressure', toolCall: { toolCallId: 'late' }, options: [{ optionId: 'allow_once' }],
+      } }) : '';
+      responses.write(payload.map(delta).join('') + permission +
+        wire({ id: prompt.id, result: { stopReason: 'end_turn', usage: {} } }));
+      const { bufferedBytes, bufferedEvents } = await pressure.promise;
+      assert.ok(bufferedBytes <= 1024 * 1024);
+      if (cancel) {
+        assert.ok(bufferedEvents > 0 && bufferedEvents < 80);
+        assert.equal((await next()).method, 'session/cancel');
+        assert.equal((await turn.result).stopReason, 'cancelled');
+        assert.ok(discarded > 0);
+        assert.equal(confirmations, 0);
+      } else {
+        assert.equal(bufferedEvents, 256);
+        const received = [];
+        for await (const event of turn) received.push(event.delta);
+        assert.deepEqual(received, payload);
+        assert.equal((await turn.result).stopReason, 'end_turn');
+      }
+    }
+    // One frame may exceed the unread-byte budget. Split it inside a UTF-8
+    // character to exercise framing independently from the event limit.
+    turn = engine.prompt('one large frame');
+    const largePrompt = await next();
+    const text = '界'.repeat(400000);
+    const bytes = Buffer.from(delta(text));
+    const split = bytes.indexOf(Buffer.from('界')) + 1;
+    responses.write(bytes.subarray(0, split));
+    await new Promise(resolve => setImmediate(resolve));
+    responses.write(bytes.subarray(split));
+    send({ id: largePrompt.id, result: { stopReason: 'end_turn', usage: {} } });
+    const largeReader = turn[Symbol.asyncIterator]();
+    assert.equal((await largeReader.next()).value.delta, text);
+    assert.equal((await largeReader.next()).done, true);
+    // Throwing into an iterator cancels even with a read already pending.
+    turn = engine.prompt('wait');
+    const prompt = await next();
+    const reader = turn[Symbol.asyncIterator]();
+    const pending = reader.next();
+    const reason = new Error('stop reading');
+    await assert.rejects(reader.throw(reason), err => err === reason);
+    assert.equal((await next()).method, 'session/cancel');
+    send({ id: prompt.id, result: { stopReason: 'cancelled', usage: {} } });
+    assert.equal((await pending).done, true);
+  } finally {
+    responses.end();
+    requests.end();
+  }
+});

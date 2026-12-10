@@ -9,8 +9,15 @@ const [workspace, sessionId, scenario] = process.argv.slice(2);
 const readable = new Socket({ fd: 3, readable: true, writable: false });
 const writable = new Socket({ fd: 4, readable: false, writable: true });
 writable.once('finish', () => writable.destroy());
-let approvals = 0, turn;
+let approvals = 0, turn, abortOnSend;
+const sent = [];
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
+  onEvent(event) {
+    if (event.type === 'acp.send') {
+      sent.push(event.message.method);
+      if (event.message.method === 'session/prompt') abortOnSend?.abort();
+    }
+  },
   workspace, sessionId, checkpoint: scenario === 'restore' ? await readFile(join(workspace, 'saved.fxcp')) : undefined, confirm: async ({ toolCall }) => {
     assert.equal(toolCall.title.includes('read_file'), true);
     approvals++;
@@ -49,14 +56,40 @@ async function testYield() {
 }
 
 async function testConversation() {
-  turn = sessionId ? engine.resume() : engine.prompt('Read note.txt.');
+  const before = sent.length;
+  const aborted = engine.prompt('Already cancelled.', { signal: AbortSignal.abort() });
+  assert.equal(sent.length, before);
+  await assert.rejects(aborted.steer('late guidance'), /no prompt is running/);
+  assert.equal((await aborted.result).stopReason, 'cancelled');
+  const reader = aborted[Symbol.asyncIterator]();
+  assert.throws(() => aborted[Symbol.asyncIterator](), /only one event consumer/);
+  assert.equal((await reader.next()).done, true);
+  abortOnSend = new AbortController();
+  const observed = engine.prompt('Cancel from the send observer.', { signal: abortOnSend.signal });
+  assert.equal((await observed.result).stopReason, 'cancelled');
+  assert.deepEqual(sent.slice(before), ['session/prompt']);
+  abortOnSend = undefined;
+  async function retryCompleted() {
+    const before = sent.length;
+    const again = engine.prompt('Do not run this twice.', { turnId: 'review-1' });
+    assert.equal(again.id, 'review-1');
+    assert.deepEqual(await again.result, { stopReason: 'end_turn', usage: {} });
+    for await (const event of again) assert.fail('duplicate turn emitted ' + event.type);
+    assert.equal(sent.length, before);
+  }
+  if (sessionId && scenario === 'handoff') {
+    await retryCompleted();
+    turn = engine.prompt('Do not repeat interrupted work.', { turnId: 'transfer-1' });
+  } else {
+    turn = sessionId ? engine.resume() : engine.prompt('Read note.txt.', { turnId: 'review-1' });
+  }
   assert.ok(turn);
   if (sessionId) assert.equal(turn.id, scenario === 'crash' ? null : 'transfer-1');
   const events = [];
   for await (const event of turn) events.push(event);
   const result = await turn.result;
   assert.equal(result.stopReason, 'end_turn');
-  assert.equal(events.filter(e => e.type === 'text_delta').map(e => e.delta).join(''), 'Checked.');
+  assert.equal(events.filter(e => e.type === 'text_delta').map(e => e.delta).join(''), scenario === 'crash' ? '[context] Checked.' : 'Checked.');
   if (sessionId && scenario === 'handoff') {
     assert.deepEqual(events.filter(e => e.type === 'user_message'), [{ type: 'user_message', id: 'saved-steer', text: 'Guidance across handoff.' }]);
     await assert.rejects(engine.followUp([{ type: 'image' }]), /text blocks/);
@@ -71,6 +104,11 @@ async function testConversation() {
       assert.equal((await turn.result).stopReason, 'end_turn');
     }
     for (const id of ids) {
+      const before = sent.length;
+      const skipped = engine.resume({ signal: AbortSignal.abort() });
+      assert.equal(skipped.id, id);
+      assert.equal((await skipped.result).stopReason, 'cancelled');
+      assert.equal(sent.length, before);
       const queued = engine.resume();
       assert.equal(queued.id, id);
       assert.equal((await queued.result).stopReason, 'end_turn');
@@ -79,6 +117,7 @@ async function testConversation() {
   assert.equal(engine.resume(), null);
   if (sessionId) assert.equal(approvals, 0);
   if (!sessionId) {
+    await retryCompleted();
     assert.equal(approvals, 1);
     assert.deepEqual(events.filter(e => e.type === 'user_message'), [{ type: 'user_message', id: 'steer-1', text: 'Guidance to retain.' }]);
     assert.equal(await turn.withdraw('steer-1'), 'already_placed');
