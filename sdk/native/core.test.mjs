@@ -1080,3 +1080,47 @@ test('a queued checkpoint rechecks whether a prompt is running', async t => {
   send({id: (await next()).id, result: {checkpoint: 'AwQ='}});
   assert.deepEqual([...(await later)], [3, 4]);
 });
+
+test('prompt image errors identify the offending block and distinguish byte and frame limits', async t => {
+  const {engine, next, send} = await editorFixture(t);
+  const image = data => ({type: 'image', mimeType: 'image/png', data});
+  const text = {type: 'text', text: 'Inspect'};
+  const jpeg = Buffer.from([255, 216, 255, 224]);
+  for (const data of [jpeg, jpeg.toString('base64')]) {
+    assert.throws(() => engine.prompt([text, image(data)]), /block 1 holds image\/jpeg data, not image\/png/);
+  }
+  assert.throws(() => engine.prompt([image('aGVsbG9=')]), /requires canonical base64 data/);
+  assert.throws(() => engine.prompt([image('')]), /requires base64 data, bytes, or a Blob/);
+  assert.throws(() => engine.prompt([{type: 'image', sourceRef: 'host:photo'}]), /requires a mimeType/);
+  assert.throws(() => engine.prompt([image(Buffer.alloc(8))]), /not a PNG, JPEG, GIF or WebP/);
+  const large = new Blob([Buffer.alloc(3.5 * 1024 * 1024)], {type: 'image/png'});
+  assert.throws(() => engine.prompt([image(large), image(large)]), /prompt images exceed the 6291456 byte/);
+  const boundary = new Blob([Buffer.alloc(3 * 1024 * 1024)], {type: 'image/png'});
+  assert.throws(() => engine.prompt([image(boundary), image(boundary)]), /frame limit/);
+  const turn = engine.prompt([image(large), image(large)].map((block, i) => ({...block, sourceRef: 'host:' + i})));
+  const prompt = await next();
+  assert.deepEqual(prompt.params.prompt, [0, 1].map(i => ({type: 'image', mimeType: 'image/png', sourceRef: 'host:' + i})));
+  send({id: prompt.id, result: {stopReason: 'end_turn'}});
+  await turn.result;
+});
+
+test('a Blob reader can return a sliced byte view while a steer waits for submission', async t => {
+  const {engine, next, send} = await editorFixture(t);
+  const read = Promise.withResolvers();
+  class DeferredBlob extends Blob {
+    arrayBuffer() { return read.promise; }
+  }
+  const pixels = Buffer.from('0089504e470d0a1a0a00', 'hex').subarray(1, 9);
+  const turn = engine.prompt([{type: 'image', data: new DeferredBlob(['pixels'], {type: 'image/png'})}]);
+  const steer = turn.steer('Inspect the image');
+  read.resolve(pixels);
+  const prompt = await next();
+  assert.equal(prompt.method, 'session/prompt');
+  assert.equal(prompt.params.prompt[0].data, pixels.toString('base64'));
+  const steering = await next();
+  assert.equal(steering.method, 'libfx/steer');
+  send({id: steering.id, result: {id: steer.id}});
+  await steer;
+  send({id: prompt.id, result: {stopReason: 'end_turn'}});
+  await turn.result;
+});

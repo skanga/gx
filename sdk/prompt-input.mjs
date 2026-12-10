@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 // Account for base64 expansion and the reserved ACP envelope before encoding pixels.
 const frameLimit = 8 * 1024 * 1024;
 const imageLimit = 5 * 1024 * 1024 * 3 / 4;
+const totalImageLimit = frameLimit * 3 / 4;
 const blobSize = Object.getOwnPropertyDescriptor(Blob.prototype, 'size').get;
 const signatures = {
   'image/png': ['89504e470d0a1a0a'],
@@ -11,17 +12,17 @@ const signatures = {
   'image/webp': ['52494646'],
 };
 
-function imageSize(data) {
-  if (typeof data === 'string') {
-    if (!data.length || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data) || /[\r\n]/.test(data)) {
-      throw new TypeError('expected canonical base64 image data');
+function imageSize(data, index) {
+  if (typeof data === 'string' && data.length) {
+    if (data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data) || /[\r\n]/.test(data)) {
+      throw new TypeError(`image prompt block ${index} requires canonical base64 data`);
     }
     const tail = data.slice(-4);
-    if (Buffer.from(tail, 'base64').toString('base64') !== tail) throw new TypeError('expected canonical base64 image data');
+    if (Buffer.from(tail, 'base64').toString('base64') !== tail) throw new TypeError(`image prompt block ${index} requires canonical base64 data`);
     return data.length / 4 * 3 - (data.endsWith('==') ? 2 : Number(data.endsWith('=')));
   }
   if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) return data.byteLength;
-  throw new TypeError('expected image bytes or base64');
+  throw new TypeError(`image prompt block ${index} requires base64 data, bytes, or a Blob`);
 }
 
 function imageBlock({ data, mimeType, sourceRef }, index, resize) {
@@ -29,23 +30,27 @@ function imageBlock({ data, mimeType, sourceRef }, index, resize) {
     if (mimeType !== undefined && mimeType !== data.type) throw new TypeError('image mimeType disagrees with Blob.type');
     mimeType = data.type;
   }
-  if (typeof mimeType !== 'string' || !mimeType.length || mimeType.length > 128 ||
-      ((!resize || data === undefined) && !Object.hasOwn(signatures, mimeType))) throw new TypeError(`unsupported MIME type for image block ${index}`);
   if (sourceRef !== undefined) {
     if (typeof sourceRef !== 'string' || !sourceRef.length || /[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(sourceRef)) {
       throw new TypeError('invalid image sourceRef');
     }
     if (Buffer.byteLength(sourceRef) > 512) throw new RangeError('image sourceRef exceeds 512 bytes');
   }
+  if (typeof mimeType !== 'string' || !mimeType.length || mimeType.length > 128) {
+    throw new TypeError(`image prompt block ${index} requires a mimeType`);
+  }
+  if ((!resize || data === undefined) && !Object.hasOwn(signatures, mimeType)) {
+    throw new TypeError(`image prompt block ${index} mimeType must be image/png, image/jpeg, image/gif or image/webp`);
+  }
   const block = { type: 'image', mimeType, ...(sourceRef !== undefined && { sourceRef }) };
   if (data === undefined && sourceRef !== undefined) return { block, size: 0 };
-  const size = data instanceof Blob ? blobSize.call(data) : imageSize(data);
-  if (!size) throw new TypeError('expected non-empty image data');
+  const size = data instanceof Blob ? blobSize.call(data) : imageSize(data, index);
+  if (!size) throw new TypeError(data instanceof Blob ? `image prompt block ${index} requires a non-empty Blob` : `image prompt block ${index} requires base64 data, bytes, or a Blob`);
   if (!resize && size > imageLimit) {
     if (sourceRef !== undefined) return { block, size: 0 };
-    throw new RangeError(`image block ${index} exceeds ${imageLimit} bytes`);
+    throw new RangeError(`image prompt block ${index} exceeds the ${imageLimit} byte per-image libfx limit`);
   }
-  return { block, size, data };
+  return { block, size, data, index };
 }
 
 export function promptBlocks(input, resize = false, toolResult = false) {
@@ -83,13 +88,21 @@ export function promptBlocks(input, resize = false, toolResult = false) {
     }
     return total;
   }
-  if (frameSize() > frameLimit) {
+  function omitReferencedPixels() {
     for (const image of images) {
-      if (!resize && image.block.sourceRef !== undefined) image.size = 0;
+      if (image.block.sourceRef !== undefined) image.size = 0;
     }
+  }
+  const totalBytes = () => images.reduce((total, image) => total + image.size, 0);
+  if (!resize && !toolResult && totalBytes() > totalImageLimit) {
+    omitReferencedPixels();
+    if (totalBytes() > totalImageLimit) throw new RangeError(`prompt images exceed the ${totalImageLimit} byte libfx limit`);
+  }
+  if (frameSize() > frameLimit) {
+    if (!resize) omitReferencedPixels();
     if (frameSize() > frameLimit) throw new RangeError(toolResult ? 'tool images exceed the result limit' : `prompt exceeds the ${frameLimit} byte frame limit`);
   }
-  for (const { block, data, size } of images) {
+  for (const { block, data, size, index } of images) {
     if (!size) continue;
     if (resize && (data instanceof ArrayBuffer || ArrayBuffer.isView(data))) {
       block.data = Uint8Array.from(byteView(data));
@@ -102,10 +115,10 @@ export function promptBlocks(input, resize = false, toolResult = false) {
     const bytes = typeof data === 'string' ? Buffer.from(data.slice(0, 16), 'base64') :
       ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data);
     const header = bytes.subarray(0, 12).toString('hex');
-    if (!signatures[block.mimeType].some(sig => header.startsWith(sig)) ||
-        (block.mimeType === 'image/webp' && header.slice(16) !== '57454250')) {
-      throw new TypeError(`image bytes do not match ${block.mimeType}`);
-    }
+    const actual = Object.keys(signatures).find(type => signatures[type].some(sig => header.startsWith(sig)) &&
+      (type !== 'image/webp' || header.slice(16) === '57454250'));
+    if (!actual) throw new TypeError(`image prompt block ${index} is not a PNG, JPEG, GIF or WebP image`);
+    if (actual !== block.mimeType) throw new TypeError(`image prompt block ${index} holds ${actual} data, not ${block.mimeType}`);
     block.data = typeof data === 'string' ? data : bytes.toString('base64');
   }
   return prompt;
@@ -123,7 +136,7 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
   try {
     const prepared = [];
     let imageBytes = 0, omitReferences = false;
-    for (const block of blocks) {
+    for (const [index, block] of blocks.entries()) {
       if (signal.aborted) return null;
       if (block.type !== 'image' || block.data === undefined) {
         prepared.push(block);
@@ -137,8 +150,8 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
       if (data instanceof Blob) {
         const buffer = await Promise.race([data.arrayBuffer(), stopped]);
         if (signal.aborted) return null;
-        if (!(buffer instanceof ArrayBuffer)) throw new TypeError('invalid Blob image bytes');
-        bytes = new Uint8Array(buffer);
+        bytes = byteView(buffer);
+        if (!bytes) throw new TypeError('invalid Blob image bytes');
       } else {
         bytes = typeof data === 'string' ? byteView(Buffer.from(data, 'base64')) : byteView(data);
       }
@@ -153,12 +166,12 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
       }
       if (bytes.length > imageLimit) {
         if (image.sourceRef !== undefined) continue;
-        throw new RangeError(`image exceeds ${imageLimit} bytes`);
+        throw new RangeError(`image prompt block ${index} exceeds the ${imageLimit} byte per-image libfx limit`);
       }
       // The hook may reuse its output buffer when preparing the next image.
       image.data = resizeImage ? Uint8Array.from(bytes) : bytes;
       imageBytes += bytes.length;
-      if (imageBytes > frameLimit * 3 / 4) {
+      if (imageBytes > totalImageLimit) {
         omitReferences = true;
         for (const item of prepared) {
           if (item.sourceRef !== undefined && item.data !== undefined) {
@@ -166,7 +179,7 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
             delete item.data;
           }
         }
-        if (imageBytes > frameLimit * 3 / 4) throw new RangeError('prompt images exceed the 6 MiB limit');
+        if (imageBytes > totalImageLimit) throw new RangeError(`prompt images exceed the ${totalImageLimit} byte libfx limit`);
       }
     }
     const prompt = promptBlocks(prepared, false, toolResult);
