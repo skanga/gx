@@ -43,6 +43,9 @@ jobs:
           node --test sdk/native/core.test.mjs
       - run: go env GOOS GOARCH
       - run: go vet ./...
+      - name: Exercise concurrent sandbox consent creation on macOS
+        if: runner.os == 'macOS'
+        run: go test -count=20 -run '^TestConsentScopeAndConcurrentWrites$' ./internal/runner
       # The macOS capture tests run Git subprocesses under the same deadlines as gx.
       - if: runner.os == 'macOS'
         run: go test -p 1 -timeout=15m -count=1 -v ./...

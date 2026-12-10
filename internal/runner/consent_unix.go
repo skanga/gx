@@ -55,7 +55,13 @@ func replaceRecord(dir *os.File, name string, b []byte) error {
 }
 
 func tryRunnerLock(dir *os.File, name string) (*os.File, error) {
-	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	const flags = unix.O_RDWR | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
+	dirFD := int(dir.Fd())
+	fd, err := unix.Openat(dirFD, name, flags|unix.O_CREAT|unix.O_EXCL, 0600)
+	if errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOENT) {
+		// A concurrent creator may already have installed the lock.
+		fd, err = unix.Openat(dirFD, name, flags, 0)
+	}
 	if err != nil {
 		return nil, &os.PathError{Op: "open lock", Path: filepath.Join(dir.Name(), name), Err: err}
 	}

@@ -35,14 +35,23 @@ func TestConsentScopeAndConcurrentWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := Destination{"vercel", "team_1", "team", "prj_1", "editor", "usr_1", "2026-12-08T12:00:00Z"}
-	ch := make(chan error, 2)
-	for range 2 {
-		go func() { ch <- cfg.saveConsent(context.Background(), storage, root, nil, d) }()
+	const writers = 8
+	start := make(chan struct{})
+	ch := make(chan error, writers)
+	for range writers {
+		go func() {
+			<-start
+			ch <- cfg.saveConsent(context.Background(), storage, root, nil, d)
+		}()
 	}
-	for range 2 {
+	close(start)
+	for range writers {
 		if err := <-ch; err != nil {
-			t.Fatal(err)
+			t.Error(err)
 		}
+	}
+	if t.Failed() {
+		t.FailNow()
 	}
 	if !hasConsent(storage, root, d) || hasConsent(storage, t.TempDir(), d) {
 		t.Fatal("repository scope")
