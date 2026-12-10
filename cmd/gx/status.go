@@ -144,7 +144,7 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	data["mode"] = mode
 	data["modes"] = profile.ModeChoices()
 	data["commands"] = acp.AvailableCommands()
-	field("workspace", w.Root)
+	field("workspace", w.LaunchDirectory)
 	if inventory, err := profile.LoadHooks(storage, w.LaunchDirectory); err == nil {
 		summary := summarizeHooks(inventory)
 		data["hooks"] = summary
@@ -157,7 +157,7 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	field("history_turns", 0)
 	field("session_permission_grants", 0)
 	field("agent_step_limit", w.MaxAgentSteps)
-	requested, err := profile.UltrafastDefault(storage, w.Root)
+	requested, err := profile.UltrafastDefault(storage, w.LaunchDirectory)
 	if err != nil {
 		return err
 	}

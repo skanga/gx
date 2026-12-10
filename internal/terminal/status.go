@@ -69,7 +69,7 @@ func (t *Terminal) statusFields() []statusField {
 	if mode == "full-access" {
 		mode = "full access"
 	}
-	return append(fields, statusField{"Permissions", mode}, statusField{"Workspace", cmp.Or(t.Agent.Workspace.LaunchDirectory, t.Repo)}, statusField{"Turns", strconv.Itoa(s.TurnCount())}, statusField{"Session grants", strconv.Itoa(len(t.Agent.SessionGrants()))}, statusField{"Step limit", limit}, statusField{"Ultrafast", requested}, statusField{"Updates", cmp.Or(updates, channel)}, statusField{"Build", build})
+	return append(fields, statusField{"Permissions", mode}, statusField{"Workspace", t.preferenceDirectory()}, statusField{"Turns", strconv.Itoa(s.TurnCount())}, statusField{"Session grants", strconv.Itoa(len(t.Agent.SessionGrants()))}, statusField{"Step limit", limit}, statusField{"Ultrafast", requested}, statusField{"Updates", cmp.Or(updates, channel)}, statusField{"Build", build})
 }
 
 func terminalBuild() string {

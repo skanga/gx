@@ -202,7 +202,7 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		}
 		if err == nil && id == "" {
 			var baseline bool
-			baseline, err = profile.UltrafastDefault(storage, w.Root)
+			baseline, err = profile.UltrafastDefault(storage, w.LaunchDirectory)
 			if err == nil {
 				err = s.InitializeUltrafast(baseline)
 			}

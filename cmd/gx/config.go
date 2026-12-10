@@ -786,11 +786,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 		}
 		if key == "" || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || soundKey || limitKey || key == "skill_symlink_authorities" {
-			cwd, err := os.Getwd()
-			if err != nil {
-				return err
-			}
-			repo, err := filepath.EvalSymlinks(repositoryRoot(cwd))
+			repo, err := configLaunchDir()
 			if err != nil {
 				return err
 			}

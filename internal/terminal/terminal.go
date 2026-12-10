@@ -1075,6 +1075,13 @@ func (t *Terminal) bindRequestSpeed(client *provider.Client, owner *session.Sess
 	client.UltrafastMode = func() bool { return owner.UltrafastMode(t.requestSpeed.Load().ultra) }
 }
 
+func (t *Terminal) preferenceDirectory() string {
+	if t.Agent.Workspace != nil && t.Agent.Workspace.LaunchDirectory != "" {
+		return t.Agent.Workspace.LaunchDirectory
+	}
+	return t.Repo
+}
+
 func (t *Terminal) ultrafastMode() bool { return t.Agent.Session.UltrafastMode(t.UltrafastOverride) }
 
 func (t *Terminal) changeSpeed(key string, current, enabled bool, apply func() error) error {
@@ -1109,7 +1116,7 @@ func (t *Terminal) saveUltrafastDefault(enabled, fromSettings bool) error {
 		t.FastOverride = nil
 	}
 	if fromSettings || t.Model != "" && t.Model != t.launchModel {
-		if err := profile.SetUltrafastDefault(t.Storage, t.Repo, enabled); err != nil {
+		if err := profile.SetUltrafastDefault(t.Storage, t.preferenceDirectory(), enabled); err != nil {
 			return err
 		}
 	}
@@ -1160,8 +1167,8 @@ func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
 func (t *Terminal) applySavedFast(enabled bool) {
 	if enabled {
 		t.UltrafastOverride = nil
-		if previous, err := profile.UltrafastDefault(t.Storage, t.Repo); err == nil && previous {
-			if err := profile.SetUltrafastDefault(t.Storage, t.Repo, false); err != nil {
+		if previous, err := profile.UltrafastDefault(t.Storage, t.preferenceDirectory()); err == nil && previous {
+			if err := profile.SetUltrafastDefault(t.Storage, t.preferenceDirectory(), false); err != nil {
 				t.print(err.Error() + "\n")
 			}
 		}
@@ -1600,15 +1607,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}()
 	if client, ok := t.Agent.Provider.(*provider.Client); ok {
 		var err error
-		repo := t.Repo
-		if t.Agent.Workspace != nil && t.Agent.Workspace.LaunchDirectory != "" {
-			repo = t.Agent.Workspace.LaunchDirectory
-		}
-		t.fastDefault, t.defaultBinding, err = profile.FastDefault(t.Storage, repo, client.ConnectionID())
+		dir := t.preferenceDirectory()
+		t.fastDefault, t.defaultBinding, err = profile.FastDefault(t.Storage, dir, client.ConnectionID())
 		if err != nil {
 			return err
 		}
-		ultraDefault, err := profile.UltrafastDefault(t.Storage, t.Repo)
+		ultraDefault, err := profile.UltrafastDefault(t.Storage, dir)
 		if err != nil {
 			return err
 		}
@@ -1713,20 +1717,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), cooked))
 		}()
 	}
-	t.sound, runErr = profile.SoundPreferences(t.Storage, t.Repo)
+	t.sound, runErr = profile.SoundPreferences(t.Storage, t.preferenceDirectory())
 	if runErr != nil {
 		t.print("Sound settings: " + runErr.Error() + "\n")
 	}
 	t.playSound("bloom")
-	t.messageBackground, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.Repo, profile.MessageBackground)
+	t.messageBackground, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.preferenceDirectory(), profile.MessageBackground)
 	if runErr != nil {
 		t.print("Message background: " + runErr.Error() + "\n")
 	}
-	t.slashMenuCategories, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.Repo, profile.SlashMenuCategories)
+	t.slashMenuCategories, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.preferenceDirectory(), profile.SlashMenuCategories)
 	if runErr != nil {
 		t.print("Slash menu categories: " + runErr.Error() + "\n")
 	}
-	t.collapseTools, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.Repo, profile.CollapseToolCalls)
+	t.collapseTools, runErr = profile.WorkspacePreferenceEnabled(t.Storage, t.preferenceDirectory(), profile.CollapseToolCalls)
 	if runErr != nil {
 		t.print("Collapse tool calls: " + runErr.Error() + "\n")
 		runErr = nil
@@ -1846,23 +1850,23 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer files.close()
 	refreshFiles := func() { files.update(&input, t.Agent.Workspace) }
 	var err error
-	t.statusItems, err = profile.StatusLine(t.Storage, t.Repo)
+	t.statusItems, err = profile.StatusLine(t.Storage, t.preferenceDirectory())
 	if err != nil {
 		t.print("Status line: " + err.Error() + "\n")
 	}
 	t.refreshWorkspaceLabel()
 	t.refreshContextLabel()
-	t.sessionTitles, err = profile.WorkspacePreferenceEnabled(t.Storage, t.Repo, profile.SessionTitles)
+	t.sessionTitles, err = profile.WorkspacePreferenceEnabled(t.Storage, t.preferenceDirectory(), profile.SessionTitles)
 	if err != nil {
 		t.print("Session title generation disabled: " + err.Error() + "\n")
 		t.sessionTitles = false
 	}
-	t.rexSessionRename, err = profile.WorkspacePreferenceEnabled(t.Storage, t.Repo, profile.RexSessionRename)
+	t.rexSessionRename, err = profile.WorkspacePreferenceEnabled(t.Storage, t.preferenceDirectory(), profile.RexSessionRename)
 	if err != nil {
 		t.print("Rex session naming disabled: " + err.Error() + "\n")
 		t.rexSessionRename = false
 	}
-	historyEnabled, err := profile.PromptHistoryEnabled(t.Storage, t.Repo)
+	historyEnabled, err := profile.PromptHistoryEnabled(t.Storage, t.preferenceDirectory())
 	if err != nil {
 		t.print("Prompt history disabled: " + err.Error() + "\n")
 	}

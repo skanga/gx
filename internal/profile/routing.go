@@ -88,15 +88,6 @@ func RoutingEnvironment() GatewayRouting {
 	return r
 }
 
-func SavedRouting(storage, dir string) (GatewayRouting, error) {
-	layers, err := readSettingsLayers(storage, dir)
-	var routing GatewayRouting
-	for _, layer := range layers {
-		routing = routing.With(layer.Effective())
-	}
-	return routing, err
-}
-
 type RoutingLayer struct {
 	Settings  RoutingSettings
 	Origin    string

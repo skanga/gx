@@ -640,7 +640,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return fail(1, "SessionError", err)
 		}
 	}
-	ultraDefault, err := profile.UltrafastDefault(storage, repo)
+	ultraDefault, err := profile.UltrafastDefault(storage, w.LaunchDirectory)
 	if err != nil {
 		return fail(1, "ConfigError", err)
 	}

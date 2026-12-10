@@ -149,7 +149,7 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	if err != nil {
 		return nil, err
 	}
-	layers, err := profile.SettingsLayers(storage, w.Root)
+	layers, err := profile.SettingsLayers(storage, primary)
 	if err != nil {
 		return nil, err
 	}
@@ -211,16 +211,8 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	}
 	projectRouting := profile.RoutingSettings{ProviderOrder: settings["provider_order"], ProviderStrict: settings["provider_strict"]}
 	w.Routing = projectRouting.Effective()
-	if primary == w.Root {
-		for _, layer := range layers {
-			w.Routing = w.Routing.With(layer.Routing)
-		}
-	} else {
-		routing, err := profile.SavedRouting(storage, primary)
-		if err != nil {
-			return nil, err
-		}
-		w.Routing = w.Routing.With(routing)
+	for _, layer := range layers {
+		w.Routing = w.Routing.With(layer.Routing)
 	}
 	w.Routing = w.Routing.With(profile.RoutingEnvironment())
 	entries, err := profile.AgentSettingEntries(storage, primary, "", true)
