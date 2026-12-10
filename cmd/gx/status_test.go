@@ -154,8 +154,37 @@ func TestStatusListsStoredSubscriptionAlongsideConfiguredProvider(t *testing.T) 
 	}
 	client := &provider.Client{Protocol: "local", Connection: &profile.ModProvider{Name: "local"}}
 	factory := func(id string) *provider.Client { return &provider.Client{Protocol: id, AuthPath: path} }
-	auth, ids, display := statusConnections(client, factory)
+	snapshot := client.Status(factory)
+	auth, ids, display := snapshot.Auth, snapshot.Connected, snapshot.ConnectedLabel
 	if auth.Source != "configured provider" || strings.Join(ids, ",") != "local,codex" || display != "local, Codex" {
 		t.Fatal(auth, ids, display)
+	}
+}
+
+func TestInteractiveStatusConfiguredConnection(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	repo := filepath.Join(root, "nested")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	settings := `{"provider":"local","models":{"local":"example"},"update_channel":"dev","providers":{"local":{"protocol":"openai-chat-completions","base_url":"https://example.invalid/test/v1","auth":{"type":"none"}}}}`
+	if err := os.WriteFile(filepath.Join(home, profile.SettingsFile), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "--full-access")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_PROVIDER=", "GX_HOME="+home, "GX_MODEL=")
+	cmd.Stdin = strings.NewReader("/status\n/quit\n")
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v %s", err, raw)
+	}
+	for _, row := range []string{"Provider  local", "Endpoint  https://example.invalid/test/v1", "Connected  local", "Auth  configured provider", "Permissions  full access", "Ultrafast  not requested", "Updates  dev", "Build  stable"} {
+		if !strings.Contains(string(raw), row) {
+			t.Fatalf("missing %q in %s", row, raw)
+		}
 	}
 }

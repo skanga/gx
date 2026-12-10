@@ -34,6 +34,7 @@ import (
 	"gx/internal/rex"
 	"gx/internal/session"
 	"gx/internal/syntax"
+	"gx/internal/upgrade"
 	"gx/internal/workspace"
 )
 
@@ -172,6 +173,7 @@ type Terminal struct {
 	Agent               *agent.Agent
 	Storage, Repo       string
 	Version             string
+	Build               upgrade.Build
 	Updates             <-chan string
 	Relaunch            *RelaunchRequest
 	checkInterrupted    bool
@@ -2029,6 +2031,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	statusOffset := -1
+	var statusFields []statusField
 	var helpMenu *commandHelp
 	var browser *mcpMenu
 	var inspecting *mcp.ServerCompletion
@@ -2076,7 +2079,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.drawUsage(&usage)
 			return 0
 		}
-		return t.drawStatus(offset)
+		return t.drawStatus(statusFields, offset)
 	}
 	childDrafts := map[string]*composer{}
 	var directChildID string
@@ -5280,6 +5283,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					input.clear()
 				}
 				if t.raw {
+					statusFields = t.statusFields()
 					statusOffset = drawStatus(0)
 				} else {
 					t.print("Status\n" + strings.Join(statusRows(t.statusFields(), 80), "\n") + "\n")
