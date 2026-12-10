@@ -1,3 +1,4 @@
+import { promptBlocks, readBlobPrompt } from './prompt-input.mjs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
@@ -250,9 +251,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     if (typeof turnId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(turnId)) throw new TypeError('invalid turnId');
     if (resumable && turnId === savedTurnId) return start([], signal, turnId, true, false, yieldAt, false, onAmbiguous);
     if (turnId === lastTurnId) return start([], signal, turnId, false, false, yieldAt, true);
-    const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
-    if (!Array.isArray(blocks) || !blocks.length) throw new TypeError('expected prompt text or content blocks');
-    return start(blocks, signal, turnId, false, false, yieldAt);
+    return start(promptBlocks(input), signal, turnId, false, false, yieldAt);
   }
   function resume({ signal, yieldAt, onAmbiguous } = {}) {
     checkAmbiguousCallback(onAmbiguous);
@@ -351,7 +350,9 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       controller.abort();
       if (submitted) send({ method: 'session/cancel', params: { sessionId, _meta: { fx: { handoff: handedOff } } } });
     }
-    let result;
+    let result, promptReady;
+    const pendingSteers = new Map();
+    let pendingSteerBytes = 0;
     if (alreadyEnded || signal?.aborted) {
       controller.abort();
       events.push(null);
@@ -359,12 +360,36 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     } else {
       active = turn;
       signal?.addEventListener('abort', cancel, { once: true });
-      const params = { sessionId, prompt: blocks, _meta: { fx: { turnId, continueRecovery: recovery, ...(rerun.length && { rerun }), followUp, yieldAt } } };
-      result = request('session/prompt', params, () => {
-        // The acp.send observer can cancel before the frame reaches the core.
-        submitted = !controller.signal.aborted;
-        return submitted;
-      })
+      function submit(prepared) {
+        const params = { sessionId, prompt: prepared, _meta: { fx: { turnId, continueRecovery: recovery, ...(rerun.length && { rerun }), followUp, yieldAt } } };
+        return request('session/prompt', params, () => {
+          // The acp.send observer can cancel before the frame reaches the core.
+          submitted = !controller.signal.aborted;
+          return submitted;
+        });
+      }
+      let reply;
+      if (blocks.some(b => b.data instanceof Blob)) {
+        let markReady;
+        promptReady = new Promise(resolve => { markReady = resolve; });
+        reply = readBlobPrompt(blocks, controller.signal).then(prepared => {
+          if (!prepared || controller.signal.aborted) return { stopReason: 'cancelled' };
+          const response = submit(prepared);
+          markReady(submitted);
+          return response;
+        });
+        // Release queued controls after submission or failed preparation.
+        reply = reply.then(value => {
+          markReady(false);
+          return value;
+        }, error => {
+          markReady(error);
+          throw error;
+        });
+      } else {
+        reply = submit(blocks);
+      }
+      result = reply
         .then(reply => turnResult(reply, controller.signal.aborted))
         .finally(() => {
           active = undefined;
@@ -380,18 +405,41 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
       id: turnId, cancel, result,
       yield() {
         if (active !== turn || controller.signal.aborted) return Promise.resolve();
-        yieldRequest ??= request('libfx/yield', { sessionId }).then(() => undefined);
+        const ask = () => active === turn && !controller.signal.aborted && submitted
+          ? request('libfx/yield', { sessionId }).then(() => undefined) : undefined;
+        yieldRequest ??= promptReady ? promptReady.then(ask) : Promise.resolve(ask());
         return yieldRequest;
       },
       steer(input, id = 'in_' + randomUUID()) {
         const accepted = (async () => {
           if (active !== turn || controller.signal.aborted) throw new Error('no prompt is running');
-          return request('libfx/steer', { sessionId, text: steeringText(input), id });
+          const text = steeringText(input);
+          if (promptReady && !submitted) {
+            const bytes = Buffer.byteLength(text);
+            if (pendingSteers.has(id)) throw new Error('duplicate steering ID');
+            if (pendingSteers.size >= 64 || pendingSteerBytes + bytes > 1024 * 1024) throw new Error('steering queue is full');
+            const entry = { withdrawn: false };
+            pendingSteers.set(id, entry);
+            pendingSteerBytes += bytes;
+            const written = await promptReady;
+            pendingSteers.delete(id);
+            pendingSteerBytes -= bytes;
+            if (written instanceof Error) throw written;
+            if (written !== true || controller.signal.aborted) throw new Error('no prompt is running');
+            if (entry.withdrawn) return { id, withdrawn: true };
+          }
+          return request('libfx/steer', { sessionId, text, id });
         })();
         return Object.assign(accepted, { id });
       },
       async withdraw(id) {
         if (active !== turn || controller.signal.aborted) return 'already_placed';
+        const pending = pendingSteers.get(id);
+        if (pending) {
+          pending.withdrawn = true;
+          return 'withdrawn';
+        }
+        if (!submitted) return 'already_placed';
         const reply = await request('libfx/withdraw', { sessionId, id });
         return reply.result;
       },

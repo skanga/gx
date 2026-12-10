@@ -374,6 +374,12 @@ try {
 }
 ```
 
+A Node prompt accepts text, resources, and up to eight PNG, JPEG, GIF, or WebP images.
+For example, pass `[{ type: "text", text: "Explain this screenshot." }, { type: "image", data: pngBuffer, mimeType: "image/png" }]`.
+Image data can be canonical base64, an ArrayBuffer, a view such as Buffer, or a Blob with its MIME type.
+A resource accepts `uri` and optional `text` directly or under `resource`.
+Cancelling while gx is reading a Blob ends the turn before it sends the prompt.
+
 Each turn has one event reader. Consume it while the model is answering. If the reader falls behind, gx pauses delivery at 256 unread events or 1 MiB of buffered frames. A larger individual frame can be delivered on its own. A `tool_start` event includes the full input up to 64 KiB of JSON. Larger inputs have `inputTruncated: true` and a UTF-8 `inputPreview`. The tool receives the full input. Breaking out of the loop cancels the turn. Pass an already-aborted signal to skip a prompt without contacting the provider.
 
 Pass the saved `engine.sessionId` as `sessionId` to reopen the conversation.

@@ -178,7 +178,22 @@ async function testConversation() {
 try {
   if (scenario === 'checkpoint' || scenario === 'restore') {
     const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=';
-    const input = scenario === 'restore' ? 'Recall the image.' : [{ type: 'text', text: 'Remember this image.' }, { type: 'image', mimeType: 'image/png', data: image }];
+    const bytes = Buffer.concat([Buffer.alloc(7), Buffer.from(image, 'base64'), Buffer.alloc(3)]);
+    const pixels = new DataView(bytes.buffer, bytes.byteOffset + 7, bytes.length - 10);
+    const input = scenario === 'restore' ? 'Recall the image.' : [
+      { type: 'text', text: 'Remember this image.' },
+      { type: 'image', mimeType: 'image/png', data: pixels },
+      { type: 'resource', uri: 'file:///notes.txt', text: 'Flat resource contents.' },
+    ];
+    const before = sent.length;
+    for (const invalid of [
+      '', [{ type: 'text', text: 4 }], [{ type: 'resource', uri: 'file:///empty' }],
+      [{ type: 'image', mimeType: 'image/jpeg', data: pixels }],
+      [{ type: 'image', mimeType: 'image/png', data: image.slice(0, -2) + 'J=' }],
+      [{ type: 'image', mimeType: 'image/png', sourceRef: 'invalid\nref' }],
+    ]) assert.throws(() => engine.prompt(invalid), TypeError);
+    assert.throws(() => engine.prompt('é'.repeat(4 * 1024 * 1024)), RangeError);
+    assert.equal(sent.length, before);
     turn = engine.prompt(input);
     await assert.rejects(engine.checkpoint(), /active turn/);
     assert.equal((await turn.result).stopReason, 'end_turn');
@@ -187,6 +202,37 @@ try {
     assert.ok(saved instanceof Uint8Array);
     assert.equal(Buffer.from(saved.subarray(0, 4)).toString(), 'FXCP');
     if (scenario === 'checkpoint') await writeFile(join(workspace, 'saved.fxcp'), saved);
+  } else if (scenario === 'blob') {
+    const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=', 'base64');
+    class HeldImage extends Blob {
+      read = Promise.withResolvers();
+      arrayBuffer() { return this.read.promise; }
+    }
+    const image = () => new HeldImage([pixels], { type: 'image/png' });
+    const prompt = data => engine.prompt([{ type: 'image', data }]);
+    const before = sent.length;
+    const held = image();
+    const cancelled = prompt(held);
+    const steer = cancelled.steer('Pending steer.');
+    const yielding = cancelled.yield();
+    cancelled.cancel();
+    assert.equal((await cancelled.result).stopReason, 'cancelled');
+    await assert.rejects(steer, /no prompt is running/);
+    await yielding;
+    const unreadable = image();
+    const failed = prompt(unreadable);
+    const pendingFailure = failed.steer('Steer before failed read.');
+    unreadable.read.reject(new Error('image read failed'));
+    await Promise.all([assert.rejects(failed.result, /image read failed/), assert.rejects(pendingFailure, /image read failed/)]);
+
+    assert.equal(sent.length, before);
+    const valid = image();
+    const turn = prompt(valid);
+    const withdrawn = turn.steer('withdraw this', 'early');
+    assert.equal(await turn.withdraw('early'), 'withdrawn');
+    valid.read.resolve(Uint8Array.from(pixels).buffer);
+    assert.deepEqual(await withdrawn, { id: 'early', withdrawn: true });
+    assert.equal((await turn.result).stopReason, 'end_turn');
   } else if (scenario === 'rerun') {
     assert.throws(() => engine.resume({ onAmbiguous: 'rerun' }), /onAmbiguous must be a function/);
     const before = sent.length;

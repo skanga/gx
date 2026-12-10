@@ -47,16 +47,24 @@ export interface GxTurn extends AsyncIterable<GxTurnEvent> {
   readonly id: string | null;
   result: Promise<{ stopReason: GxStopReason; usage: GxUsage }>;
   yield(): Promise<void>;
-  steer(input: string | readonly { type: 'text'; text: string }[], id?: string): Promise<{ id: string }> & { readonly id: string };
+  steer(input: string | readonly { type: 'text'; text: string }[], id?: string): Promise<{ id: string; withdrawn?: true }> & { readonly id: string };
   withdraw(id: string): Promise<'withdrawn' | 'already_placed'>;
   cancel(options?: { reason?: 'handoff' }): void;
 }
 
 export type GxOnAmbiguous = (call: { executionId: string; name: string; input: unknown }) => 'rerun' | void;
 
+export type GxPromptBlock =
+  | { type: 'text'; text: string }
+  | { type: 'resource'; uri: string; text?: string }
+  | { type: 'resource'; resource: { uri: string; text?: string } }
+  | { type: 'image'; mimeType: string; data: string | ArrayBuffer | ArrayBufferView; sourceRef?: string }
+  | { type: 'image'; mimeType?: string; data: Blob; sourceRef?: string }
+  | { type: 'image'; mimeType: string; sourceRef: string; data?: undefined };
+
 export interface GxEngine {
   readonly sessionId: string;
-  prompt(input: string | readonly { type: string; [key: string]: unknown }[], options?: { signal?: AbortSignal; turnId?: string; yieldAt?: number; onAmbiguous?: GxOnAmbiguous }): GxTurn;
+  prompt(input: string | readonly GxPromptBlock[], options?: { signal?: AbortSignal; turnId?: string; yieldAt?: number; onAmbiguous?: GxOnAmbiguous }): GxTurn;
   followUp(input: string | readonly { type: 'text'; text: string }[]): Promise<GxTurn> & {
     readonly id: string;
     readonly accepted: Promise<{ id: string }>;
