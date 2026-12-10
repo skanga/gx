@@ -8,6 +8,7 @@ The upstream paths below are relative to the fx checkout's tests/e2e directory. 
 
 | Behavior | fx reference | gx coverage |
 | --- | --- | --- |
+| Scrollable file approvals | fx approval_screen and tui-resize | The compiled root and child terminals open a proposed edit at the diff tail. Tests scroll away from the choices, attempt approval, and verify the file stays untouched. Resizing the root review below eight rows also blocks approval. Returning to the full review allows one write with the reviewed bytes. Separate tests select Apply once with Enter or a single digit, and use the arrow keys to decline. |
 | Click to place the prompt cursor | fx primary composer pointer test and compiled terminal | Both binaries insert `X` at the clicked position in `alpha` after a drag and release. The gx terminal fixture also covers wrapped rows, wide glyphs, child drafts, and input that arrives before the terminal reports the cursor position. |
 | Transcript wheel scrolling | fx input escape parser and full transcript | A pseudoterminal sends a legacy X10 wheel report and a modified SGR wheel report. The test compares the visible transcript lines with those reached by the arrow keys. Wheel input at the prompt preserves the two-press exit gesture. |
 | Composer clipboard and global resume shortcuts | fx terminal composer and resume picker | The compiled terminal copies a selected grapheme, cuts and restores a collapsed paste, preserves the selection when the clipboard helper fails, and resumes a session from another workspace with Super+R. |

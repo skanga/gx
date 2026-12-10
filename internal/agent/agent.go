@@ -70,6 +70,11 @@ var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-
 
 var ErrApprovalUnavailable = permissions.ErrApprovalUnavailable
 
+type FileApproval struct {
+	session.EditSummary
+	Patch, Question string
+}
+
 type ApprovalPrompt struct {
 	Observer     TurnObserver `json:"-"`
 	AgentName    string
@@ -79,6 +84,7 @@ type ApprovalPrompt struct {
 	Label        string
 	SessionScope string
 	RevealOnly   bool
+	FileReview   *FileApproval `json:"-"`
 }
 
 // UpdateRestart coordinates an interactive reload with a foreground agent.
@@ -566,15 +572,18 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 	}
 	if action.Edit != nil {
 		prompt.RevealOnly = action.Edit.Unchanged()
-		question := "Apply this change?"
+		review := &FileApproval{EditSummary: session.EditSummary{Path: action.Edit.Path}, Question: "Apply this change?"}
 		if prompt.RevealOnly {
-			question = "Reveal that this file already matches?"
+			review.Question = "Reveal that this file already matches?"
+			review.Patch = "File already matches."
 			prompt.Text = fmt.Sprintf("%s\nTarget: %s", reason, action.Target)
 		} else {
-			prompt.Text += "\n" + session.FormatEdit(*action.Edit)
+			review.Patch, review.EditSummary = session.FormatEditWithSummary(*action.Edit)
+			prompt.Text += "\n" + review.Patch
 		}
-		prompt.Explanation += "\n" + question
-		prompt.Text += "\n" + question
+		prompt.FileReview = review
+		prompt.Explanation += "\n" + review.Question
+		prompt.Text += "\n" + review.Question
 	}
 	var offers []permissions.Grant
 	if remember {

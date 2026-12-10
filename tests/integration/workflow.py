@@ -3104,10 +3104,12 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
     initial_id = t.status(0, False)
     t.send(b"Fix the failing test and verify the change.")
     def approve_tool(name):
-        t.expect(name.encode() + b" {")
         if name == "edit_file":
-            t.expect(b"+\treturn a + b")
-        t.expect(b"Allow? [y/N]")
+            t.expect(b"+       return a + b")
+            t.expect(b"Permission needed")
+        else:
+            t.expect(name.encode() + b" {")
+        t.expect(b"Apply this change?" if name == "edit_file" else b"Allow? [y/N]")
         if name == "edit_file":
             assert "return a - b" in (repo / "add.go").read_text()
         t.send(b"y")
@@ -3950,10 +3952,19 @@ t.expect(b"Ctrl+X agents")
 # person on this screen. Escape denies the first write; Enter confirms the next.
 for allow in (False, True):
     requests.clear()
-    steps = [("write_file", {"path": "direct-child-result", "content": "approved"})]
+    contents = "approved" if allow else "".join(f"child-review-{i:03}\n" for i in range(100))
+    steps = [("write_file", {"path": "direct-child-result", "content": contents})]
     t.send(b"Write the child result.")
     t.expect(b"Approval for reviewer")
     t.expect(b"direct-child-result")
+    if not allow:
+        os.write(t.fd, b"\x1b[5~")
+        t.expect(b"+child-review-060")
+        os.write(t.fd, b"y\r")
+        t.expect(b"+child-review-060")
+        assert len(requests) == 1 and not (repo / "direct-child-result").exists()
+        os.write(t.fd, b"\x1b[6~")
+        t.expect(b"Approval for reviewer")
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 2")
     t.expect(b"needs approval")
@@ -6206,7 +6217,7 @@ steps = [("write_file", {"path": str(spent_file), "content": "after"})]
 t = Terminal(flags=("--auto",), extra_env={**question_home, "GX_TEST_REVIEW_RETRY_BUDGET_MS": "1800"})
 t.send(b"Update the external file.")
 t.expect(b"no answer after 2 tries (HTTP 429).")
-t.expect(b"Allow? [y/N]")
+t.expect(b"Apply this change?")
 assert spent_file.read_text() == "before"
 t.send(b"n")
 t.expect(b"Session continued.")
@@ -6480,7 +6491,7 @@ def check_external_edit_scope():
                 ("read_file", {"path":str(sibling)})]
     t = Terminal(flags=("--ask",), extra_env={"GX_HOME":str(state)})
     t.send(b"Write the nested files and check the sibling.")
-    t.expect(b"[1] Apply once")
+    t.expect(b"1  Apply once")
     os.write(t.fd, b"2\r")
     t.expect(b"[1] Yes")
     os.write(t.fd, b"n\r")
@@ -6503,10 +6514,10 @@ def check_reveal_revalidation():
     steps[:] = [("write_file", {"path":target.name, "content":"original"})]
     t = Terminal(flags=("--ask",), extra_env={"GX_HOME":str(state)})
     t.send(b"Verify the current file through a write.")
-    t.expect(b"[1] Reveal once")
+    t.expect(b"1  Reveal once")
     target.write_text("another writer")
     os.write(t.fd,b"1\r")
-    t.expect(b"[1] Apply once")
+    t.expect(b"1  Apply once")
     os.write(t.fd,b"n\r")
     t.expect(b"Session continued.")
     t.close()
@@ -6514,8 +6525,49 @@ def check_reveal_revalidation():
     assert "user_denied" in requests[-1]["messages"][-1]["content"]
 check_reveal_revalidation()
 
+# File review starts at the diff tail. Affirmative decisions require the
+# file identity and controls in a frame rendered at the current window size.
+requests.clear()
+review_lines = "".join(f"review-line-{i:03}\n" for i in range(80))
+steps = [("write_file", {"path":"scrollable-review.txt", "content":review_lines})]
+target = repo / "scrollable-review.txt"
+t = Terminal(flags=("--ask",))
+try:
+    t.send(b"Write the long review fixture.")
+    t.expect(b"\x1b[?1049h")
+    t.expect(b"+review-line-079")
+    def first_review_row():
+        t.expect(b"\x1b[?2026l")
+        frame = t.output.rsplit(b"\x1b[2J",1)[1]
+        return int(re.search(rb"\+review-line-(\d+)", frame)[1])
+    tail = first_review_row()
+    os.write(t.fd,b"\x1b[<64;4;4M")
+    assert first_review_row() == tail-3
+    os.write(t.fd,b"\x1b[5~")
+    earlier = first_review_row()
+    assert earlier < tail-3 and b"Apply this change?" not in t.output.rsplit(b"\x1b[2J",1)[1]
+    os.write(t.fd,b"y\r")
+    t.expect(b"\x1b[?2026l")
+    assert not target.exists()
+    os.write(t.fd,b"\x1b[6~\x1b[M\x61!!")
+    t.expect(b"Apply this change?")
+    t.expect(b"Esc cancel")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 6, 80, 0, 0))
+    t.expect(b"Enlarge terminal")
+    os.write(t.fd,b"y\r")
+    t.expect(b"Enlarge terminal")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
+    t.expect(b"Apply this change?")
+    assert not target.exists()
+    t.send(b"y")
+    t.expect(b"\x1b[?1049l")
+    t.expect(b"Session continued.")
+    assert target.read_text() == review_lines
+finally:
+    t.close(terminate=True)
+
 # The OSC permission choices and the interactive menu share their numbering.
-# Enter denies by default. Moving the highlight or typing 1 approves one write.
+# Enter confirms the highlighted choice. A digit chooses immediately.
 menu_home = tmp / "approval-prompt-theme"
 (menu_home / "themes").mkdir(parents=True)
 (menu_home / "themes" / "prompt.json").write_text(json.dumps({"colors":{
@@ -6523,17 +6575,17 @@ menu_home = tmp / "approval-prompt-theme"
 prompt_env = {"GX_HOME":str(menu_home),"GX_THEME":"prompt","NO_COLOR":"",
               "COLORTERM":"truecolor","TERM":"xterm-256color"}
 t = Terminal(flags=("--ask",),extra_env=prompt_env)
-for filename, keys, allowed in (("default-denied.txt", b"\r", False),
-                                ("arrow-approved.txt", b"\x1b[B\r", True),
-                                ("number-approved.txt", b"1\r", True),
+for filename, keys, allowed in (("default-approved.txt", b"\r", True),
+                                ("arrow-denied.txt", b"\x1b[C\x1b[C\r", False),
+                                ("number-approved.txt", b"1", True),
                                 ("enter-only.txt", b"\x0a\x1b[106;5u\x1b[27;5;106~1\r", True)):
     requests.clear()
     steps = [("write_file", {"path":filename,"content":"confirmed"})]
     t.send(b"Write the fixture.")
     t.expect("\x1b[38;2;64;96;160m┃\x1b[39m \x1b[1mWrite the fixture.".encode())
-    t.expect(b"Allow? [y/N] ")
-    t.expect(b"\x1b[38;2;103;137;171m  [1] Apply once")
-    t.expect("\x1b[38;2;18;52;86m❯ [".encode())
+    t.expect(b"Apply this change?")
+    t.expect("\x1b[38;2;18;52;86m❯ 1  Apply once".encode())
+    t.expect(b"\x1b[38;2;103;137;171m  3  Don't apply")
     os.write(t.fd, keys)
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
@@ -6562,7 +6614,7 @@ for esc in (b"\x1b", b"\x1b[27u"):
     requests.clear()
     t = Terminal(flags=("--mode", "ask"))
     t.send(b"Write the file after approval.")
-    t.expect(b"Allow? [y/N] ")
+    t.expect(b"Apply this change?")
     os.write(t.fd, esc)
     t.expect(b"Interrupted.")
     t.expect(b"gx> ")
@@ -15098,8 +15150,8 @@ requests.clear()
 steps = [("toolbox", {"run": "write_file", "arguments": {"path": "denied.txt", "content": "blocked"}})]
 t = Terminal(flags=("--ask",))
 t.send(b"Try the write.")
-t.expect(b"write_file")
-t.expect(b"Allow? [y/N]")
+t.expect(b"denied.txt")
+t.expect(b"Apply this change?")
 t.send(b"n")
 t.expect(b"Session continued.")
 messages = requests[-1]["messages"]

@@ -215,6 +215,7 @@ type Terminal struct {
 	display            transcriptDisplay
 	progress           turnStatus
 	activeReply        *replyStream
+	fileReviewOpen     bool
 	viewerOpen         bool
 	viewerThemeChanged bool
 	viewerOutput       strings.Builder
@@ -401,6 +402,12 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		fmt.Fprint(t.Out, prefix)
+		return
+	}
+	if c.approval != nil && c.approval.review != nil {
+		if !t.viewerOpen || t.fileReviewOpen {
+			t.drawFileReview(c)
+		}
 		return
 	}
 	width, height, err := term.GetSize(t.fd)
@@ -2070,6 +2077,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var recoveryDone <-chan struct{}
 	var waiting *question
 	var guardRecoveryEnter bool
+	var digitEnterDeadline time.Time
 	var savedDraft composer
 	leaveAgentView := func() {
 		childApproval := pager.agents.approval
@@ -2078,7 +2086,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			savedDraft = input
 			input = composer{approval: waiting.approval}
 			prefix = "Allow? [y/N] "
-			t.print(waiting.text + "\n")
+			if waiting.approval.review == nil {
+				t.print(waiting.text + "\n")
+			}
 		}
 		if waiting != nil && waiting.modelPicker != nil {
 			t.drawPicker(waiting.modelPicker, waiting.modelPicker.prefix())
@@ -2088,7 +2098,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.draw(prefix, &input)
 		}
 	}
+	closeFileReview := func() {
+		if t.fileReviewOpen {
+			t.closeTranscript()
+		}
+	}
 	dismissQuestion := func() {
+		closeFileReview()
 		t.hide()
 		input = savedDraft
 		prefix = "gx> "
@@ -2132,6 +2148,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			prefix = "gx> "
 		}
 		if waiting != nil {
+			closeFileReview()
 			input = savedDraft
 			prefix = "gx> "
 			waiting = nil
@@ -2984,7 +3001,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if prefix == "" {
 				prefix = "Allow? [y/N] "
 			}
-			t.print(q.text + "\n")
+			if input.approval == nil || input.approval.review == nil {
+				t.print(q.text + "\n")
+			}
 			t.draw(prefix, &input)
 			continue
 		}
@@ -3616,6 +3635,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			done = nil
 			childPickerOpen := modelCommandChild != nil && waiting != nil && waiting.modelPicker != nil && waiting.childID == modelCommandChild.ID && waiting.ctx.Err() == nil
 			if waiting != nil && !childPickerOpen {
+				closeFileReview()
 				if pager != nil && pager.agents != nil && pager.agents.approval == waiting {
 					pager.agents.approval = nil
 				} else {
@@ -3769,6 +3789,34 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			// Older gx versions required Enter after a numbered file choice.
+			// Consume a trailing Enter so it cannot confirm a second request.
+			if (ev.key != 0 || ev.submit || ev.pasted) && !digitEnterDeadline.IsZero() {
+				trailing := time.Now().Before(digitEnterDeadline) && (ev.key == '\r' || ev.key == '\n')
+				digitEnterDeadline = time.Time{}
+				if trailing {
+					continue
+				}
+			}
+			if !ev.pasted && ev.key >= '1' && ev.key <= '9' {
+				menu := input.approval
+				if pager != nil {
+					menu = nil
+					if pager.agents != nil && pager.agents.showingApproval() {
+						menu = pager.agents.approval.approval
+					}
+				}
+				index := int(ev.key - '1')
+				if menu != nil && menu.review != nil && index < len(menu.choices) && (pager != nil || len(input.text) == 0) {
+					menu.selected = index
+					ev = inputEvent{key: '\r'}
+					digitEnterDeadline = time.Now().Add(200 * time.Millisecond)
+				}
+			}
+			if t.fileReviewOpen && input.approval != nil && input.approval.review.scroll(ev.key) {
+				t.drawFileReview(&input)
+				continue
+			}
 			if ev.click != nil {
 				if pager != nil && pager.agents != nil {
 					list := pager.agents
@@ -3927,7 +3975,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				if list.showingApproval() {
-					if answer, ok := list.approvalInput(ev.key); ok {
+					if answer, ok := list.approvalInput(ev.key, t.fd); ok {
 						list.approval.response <- answer
 						list.approval = nil
 						waiting = nil
@@ -4841,12 +4889,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				line = input.expandedDraft()
 			}
 			if !ev.submit {
-				if m := input.approval; m != nil && len(input.text) == 0 && !ev.pasted && (ev.key == up || ev.key == down) {
-					step := 1
-					if ev.key == up {
-						step = -1
-					}
-					m.selected = (m.selected + step + len(m.choices)) % len(m.choices)
+				if m := input.approval; m != nil && len(input.text) == 0 && !ev.pasted && m.moveChoice(ev.key) {
 					t.draw(prefix, &input)
 					continue
 				}
@@ -5108,6 +5151,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.compactionFeedback = ""
 				if input.approval != nil {
 					line = input.approval.answer(line)
+					if r := input.approval.review; r != nil && (line == "yes" || line == "session") && !r.canConfirm(t.fd) {
+						input.set("")
+						t.draw(prefix, &input)
+						continue
+					}
+					closeFileReview()
 				}
 				if waiting == nil && !isSlashCommand(line) && (strings.TrimSpace(line) != "" || len(t.images)+len(input.draftImages()) > 0) {
 					t.printUserMessage(prefix, line, spans)

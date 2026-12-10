@@ -2,7 +2,9 @@
 
 gx defaults to **auto**. In **ask**, each tool call requires approval unless a grant or rule covers it. The prompt includes the arguments and a diff for a file change. **Full access** skips routine approval prompts. A matching saved deny for a file mutation still blocks it. An interrupted operation with an unknown outcome still requires a fresh decision before a repeat.
 
-In the interactive terminal, use the arrow keys to highlight an approval choice and press Enter, or type its number and press Enter. The initial selection is **No**. **Yes** approves one call. When gx offers **Yes, for this session**, the prompt shows the scope of the grant. You can also type `y`, `n`, or `session` and press Enter.
+A file edit opens a review screen at the end of the proposed diff. Use the wheel or Page Up and Page Down to inspect changes and earlier turns. Scroll back to the file name and choices to approve. Enter confirms the highlighted choice, initially **Apply once** or **Reveal once**. Pressing a numbered key chooses that option immediately. Escape cancels the request.
+
+At an inline tool prompt, use the arrow keys to highlight an approval choice and press Enter, or type its number and press Enter. The initial selection is **No**. **Yes** approves one call. When gx offers **Yes, for this session**, the prompt shows the scope of the grant. You can also type `y`, `n`, or `session` and press Enter.
 
 For `web_fetch`, gx shows the canonical domain before making a network request. In ask and auto modes, an approval for the open session covers that domain. To allow a host in `settings.json`, use an exact lowercase rule such as `{"permission":{"web_fetch":{"domain:example.com":"allow"}}}`. A wildcard allow still requires approval. A matching deny also applies to cached results.
 

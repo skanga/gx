@@ -346,8 +346,13 @@ func (l *agentList) showingApproval() bool {
 	return l.approval != nil && !l.browsing && l.approval.childID == l.selected
 }
 
-func (l *agentList) approvalInput(k key) (string, bool) {
+func (l *agentList) approvalInput(k key, fd uintptr) (string, bool) {
 	m := l.approval.approval
+	if m.review != nil {
+		if m.review.scroll(k) || m.moveChoice(k) {
+			return "", false
+		}
+	}
 	switch k {
 	case up:
 		m.selected = max(0, m.selected-1)
@@ -362,7 +367,11 @@ func (l *agentList) approvalInput(k key) (string, bool) {
 	case pageUp:
 		l.approvalOffset = max(0, l.approvalOffset-5)
 	case '\r', '\n':
-		return m.answer(""), true
+		answer := m.answer("")
+		if m.review != nil && answer != "no" && !m.review.canConfirm(fd) {
+			return "", false
+		}
+		return answer, true
 	case 27, 3:
 		return "no", true
 	}
