@@ -265,7 +265,9 @@ func (family *legacyFamilyImport) omit(member, file, cause, reason string) {
 
 func (family *legacyFamilyImport) checkResultFiles(dir, id string, ops []Operation) error {
 	const limit = 512 << 20
-	seen := map[string]bool{}
+	// Keep an entry for each file on disk. Its value records whether it has
+	// already been reported.
+	reported := map[string]bool{}
 	for _, folder := range []string{"tool-results", "logs/commands", "artifacts/web-fetch"} {
 		path := dir
 		for _, part := range strings.Split(folder, "/") {
@@ -282,6 +284,8 @@ func (family *legacyFamilyImport) checkResultFiles(dir, id string, ops []Operati
 			return err
 		}
 		for _, entry := range entries {
+			file := folder + "/" + entry.Name()
+			reported[file] = false
 			if !entry.Type().IsRegular() {
 				continue
 			}
@@ -292,8 +296,7 @@ func (family *legacyFamilyImport) checkResultFiles(dir, id string, ops []Operati
 			if info.Size() <= limit {
 				continue
 			}
-			file := folder + "/" + entry.Name()
-			seen[file] = true
+			reported[file] = true
 			family.leftOut = append(family.leftOut, ConversionFile{ID: family.root, Member: id, File: file, Cause: "too_large", Reason: fmt.Sprintf("it is %d bytes, more than the %d the new store keeps in one file", info.Size(), limit), Bytes: info.Size(), Limit: limit})
 		}
 	}
@@ -311,9 +314,12 @@ func (family *legacyFamilyImport) checkResultFiles(dir, id string, ops []Operati
 			available    bool
 		}{{"tool-results", handle, r.HasBody}, {"logs/commands", r.Replay, r.ReplayFile != ""}} {
 			file := ref.folder + "/" + ref.name
-			if ref.name != "" && !ref.available && !seen[file] {
+			// Recovery reports missing evidence. Bulk conversion reports files
+			// actually left behind in the source directory.
+			alreadyReported, present := reported[file]
+			if ref.name != "" && !ref.available && !alreadyReported && (!family.bulk || present) {
 				family.omit(id, file, "unavailable", "it is missing or not what its result records")
-				seen[file] = true
+				reported[file] = true
 			}
 		}
 	}

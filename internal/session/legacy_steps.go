@@ -7,14 +7,19 @@ import (
 	"gx/internal/jsonwire"
 )
 
+type legacyToolCall struct {
+	ID             string  `json:"call_id"`
+	Name           string  `json:"tool_name"`
+	Args           string  `json:"arguments_json"`
+	Integrity      *string `json:"argument_integrity"`
+	Provisional    *string `json:"provisional_id"`
+	ProviderResult *string `json:"provider_result"`
+	FinalIdentity  *string `json:"final_identity"`
+	Provenance     *string `json:"provenance"`
+}
+
 func (s *InspectStep) addLegacyCall(data json.RawMessage) bool {
-	var saved struct {
-		ID             string  `json:"call_id"`
-		Name           string  `json:"tool_name"`
-		Args           string  `json:"arguments_json"`
-		Integrity      string  `json:"argument_integrity"`
-		ProviderResult *string `json:"provider_result"`
-	}
+	var saved legacyToolCall
 	if len(s.Results) != 0 || json.Unmarshal(data, &saved) != nil || saved.ID == "" || saved.Name == "" || saved.Args == "" {
 		return false
 	}
@@ -23,7 +28,7 @@ func (s *InspectStep) addLegacyCall(data json.RawMessage) bool {
 			return false
 		}
 	}
-	if (saved.Integrity == "" || saved.Integrity == "valid") && jsonwire.ExceedsDepth(saved.Args, 256) {
+	if (saved.Integrity == nil || *saved.Integrity == "" || *saved.Integrity == "valid") && jsonwire.ExceedsDepth(saved.Args, 256) {
 		saved.Args = "{}"
 	}
 	provider, _ := json.Marshal(saved.ProviderResult)

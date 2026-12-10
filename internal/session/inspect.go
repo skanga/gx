@@ -46,7 +46,7 @@ func (u *TurnUser) UnmarshalJSON(raw []byte) error {
 	*u = TurnUser(saved.plain)
 	u.Text = string(saved.Text)
 	if saved.Work != nil {
-		if !validConversationWorkID(*saved.Work) {
+		if !validConversationIdentity(*saved.Work) {
 			return ErrInvalidSessionFormat
 		}
 		u.workID = *saved.Work

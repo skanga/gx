@@ -220,15 +220,6 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			return err
 		}
 	}
-	if state.LegacyCleanupFingerprint != "" {
-		for _, op := range state.Operations {
-			r := op.Legacy
-			if r != nil && ((r.ResultMetadata != nil && r.Handle != "" && !r.HasBody) || (r.Replay != "" && r.ReplayFile == "")) {
-				state.LegacyCleanupFingerprint = ""
-				break
-			}
-		}
-	}
 
 	if savedRules != nil {
 		savedRules.AfterMessages = len(state.Messages)
@@ -538,7 +529,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			var work string
 			if user.Work != nil {
 				work = *user.Work
-				if !validConversationWorkID(work) {
+				if !validConversationIdentity(work) {
 					return ErrInvalidSessionFormat
 				}
 			}

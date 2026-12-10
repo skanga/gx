@@ -350,3 +350,51 @@ func TestConvertEarlierEventSchemas(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertMissingLegacyToolOutput(t *testing.T) {
+	const id = "LegacyOutput"
+	const handle = "result-read_file-0000000000000000-0000000000000000.txt"
+	const journal = `{"seq":1,"timestamp_ms":1,"event":{"user":{"text":"read it"}}}
+{"seq":2,"timestamp_ms":2,"event":{"tool_call":{"call_id":"c","tool_name":"read_file","arguments_json":"{}"}}}
+{"seq":3,"timestamp_ms":3,"event":{"tool_result":{"call_id":"c","tool_name":"read_file","status":"success","stored_bytes":5,"artifact_ref":"` + handle + `","completeness":"complete"}}}
+{"seq":4,"timestamp_ms":4,"event":{"turn_completed":{}}}
+`
+	for _, name := range []string{"missing", "different contents"} {
+		t.Run(name, func(t *testing.T) {
+			present := name == "different contents"
+			root, repo := t.TempDir(), t.TempDir()
+			dir := filepath.Join(root, "sessions", id)
+			requireOK(t, os.MkdirAll(filepath.Join(dir, "tool-results"), 0700))
+			header, err := json.Marshal(legacyFixtureHeader(id, repo))
+			requireOK(t, err)
+			requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), header, 0600))
+			requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(journal), 0600))
+			path := filepath.Join(dir, "tool-results", handle)
+			if present {
+				requireOK(t, os.WriteFile(path, []byte("other"), 0600))
+			}
+			report, err := ConvertLegacySessions(root)
+			requireOK(t, err)
+			if report.Converted != 1 || report.Unreadable != 0 {
+				t.Fatal(report)
+			}
+			if present {
+				body, err := os.ReadFile(path)
+				requireOK(t, err)
+				if string(body) != "other" || len(report.LeftOut) != 1 || report.LeftOut[0].File != "tool-results/"+handle {
+					t.Fatal(report)
+				}
+			} else {
+				_, err := os.Lstat(dir)
+				if len(report.LeftOut) != 0 || !os.IsNotExist(err) {
+					t.Fatalf("missing output: report %+v, legacy folder stat %v", report, err)
+				}
+			}
+			detail, err := Inspect(root, repo, id, 0)
+			requireOK(t, err)
+			if len(detail.History) != 1 || detail.History[0].Execution.Steps[0].Results[0].Handle != handle {
+				t.Fatal(detail)
+			}
+		})
+	}
+}
