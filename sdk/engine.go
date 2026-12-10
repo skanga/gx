@@ -4,6 +4,7 @@ package sdk
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -24,8 +25,9 @@ var ErrBusy = errors.New("gx session already has an active turn")
 // directory containing saved sessions and, for Codex, codex-auth.json.
 type Options struct {
 	Workspace, StateDir    string
-	SessionID              string // Empty starts a new session.
-	Provider               string // chat (default) or codex.
+	SessionID              string          // Empty starts a new session.
+	Provider               string          // chat (default), codex, or a custom provider name.
+	CustomProvider         json.RawMessage // Settings-style definition for a custom chat provider.
 	Model, BaseURL, APIKey string
 	Effort                 string
 	Fast, Ultrafast        *bool
@@ -87,13 +89,25 @@ func openAgent(opts Options) (*agent.Agent, error) {
 		}
 		opts.Effort = effort
 	}
-	if opts.Provider == "" {
-		opts.Provider = "chat"
-	}
-	switch opts.Provider {
-	case "chat", "codex":
-	default:
-		return nil, errors.New("unsupported gx SDK provider: " + opts.Provider)
+	var connection *profile.ModProvider
+	if opts.CustomProvider != nil {
+		var err error
+		connection, err = profile.ParseSDKProvider(opts.CustomProvider)
+		if err != nil {
+			return nil, err
+		}
+		if opts.Provider != "" && opts.Provider != connection.Name {
+			return nil, errors.New("custom SDK provider name mismatch")
+		}
+		opts.Provider = connection.Name
+	} else {
+		switch opts.Provider {
+		case "":
+			opts.Provider = "chat"
+		case "chat", "codex":
+		default:
+			return nil, errors.New("unsupported gx SDK provider: " + opts.Provider)
+		}
 	}
 	if opts.PermissionMode == "" {
 		opts.PermissionMode = "ask"
@@ -109,7 +123,7 @@ func openAgent(opts Options) (*agent.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := &provider.Client{Protocol: opts.Provider, Model: opts.Model, BaseURL: opts.BaseURL, APIKey: opts.APIKey, HTTP: opts.HTTPClient, AuthPath: filepath.Join(state, "codex-auth.json")}
+	client := &provider.Client{Connection: connection, Protocol: opts.Provider, Model: opts.Model, BaseURL: opts.BaseURL, APIKey: opts.APIKey, HTTP: opts.HTTPClient, AuthPath: filepath.Join(state, "codex-auth.json")}
 	w, err := workspace.OpenConfigured(root, client.AuthPath, state, root, profile.DirectoryLaunch{})
 	if err != nil {
 		return nil, err

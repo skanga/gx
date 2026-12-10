@@ -198,3 +198,32 @@ func TestModelEffortInChatRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomChatProviderRequest(t *testing.T) {
+	definition := json.RawMessage(`{"local":{"protocol":"openai-chat-completions","base_url":"https://provider.invalid/v1","auth":{"type":"none"},"model_metadata":{"local-model":{"max_output_tokens":400,"output_limit_field":"max_completion_tokens","request":{"temperature":0.2},"reasoning_efforts":{"high":{"reasoning_effort":"high","temperature":0.7}}}}}}`)
+	opts := sdk.Options{Workspace: t.TempDir(), StateDir: t.TempDir(), Provider: "local", CustomProvider: definition, APIKey: "host-key", Model: "local-model", Effort: "high"}
+	opts.HTTPClient = &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != "https://provider.invalid/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer host-key" {
+			t.Fatal("unexpected provider endpoint or authorization")
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		for key, want := range map[string]string{"model": `"local-model"`, "reasoning_effort": `"high"`, "temperature": "0.7", "max_completion_tokens": "400"} {
+			if got := string(body[key]); got != want {
+				t.Errorf("%s = %s, want %s", key, got, want)
+			}
+		}
+		return response(r, `{"choices":[{"delta":{"content":"local reply"},"finish_reason":"stop"}]}`), nil
+	})}
+	e, err := sdk.Open(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	out, err := e.Prompt(context.Background(), "hello")
+	if err != nil || out != "local reply" {
+		t.Fatalf("reply %q: %v", out, err)
+	}
+}

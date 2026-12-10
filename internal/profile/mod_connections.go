@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -129,6 +131,47 @@ var headerName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$")
 var modEnv = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 var providerID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
+var connectionHostLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+var connectionURLPath = regexp.MustCompile(`^(/[0-9A-Za-z/._~!$&'()*+,;=:@%-]*)?$`)
+
+// Check the original authority and path before the HTTP client normalizes them.
+func validConnectionURL(raw string, u *url.URL) bool {
+	if len(raw) > 2048 || u.User != nil || strings.ContainsAny(raw, "?#") || u.Host == "" {
+		return false
+	}
+	_, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return false
+	}
+	authority, path, _ := strings.Cut(rest, "/")
+	if authority != u.Host || !connectionURLPath.MatchString("/"+path) || strings.IndexFunc(u.Path, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+		return false
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(authority, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return false
+		}
+		host = "[" + host + "]"
+	} else {
+		if len(host) > 253 {
+			return false
+		}
+		for _, label := range strings.Split(host, ".") {
+			if !connectionHostLabel.MatchString(label) {
+				return false
+			}
+		}
+	}
+	if authority == host {
+		return true
+	}
+	port := u.Port()
+	number, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && number != 0 && len(port) <= 5 && authority == host+":"+port
+}
+
 func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 	empty := []ModProvider{}
 	result := empty
@@ -198,10 +241,10 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			return fail(".base_url", "this field is required; add it")
 		}
 		u, err := url.Parse(cfg.BaseURL)
-		if err != nil || u.Hostname() == "" || u.Scheme != "https" && u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		if err != nil || u.Scheme != "https" && u.Scheme != "http" || !validConnectionURL(cfg.BaseURL, u) {
 			return fail(".base_url", "base_url is an http or https URL with no user, query, or fragment")
 		}
-		if u.Scheme == "http" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname()) {
+		if u.Scheme == "http" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, strings.ToLower(u.Hostname())) {
 			return fail(".base_url", "base_url uses https, or http only for localhost, 127.0.0.1, or [::1]")
 		}
 		p := ModProvider{declaredBaseURL: cfg.BaseURL, WorkingDir: dir, Name: m.name, Protocol: cfg.Protocol, BaseURL: strings.TrimRight(cfg.BaseURL, "/"), Sends: []ModSend{}}
@@ -386,7 +429,7 @@ func modServers(raw json.RawMessage) []ModServer {
 			}
 		case "http", "sse", "streamable-http":
 			u, err := url.Parse(cfg.URL)
-			if err != nil || u.User != nil || u.Fragment != "" || strings.ContainsAny(cfg.URL, " \t\r\n") || u.Hostname() == "" || u.Scheme != "https" && !(u.Scheme == "http" && slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname())) {
+			if err != nil || u.User != nil || u.Fragment != "" || strings.ContainsAny(cfg.URL, " \t\r\n") || u.Hostname() == "" || u.Scheme != "https" && !(u.Scheme == "http" && slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, strings.ToLower(u.Hostname()))) {
 				return empty
 			}
 			s.Transport = cfg.Type
@@ -500,4 +543,23 @@ func ProviderConnections(storage string) ([]ModProvider, []string, func()) {
 		}
 	}
 	return connections, notes, release
+}
+
+// ParseSDKProvider reads the settings-style definition produced by the host SDK.
+// Credentials belong to the host. Embedded definitions cannot select a local
+// credential command, environment header, or remote model catalog.
+func ParseSDKProvider(raw json.RawMessage) (*ModProvider, error) {
+	providers, problem := modProviders(raw, "")
+	if problem != nil {
+		return nil, errors.New(*problem)
+	}
+	if len(providers) != 1 {
+		return nil, errors.New("expected one custom SDK provider")
+	}
+	p := &providers[0]
+	if p.Protocol != "openai-chat-completions" || len(p.Command) != 0 || len(p.Sends) != 0 || p.FetchModels {
+		return nil, errors.New("custom SDK providers require a chat endpoint and host-managed credentials")
+	}
+	p.BaseURL = p.DeclaredEndpoint()
+	return p, nil
 }

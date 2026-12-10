@@ -41,7 +41,7 @@ type ModelOptions =
 export type GxCoreOptions = ModelOptions & {
   workspace: string;
   stateDir: string;
-  provider?: 'chat' | 'codex';
+  provider?: 'chat' | 'codex' | Parameters<typeof import('./custom-provider.mjs').customProviderDefinition>[0];
   nativeAddon?: string;
   readCheckpointImage?(sha256: string): ArrayBuffer | ArrayBufferView | null | undefined |
     Promise<ArrayBuffer | ArrayBufferView | null | undefined>;

@@ -636,3 +636,15 @@ test('durable native sessions require declared tool idempotency and preserve the
     assert.deepEqual(retry.error, initial.error);
   } finally { await agent.close(); }
 });
+
+test('native engine opens a custom provider and applies its model definition', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-custom-provider-'));
+  t.after(() => rm(workspace, {recursive:true, force:true}));
+  const provider = { name:'local', baseUrl:'https://models.invalid/v1', models:{ local:{ contextWindow:8192, maxOutputTokens:256 } } };
+  const options = { nativeAddon:process.env.GX_NATIVE_ADDON, workspace, stateDir:join(workspace,'profile'), model:'local', provider };
+  const engine = await createGxEngine(options);
+  assert.ok(engine.sessionId);
+  await engine.close();
+  await assert.rejects(createGxEngine({...options, provider:{...provider, baseUrl:'https://bad_host.invalid/v1'}}), /base_url/);
+  await assert.rejects(createGxEngine({...options, provider:{...provider, models:{local:{request:{messages:[]}}}}}), /messages/);
+});
