@@ -887,9 +887,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	} else if prompt == "" {
 		return nil, &rpcError{-32602, "Empty prompt"}
 	}
+	// Only embedded hosts settle ambiguous calls. Editors continue with the
+	// saved uncertainty receipt, including when they send a rerun hint.
 	var rerun []string
-	if recovery && len(a.Meta.FX.Rerun) > 0 {
-		if !s.embeddedClient || json.Unmarshal(a.Meta.FX.Rerun, &rerun) != nil {
+	if recovery && s.embeddedClient && len(a.Meta.FX.Rerun) > 0 {
+		if json.Unmarshal(a.Meta.FX.Rerun, &rerun) != nil {
 			return nil, &rpcError{-32602, "Invalid recovery rerun list"}
 		}
 		eligible := map[string]bool{}

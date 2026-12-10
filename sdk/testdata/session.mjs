@@ -40,8 +40,12 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
     if (approvals === 1 && !sessionId && scenario === 'handoff') {
       const retained = turn.steer([{ type: 'text', text: 'Guidance to retain.' }], 'steer-1');
       const removed = turn.steer('Guidance to withdraw.');
-      await assert.rejects(turn.steer('é'.repeat(32769)), /65536 bytes/);
+      const before = sent.length;
+      assert.throws(() => turn.steer('é'.repeat(32769)), /65536 bytes/);
+      assert.throws(() => turn.steer('invalid ID', 'two words'), TypeError);
+      assert.throws(() => turn.steer(''), TypeError);
       assert.equal(await turn.withdraw('unknown'), 'already_placed');
+      assert.equal(sent.length, before);
       assert.equal(retained.id, 'steer-1');
       assert.deepEqual(await retained, { id: retained.id });
       assert.deepEqual(await removed, { id: removed.id });

@@ -93,13 +93,18 @@ function turnResult(reply, cancelled) {
   return { stopReason, usage };
 }
 
+function validInputId(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(id);
+}
+
 function steeringText(input) {
   const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
   if (!Array.isArray(blocks) || blocks.some(b => b?.type !== 'text' || typeof b.text !== 'string')) {
     throw new TypeError('expected text blocks');
   }
   const text = blocks.map(b => b.text).join('\n');
-  if (!text || Buffer.byteLength(text) > 65536) throw new RangeError('expected 1 to 65536 bytes of text');
+  if (!text) throw new TypeError('steering text cannot be empty');
+  if (Buffer.byteLength(text) > 65536) throw new RangeError('steering text exceeds 65536 bytes');
   return text;
 }
 
@@ -250,7 +255,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
   function prompt(input, { signal, turnId = 'turn_' + randomUUID(), yieldAt, onAmbiguous } = {}) {
     checkAmbiguousCallback(onAmbiguous);
     checkIdle();
-    if (typeof turnId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(turnId)) throw new TypeError('invalid turnId');
+    if (!validInputId(turnId)) throw new TypeError('invalid turnId');
     if (resumable && turnId === savedTurnId) return start([], signal, turnId, true, false, yieldAt, false, onAmbiguous);
     if (turnId === lastTurnId) return start([], signal, turnId, false, false, yieldAt, true);
     return start(promptBlocks(input, resizeImage !== undefined), signal, turnId, false, false, yieldAt);
@@ -324,7 +329,9 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     let bufferedBytes = 0, bufferedEvents = 0, discardedBytes = 0;
     let resumeOutput, pressureReported = false;
     controller.signal.addEventListener('abort', () => resumeOutput?.(), { once: true });
+    const sentSteers = new Map();
     async function push(event, size) {
+      if (event.type === 'user_message') sentSteers.delete(event.id);
       while (!controller.signal.aborted && bufferedEvents &&
              (bufferedEvents >= 256 || bufferedBytes + size > 1024 * 1024)) {
         const room = new Promise(resolve => { resumeOutput = resolve; });
@@ -413,9 +420,10 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
         return yieldRequest;
       },
       steer(input, id = 'in_' + randomUUID()) {
+        if (!validInputId(id)) throw new TypeError("steer id must be 1 to 128 letters, digits, '.', '_' or '-'");
+        const text = steeringText(input);
         const accepted = (async () => {
           if (active !== turn || controller.signal.aborted) throw new Error('no prompt is running');
-          const text = steeringText(input);
           if (promptReady && !submitted) {
             const bytes = Buffer.byteLength(text);
             if (pendingSteers.has(id)) throw new Error('duplicate steering ID');
@@ -430,7 +438,15 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
             if (written !== true || controller.signal.aborted) throw new Error('no prompt is running');
             if (entry.withdrawn) return { id, withdrawn: true };
           }
-          return request('libfx/steer', { sessionId, text, id });
+          if (sentSteers.has(id)) throw new Error('duplicate steering ID');
+          const receipt = request('libfx/steer', { sessionId, text, id });
+          sentSteers.set(id, receipt);
+          try {
+            return await receipt;
+          } catch (error) {
+            if (sentSteers.get(id) === receipt) sentSteers.delete(id);
+            throw error;
+          }
         })();
         return Object.assign(accepted, { id });
       },
@@ -441,8 +457,12 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
           pending.withdrawn = true;
           return 'withdrawn';
         }
-        if (!submitted) return 'already_placed';
+        const receipt = sentSteers.get(id);
+        if (!receipt) return 'already_placed';
+        try { await receipt; } catch { return 'already_placed'; }
+        if (active !== turn || controller.signal.aborted || sentSteers.get(id) !== receipt) return 'already_placed';
         const reply = await request('libfx/withdraw', { sessionId, id });
+        if (sentSteers.get(id) === receipt) sentSteers.delete(id);
         return reply.result;
       },
       [Symbol.asyncIterator]() {
