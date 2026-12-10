@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"sync"
 
 	"gx/internal/model"
 	"gx/internal/session"
@@ -9,39 +11,96 @@ import (
 
 // HostTools limits the turn to the functions registered by an embedded host.
 type HostTools struct {
-	Tools   []model.Tool
-	Execute func(context.Context, model.Call) (session.ToolResultRecord, bool, error)
+	Tools      []model.Tool
+	Concurrent map[string]bool
+	Execute    func(context.Context, model.Call) (session.ToolResultRecord, bool, error)
 }
 
-func (a *Agent) runHostTool(ctx context.Context, call model.Call) error {
-	if a.ToolEvent != nil {
-		a.ToolEvent(call, "", "started", "", nil)
+// The native fx runtime executes at most sixteen adjacent non-writing
+// host calls together. Each writer forms a group of its own.
+func (a *Agent) runHostBatch(ctx context.Context, calls []model.Call) error {
+	for len(calls) > 0 {
+		n := 1
+		if a.HostTools.Concurrent[calls[0].Name] && calls[0].ArgumentError == "" {
+			for n < len(calls) && n < 16 && a.HostTools.Concurrent[calls[n].Name] && calls[n].ArgumentError == "" {
+				n++
+			}
+		}
+		if err := a.runHostGroup(ctx, calls[:n]); err != nil {
+			return err
+		}
+		calls = calls[n:]
 	}
-	if call.ArgumentError != "" {
-		return a.recordSkipped(call, "error", call.ArgumentError)
+	return nil
+}
+
+type hostOutcome struct {
+	record session.ToolResultRecord
+	failed bool
+	err    error
+}
+
+func (a *Agent) runHostGroup(ctx context.Context, calls []model.Call) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+	}()
+	results := make([]chan hostOutcome, 0, len(calls))
+	for _, call := range calls {
+		if ctx.Err() != nil {
+			break
+		}
+		if a.ToolEvent != nil {
+			a.ToolEvent(call, "", "started", "", nil)
+		}
+		if call.ArgumentError != "" {
+			return a.recordSkipped(call, "error", call.ArgumentError)
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if err := a.Session.Start(call, "Registered host tool"); err != nil {
+			return err
+		}
+		if a.ToolExecuting != nil {
+			a.ToolExecuting(call)
+		}
+		if a.Observer != nil {
+			a.Observer.BeginTool(call)
+		}
+		ch := make(chan hostOutcome, 1)
+		results = append(results, ch)
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			record, failed, err := a.HostTools.Execute(ctx, call)
+			ch <- hostOutcome{record, failed, err}
+		}()
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	// A later read may finish first. Commit receipts in model call order.
+	for i, ch := range results {
+		call := calls[i]
+		outcome := <-ch
+		if ctx.Err() != nil && errors.Is(outcome.err, ctx.Err()) {
+			continue
+		}
+		if err := a.finishHostTool(call, outcome); err != nil {
+			return err
+		}
 	}
-	if err := a.Session.Start(call, "Registered host tool"); err != nil {
-		return err
-	}
-	if a.ToolExecuting != nil {
-		a.ToolExecuting(call)
-	}
-	if a.Observer != nil {
-		a.Observer.BeginTool(call)
-	}
-	record, failed, err := a.HostTools.Execute(ctx, call)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
+	return ctx.Err()
+}
+
+func (a *Agent) finishHostTool(call model.Call, out hostOutcome) error {
+	record := out.record
 	status := "completed"
-	if failed || err != nil {
+	if out.failed || out.err != nil {
 		status = "error"
 	}
-	if err != nil {
-		record.Text = err.Error()
+	if out.err != nil {
+		record.Text = out.err.Error()
 	}
 	if a.Observer != nil {
 		a.Observer.EndTool(call, status, record.Text, nil)

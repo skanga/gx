@@ -128,24 +128,39 @@ func TestNodeEngineTurns(t *testing.T) {
 				var req struct {
 					Tools    []struct{ Function struct{ Name string } }
 					Messages []struct {
-						Role    string
-						Content json.RawMessage
+						Role       string
+						Content    json.RawMessage
+						ToolCallID string `json:"tool_call_id"`
 					}
 				}
 				if err := json.Unmarshal(body, &req); err != nil {
 					return nil, err
 				}
-				if len(req.Tools) != 1 || req.Tools[0].Function.Name != "read_file" {
+				if len(req.Tools) != 3 || req.Tools[0].Function.Name != "read" || req.Tools[1].Function.Name != "write" || req.Tools[2].Function.Name != "read_file" {
 					t.Errorf("wrong tools: %+v", req.Tools)
 				}
 				if requests == 1 {
-					return response(r, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"from-host","type":"function","function":{"name":"read_file","arguments":"{\"value\":\"7\"}"}}]},"finish_reason":"tool_calls"}]}`), nil
+					calls := []string{
+						`{"index":0,"id":"r0","type":"function","function":{"name":"read","arguments":"{\"index\":0}"}}`,
+						`{"index":1,"id":"r1","type":"function","function":{"name":"read","arguments":"{\"index\":1}"}}`,
+						`{"index":2,"id":"w","type":"function","function":{"name":"write","arguments":"{}"}}`,
+						`{"index":3,"id":"r3","type":"function","function":{"name":"read","arguments":"{\"index\":3}"}}`,
+						`{"index":4,"id":"from-host","type":"function","function":{"name":"read_file","arguments":"{\"value\":\"7\"}"}}`,
+					}
+					return response(r, `{"choices":[{"delta":{"tool_calls":[`+strings.Join(calls, ",")+`]},"finish_reason":"tool_calls"}]}`), nil
 				}
+				var ids []string
 				sawResult := false
 				for _, m := range req.Messages {
+					if m.Role == "tool" {
+						ids = append(ids, m.ToolCallID)
+					}
 					if m.Role == "tool" && bytes.Contains(m.Content, []byte("Host saw 7")) {
 						sawResult = true
 					}
+				}
+				if strings.Join(ids, ",") != "r0,r1,w,r3,from-host" {
+					t.Errorf("provider got tool result IDs %v", ids)
 				}
 				if !sawResult || !bytes.Contains(body, []byte("data:image/png;base64,iVBOR")) {
 					t.Error("provider request missing host text or image")

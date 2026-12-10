@@ -346,7 +346,7 @@ func TestReopenedTurnIdentifiesOnlyAmbiguousCalls(t *testing.T) {
 func TestRecoveryDecisionsSurviveAnotherInterruptedExecution(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
 	s := newSession(t, root, repo)
-	calls := []model.Call{{ID: "keep", Name: "read_file"}, {ID: "retry", Name: "read_file"}}
+	calls := []model.Call{{ID: "retry", Name: "read_file"}, {ID: "keep", Name: "read_file"}}
 	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "check files"}, "system", false))
 	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: calls}))
 	for _, call := range calls {
@@ -380,7 +380,7 @@ func TestRecoveryDecisionsSurviveAnotherInterruptedExecution(t *testing.T) {
 		return reopened.Skip(batch[0], "denied", "host denied")
 	}))
 	ops := reopened.Operations()
-	if len(ops) != 2 || ops[0].Status != "uncertain" || ops[1].Status != "denied" {
+	if len(ops) != 2 || ops[0].Status != "denied" || ops[1].Status != "uncertain" {
 		t.Fatal(ops)
 	}
 	var receipts []string
@@ -389,7 +389,7 @@ func TestRecoveryDecisionsSurviveAnotherInterruptedExecution(t *testing.T) {
 			receipts = append(receipts, m.Content)
 		}
 	}
-	if !reflect.DeepEqual(receipts, []string{unfinishedToolResult, "host denied"}) {
+	if !reflect.DeepEqual(receipts, []string{"host denied", unfinishedToolResult}) {
 		t.Fatal(receipts)
 	}
 }

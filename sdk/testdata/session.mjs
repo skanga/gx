@@ -13,9 +13,27 @@ writable.once('finish', () => writable.destroy());
 let approvals = 0, turn, abortOnSend, pressure;
 const sent = [];
 let runningCalls, resize, storeImage;
+const secondRead = Promise.withResolvers();
+const hostTrace = [];
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
   ...(scenario === 'hostTools' && {
-    tools: { read_file: { description: 'Test host reader', inputSchema: { type: 'object', properties: { value: { type: 'integer' } } },
+    tools: {
+      read: { description: 'Concurrent reads', inputSchema: { type: 'object' }, idempotent: true,
+        async execute({ index }) {
+          if (index === 3) assert.ok(hostTrace.includes('write-end'));
+          if (index === 0) await secondRead.promise;
+          hostTrace.push(index);
+          if (index === 1) secondRead.resolve();
+          return 'read-' + index;
+        } },
+      write: { description: 'Writer', inputSchema: { type: 'object' }, idempotent: true, writes: true,
+        async execute() {
+          assert.deepEqual(hostTrace, [1, 0]);
+          await new Promise(resolve => setImmediate(resolve));
+          hostTrace.push('write-end');
+          return 'written';
+        } },
+      read_file: { description: 'Test host reader', inputSchema: { type: 'object', properties: { value: { type: 'integer' } } },
       execute({ value }, options) {
         assert.equal(options.sessionId, engine.sessionId);
         assert.equal(options.executionId, 'from-host');
@@ -393,6 +411,7 @@ try {
     const events = [];
     for await (const event of turn) events.push(event);
     assert.equal((await turn.result).stopReason, 'end_turn');
+    assert.deepEqual(hostTrace, [1, 0, 'write-end', 3]);
     const tool = events.filter(event => event.id === 'from-host');
     assert.deepEqual(tool.map(event => event.type), ['tool_start', 'tool_end']);
     assert.equal(tool[1].content, 'Host saw 7');

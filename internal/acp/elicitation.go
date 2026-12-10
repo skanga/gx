@@ -18,7 +18,7 @@ func (s *server) editorElicitation(sessionID string) mcp.Confirmation {
 		seq := s.sequence.Add(1)
 		key := fmt.Sprint(seq)
 		ch := make(chan packet, 1)
-		s.pending.Store(key, ch)
+		s.pending.Store(key, outboundReply{ch: ch})
 		defer s.pending.Delete(key)
 		params := object{"sessionId": sessionID}
 		urlID := ""

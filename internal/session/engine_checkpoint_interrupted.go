@@ -198,10 +198,11 @@ func splitStoppedBatches(messages []model.Message, ops map[string]Operation, int
 			case op.Status == "cancelled" && op.Result == "Interrupted before execution.", !ok && op.Status == "":
 				// Recovery established that this call was never dispatched.
 			case op.Status == "cancelled" || op.Status == "uncertain" || op.Status == "started":
-				if active != nil {
-					return nil, unsupportedHistory
+				// FXCP records the first cancelled call of a parallel group.
+				// The local session retains every outstanding execution ID.
+				if active == nil {
+					active = &c
 				}
-				active = &c
 			case ok:
 				finished = append(finished, c)
 				settled[c.ID] = true

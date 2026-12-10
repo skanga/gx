@@ -33,12 +33,14 @@ func (s *server) hostTools(raw json.RawMessage, run *agent.Agent) (*agent.HostTo
 		Description      *string
 		InputSchema      json.RawMessage
 		ProviderExecuted bool
+		Writes           *bool
+		Idempotent       bool
 	}
 	if json.Unmarshal(raw, &entries) != nil || entries == nil {
 		return nil, errors.New("expected host tool descriptors")
 	}
 	schemas := map[string]json.RawMessage{}
-	registry := &agent.HostTools{}
+	registry := &agent.HostTools{Concurrent: make(map[string]bool)}
 	for _, entry := range entries {
 		if _, exists := schemas[entry.Name]; exists || !hostToolName.MatchString(entry.Name) {
 			return nil, errors.New("invalid or duplicate host tool name")
@@ -66,6 +68,11 @@ func (s *server) hostTools(raw json.RawMessage, run *agent.Agent) (*agent.HostTo
 		if entry.Description == nil || len(*entry.Description) > 65536 || len(entry.InputSchema) > 65536 || decoder.Decode(&schema) != nil || schema == nil {
 			return nil, fmt.Errorf("invalid host tool descriptor %q", entry.Name)
 		}
+		concurrent := entry.Idempotent
+		if entry.Writes != nil {
+			concurrent = !*entry.Writes
+		}
+		registry.Concurrent[entry.Name] = concurrent
 		registry.Tools = append(registry.Tools, model.Tool{Name: entry.Name, Description: *entry.Description, Parameters: schema})
 	}
 	sessionID := run.Session.ID()
@@ -82,49 +89,61 @@ func (s *server) hostTools(raw json.RawMessage, run *agent.Agent) (*agent.HostTo
 		seq := s.sequence.Add(1)
 		key := fmt.Sprint(seq)
 		ch := make(chan packet, 1)
-		s.pending.Store(key, ch)
+		s.pending.Store(key, outboundReply{ch: ch, hostContext: ctx})
 		defer s.pending.Delete(key)
 		err := s.send(object{"method": "libfx/tool_call", "id": seq, "params": object{"sessionId": sessionID, "name": call.Name, "input": input, "toolCallId": call.ID}})
 		if err != nil {
 			return record, true, err
 		}
-		select {
-		case <-ctx.Done():
-			s.withdrawOutbound(key, seq)
+		reply, ok := s.awaitHostReply(ctx, key, seq, ch)
+		if !ok {
 			return record, true, ctx.Err()
-		case reply := <-ch:
-			var result struct {
-				Content     *string
-				ContentType string
-				IsError     bool
-			}
-			if reply.Error != nil || json.Unmarshal(reply.Result, &result) != nil || result.Content == nil {
-				return record, true, errors.New("invalid host tool result")
-			}
-			record.Text = *result.Content
-			if result.ContentType != "rich" {
-				return record, result.IsError, nil
-			}
-			var rich struct {
-				Text   *string
-				Images []promptBlock
-			}
-			if json.Unmarshal([]byte(record.Text), &rich) != nil || rich.Text == nil || rich.Images == nil || len(rich.Images) > 8 {
-				return session.ToolResultRecord{}, true, errors.New("invalid rich tool result")
-			}
-			record.Text = *rich.Text
-			for _, block := range rich.Images {
-				if block.Type != "image" {
-					return session.ToolResultRecord{}, true, errors.New("invalid host tool image")
-				}
-				img, issue := block.image(true)
-				if issue != nil {
-					return session.ToolResultRecord{}, true, errors.New(issue.Message)
-				}
-				record.Images = append(record.Images, img)
-			}
+		}
+		var result struct {
+			Content     *string
+			ContentType string
+			IsError     bool
+		}
+		if reply.Error != nil || json.Unmarshal(reply.Result, &result) != nil || result.Content == nil {
+			return record, true, errors.New("invalid host tool result")
+		}
+		record.Text = *result.Content
+		if result.ContentType != "rich" {
 			return record, result.IsError, nil
 		}
+		var rich struct {
+			Text   *string
+			Images []promptBlock
+		}
+		if json.Unmarshal([]byte(record.Text), &rich) != nil || rich.Text == nil || rich.Images == nil || len(rich.Images) > 8 {
+			return session.ToolResultRecord{}, true, errors.New("invalid rich tool result")
+		}
+		record.Text = *rich.Text
+		for _, block := range rich.Images {
+			if block.Type != "image" {
+				return session.ToolResultRecord{}, true, errors.New("invalid host tool image")
+			}
+			img, issue := block.image(true)
+			if issue != nil {
+				return session.ToolResultRecord{}, true, errors.New(issue.Message)
+			}
+			record.Images = append(record.Images, img)
+		}
+		return record, result.IsError, nil
 	}
 	return registry, nil
+}
+
+func (s *server) awaitHostReply(ctx context.Context, key string, seq uint64, ch <-chan packet) (packet, bool) {
+	select {
+	case reply, ok := <-ch:
+		return reply, ok
+	case <-ctx.Done():
+		if s.withdrawOutbound(key, seq) {
+			return packet{}, false
+		}
+		// The reader claimed the request first and owns the reply channel.
+		reply, ok := <-ch
+		return reply, ok
+	}
 }

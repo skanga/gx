@@ -378,6 +378,8 @@ Pass `instructions` to supply the complete system message. It accepts a string o
 
 Pass `tools` as an array of named tools or an object keyed by name to select the engine's tool set. Each host function supplies a description, JSON input schema, and `execute(input, { signal, sessionId, executionId, context })`. The execution ID identifies the model call across retries. The optional `toolContext` value stays in JavaScript. Callbacks can return text, a JSON value, or a typed `libfx.tool-result` with text and images. Thrown errors become tool errors in the conversation. An empty tool set disables built-in tools for that engine.
 
+Mark a tool `writes: false` to let adjacent calls run together, up to 16 at a time. A tool declared `idempotent: true` defaults to this behavior. Other tools default to running alone. Set `writes: true` on an idempotent writer to make it wait for earlier calls and finish before later ones start. The model receives results in the order it requested them.
+
 To discover AI Gateway language model IDs before opening an engine, import `listModels` from `sdk/node.mjs` and call `await listModels({ apiKey })`. It returns the IDs in sorted order and accepts an optional `fetch` implementation.
 
 A Node prompt accepts text, resources, and up to eight PNG, JPEG, GIF, or WebP images.

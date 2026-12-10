@@ -225,7 +225,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		}
 		if p.Method == "" {
 			if reply, ok := s.pending.LoadAndDelete(string(p.ID)); ok {
-				reply.(chan packet) <- p
+				reply.(outboundReply).deliver(p)
 			}
 			continue
 		}
@@ -279,10 +279,28 @@ func (s *server) send(m object) error {
 	m["jsonrpc"] = "2.0"
 	return s.out.Encode(m)
 }
-func (s *server) withdrawOutbound(key string, id uint64) {
-	if _, pending := s.pending.LoadAndDelete(key); pending && !s.closing.Load() {
+
+// A host tool reply belongs to the turn if the reader received it before
+// cancellation. Its worker may not wake up until both events have arrived.
+type outboundReply struct {
+	ch          chan packet
+	hostContext context.Context
+}
+
+func (r outboundReply) deliver(p packet) {
+	if r.hostContext != nil && r.hostContext.Err() != nil {
+		close(r.ch)
+		return
+	}
+	r.ch <- p
+}
+
+func (s *server) withdrawOutbound(key string, id uint64) bool {
+	_, pending := s.pending.LoadAndDelete(key)
+	if pending && !s.closing.Load() {
 		_ = s.send(object{"method": "$/cancel_request", "params": object{"requestId": id}})
 	}
+	return pending
 }
 
 func (s *server) reply(id json.RawMessage, result any, e *rpcError) error {
@@ -1177,7 +1195,7 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 		seq := s.sequence.Add(1)
 		key := fmt.Sprint(seq)
 		ch := make(chan packet, 1)
-		s.pending.Store(key, ch)
+		s.pending.Store(key, outboundReply{ch: ch})
 		defer s.pending.Delete(key)
 		card := toolUpdate(p.Call, "started", "")
 		if p.AgentName != "" {

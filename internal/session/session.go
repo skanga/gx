@@ -634,7 +634,7 @@ func (s *Session) recover(moved bool) error {
 		} else {
 			next.Operations = append(next.Operations, op)
 		}
-		next.Messages = append(next.Messages, model.Message{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: op.Result})
+		next.insertRecoveryReceipt(model.Message{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: op.Result})
 		results[call.ID] = true
 		changed = true
 	}
@@ -1891,7 +1891,11 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		next.Operations[i] = op
 		msg := model.Message{ContextNote: r.ContextNote, Usage: r.Usage, Role: "tool", ToolCallID: id, Content: op.modelOutput(), ToolFailed: status != "completed", ToolImageHandle: handle}
 		msg.Images = images
-		next.Messages = append(slices.Clip(next.Messages), msg)
+		if s.replaying != nil {
+			next.insertRecoveryReceipt(msg)
+		} else {
+			next.Messages = append(slices.Clip(next.Messages), msg)
+		}
 		next.PendingRuleNotes = append(slices.Clip(next.PendingRuleNotes), r.RuleNotes...)
 		if r.ChildTask != nil {
 			next.ChildTasks = append(slices.Clip(next.ChildTasks), *r.ChildTask)
@@ -1940,7 +1944,12 @@ func (s *Session) skip(call model.Call, status, reason string, notes []model.Bou
 		return err
 	}
 	next.PendingRuleNotes = append(slices.Clip(next.PendingRuleNotes), notes...)
-	next.Messages = append(slices.Clip(next.Messages), model.Message{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: reason})
+	msg := model.Message{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: reason}
+	if s.replaying != nil {
+		next.insertRecoveryReceipt(msg)
+	} else {
+		next.Messages = append(slices.Clip(next.Messages), msg)
+	}
 	if len(s.pending) == 1 && s.pending[call.ID] {
 		next.finishToolBatch()
 	}
@@ -1950,6 +1959,29 @@ func (s *Session) skip(call model.Call, status, reason string, notes []model.Bou
 	delete(s.pending, call.ID)
 	delete(s.replaying, call.ID)
 	return nil
+}
+
+// A sibling's receipt can already exist after a partial parallel batch or
+// a selective rerun. Keep the provider's result order when filling the gap.
+func (s *snapshot) insertRecoveryReceipt(msg model.Message) {
+	at := len(s.Messages)
+	for i := len(s.Messages) - 1; i >= 0; i-- {
+		calls := s.Messages[i].Calls
+		index := slices.IndexFunc(calls, func(c model.Call) bool { return c.ID == msg.ToolCallID })
+		if index < 0 {
+			continue
+		}
+		later := make(map[string]bool, len(calls)-index-1)
+		for _, c := range calls[index+1:] {
+			later[c.ID] = true
+		}
+		at = i + 1
+		for at < len(s.Messages) && s.Messages[at].Role == "tool" && !later[s.Messages[at].ToolCallID] {
+			at++
+		}
+		break
+	}
+	s.Messages = slices.Insert(slices.Clip(s.Messages), at, msg)
 }
 
 func (s *Session) recordOperation(next *snapshot, operation Operation) error {

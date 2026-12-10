@@ -290,6 +290,29 @@ func TestCheckpointInterruptedToolBatch(t *testing.T) {
 	}
 }
 
+func TestCheckpointInterruptedParallelHostCalls(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	calls := []model.Call{{ID: "a", Name: "read", Arguments: "{}"}, {ID: "b", Name: "read", Arguments: "{}"}, {ID: "c", Name: "read", Arguments: "{}"}}
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "look up three records"}, "", false))
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: calls}))
+	for _, call := range calls {
+		requireOK(t, s.Start(call, "Registered host tool"))
+	}
+	requireOK(t, s.Finish("b", "completed", "record B", nil))
+	requireOK(t, s.MarkInterrupted(""))
+	requireOK(t, s.RecoverPending())
+	data, err := s.EngineCheckpoint()
+	requireOK(t, err)
+	history, _, err := decodeEngineHistory(data)
+	requireOK(t, err)
+	turn := history.History[0]
+	if turn.Kind != "interrupted" || turn.Call == nil || turn.Call.ID != "a" || len(turn.Execution.Steps) != 1 || len(turn.Execution.Steps[0].Results) != 1 || turn.Execution.Steps[0].Results[0].ID != "b" {
+		t.Fatalf("wrong parallel interruption: %+v", turn)
+	}
+	restored := NewEphemeral(t.TempDir())
+	requireOK(t, restored.RestoreEngineCheckpoint(data))
+}
+
 func TestCheckpointMetaValidation(t *testing.T) {
 	for _, raw := range []string{`null`, `[]`, `{"libfxVersion":null}`, `{"model":15}`, `{"toolSchemaHash":[]}`} {
 		if _, err := ParseCheckpointMeta(json.RawMessage(raw)); err == nil {

@@ -1418,30 +1418,30 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		delivery.batch = make(map[string]uint64)
 		lifecycle := toolHooks{agent: a, capture: progress.capture}
 		effectiveCalls := slices.Clone(calls)
-		for i, call := range effectiveCalls {
-			if a.HostTools != nil {
-				if err := a.runHostTool(ctx, call); err != nil {
-					return false, err
-				}
-				continue
+		if a.HostTools != nil {
+			if err := a.runHostBatch(ctx, effectiveCalls); err != nil {
+				return false, err
 			}
-			if call.Name == "vision" && turnWorkspace.InspectImages == nil {
-				if p, ok := a.Provider.(interface{ UnavailableVisionResult(context.Context) string }); ok {
-					if err := a.recordSkipped(call, "error", p.UnavailableVisionResult(ctx)); err != nil {
+		} else {
+			for i, call := range effectiveCalls {
+				if call.Name == "vision" && turnWorkspace.InspectImages == nil {
+					if p, ok := a.Provider.(interface{ UnavailableVisionResult(context.Context) string }); ok {
+						if err := a.recordSkipped(call, "error", p.UnavailableVisionResult(ctx)); err != nil {
+							return false, err
+						}
+						continue
+					}
+				}
+				if visionRequired && call.Name != "vision" {
+					reason := model.ToolExecutionFailure(call.Name, "Only Vision can be called while attached images are pending.", "Call Vision for the pending images before using other tools.")
+					if err := a.recordSkipped(call, "error", reason); err != nil {
 						return false, err
 					}
 					continue
 				}
-			}
-			if visionRequired && call.Name != "vision" {
-				reason := model.ToolExecutionFailure(call.Name, "Only Vision can be called while attached images are pending.", "Call Vision for the pending images before using other tools.")
-				if err := a.recordSkipped(call, "error", reason); err != nil {
+				if err := a.handle(ctx, &turnWorkspace, &effectiveCalls[i], catalog, seenInstructions, learned, delivery, &permissionTurn, &lifecycle); err != nil {
 					return false, err
 				}
-				continue
-			}
-			if err := a.handle(ctx, &turnWorkspace, &effectiveCalls[i], catalog, seenInstructions, learned, delivery, &permissionTurn, &lifecycle); err != nil {
-				return false, err
 			}
 		}
 		for _, m := range a.Session.BatchApprovalFeedback() {
