@@ -24,7 +24,6 @@ import (
 
 	"gx/internal/agent"
 	"gx/internal/attachment"
-	"gx/internal/filelock"
 	"gx/internal/gateway"
 	"gx/internal/googleauth"
 	"gx/internal/mcp"
@@ -539,6 +538,8 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		menuHeight := min(8, max(1, height-10-max(0, len(c.rows)-1)))
 		if picker != nil && picker.label == "Model" {
 			rows = picker.modelRows(width-1, min(24, height-1), palette)
+		} else if picker != nil && picker.label == "Resume" {
+			rows = picker.resumeRows(width-1, min(8, height-1), palette, time.Now())
 		} else if picker != nil {
 			rows = picker.skillRows(width-1, menuHeight, palette)
 		} else {
@@ -5016,10 +5017,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				} else {
 					err = t.resume(picker.items[picker.selected].id)
 					if err != nil {
-						if errors.Is(err, filelock.ErrBusy) {
-							t.print("This session is open in another gx. Close it there, then press Enter to retry.\n")
-						} else {
-							t.print(err.Error() + "\n")
+						picker.resumeFailure = resumeFailureText(err)
+						if !t.raw {
+							t.print(picker.resumeFailure + "\n")
 						}
 						t.drawPicker(picker, prefix)
 						continue

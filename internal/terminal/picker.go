@@ -40,6 +40,8 @@ type sessionPicker struct {
 	forkQuestion                         int
 	localRows, globalRows                []pickerItem
 	allWorkspaces                        bool
+	resumeFailure                        string
+	resumeFirst                          int
 	loading                              bool
 	login                                bool
 	label                                string
@@ -126,7 +128,7 @@ func (p *sessionPicker) filterResume(query string) {
 }
 
 func (p *sessionPicker) showRows(t *Terminal) {
-	if (p.label == "Skills" || p.label == "Model") && t.raw {
+	if (p.label == "Skills" || p.label == "Model" || p.label == "Resume") && t.raw {
 		return
 	}
 	if p.label == "Fork" {
@@ -159,6 +161,8 @@ func (p *sessionPicker) filter(query string) {
 	p.selected = 0
 	p.items = nil
 	if p.label == "Resume" {
+		p.resumeFailure = ""
+		p.resumeFirst = 0
 		p.filterResume(query)
 		return
 	}
@@ -260,6 +264,10 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 		selected.set(text)
 		selected.cursor = 0
 	}
+	if t.raw && p.label == "Resume" {
+		t.drawComposer(prefix, &selected, p)
+		return
+	}
 	t.draw(prefix, &selected)
 }
 func (p *sessionPicker) input(ev inputEvent) (bool, error) {
@@ -282,6 +290,7 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 			p.selected = n - 1
 		}
 	} else {
+		previous := p.selected
 		switch ev.key {
 		case backTab:
 			if p.label == "Model" {
@@ -326,6 +335,9 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 			if p.all != nil && unicode.IsPrint(rune(ev.key)) {
 				p.filter(p.query + string(rune(ev.key)))
 			}
+		}
+		if previous != p.selected {
+			p.resumeFailure = ""
 		}
 		if ev.key != '\n' && ev.key != '\r' {
 			return false, nil
