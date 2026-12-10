@@ -270,21 +270,18 @@
       "description": "Choose how a built-in tool is presented to the model.",
       "propertyNames": {
         "enum": [
-          "list_files",
           "glob_files",
-          "search",
           "grep_files",
+          "read_file",
+          "write_file",
+          "edit_file",
           "web_fetch",
           "web_search",
-          "monitor",
-          "subagent",
-          "install_skill",
-          "read_file",
-          "edit_file",
-          "write_file",
           "shell",
+          "monitor",
+          "install_skill",
+          "subagent",
           "ask_user_question",
-          "vision",
           "read_tool_result"
         ]
       },

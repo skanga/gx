@@ -13,7 +13,6 @@ import (
 	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/profile"
-	ws "gx/internal/workspace"
 	"gx/schemas"
 	"maps"
 	"slices"
@@ -96,7 +95,7 @@ func storedConfigEntries(root, key string, global, workspace bool) ([]configEntr
 			entries = append(entries, configEntry{Key: name, Value: v, Origin: layer.origin, Workspace: layer.workspace, File: configSettingsPath(root)})
 		}
 		for name, value := range objectFields(layer.raw) {
-			if _, ok := inspectedSettings[name]; (ok || profile.WorkspaceBoolPreference(name) || name == "status_line" || name == "prompt_history") && name != "permission_mode" && (key == "" || name == key || strings.HasPrefix(key, name+".")) {
+			if _, ok := inspectedSettings[name]; (ok || profile.WorkspaceBoolPreference(name) || name == "status_line" || name == "prompt_history" || name == "tool_placement") && name != "permission_mode" && (key == "" || name == key || strings.HasPrefix(key, name+".")) {
 				add(name, value)
 			}
 		}
@@ -157,6 +156,47 @@ func configBoolValue(value any) (bool, bool) {
 		}
 	}
 	return false, false
+}
+
+func effectivePlacementEntries(key string, entries []configEntry, overrides map[string]string) []configEntry {
+	order := make([]string, 0, len(entries))
+	selected := map[string]configEntry{}
+	for _, e := range entries {
+		if _, seen := selected[e.Key]; !seen {
+			order = append(order, e.Key)
+		}
+		name := strings.TrimPrefix(e.Key, "tool_placement.")
+		if !profile.IsMovableTool(name) {
+			selected[e.Key] = e
+			continue
+		}
+		value, ok := overrides[name]
+		if !ok {
+			value = profile.DefaultPlacement(name)
+		}
+		if _, seen := selected[e.Key]; !seen {
+			selected[e.Key] = configEntry{Key: e.Key, Value: value, Origin: "default"}
+		}
+		if text, ok := e.Value.(string); ok && text == value {
+			selected[e.Key] = e
+		}
+	}
+	for _, name := range profile.MovableTools() {
+		full := "tool_placement." + name
+		if key != "tool_placement" && key != full {
+			continue
+		}
+		if _, seen := selected[full]; seen {
+			continue
+		}
+		order = append(order, full)
+		selected[full] = configEntry{Key: full, Value: profile.DefaultPlacement(name), Origin: "default"}
+	}
+	out := make([]configEntry, 0, len(order))
+	for _, k := range order {
+		out = append(out, selected[k])
+	}
+	return out
 }
 
 func configSettingsPath(root string) string {
@@ -395,13 +435,6 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	soundKey := len(words) > 1 && slices.Contains([]string{"sound", "sound.turn_end", "sound.attention_required", "sound.max"}, words[1])
 	statusKey := len(words) > 1 && slices.Contains([]string{"status_line", "status_line.context", "status_line.session", "status_line.workspace"}, words[1])
 	placementKey := len(words) > 1 && (words[1] == "tool_placement" || strings.HasPrefix(words[1], "tool_placement."))
-	if placementKey && words[1] != "tool_placement" {
-		words[1] = "tool_placement." + profile.CanonicalToolName(strings.TrimPrefix(words[1], "tool_placement."))
-		var check ws.ToolPlacement
-		if err := check.Set(strings.TrimPrefix(words[1], "tool_placement.") + "=direct"); err != nil {
-			return fail("UnknownConfigSetting", err.Error())
-		}
-	}
 	key := ""
 	if len(words) > 1 {
 		key = words[1]
@@ -445,7 +478,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
-		if key == "" || inspected || statusKey || key == "prompt_history" || key == historyKey || profile.WorkspaceBoolPreference(key) {
+		if key == "" || inspected || placementKey || statusKey || key == "prompt_history" || key == historyKey || profile.WorkspaceBoolPreference(key) {
 			rawEntries, err := storedConfigEntries(root, key, global, workspace)
 			if err != nil {
 				return err
@@ -718,7 +751,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		if key == "" || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || soundKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+		if key == "" || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || soundKey || limitKey || key == "skill_symlink_authorities" {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return err
@@ -773,13 +806,6 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				if layer.Authorities != nil && (key == "" || key == "skill_symlink_authorities") {
 					entry.Key, entry.Value = "skill_symlink_authorities", layer.Authorities
 					entries = append(entries, entry)
-				}
-				for _, name := range slices.Sorted(maps.Keys(layer.Placement)) {
-					full := "tool_placement." + profile.CanonicalToolName(name)
-					if key == "" || key == "tool_placement" || key == full {
-						entry.Key, entry.Value = full, layer.Placement[name]
-						entries = append(entries, entry)
-					}
 				}
 				keys := make([]string, 0, len(layer.Limits))
 				for name := range layer.Limits {
@@ -843,12 +869,21 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		if op == "get" && placementKey && key != "tool_placement" && !global && !workspace && len(entries) == 0 {
-			value := "direct"
-			if key == "tool_placement.install_skill" {
-				value = "toolbox"
+		if op == "get" && placementKey && !global && !workspace {
+			dir, err := configLaunchDir()
+			if err != nil {
+				return err
 			}
-			entries = append(entries, configEntry{Key: key, Value: value, Origin: "default"})
+			values, malformed, err := profile.ResolveToolPlacement(root, dir)
+			if err != nil {
+				return err
+			}
+			if !asJSON {
+				for range malformed {
+					fmt.Fprintln(os.Stderr, "gx:", profile.PlacementDiagnostic())
+				}
+			}
+			entries = effectivePlacementEntries(key, entries, values)
 		}
 		if op == "get" {
 			if len(entries) == 0 {
@@ -883,7 +918,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					}
 				}
 				entries = unique
-			} else if key == "prompt_history" || experimentalKey || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
+			} else if key == "prompt_history" || experimentalKey || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -927,7 +962,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || key == "tool_placement" {
+			if op == "list" || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey && (len(entries) > 1 || e.Key != key) {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)
@@ -947,7 +982,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	name := settingFile(key)
 	file := filepath.Join(root, name)
-	if workspace && !placementKey {
+	if workspace {
 		return fail("WorkspaceConfigWrite", "preferences apply to every workspace, so set and unset don't take --workspace")
 	}
 	if key == profile.FirstCallToolChoice {
@@ -1063,32 +1098,21 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		changed, err = profile.SetEffort(root, raw)
 		file = filepath.Join(root, profile.SettingsFile)
 	} else if placementKey {
-		if key == "tool_placement" {
-			return fail("InvalidConfigValue", "select a tool with tool_placement.<name>")
-		}
 		tool := strings.TrimPrefix(key, "tool_placement.")
+		if !profile.IsMovableTool(tool) {
+			return fail("RefusedConfigSetting", "can't change "+key+" with gx config; set tool_placement.<tool> to toolbox or direct, for one of "+strings.Join(profile.MovableTools(), ", "))
+		}
 		raw := ""
 		if op == "set" {
-			var check ws.ToolPlacement
-			if err := check.Set(tool + "=" + words[2]); err != nil {
-				return fail("InvalidConfigValue", err.Error())
+			var ok bool
+			raw, ok = profile.PlacementValue(words[2])
+			if !ok {
+				return fail("InvalidConfigValue", fmt.Sprintf("invalid value for %s: %s (use toolbox or direct)", key, words[2]))
 			}
-			raw = strings.ToLower(strings.TrimSpace(words[2]))
 			value = raw
 		}
-		var repo string
-		if workspace {
-			cwd, e := os.Getwd()
-			if e != nil {
-				return e
-			}
-			repo, e = filepath.EvalSymlinks(repositoryRoot(cwd))
-			if e != nil {
-				return e
-			}
-		}
-		changed, err = profile.SetToolPlacement(root, repo, tool, raw)
-		file = filepath.Join(root, profile.SettingsFile)
+		changed, err = profile.SetToolPlacement(root, tool, raw)
+		file = configSettingsPath(root)
 	} else if profile.NumericSetting(key) {
 		var limit *uint64
 		if op == "set" {

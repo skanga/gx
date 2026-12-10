@@ -220,7 +220,6 @@ type SettingsLayer struct {
 	Effort                  string
 	EnabledMCP, DisabledMCP []string
 	AllMCP                  bool
-	Placement               map[string]string
 	Origin                  string
 	Limits                  map[string]json.RawMessage
 	Authorities             []string
@@ -330,9 +329,6 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 			if err != nil {
 				entry.EffortWarning = fmt.Sprintf("ignoring invalid %s effort in %s", origin, SettingsFile)
 			}
-		}
-		if layer.Placement != nil && (json.Unmarshal(layer.Placement, &entry.Placement) != nil || entry.Placement == nil) {
-			return nil, fmt.Errorf("%s: %s tool_placement must be an object mapping tools to placements", SettingsFile, origin)
 		}
 		if layer.Limits != nil {
 			if json.Unmarshal(layer.Limits, &entry.Limits) != nil || entry.Limits == nil {
@@ -638,40 +634,6 @@ func SetEffort(root, value string) (bool, error) {
 			}
 		}
 		node["effort"] = level
-		return true, nil
-	})
-}
-
-// SetToolPlacement changes a single leaf while preserving other profile and
-// workspace settings, including settings this version does not interpret.
-func SetToolPlacement(root, repo, name, value string) (bool, error) {
-	keys := []string{"tool_placement"}
-	if repo != "" {
-		keys = []string{"workspaces", repo, "tool_placement"}
-	}
-	return editSettings(root, keys, value != "", func(node map[string]any) (bool, error) {
-		// Update the spelling already present in a profile imported from fx.
-		for existing := range node {
-			if existing != name && CanonicalToolName(existing) == name {
-				if _, conflict := node[name]; conflict {
-					return false, fmt.Errorf("duplicate tool_placement for %s", name)
-				}
-				name = existing
-				break
-			}
-		}
-		old, exists := node[name]
-		if value == "" {
-			if !exists {
-				return false, nil
-			}
-			delete(node, name)
-		} else {
-			if old == value {
-				return false, nil
-			}
-			node[name] = value
-		}
 		return true, nil
 	})
 }

@@ -17,8 +17,7 @@ type ToolPlacement map[string]bool
 func (p *ToolPlacement) Set(raw string) error {
 	name, value, ok := strings.Cut(raw, "=")
 	name = strings.TrimSpace(name)
-	name = profile.CanonicalToolName(name)
-	if !ok || !movableTool(name) {
+	if !ok || !profile.IsMovableTool(name) {
 		return fmt.Errorf("expected a known tool in tool placement %q", raw)
 	}
 	value = strings.ToLower(strings.TrimSpace(value))
@@ -28,7 +27,7 @@ func (p *ToolPlacement) Set(raw string) error {
 	if *p == nil {
 		*p = ToolPlacement{}
 	}
-	(*p)[name] = value == "toolbox"
+	(*p)[profile.CanonicalToolName(name)] = value == "toolbox"
 	return nil
 }
 
@@ -40,7 +39,7 @@ func (p ToolPlacement) behind(name string) bool {
 	if v, ok := p[profile.CanonicalToolName(name)]; ok {
 		return v
 	}
-	return name == "install_skill"
+	return profile.DefaultPlacement(name) == "toolbox"
 }
 
 func (w *Workspace) AllowsAgentTool(name string) bool {

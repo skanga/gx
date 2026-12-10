@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -168,19 +167,19 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 		if layer.Effort != "" {
 			w.DefaultEffort = layer.Effort
 		}
-		var placed ToolPlacement
-		for name, value := range layer.Placement {
-			if _, duplicate := placed[profile.CanonicalToolName(name)]; duplicate {
-				return nil, fmt.Errorf("duplicate tool_placement for %s", profile.CanonicalToolName(name))
-			}
-			if err := placed.Set(name + "=" + value); err != nil {
-				return nil, err
-			}
-		}
-		maps.Copy(w.Placement, placed)
 		if layer.Authorities != nil {
 			paths = layer.Authorities
 		}
+	}
+	placement, malformed, err := profile.ResolveToolPlacement(storage, primary)
+	if err != nil {
+		return nil, err
+	}
+	for range malformed {
+		w.SettingsWarnings = append(w.SettingsWarnings, profile.PlacementDiagnostic())
+	}
+	for name, value := range placement {
+		w.Placement[profile.CanonicalToolName(name)] = value == "toolbox"
 	}
 	if id := profile.ReviewModelID(os.Getenv("GX_REVIEW_MODEL")); id != "" {
 		w.ReviewModel = id

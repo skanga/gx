@@ -581,3 +581,45 @@ func TestGroupedConfigAndHistoryMigration(t *testing.T) {
 		t.Fatalf("legacy history preference: %v", err)
 	}
 }
+
+func TestPlacementLookup(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	settings := filepath.Join(home, "settings.json")
+	run := func(args ...string) []configEntry {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "config", "get", "tool_placement", "--json"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1")
+		out, err := cmd.CombinedOutput()
+		var reply struct{ Entries []configEntry }
+		if err != nil || json.Unmarshal(out, &reply) != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return reply.Entries
+	}
+	entries := run()
+	names := strings.Fields("glob_files grep_files read_file write_file edit_file web_fetch web_search shell monitor install_skill subagent ask_user_question read_tool_result")
+	if len(entries) != len(names) {
+		t.Fatal(entries)
+	}
+	for i, name := range names {
+		want := "direct"
+		if name == "install_skill" {
+			want = "toolbox"
+		}
+		if e := entries[i]; e.Key != "tool_placement."+name || e.Value != want || e.Origin != "default" {
+			t.Fatal(e)
+		}
+	}
+	if err := os.WriteFile(settings, []byte(fmt.Sprintf(`{"tool_placement":{"shell":"toolbox","web_fetch":"TOOLBOX"},"workspaces":{%q:{"tool_placement":{"vision":"toolbox","shell":"direct"}}}}`, repo)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entries = run()
+	if entries[0].Key != "tool_placement.shell" || entries[0].Value != "toolbox" || entries[0].Origin != "global" || entries[1].Value != "toolbox" || entries[1].Origin != "default" {
+		t.Fatal(entries)
+	}
+	scoped := run("--workspace")
+	if len(scoped) != 2 || scoped[0].Key != "tool_placement.vision" || scoped[1].Value != "direct" {
+		t.Fatal(scoped)
+	}
+}

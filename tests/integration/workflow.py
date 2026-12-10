@@ -14535,7 +14535,11 @@ protocol = "chat"
 profile_settings.write_text('{"unknown":{"keep":9007199254740993}}')
 assert configure("set", "tool_placement.read_file", "direct", "--global")["changed"]
 assert configure("set", "tool_placement.shell", "toolbox", "--global")["changed"]
-assert configure("set", "tool_placement.read_file", "toolbox", "--workspace")["changed"]
+denied = subprocess.run([binary, "config", "set", "tool_placement.read_file", "toolbox", "--workspace", "--json"], cwd=repo, env=env, capture_output=True)
+assert denied.returncode == 2 and json.loads(denied.stdout)["code"] == "WorkspaceConfigWrite", denied
+saved = json.loads(profile_settings.read_text())
+saved["workspaces"] = {str(repo): {"tool_placement": {"read_file": "toolbox"}}}
+profile_settings.write_text(json.dumps(saved))
 assert configure("get", "tool_placement.read_file")["entries"][0]["origin"] == "workspace"
 assert configure("get", "tool_placement.shell")["entries"][0]["value"] == "toolbox"
 assert json.loads(profile_settings.read_text())["unknown"]["keep"] == 9007199254740993
@@ -14555,9 +14559,9 @@ assert found["name"] == "read_file" and "path" in found["arguments"]["required"]
 assert '"name":"read_file"' in results[1] and "PLACED_READ_BODY" in results[2], results
 assert b"Read placed.txt" in plain_file_links(t.output)
 t.close(terminate=True)
-assert configure("unset", "tool_placement.read_file", "--workspace")["changed"]
+assert configure("unset", "tool_placement.read_file")["changed"]
 assert configure("get", "tool_placement.read_file")["entries"][0]["value"] == "direct"
-assert not configure("unset", "tool_placement.read_file", "--workspace")["changed"]
+assert not configure("unset", "tool_placement.read_file")["changed"]
 profile_settings.write_text("{}")
 
 # A carried write faces the same approval as a direct write. Denial leaves

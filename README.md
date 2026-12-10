@@ -193,7 +193,7 @@ Set `"first_call_tool_choice": "none"` in your profile’s `settings.json` to as
 
 For a single request, `gx ask --config tool_placement.read_file=toolbox "Inspect go.mod"` offers file reads through the toolbox. Use `--config session_titles=off` to skip the background title request for that run.
 
-To put a built-in behind toolbox for one launch, use `gx --tool-placement read_file=toolbox`. The model can find it with `toolbox search`, inspect its arguments with `toolbox open`, and execute it with `toolbox run`. The underlying tool keeps its usual permission checks. Save the choice for the current repository with `gx config set tool_placement.read_file toolbox --workspace`. Use `gx config unset tool_placement.read_file --workspace` to restore the inherited placement.
+To put a built-in behind toolbox for one launch, use `gx --tool-placement read_file=toolbox`. The model can find it with `toolbox search`, inspect its arguments with `toolbox open`, and execute it with `toolbox run`. The underlying tool keeps its usual permission checks. Save a profile-wide preference with `gx config set tool_placement.read_file toolbox`. Use `gx config get tool_placement` to see the effective placement of every movable tool. `gx config unset tool_placement.read_file` restores its default and clears saved workspace overrides for that tool.
 
 Turn on **Message background** in `/settings` to shade your sent and queued prompts in the terminal and full transcript.
 
