@@ -2475,6 +2475,14 @@ def editor_resource_context():
     remote = "https://example.test/" + "a" * (256 * 1024) + "/REMOTE_TAIL"
     remote_hash = hashlib.sha256(remote.encode()).hexdigest()[:24]
     remotes = [remote] + [f"https://example.test/{i}" for i in range(1, 128)]
+    def omission_record(reason, value):
+        data = value.encode()
+        return b"fx.context.omission-record\0" + bytes([reason]) + len(data).to_bytes(8, "big") + data
+
+    editor_digest = hashlib.sha256(b"".join(omission_record(2, uri) for uri in remotes[32:])).digest()
+    counts = [0, 0, 96, 0, 0, 0, 0, 0, 0, 0]
+    merged = b"fx.context.omission-summary\0" + b"".join(n.to_bytes(8, "big") for n in [96, *counts]) + editor_digest
+    summary_hash = hashlib.sha256(merged + omission_record(7, str(workspace / "layer 0" / "AGENTS.md"))).hexdigest()[:24]
     for limit in (None, 1, 0):
         flags = () if limit is None else ("--context-limit", f"project_instructions_total_bytes={limit}")
         with editor_process(workspace, workspace / f"state-{limit}", server.server_port if server else 80,
@@ -2502,14 +2510,14 @@ def editor_resource_context():
             assert "DISK_CONTENT_SENTINEL" not in note and "REMOTE_TAIL" not in note
             assert note.count('reason="unsafe target"') == 32 and len(note) < 64 * 1024
             assert f'source_sha256="{remote_hash}"' in note and f'source_bytes="{len(remote)}"' in note
-            assert 'omitted_count="96" reasons="unsafe target:96"' in note
-            assert 'reason="selection cap"' in note and 'reason="oversized rule file"' in messages[0]["content"]
+            assert f'omitted_count="97" reasons="unsafe target:96, selection cap:1" records_sha256="{summary_hash}"' in note
+            assert note.count("<project-rules-omitted from=") == 32 and 'reason="oversized rule file"' in messages[0]["content"]
             assert ("SCOPED_LAYER_32!" in note) == (limit is None) and "SCOPED_LAYER_0!" not in note
-            assert ("SCOPED_LAYER_1!" in note) == (limit is None) and note.count('reason="selection cap"') == 1
+            assert ("SCOPED_LAYER_1!" in note) == (limit is None)
             assert "https://example.test/" not in messages[0]["content"]
             notices = json.dumps(updates)
-            assert "96 additional records" in notices and remote_hash in notices and "REMOTE_TAIL" not in notices
-            assert "reason=oversized rule file" in notices and "reason=selection cap" in notices
+            assert "97 additional records" in notices and remote_hash in notices and "REMOTE_TAIL" not in notices
+            assert "reason=oversized rule file" in notices and summary_hash in notices
 
 
 def editor_startup_rule_order():

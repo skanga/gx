@@ -31,15 +31,15 @@ func (w *Workspace) LoadStartupInstructions(profile string) (string, error) {
 		home = ""
 	}
 	var rules []startupRule
-	var markers []string
+	var omissions ruleOmissions
 	if home == "" {
 		profile = ""
 		if homePath == "" {
 			homePath = "HOME"
 		}
-		markers = append(markers, w.instructionOmission(homePath, homePath, "home unavailable", "set HOME to an accessible directory"))
+		omissions.add(homePath, homePath, homeUnavailable, "set HOME to an accessible directory")
 	} else if _, inside := relativeTo(home, w.Root); !inside {
-		markers = append(markers, `<project-rules-omitted from="." reason="workspace is not below home" />`)
+		omissions.add(w.Root, ".", workspaceOutsideHome, "open a workspace below HOME")
 	}
 	load := func(dir, tag, authority string) error {
 		file := filepath.Join(dir, "AGENTS.md")
@@ -49,32 +49,30 @@ func (w *Workspace) LoadStartupInstructions(profile string) (string, error) {
 			return nil
 		}
 		resolved := file
-		var reason, repair string
+		var reason omissionReason
+		var repair string
 		switch {
 		case err != nil:
-			reason, repair = "unreadable rule file", "make the rule file readable UTF-8"
+			reason, repair = unreadableRule, "make the rule file readable UTF-8"
 		case info.Mode()&os.ModeSymlink != 0:
 			var ok bool
 			resolved, _, ok = linkedInstruction(file, authority)
 			if !ok {
-				reason, repair = "symlinked rule file", "replace the symlink with a regular file"
+				reason, repair = symlinkedRule, "replace the symlink with a regular file"
 			}
 		case !info.Mode().IsRegular():
-			reason, repair = "non-regular rule file", "replace the source with a regular file"
+			reason, repair = nonRegularRule, "replace the source with a regular file"
 		}
-		if reason != "" {
-			markers = append(markers, w.instructionOmission(file, rel, reason, repair))
+		if repair != "" {
+			omissions.add(file, rel, reason, repair)
 			return nil
 		}
 		var rule ScopedRule
-		_, marker, err := w.instructionBlock(resolved, file, rel, &rule, true)
+		_, marker, err := w.instructionBlock(resolved, file, rel, &rule, true, &omissions)
 		if err != nil {
 			return err
 		}
 		if rule.Source.Path == "" {
-			if marker != "" {
-				markers = append(markers, strings.TrimSpace(marker))
-			}
 			return nil
 		}
 		attrs := fmt.Sprintf(" from=\"%s\"", model.ContextScalar(filepath.ToSlash(rel)))
@@ -113,7 +111,7 @@ func (w *Workspace) LoadStartupInstructions(profile string) (string, error) {
 			}
 			if len(rules)-globalCount > 32 {
 				file := rules[len(rules)-1].path
-				markers = append(markers, w.instructionOmission(file, file, "selection cap", "reduce applicable AGENTS.md files"))
+				omissions.add(file, file, ruleSelectionCap, "reduce applicable AGENTS.md files")
 				rules = rules[:len(rules)-1]
 			}
 		}
@@ -126,7 +124,7 @@ func (w *Workspace) LoadStartupInstructions(profile string) (string, error) {
 	}
 
 	w.startupRulesLoaded = true
-	return w.renderStartupRules(rules, globalCount > 0, markers), nil
+	return w.renderStartupRules(rules, globalCount > 0, omissions.render(w.ContextNotice)), nil
 }
 
 func (w *Workspace) renderStartupRules(rules []startupRule, hasGlobal bool, markers []string) string {

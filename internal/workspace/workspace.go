@@ -442,7 +442,9 @@ func (w *Workspace) instructions(path string, scoped *[]ScopedRule) (string, err
 	if scoped != nil && w.startupRulesLoaded {
 		dirs = dirs[1:]
 	}
-	text, markers, err := w.collectInstructionBlocks(dirs, scoped, false)
+	var omissions ruleOmissions
+	text, markers, err := w.collectInstructionBlocks(dirs, scoped, false, &omissions)
+	markers = strings.TrimSpace(markers + "\n\n" + strings.Join(omissions.render(w.ContextNotice), "\n\n"))
 	if scoped != nil && len(*scoped) > 0 && markers != "" {
 		last := &(*scoped)[len(*scoped)-1]
 		last.Content += "\n\n" + markers

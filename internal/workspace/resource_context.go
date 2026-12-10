@@ -2,17 +2,11 @@ package workspace
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/binary"
-	"fmt"
 	"maps"
 	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf8"
-
-	"gx/internal/model"
 )
 
 func localResourcePath(raw string) string {
@@ -72,15 +66,8 @@ func (w *Workspace) resourceInstructions(uris, imagePaths []string, rules *[]Sco
 		return "", nil
 	}
 	distances := make(map[string]int)
-	omissions := make(map[string]bool)
+	var editor, omissions ruleOmissions
 	var notes []string
-	overflow := sha256.New()
-	extra := 0
-	notice := func(text string) {
-		if w.ContextNotice != nil {
-			w.ContextNotice(text)
-		}
-	}
 	for _, path := range imagePaths {
 		if filepath.IsAbs(path) {
 			w.collectResourceFolders(path, distances)
@@ -90,56 +77,15 @@ func (w *Workspace) resourceInstructions(uris, imagePaths []string, rules *[]Sco
 		if w.collectResourceFolders(localResourcePath(uri), distances) {
 			continue
 		}
-		if omissions[uri] {
-			continue
-		}
-		if len(omissions) == 32 {
-			extra++
-			overflow.Write([]byte("fx.context.omission-record\x00\x02"))
-			overflow.Write(binary.BigEndian.AppendUint64(nil, uint64(len(uri))))
-			overflow.Write([]byte(uri))
-			continue
-		}
-		omissions[uri] = true
-		source := uri
-		var attrs, detail string
-		if len(uri) > 256 {
-			n := 256
-			for !utf8.RuneStart(uri[n]) {
-				n--
-			}
-			source = uri[:n] + "..."
-			digest := sha256.Sum256([]byte(uri))
-			attrs = fmt.Sprintf(" source_bytes=\"%d\" source_sha256=\"%x\"", len(uri), digest[:12])
-			detail = fmt.Sprintf(" source_bytes=%d source_sha256=%x", len(uri), digest[:12])
-		}
-		source = model.ContextScalar(source)
-		notes = append(notes, fmt.Sprintf("<project-rules-omitted from=\"%s\"%s reason=\"unsafe target\" />", source, attrs))
-		notice(fmt.Sprintf("[context] project instructions action=omitted reason=unsafe target source=\"%s\"%s; repair=use an absolute local target", source, detail))
+		editor.add(uri, uri, unsafeRuleTarget, "use an absolute local target")
 	}
-	if extra > 0 {
-		// fx merges the editor's overflow digest into the project context
-		// digest, including counts for the ten omission reasons.
-		digest := sha256.New()
-		digest.Write([]byte("fx.context.omission-summary\x00"))
-		digest.Write(binary.BigEndian.AppendUint64(nil, uint64(extra)))
-		const unsafeTargetReason = 2
-		var counts [10]uint64
-		counts[unsafeTargetReason] = uint64(extra)
-		for _, count := range counts {
-			digest.Write(binary.BigEndian.AppendUint64(nil, count))
-		}
-		digest.Write(overflow.Sum(nil))
-		sum := digest.Sum(nil)[:12]
-		notes = append(notes, fmt.Sprintf("<project-rules-omitted-summary omitted_count=\"%d\" reasons=\"unsafe target:%d\" records_sha256=\"%x\" />", extra, extra, sum))
-		notice(fmt.Sprintf("[context] project instructions action=omitted summary: %d additional records; reasons=\"unsafe target:%d\" records_sha256=%x; repair=review the listed omission reasons", extra, extra, sum))
-	}
+	omissions.mergeEditor(&editor)
 	candidates := slices.Collect(maps.Keys(distances))
 	depth := func(path string) int { return strings.Count(path, string(filepath.Separator)) }
 	slices.SortFunc(candidates, func(a, b string) int {
 		return cmp.Or(cmp.Compare(distances[a], distances[b]), cmp.Compare(depth(b), depth(a)), strings.Compare(a, b))
 	})
-	scoped, markers, err := w.collectInstructionBlocks(candidates, rules, true)
+	scoped, markers, err := w.collectInstructionBlocks(candidates, rules, true, &omissions)
 	if err != nil {
 		return "", err
 	}
@@ -149,5 +95,5 @@ func (w *Workspace) resourceInstructions(uris, imagePaths []string, rules *[]Sco
 	if markers != "" {
 		notes = append(notes, markers)
 	}
-	return strings.Join(notes, "\n\n"), nil
+	return strings.Join(append(notes, omissions.render(w.ContextNotice)...), "\n\n"), nil
 }

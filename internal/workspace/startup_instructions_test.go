@@ -111,3 +111,24 @@ func TestNearestReadableScopedRules(t *testing.T) {
 		t.Fatal(toolContext)
 	}
 }
+
+func TestAttachedRuleOmissionsAreBounded(t *testing.T) {
+	w := testWorkspace(t)
+	var paths []string
+	for i := 0; i < 40; i++ {
+		dir := filepath.Join(w.Root, fmt.Sprintf("folder%02d", i))
+		if err := os.MkdirAll(filepath.Join(dir, "AGENTS.md"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, filepath.Join(dir, "draft.png"))
+	}
+	var notices []string
+	w.ContextNotice = func(text string) { notices = append(notices, text) }
+	rules, notes, err := w.AttachmentRules(nil, paths)
+	if err != nil || len(rules) != 0 || len(notices) != 33 || strings.Count(notes, "<project-rules-omitted from=") != 32 {
+		t.Fatalf("%d rules, %d notices, %v: %s", len(rules), len(notices), err, notes)
+	}
+	if !strings.Contains(notes, `omitted_count="8" reasons="non-regular rule file:8"`) || !strings.Contains(notices[32], "8 additional records") || strings.Contains(notes, "folder32") {
+		t.Fatalf("missing or unbounded omission summary: %s", notes)
+	}
+}

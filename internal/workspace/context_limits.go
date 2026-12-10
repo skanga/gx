@@ -104,11 +104,12 @@ func loadProfileLimits(layers []profile.SettingsLayer) (ContextLimits, error) {
 }
 
 // Validate all input while retaining only the configured UTF-8 prefix.
-func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedRule, attachment bool) (text, marker string, err error) {
+func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedRule, attachment bool, omissions *ruleOmissions) (text, marker string, err error) {
 	limit, source := w.ContextLimits.Resolve(instructionFile, 64<<10)
 	readError := func(err error) (string, string, error) {
 		if attachment {
-			return "", w.instructionOmission(sourcePath, rel, "unreadable rule file", "make the rule file readable UTF-8"), nil
+			omissions.add(sourcePath, rel, unreadableRule, "make the rule file readable UTF-8")
+			return "", "", nil
 		}
 		return "", "", err
 	}
@@ -132,7 +133,8 @@ func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedR
 		return readError(errPrivateFile)
 	}
 	if info.Size() > emergencyContextBytes {
-		return "", w.instructionOmission(sourcePath, rel, "oversized rule file", fmt.Sprintf("keep the rule file smaller than %d bytes", emergencyContextBytes)), nil
+		omissions.add(sourcePath, rel, oversizedRule, fmt.Sprintf("keep the rule file smaller than %d bytes", emergencyContextBytes))
+		return "", "", nil
 	}
 	content, hasContent, err := boundedFileText(f, info, limit)
 	if err != nil {
@@ -147,7 +149,8 @@ func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedR
 			return "", "", err
 		}
 		if !allow {
-			return "", w.instructionOmission(sourcePath, rel, "a hook left it out", "check the hook that left it out"), nil
+			omissions.add(sourcePath, rel, ruleHookDenied, "check the hook that left it out")
+			return "", "", nil
 		}
 	}
 	observed := int(info.Size())
@@ -168,13 +171,6 @@ func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedR
 		*rule = ScopedRule{Source: model.NoteSource{Path: sourcePath, Stamp: (toolboxWyhash(data[:]) & ((1 << 53) - 1)) | 1}, Relative: filepath.ToSlash(rel), Content: model.EscapeCarriedTags(strings.Trim(content, " \t\r\n"))}
 	}
 	return fmt.Sprintf("\n[%s]\n%s\n", model.ContextScalar(filepath.ToSlash(rel)), model.EscapeCarriedTags(content)), marker, nil
-}
-
-func (w *Workspace) instructionOmission(path, rel, reason, repair string) string {
-	if w.ContextNotice != nil {
-		w.ContextNotice(fmt.Sprintf("[context] project instructions action=omitted reason=%s source=\"%s\"; repair=%s", reason, model.ContextScalar(path), repair))
-	}
-	return fmt.Sprintf("<project-rules-omitted from=\"%s\" reason=\"%s\" />", model.ContextScalar(filepath.ToSlash(rel)), reason)
 }
 
 type ScopedRule struct {
@@ -203,7 +199,7 @@ func linkedInstruction(file, extraAuthority string) (string, os.FileInfo, bool) 
 	return resolved, info, true
 }
 
-func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule, attachment bool) (string, string, error) {
+func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule, attachment bool, omissions *ruleOmissions) (string, string, error) {
 	type instruction struct {
 		file, block string
 		bytes       int
@@ -220,13 +216,14 @@ func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule
 			dir = dirs[len(dirs)-1-visit]
 		}
 		file := filepath.Join(dir, "AGENTS.md")
+		rel, _ := w.relative(file)
 		info, err := os.Lstat(file)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			if attachment || scoped != nil {
-				markers = append(markers, w.instructionOmission(file, file, "unreadable rule file", "make the rule file readable UTF-8"))
+				omissions.add(file, rel, unreadableRule, "make the rule file readable UTF-8")
 				continue
 			}
 			return "", "", err
@@ -236,24 +233,23 @@ func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule
 			var ok bool
 			resolved, info, ok = linkedInstruction(file, "")
 			if !ok {
-				markers = append(markers, w.instructionOmission(file, file, "symlinked rule file", "replace the symlink with a regular file"))
+				omissions.add(file, rel, symlinkedRule, "replace the symlink with a regular file")
 				continue
 			}
 		}
 		if !info.Mode().IsRegular() && (attachment || scoped != nil) {
-			markers = append(markers, w.instructionOmission(file, file, "non-regular rule file", "replace the source with a regular file"))
+			omissions.add(file, rel, nonRegularRule, "replace the source with a regular file")
 			continue
 		}
 		if info.Size() == 0 && info.Mode().IsRegular() {
 			continue
 		}
-		rel, _ := w.relative(file)
 		entry := instruction{file: file}
 		var rule *ScopedRule
 		if scoped != nil && dir != w.Root {
 			rule = &entry.rule
 		}
-		block, marker, err := w.instructionBlock(resolved, file, rel, rule, attachment || scoped != nil)
+		block, marker, err := w.instructionBlock(resolved, file, rel, rule, attachment || scoped != nil, omissions)
 		if err != nil {
 			return "", "", err
 		}
@@ -261,7 +257,7 @@ func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule
 		if block != "" && dir != w.Root {
 			applicable++
 			if applicable > 32 {
-				markers = append(markers, w.instructionOmission(file, rel, "selection cap", "reduce applicable AGENTS.md files"))
+				omissions.add(file, rel, ruleSelectionCap, "reduce applicable AGENTS.md files")
 				continue
 			}
 		}
