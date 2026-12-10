@@ -371,6 +371,9 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 				}
 			}
 			entries = append(entries, transcriptEntry{text: "[" + label + " result] " + m.Content, slot: slot})
+			if process := op.CommandProcessLabel(); process != "" {
+				add(process)
+			}
 			if op.Edit != nil {
 				add(session.FormatEdit(*op.Edit))
 			} else if _, review := op.ImportedFileReview(); review != "" {

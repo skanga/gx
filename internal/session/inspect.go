@@ -500,8 +500,16 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 					if err != nil {
 						return Detail{}, err
 					}
-					if notes := feedback[call.ID]; len(notes) > 0 || review != nil {
+					if notes := feedback[call.ID]; len(notes) > 0 || review != nil || op.CheckpointCommand != nil {
 						r.ResultMetadata = &ResultMetadata{Feedback: append([]string{}, notes...), Created: resultTimes[call.ID], Presentation: review}
+					}
+					if saved := op.CheckpointCommand; saved != nil {
+						r.Status = "failure"
+						if op.Status == "completed" {
+							r.Status = "success"
+						}
+						r.OutputBytes, r.StoredBytes = saved.OutputBytes, saved.StoredBytes
+						r.Preview, r.Truncated = saved.Preview, saved.Truncated
 					}
 					step.Results = append(step.Results, r)
 				}

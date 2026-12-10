@@ -262,3 +262,21 @@ func TestUncertainBatchReplayWarnsInsideOriginalTurn(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoredCommandOutputInFullTranscript(t *testing.T) {
+	data, err := os.ReadFile("../session/testdata/engine-shell-output.fxcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := session.NewEphemeral(t.TempDir())
+	if err := s.RestoreEngineCheckpoint(data); err != nil {
+		t.Fatal(err)
+	}
+	entries := transcriptEntries(s.Messages(), s.Operations())
+	for i, e := range entries {
+		if strings.Contains(e.text, "FAIL example.TestAdd") && i+1 < len(entries) && entries[i+1].text == "exit code 1" {
+			return
+		}
+	}
+	t.Fatalf("missing saved test output and exit code in %+v", entries)
+}

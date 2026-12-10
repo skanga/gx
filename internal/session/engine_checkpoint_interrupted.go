@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -101,7 +102,7 @@ func (t *checkpointTurn) restoreInterruption(messages *[]model.Message, start in
 			saved.ProviderResult, _ = json.Marshal(*c.ProviderResult)
 		}
 		if t.Command != nil && t.Command.Replay != nil && t.Command.Replay.Handle != nil {
-			saved.Replay = *t.Command.Replay.Handle
+			saved.Replay = string(*t.Command.Replay.Handle)
 		}
 		op, result := interruptedToolResult(call, saved)
 		*ops = append(*ops, op)
@@ -122,9 +123,9 @@ type checkpointCancelledCommand struct {
 	Artifact *string                 `json:"command_artifact_handle"`
 }
 type checkpointOutputReplay struct {
-	Kind   string  `json:"kind"`
-	Handle *string `json:"handle,omitempty"`
-	Bytes  *uint64 `json:"framed_bytes,omitempty"`
+	Kind   string                `json:"kind"`
+	Handle *jsonwire.DurableText `json:"handle,omitempty"`
+	Bytes  *uint64               `json:"framed_bytes,omitempty"`
 }
 
 func (c checkpointCancelledCommand) valid() bool {

@@ -41,14 +41,14 @@ type checkpointCall struct {
 	ProviderResult *string `json:"provider_result"`
 }
 type checkpointResult struct {
-	FilePresentation     *json.RawMessage  `json:"committed_file_presentation"`
-	CommandReplay        *json.RawMessage  `json:"command_output_replay"`
-	CommandPresentation  *json.RawMessage  `json:"command_process_presentation"`
-	TerminalPresentation *json.RawMessage  `json:"terminal_action_presentation"`
-	Images               []storedToolImage `json:"tool_images,omitempty"`
-	ImageHandle          *string           `json:"tool_image_handle,omitempty"`
-	Feedback             []string          `json:"permission_feedback"`
-	Review               bool              `json:"review_feedback"`
+	FilePresentation     *json.RawMessage        `json:"committed_file_presentation"`
+	CommandReplay        *checkpointOutputReplay `json:"command_output_replay"`
+	CommandPresentation  *checkpointProcess      `json:"command_process_presentation"`
+	TerminalPresentation *json.RawMessage        `json:"terminal_action_presentation"`
+	Images               []storedToolImage       `json:"tool_images,omitempty"`
+	ImageHandle          *string                 `json:"tool_image_handle,omitempty"`
+	Feedback             []string                `json:"permission_feedback"`
+	Review               bool                    `json:"review_feedback"`
 
 	ID          string  `json:"tool_call_id"`
 	Name        string  `json:"tool_name"`
@@ -138,7 +138,18 @@ func (s *Session) checkpointBatch(request *model.Message, results []model.Messag
 			output = strings.TrimPrefix(output, imageResultNotice(m.ToolImageHandle))
 		}
 		result := checkpointResult{Feedback: []string{}, Review: m.ReviewFeedback, ID: m.ToolCallID, Name: name, Status: status, Output: &output, OutputBytes: len(output), StoredBytes: len(output), Created: m.SentAtMS}
-		review, err := operations[m.ToolCallID].fileReview()
+		op := operations[m.ToolCallID]
+		if saved := op.CheckpointCommand; saved != nil {
+			result.CommandReplay, result.CommandPresentation = saved.Replay, saved.Process
+			result.OutputBytes, result.StoredBytes = saved.OutputBytes, saved.StoredBytes
+			result.Truncated, result.Preview = saved.Truncated, saved.Preview
+		} else {
+			result.CommandPresentation = processPresentation(op.CommandResult)
+			if op.CommandResult != nil && op.CommandResult.OutputFile != nil {
+				result.CommandReplay = &checkpointOutputReplay{Kind: "unavailable"}
+			}
+		}
+		review, err := op.fileReview()
 		if err != nil {
 			return step, err
 		}
@@ -210,22 +221,28 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 		if r.FilePresentation != nil && !validCheckpointFileReview(*r.FilePresentation) {
 			return nil, nil, invalidCheckpoint
 		}
-		if r.CommandReplay != nil || r.CommandPresentation != nil || r.TerminalPresentation != nil {
+		if r.TerminalPresentation != nil {
 			return nil, nil, unsupportedHistory
 		}
 		_, native := hosted[r.ID]
 		if r.Review && (native || r.Status != "failure") {
 			return nil, nil, invalidCheckpoint
 		}
-		if r.Handle != nil || r.Truncated || r.ImageHandle != nil {
+		isCommand := r.CommandReplay != nil || r.CommandPresentation != nil
+		if !isCommand && (r.Truncated || r.Preview != nil || r.OutputBytes != len(*r.Output) || r.StoredBytes != len(*r.Output)) {
+			// A successful command can have stream byte counts but no exit annotation.
+			c := checkpointCall{Name: call.Name, Arguments: call.Arguments}
+			isCommand = c.isCapturedCommand()
+		}
+		if r.Handle != nil || r.Truncated && !isCommand || r.ImageHandle != nil {
 			return nil, nil, unsupportedHistory
 		}
-		if len(*r.Output) != r.StoredBytes || r.OutputBytes != r.StoredBytes {
+		if r.StoredBytes < 0 || r.OutputBytes < 0 || !isCommand && (len(*r.Output) != r.StoredBytes || r.OutputBytes != r.StoredBytes) {
 			return nil, nil, invalidCheckpoint
 		}
 		delete(pending, r.ID)
 		if native {
-			if len(r.Images) > 0 || len(r.Feedback) > 0 || r.FilePresentation != nil {
+			if len(r.Images) > 0 || len(r.Feedback) > 0 || r.FilePresentation != nil || isCommand {
 				return nil, nil, unsupportedHistory
 			}
 			continue
@@ -248,6 +265,9 @@ func (step checkpointStep) messages(ops map[string]model.Call, resolver *checkpo
 		}
 		msgs = append(msgs, msg)
 		op := Operation{Call: call, Status: status, Result: *r.Output}
+		if isCommand {
+			op.CheckpointCommand = &checkpointCommandDetails{Replay: r.CommandReplay, Process: r.CommandPresentation, Preview: r.Preview, Truncated: r.Truncated, OutputBytes: r.OutputBytes, StoredBytes: r.StoredBytes}
+		}
 		if r.FilePresentation != nil {
 			op.CheckpointFileReview = *r.FilePresentation
 		}

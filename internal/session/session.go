@@ -27,16 +27,17 @@ import (
 )
 
 type Operation struct {
-	CheckpointFileReview     json.RawMessage      `json:",omitempty"`
-	RecoveryAnswered         bool                 `json:",omitempty"`
-	ChildSessionID           string               `json:",omitempty"`
-	OpenedRecord             *OpenedRecord        `json:",omitempty"`
-	SubagentStarted          bool                 `json:",omitempty"`
-	CommandResult            *model.CommandResult `json:",omitempty"`
-	Legacy                   *legacyToolResult    `json:",omitempty"`
-	DisplayError             string               `json:",omitempty"`
-	ShellOwner               string               `json:",omitempty"`
-	FullFileView             bool                 `json:",omitempty"`
+	CheckpointCommand        *checkpointCommandDetails `json:",omitempty"`
+	CheckpointFileReview     json.RawMessage           `json:",omitempty"`
+	RecoveryAnswered         bool                      `json:",omitempty"`
+	ChildSessionID           string                    `json:",omitempty"`
+	OpenedRecord             *OpenedRecord             `json:",omitempty"`
+	SubagentStarted          bool                      `json:",omitempty"`
+	CommandResult            *model.CommandResult      `json:",omitempty"`
+	Legacy                   *legacyToolResult         `json:",omitempty"`
+	DisplayError             string                    `json:",omitempty"`
+	ShellOwner               string                    `json:",omitempty"`
+	FullFileView             bool                      `json:",omitempty"`
 	Call                     model.Call
 	Approval, Status, Result string
 	Target, RepeatOf         string
