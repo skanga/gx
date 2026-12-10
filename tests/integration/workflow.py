@@ -9496,7 +9496,7 @@ assert configure("unset", "fast_mode")["changed"]
 # Establish the saved Codex choice before testing launches without GX_MODEL.
 repair = Terminal(model="", flags=("provider", "codex"), first_output=b"Provider set to codex.")
 repair.close(finished=True)
-t = Terminal(model="")
+t = Terminal(model="", extra_env={"GX_PROVIDER": ""})
 t.send(b"/model")
 t.expect(b"Model [1/2]> ")
 t.expect(b"fixture")
@@ -9515,7 +9515,7 @@ check_fast_turn(t, True)
 assert requests[-1]["reasoning"]["effort"] == "high"
 t.close(terminate=True)
 assert configure("get", "fast_mode")["entries"][0]["value"] is True
-t = Terminal(model="")
+t = Terminal(model="", extra_env={"GX_PROVIDER": ""})
 assert "fixture · high · ⚡︎  gx> ".encode() in t.output
 check_fast_turn(t, True)
 assert requests[-1]["model"] == "fixture" and requests[-1]["reasoning"]["effort"] == "high"
@@ -9543,7 +9543,7 @@ assert requests[-1]["model"] == "gpt-5.6-luna"
 draft, sep, update = requests[-1]["input"][-1]["content"][0]["text"].partition("\n\n<fx-context-update>")
 assert draft == "check drXYaft" and sep and "model: gpt-5.6-luna" in update
 t.close(terminate=True)
-t = Terminal(model="")
+t = Terminal(model="", extra_env={"GX_PROVIDER": ""})
 assert b"gpt-5.6-luna  gx> " in t.output
 check_fast_turn(t, False)
 assert requests[-1]["model"] == "gpt-5.6-luna"
@@ -9882,15 +9882,23 @@ def check_shortcut_routes():
             t.close(terminate=True)
         if selection == "preset":
             settings = json.loads((state / "settings.json").read_text())
+            settings["provider"] = "gateway"
             settings["models"]["gateway"] = "openai/plain"
             (state / "settings.json").write_text(json.dumps(settings))
-            t = Terminal(model="", flags=("--resume", saved.stem), extra_env=env, workdir=work)
-            try:
-                t.send(b"Check the resumed model.")
-                t.expect(b"Fixture speed reply.")
-                assert speed_models[-1] == "openai/fixture"
-            finally:
-                t.close(terminate=True)
+            # The explicit provider pins its configured model for this launch.
+            # A subsequent launch without the override resumes the saved model.
+            for provider_override, expected in (("gateway", "openai/plain"), ("", "openai/fixture")):
+                t = Terminal(model="", flags=("--resume", saved.stem),
+                             extra_env=dict(env, GX_PROVIDER=provider_override), workdir=work)
+                try:
+                    if provider_override:
+                        assert expected.encode() in t.output.rsplit(b"\x1b[J", 1)[-1], t.output[-300:]
+                    else:
+                        t.send(b"Check the resumed model.")
+                        t.expect(b"Fixture speed reply.")
+                        assert speed_models[-1] == expected, speed_models[-1]
+                finally:
+                    t.close(terminate=True)
 
     state = tmp / "offline-model-selection"
     stream_interrupted.clear()
