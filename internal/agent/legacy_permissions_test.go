@@ -157,6 +157,11 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 		rule(6, "web_fetch", fetchArgs, "allow", "target", "domain:example.com"),
 		rule(7, "install_skill", installArgs, "allow", "target", "example/pack#lint"),
 		rule(8, "web_fetch", `{"url":"https://example.com/private"}`, "deny", "target", "domain:example.com"))
+	const monitorList = `{"action":"list"}`
+	const monitorStop = `{"action":"stop","id":"shell-99"}`
+	rules = append(rules, rule(9, "monitor", monitorList, "allow", "target", "monitor"),
+		rule(10, "monitor", monitorStop, "deny", "target", "monitor"))
+	a.Workspace.Monitors = workspace.NewMonitors(store, id)
 	a.Workspace.AttachmentCatalog = func() []model.Image { return []model.Image{{ID: 1}} }
 	a.Workspace.InspectImages = func(context.Context, string, []model.Image, int) (model.VisionResult, error) {
 		t.Fatal("preparing permission read image contents")
@@ -172,7 +177,7 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	save(append(rules, rule(9, "unported", readArgs, "deny", "target", target)))
+	save(append(rules, rule(11, "unported", readArgs, "deny", "target", target)))
 	if s, err := session.OpenStoredID(store, root, id); err == nil {
 		s.Close()
 		t.Fatal("silently imported unsupported deny")
@@ -201,6 +206,9 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 			t.Fatalf("%s %s allow %v asked %v err %v", tool, args, allow, asked, err)
 		}
 	}
+	check("monitor", monitorList, true, false)
+	check("monitor", monitorStop, false, false)
+	check("monitor", `{"action":"stop","id":"shell-98"}`, false, true)
 	check("web_fetch", fetchArgs, true, false)
 	check("web_fetch", `{"url":"https://example.com/private"}`, false, false)
 	check("web_fetch", `{"url":"https://example.com/other"}`, false, true)
@@ -216,6 +224,15 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 	check("glob_files", globArgs, false, false)
 	check("grep_files", grepArgs, true, false)
 	check("grep_files", `{"pattern":"changed","mode":"count"}`, false, true)
+	t.Run("terminal rule for monitor controls", func(t *testing.T) {
+		a.Profile = store
+		settings := []byte(`{"permission":{"terminal":{"monitor":"allow"}}}`)
+		if err := os.WriteFile(filepath.Join(store, "settings.json"), settings, 0600); err != nil {
+			t.Fatal(err)
+		}
+		check("monitor", monitorStop, false, false)
+		check("monitor", `{"action":"stop","id":"shell-98"}`, true, false)
+	})
 	t.Run("configured fetch deny overrides imported allow", func(t *testing.T) {
 		a.Profile = store
 		settings := []byte(`{"permission":{"web_fetch":{"domain:example.com":"deny"}}}`)

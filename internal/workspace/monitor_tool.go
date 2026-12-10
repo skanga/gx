@@ -18,6 +18,11 @@ func (w *Workspace) prepareMonitor(ctx context.Context, call model.Call) (*Actio
 	if w.Monitors == nil {
 		return nil, errors.New("monitor is not available here: only the terminal UI's main agent runs monitors.")
 	}
+	return w.PrepareMonitorPermission(ctx, call)
+}
+
+// PrepareMonitorPermission identifies the action without requiring a live monitor manager.
+func (w *Workspace) PrepareMonitorPermission(ctx context.Context, call model.Call) (*Action, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(call.Arguments), &fields); err != nil || fields == nil {
 		if !json.Valid([]byte(call.Arguments)) {
@@ -42,7 +47,7 @@ func (w *Workspace) prepareMonitor(ctx context.Context, call model.Call) (*Actio
 			return nil, fmt.Errorf("monitor field %q must be a string", field.name)
 		}
 	}
-	a := &Action{workspace: w, Call: call, Target: w.Root, monitor: input}
+	a := &Action{workspace: w, Call: call, Target: call.Name, monitor: input}
 	switch input.action {
 	case "list":
 		a.Routine = true

@@ -62,7 +62,7 @@ func Offer(root string, a *workspace.Action) Grant {
 	}
 	switch a.PermissionTool() {
 	case "terminal":
-		return Grant{kind: "terminal"}
+		return Grant{kind: "terminal", target: a.Call.Name}
 	case "shell":
 		epoch, _ := a.ShellApprovalRevision()
 		identity, _, _ := a.PermissionCommand()
@@ -96,7 +96,7 @@ func (g Grant) Allows(a *workspace.Action) bool {
 		target, ok := a.SkillPermissionTarget()
 		return ok && target == g.target
 	case "terminal":
-		return a.PermissionTool() == "terminal"
+		return a.PermissionTool() == "terminal" && a.Call.Name == g.target
 	case "shell":
 		epoch, reusable := a.ShellApprovalRevision()
 		id, _, _ := a.PermissionCommand()
@@ -123,6 +123,9 @@ func (g Grant) MutationScope() (string, error) {
 func (g Grant) String() string {
 	switch g.kind {
 	case "terminal":
+		if g.target == "monitor" {
+			return "list and stop monitors in this session"
+		}
 		return "send input to, poll, and stop shell jobs in this session"
 	case "workspace files":
 		return fmt.Sprintf("read, list, search and edit files under %q", g.target)

@@ -43,7 +43,7 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			return errors.New(permissionUsage)
 		}
 		switch tool {
-		case "vision", "ask_user_question", "read_tool_result", "install_skill", "web_fetch", "shell", "edit_file", "write_file":
+		case "monitor", "vision", "ask_user_question", "read_tool_result", "install_skill", "web_fetch", "shell", "edit_file", "write_file":
 		default:
 			if !permissions.IsFileQuery(tool) {
 				return errors.New("could not prepare that exact permission action without executing it")
@@ -54,6 +54,8 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		var e error
 		if tool == "vision" {
 			action, e = t.Agent.Workspace.PrepareVisionPermission(call)
+		} else if tool == "monitor" {
+			action, e = t.Agent.Workspace.PrepareMonitorPermission(ctx, call)
 		} else {
 			action, e = t.Agent.Workspace.Prepare(ctx, call)
 		}
@@ -71,7 +73,7 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		} else if action.Edit != nil {
 			display = action.MutationPermissionLabel()
 			scope = "\nTarget: " + gateway.SafeLine(action.Target) + "\nArguments: " + gateway.SafeLine(args)
-		} else if tool == "shell" {
+		} else if action.Call.Name == "shell" {
 			_, execution, _ := action.PermissionCommand()
 			display = "shell.run " + action.ShellCommand()
 			scope = "\nDirectory: " + gateway.SafeLine(action.Target) + "\nExecution: " + execution
@@ -91,6 +93,8 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			field := "pattern"
 			if tool == "read_file" {
 				field = "path"
+			} else if tool == "monitor" {
+				field = "action"
 			} else if tool == "install_skill" {
 				field = "source"
 			} else if tool == "web_fetch" {

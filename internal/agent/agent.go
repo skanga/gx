@@ -1848,6 +1848,8 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		category, target := tool, action.Target
 		if tool == "shell" {
 			category, target = "bash", action.ShellCommand()
+		} else if tool == "terminal" {
+			target = action.Call.Name
 		} else if skillAction {
 			category, target = "skill", skillTarget
 		}
@@ -1907,7 +1909,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			case "deny":
 				return false, permissions.PolicyDenied(action.Call.Name), nil
 			case "allow":
-				if grantable && (action.Edit != nil || fileDecision != "ask") && (configured.Action != "ask" || sessionTool) && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
+				if grantable && (action.Edit != nil || fileDecision != "ask") && (configured.Action != "ask" || sessionTool || action.Call.Name == "monitor") && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
 					if legacy != nil {
 						*action = *legacy
 					}
@@ -1973,7 +1975,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	if retry == "" && mcpDecision == "allow" {
 		allowed, reason = true, "Configured MCP allow rule"
 	}
-	if !allowed && retry == "" && configured.Action == "allow" && (skillAction || permissions.RuleAllows(configured, a.Workspace.Root, action)) {
+	if !allowed && retry == "" && configured.Action == "allow" && (skillAction || tool == "terminal" || permissions.RuleAllows(configured, a.Workspace.Root, action)) {
 		allowed = true
 		reason = "Configured allow rule: " + permissions.RuleText(configured)
 	}

@@ -18,6 +18,8 @@ An exact `read_tool_result` rule covers the submitted handle, search, or page ar
 
 You can also save an exact decision for `ask_user_question`. A saved deny skips the matching questionnaire before gx opens the picker or sends the question to a parent agent. Changing the wording or options creates a different request.
 
+For `monitor start`, gx saves the same command rule as a shell run in that directory and execution environment. The monitor label can change without changing that rule. For `monitor list` and `monitor stop`, gx matches the submitted arguments, including the monitor ID for a stop.
+
 In auto, gx sends actions outside the rules below to the configured reviewer. The reviewer receives the user request, canonical target and proposed action. File changes include the prepared diff. Shell launches identify the executable, working directory and command. Terminal input includes the receiving session and recent output; MCP calls include the discovered tool schema. A clear verdict allows execution. A flagged verdict holds the action and returns the reason to the agent. If the reviewer is unavailable, gx asks the user. If the prompt cannot open, gx holds the action and returns `review_unavailable` to the model.
 
 A review can include up to 16 earlier tool results from the same turn. gx selects results from completed tool-call groups, skips permission feedback, and gives the newest results priority within an 8 KiB evidence budget. The reviewer sees which entries were shortened or omitted. File contents, command output and model-authored questions are labeled as untrusted. Answers from the user have a separate label.

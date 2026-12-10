@@ -516,7 +516,7 @@ func (a *Action) ExternalMutationIdentity() ([sha256.Size]byte, bool) {
 
 // PermissionTool names the operation covered by a saved tool rule.
 func (a *Action) PermissionTool() string {
-	if a.shell.SessionID != "" {
+	if a.Call.Name == "monitor" || a.shell.SessionID != "" {
 		return "terminal"
 	}
 	if a.skill != nil {
