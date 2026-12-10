@@ -29,7 +29,8 @@ func (r *turnRecap) observe(op session.Operation) {
 			r.commands++
 		}
 	case "edit_file", "write_file":
-		if op.Edit == nil {
+		stats := op.EditSummary()
+		if stats == nil {
 			return
 		}
 		if r.changed == nil {
@@ -37,10 +38,9 @@ func (r *turnRecap) observe(op session.Operation) {
 		}
 		path := op.Target
 		if path == "" {
-			path = op.Edit.Path
+			path = stats.Path
 		}
 		r.changed[path] = true
-		_, stats := session.FormatEditWithSummary(*op.Edit)
 		r.added += stats.Added
 		r.removed += stats.Removed
 	case "read_file":

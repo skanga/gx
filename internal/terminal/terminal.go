@@ -798,11 +798,6 @@ func (t *Terminal) transcript() {
 			t.flushGroup()
 			t.print(subagentMessageRow(name, m.Content, op.SubagentStarted) + "\n")
 		} else if m.Role == "tool" && t.groupsTool(op.Call) && known && op.Call.Name != "ask_user_question" {
-			var stats *session.EditSummary
-			if op.Edit != nil {
-				_, s := session.FormatEditWithSummary(*op.Edit)
-				stats = &s
-			}
 			status := op.Status
 			if status == "" {
 				status = "completed"
@@ -814,7 +809,7 @@ func (t *Terminal) transcript() {
 			if op.DisplayError == "" && op.Status != "" {
 				result = op.Result
 			}
-			t.observeTool(op.Call, op.Target, status, result, stats, false)
+			t.observeTool(op.Call, op.Target, status, result, op.EditSummary(), false)
 		} else if t.raw && m.Role == "assistant" && m.Gateway != nil {
 			t.replayGatewayParts(m.Gateway.Parts, m.Content)
 		} else if m.Content != "" && m.Role != model.SummaryRequestRole && m.Role != model.HookContextRole {

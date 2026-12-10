@@ -300,3 +300,42 @@ func TestRestoredTerminalActionsInFullTranscript(t *testing.T) {
 		t.Fatalf("missing terminal transcript entries %q", want)
 	}
 }
+
+func TestInterruptedLargeEditCheckpointTranscript(t *testing.T) {
+	repo := t.TempDir()
+	s := session.NewEphemeral(repo)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(s.Append(model.Message{Role: "user", Content: "fix the file"}))
+	call := model.Call{ID: "edit", Name: "edit_file", Arguments: "{}"}
+	check(s.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}))
+	check(s.Start(call, "allowed"))
+	common := strings.Repeat("unchanged\n", 2000)
+	check(s.Finish(call.ID, "completed", "edited", &model.Edit{
+		Path: "large.txt", Before: common + "broken\n" + common, After: common + "fixed\nextra\n" + common,
+	}))
+	check(s.MarkInterrupted("stopped"))
+	data, err := s.EngineCheckpoint()
+	check(err)
+	restored := session.NewEphemeral(repo)
+	check(restored.RestoreEngineCheckpoint(data))
+	var out strings.Builder
+	term := Terminal{Agent: &agent.Agent{Session: restored}, Out: &out, raw: true, Repo: repo}
+	term.transcript()
+	if !strings.Contains(out.String(), "Edited large.txt +2/-1") {
+		t.Fatal(out.String())
+	}
+	var recap turnRecap
+	recap.observe(restored.Operations()[0])
+	if got := recap.prefix(); got != "1 file changed +2 -1 · " {
+		t.Fatal(got)
+	}
+	patch := restored.Diff()
+	if strings.Count(patch, "1995 unchanged lines ⋯") != 2 || !strings.Contains(patch, "-broken\n+fixed\n+extra\n") {
+		t.Fatal(patch)
+	}
+}

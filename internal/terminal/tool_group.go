@@ -65,6 +65,9 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	count := g.count(c.Name)
 	var args struct{ Path, Pattern, Query string }
 	_ = json.Unmarshal([]byte(c.Arguments), &args)
+	if args.Path == "" && e != nil {
+		args.Path = e.Path
+	}
 	label := args.Path
 	failed := status != "completed"
 	if e != nil {

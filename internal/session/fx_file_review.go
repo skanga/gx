@@ -106,13 +106,35 @@ func (review *fxFileReview) attach(result *InspectResult) {
 	result.Presentation, _ = json.Marshal(p)
 }
 
+func (op Operation) savedFilePresentation() json.RawMessage {
+	if op.Legacy != nil && op.Legacy.ResultMetadata != nil {
+		return op.Legacy.Presentation
+	}
+	return op.CheckpointFileReview
+}
+
+// EditSummary recovers the original change counts even when a checkpoint
+// holds only the bounded review and no undo snapshots.
+func (op Operation) EditSummary() *EditSummary {
+	if op.Edit != nil {
+		_, summary := FormatEditWithSummary(*op.Edit)
+		return &summary
+	}
+	raw := op.savedFilePresentation()
+	var p struct {
+		Path                 jsonwire.DurableText
+		Additions, Deletions *int
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &p) != nil || p.Path == "" || p.Additions == nil || p.Deletions == nil || *p.Additions < 0 || *p.Deletions < 0 {
+		return nil
+	}
+	return &EditSummary{Path: string(p.Path), Added: *p.Additions, Removed: *p.Deletions}
+}
+
 // ImportedFileReview renders saved presentation data without treating the
 // displayed context as a complete file that gx could restore with undo.
 func (op Operation) ImportedFileReview() (string, string) {
-	raw := op.CheckpointFileReview
-	if op.Legacy != nil && op.Legacy.ResultMetadata != nil {
-		raw = op.Legacy.Presentation
-	}
+	raw := op.savedFilePresentation()
 	if len(raw) == 0 {
 		return "", ""
 	}
