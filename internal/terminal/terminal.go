@@ -539,6 +539,7 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		if picker != nil && picker.label == "Model" {
 			rows = picker.modelRows(width-1, min(24, height-1), palette)
 		} else if picker != nil && picker.label == "Resume" {
+			picker.resumePageSize = resumePageLimit(height)
 			rows = picker.resumeRows(width-1, min(8, height-1), palette, time.Now())
 		} else if picker != nil {
 			rows = picker.skillRows(width-1, menuHeight, palette)
@@ -4902,6 +4903,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if ev.key == right && (picker.label == "Model" || picker.previous != nil) {
 					ev.key = '\r'
 				}
+				previousCount := len(picker.items)
 				previousQuery := picker.query
 				previousSkillSource := picker.skillSource
 				previousModelTab := picker.modelTab
@@ -4919,7 +4921,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						}
 						t.print(scope + "\n")
 					}
-					if !t.raw && (scopeChanged || previousQuery != picker.query || previousSkillSource != picker.skillSource || previousModelTab != picker.modelTab) {
+					if !t.raw && (previousCount != len(picker.items) || scopeChanged || previousQuery != picker.query || previousSkillSource != picker.skillSource || previousModelTab != picker.modelTab) {
 						picker.showRows(t)
 					}
 					prefix = picker.prefix()

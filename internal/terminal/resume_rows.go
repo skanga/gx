@@ -51,7 +51,12 @@ func (p *sessionPicker) resumeRows(width, height int, palette syntax.Palette, no
 	if height > 1 && p.resumeFailure != "" {
 		rows = append(rows, palette.Paint("tool_stderr", skillCell(p.resumeFailure, width)))
 	}
-	capacity := min(len(p.items), height-len(rows))
+	available := height - len(rows)
+	showMore := p.hasMoreSessions() && available > 1
+	if showMore {
+		available--
+	}
+	capacity := min(len(p.items), available)
 	p.resumeFirst = min(p.resumeFirst, p.selected, len(p.items)-capacity)
 	p.resumeFirst = max(p.resumeFirst, p.selected-capacity+1)
 	for i := p.resumeFirst; i < p.resumeFirst+capacity; i++ {
@@ -76,6 +81,9 @@ func (p *sessionPicker) resumeRows(width, height int, palette syntax.Palette, no
 			style = "selected_completion"
 		}
 		rows = append(rows, palette.Paint(style, row))
+	}
+	if showMore {
+		rows = append(rows, palette.Paint("dim", skillCell("↓ Load more", width)))
 	}
 	return rows
 }

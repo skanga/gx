@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/charmbracelet/x/term"
+
 	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/profile"
@@ -41,7 +43,8 @@ type sessionPicker struct {
 	localRows, globalRows                []pickerItem
 	allWorkspaces                        bool
 	resumeFailure                        string
-	resumeFirst                          int
+	resumeFirst, resumePageSize          int
+	resumeMatches                        []pickerItem
 	loading                              bool
 	login                                bool
 	label                                string
@@ -85,7 +88,12 @@ func (t *Terminal) openResumePicker(allWorkspaces bool) *sessionPicker {
 		t.print("No earlier session in this repository.\n")
 		return nil
 	}
-	p.items = p.all
+	height := 0
+	if t.raw {
+		_, height, _ = term.GetSize(t.fd)
+	}
+	p.resumePageSize = resumePageLimit(height)
+	p.filter("")
 	scope := "Current workspace. Tab for all workspaces"
 	if allWorkspaces {
 		scope = "All workspaces. Tab for current workspace"
@@ -107,7 +115,12 @@ func resumeWorkspace(s *session.Summary) string {
 // Keep catalog order. A literal match anywhere in the current scope suppresses
 // word and subsequence matches, even when the latter are more recent.
 func (p *sessionPicker) filterResume(query string) {
-	var fallback []pickerItem
+	if strings.Trim(query, " \t\r\n") == "" {
+		p.resumeMatches = p.all
+		p.loadResumePage()
+		return
+	}
+	var direct, fallback []pickerItem
 	for _, item := range p.all {
 		s := item.savedSession
 		preview := ""
@@ -117,14 +130,27 @@ func (p *sessionPicker) filterResume(query string) {
 		score := menuMatch(query, 1, s.Title, resumeWorkspace(s), preview)
 		// With three fields the first two tiers occupy scores 1 through 6.
 		if score > 6 {
-			p.items = append(p.items, item)
-		} else if score > 0 && len(p.items) == 0 {
+			direct = append(direct, item)
+		} else if score > 0 && len(direct) == 0 {
 			fallback = append(fallback, item)
 		}
 	}
-	if len(p.items) == 0 {
-		p.items = fallback
+	p.resumeMatches = direct
+	if len(direct) == 0 {
+		p.resumeMatches = fallback
 	}
+	p.loadResumePage()
+}
+
+func resumePageLimit(height int) int { return max(10, height-7) }
+
+func (p *sessionPicker) hasMoreSessions() bool {
+	return len(p.resumeMatches) > len(p.items)
+}
+
+func (p *sessionPicker) loadResumePage() {
+	count := min(len(p.items)+max(10, p.resumePageSize), len(p.resumeMatches))
+	p.items = p.resumeMatches[:count]
 }
 
 func (p *sessionPicker) showRows(t *Terminal) {
@@ -154,6 +180,9 @@ func (p *sessionPicker) showRows(t *Terminal) {
 		c.cursor = 0
 		label, _ := c.viewport(70)
 		t.print(fmt.Sprintf("  %d  %s\n", i+1, label))
+	}
+	if p.hasMoreSessions() {
+		t.print(fmt.Sprintf("  %d  ↓ Load more\n", len(p.items)+1))
 	}
 }
 func (p *sessionPicker) filter(query string) {
@@ -284,6 +313,12 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 				p.filter(s)
 				return false, nil
 			}
+			if err == nil && p.hasMoreSessions() && n == len(p.items)+1 {
+				p.selected = len(p.items)
+				p.resumeFailure = ""
+				p.loadResumePage()
+				return false, nil
+			}
 			if err != nil || n < 1 || n > len(p.items) {
 				return false, fmt.Errorf("choose a number from 1 to %d", len(p.items))
 			}
@@ -318,13 +353,21 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 			step := verticalDelta(ev.key, ev.pageRows)
 			if p.label == "Model" {
 				p.selected = wrapSelection(p.selected, step, len(p.items))
+			} else if step > 0 && p.hasMoreSessions() && p.selected+step >= len(p.items)-1 {
+				p.selected = min(len(p.items), p.selected+step)
+				p.loadResumePage()
 			} else {
 				p.selected = max(0, min(len(p.items)-1, p.selected+step))
 			}
 		case home:
 			p.selected = 0
 		case end:
-			p.selected = max(0, len(p.items)-1)
+			if p.hasMoreSessions() {
+				p.selected = len(p.items)
+				p.loadResumePage()
+			} else {
+				p.selected = max(0, len(p.items)-1)
+			}
 		case 8, 127:
 			q := []rune(p.query)
 			if len(q) > 0 {

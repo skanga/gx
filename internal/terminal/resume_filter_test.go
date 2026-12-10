@@ -3,6 +3,7 @@ package terminal
 import (
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -87,4 +88,41 @@ func TestResumeRowsAfterOpenFailure(t *testing.T) {
 	if p.resumeFailure != "" || len(p.items) != 1 {
 		t.Fatal(p.resumeFailure, p.items)
 	}
+}
+
+func TestResumePagesSearchEntireCatalog(t *testing.T) {
+	p := sessionPicker{label: "Resume", resumePageSize: resumePageLimit(17)}
+	for i := 0; i < 23; i++ {
+		s := &session.Summary{ID: strconv.Itoa(i)}
+		s.Title = "Review " + s.ID
+		p.all = append(p.all, pickerItem{id: s.ID, text: s.Title, savedSession: s})
+	}
+	p.filter("")
+	check := func(count, selected int, more bool) {
+		t.Helper()
+		if len(p.items) != count || p.selected != selected || p.hasMoreSessions() != more {
+			t.Fatalf("page count %d, selection %d, more %v", len(p.items), p.selected, p.hasMoreSessions())
+		}
+		rows := p.resumeRows(60, 4, syntax.Palette{}, time.Now())
+		if strings.Contains(strings.Join(rows, "\n"), "Load more") != more {
+			t.Fatal(rows)
+		}
+	}
+	check(10, 0, true)
+	p.selected = 8
+	p.input(inputEvent{key: down})
+	check(20, 9, true)
+	chosen, err := p.input(inputEvent{submit: true, line: "21"})
+	if chosen || err != nil {
+		t.Fatal(chosen, err)
+	}
+	check(23, 20, false)
+	p.filter("Review 22")
+	check(1, 0, false)
+	if p.items[0].id != "22" {
+		t.Fatal(p.items[0].id)
+	}
+	p.resumePageSize = resumePageLimit(28)
+	p.filter("")
+	check(21, 0, true)
 }
