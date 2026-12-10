@@ -23,10 +23,15 @@ func observedToolStatus(status string) string {
 	}
 }
 
-func (t *observedTurn) EndTool(call model.Call, status, output string, usage *model.Usage) {
+func (t *observedTurn) EndTool(call model.Call, status, output, errorName string, usage *model.Usage) {
 	b := captureBudget{enabled: t.capture, remaining: observerContentLimit}
 	data := object{"call": b.call(call), "status": observedToolStatus(status), "error": nil}
-	if t.capture {
+	if errorName != "" {
+		data["error"] = errorName
+		if t.capture {
+			data["output"] = nil
+		}
+	} else if t.capture {
 		data["output"] = b.text(output)
 	}
 	if usage != nil {

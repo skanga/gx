@@ -770,17 +770,22 @@ test('an observed host tool links waits, MCP operations and child sessions to it
   assert.deepEqual(diagnosticHooks, []);
 });
 
-test('a recovered host tool reports the original call ID and its new execution', async t => {
-  const workspace = await mkdtemp(join(tmpdir(), 'gx-observe-rerun-'));
-  t.after(() => rm(workspace, {recursive:true, force:true}));
+async function interruptedLookupJournal(extraCalls = []) {
   const fixture = new URL('../../internal/session/testdata/journal-lookup.json', import.meta.url);
   const all = JSON.parse(await readFile(fixture, 'utf8'));
   const intent = all.findIndex(event => event.type === 'tool_intent');
   assert.ok(intent >= 0);
+  for (const id of extraCalls) all[intent].data.push({...all[intent].data[0], id});
+  return [Buffer.from(JSON.stringify({format:'libfx-journal-v1', events:all.slice(0, intent + 1)}))];
+}
+
+test('a recovered host tool reports the original call ID and its new execution', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-observe-rerun-'));
+  t.after(() => rm(workspace, {recursive:true, force:true}));
   const events = [], calls = [];
   const engine = await createGxEngine({workspace, stateDir:join(workspace, 'state'),
     model:'fixture', apiKey:'fixture', baseURL:'offline://fixture/v1', nativeAddon:process.env.GX_NATIVE_ADDON,
-    journalRecords:[Buffer.from(JSON.stringify({format:'libfx-journal-v1', events:all.slice(0, intent + 1)}))],
+    journalRecords:await interruptedLookupJournal(),
     observe:{onEvent:event => events.push(event)},
     tools:{lookup:{description:'lookup', inputSchema:{}, execute(input, context) {
       calls.push(context.observation.childObserve().parent);
@@ -821,4 +826,35 @@ test('journal observers receive the store error and fence status before any mode
       assert.ok(!events.some(e => e.type === 'journal.commit' || e.type === 'model.start'));
     } finally { await engine.close(); }
   }
+});
+
+test('cancelling parallel host tools ends each observation before the turn ends', {timeout:10000}, async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-observe-cancel-'));
+  t.after(() => rm(workspace, {recursive:true, force:true}));
+  const events = [], entered = Promise.withResolvers();
+  let started = 0;
+  const engine = await createGxEngine({workspace, stateDir:join(workspace, 'state'), model:'fixture',
+    apiKey:'fixture', baseURL:'offline://fixture/v1', nativeAddon:process.env.GX_NATIVE_ADDON,
+    journalRecords:await interruptedLookupJournal(['second-lookup']), observe:{captureContent:true, onEvent:event => events.push(event)},
+    tools:{lookup:{description:'lookup', inputSchema:{}, writes:false, async execute(input, {signal}) {
+      if (++started === 2) entered.resolve();
+      await once(signal, 'abort');
+      return 'late reply';
+    }}},
+  });
+  try {
+    const turn = engine.resume({onAmbiguous:() => 'rerun'});
+    await entered.promise;
+    turn.cancel();
+    assert.equal((await turn.result).stopReason, 'cancelled');
+    const ends = events.filter(event => event.type === 'tool.end');
+    assert.deepEqual(ends.map(event => event.data.call.callId), ['saved-lookup', 'second-lookup']);
+    for (const end of ends) {
+      assert.equal(end.data.status, 'cancelled');
+      assert.equal(end.data.error, 'Cancelled');
+      assert.equal(end.data.output, null);
+      assert.ok(events.indexOf(end) < events.findIndex(event => event.type === 'turn.end'));
+    }
+    assert.ok(!events.some(event => event.type === 'tool.result'));
+  } finally { await engine.close(); }
 });

@@ -111,7 +111,7 @@ type TurnObserver interface {
 	BeginStep(uint64)
 	MCPObserver() mcp.Observer
 	BeginTool(call model.Call, rerun bool)
-	EndTool(model.Call, string, string, *model.Usage)
+	EndTool(call model.Call, status, output, errorName string, usage *model.Usage)
 	ToolResult(model.Call, string, string)
 	BeginPermission(model.Call)
 	EndPermission(model.Call, string, error)
@@ -2349,7 +2349,7 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		record.RuleNotes = delivery.notes(action.ScopedRules)
 	}
 	if a.Observer != nil {
-		a.Observer.EndTool(call, status, record.Text, record.Usage)
+		a.Observer.EndTool(call, status, record.Text, "", record.Usage)
 	}
 	output, err = lifecycle.finish(ctx, call, status, record)
 	if err == nil && action.VisionResult != nil && status != "cancelled" {

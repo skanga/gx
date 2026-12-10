@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"sync"
 
 	"gx/internal/model"
 	"gx/internal/session"
@@ -36,18 +35,31 @@ func (a *Agent) runHostBatch(ctx context.Context, calls []model.Call, rerun bool
 
 type hostOutcome struct {
 	record session.ToolResultRecord
-	failed bool
-	err    error
+	status string
 }
 
 func (a *Agent) runHostGroup(ctx context.Context, calls []model.Call, rerun bool) error {
 	ctx, cancel := context.WithCancel(ctx)
-	var workers sync.WaitGroup
+	results := make([]chan hostOutcome, 0, len(calls))
+	observed := 0
+	endNext := func() hostOutcome {
+		out := <-results[observed]
+		if a.Observer != nil {
+			errorName := ""
+			if out.status == "cancelled" {
+				errorName = "Cancelled"
+			}
+			a.Observer.EndTool(calls[observed], out.status, out.record.Text, errorName, out.record.Usage)
+		}
+		observed++
+		return out
+	}
 	defer func() {
 		cancel()
-		workers.Wait()
+		for observed < len(results) {
+			endNext()
+		}
 	}()
-	results := make([]chan hostOutcome, 0, len(calls))
 	for _, call := range calls {
 		if ctx.Err() != nil {
 			break
@@ -72,18 +84,26 @@ func (a *Agent) runHostGroup(ctx context.Context, calls []model.Call, rerun bool
 		}
 		ch := make(chan hostOutcome, 1)
 		results = append(results, ch)
-		workers.Add(1)
 		go func() {
-			defer workers.Done()
 			record, failed, err := a.HostTools.Execute(ctx, call)
-			ch <- hostOutcome{record, failed, err}
+			status := "completed"
+			switch {
+			case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+				status = "cancelled"
+			case err != nil:
+				status = "error"
+				record.Text = err.Error()
+			case failed:
+				status = "error"
+			}
+			ch <- hostOutcome{record, status}
 		}()
 	}
 	// A later read may finish first. Commit receipts in model call order.
-	for i, ch := range results {
-		call := calls[i]
-		outcome := <-ch
-		if ctx.Err() != nil && errors.Is(outcome.err, ctx.Err()) {
+	for observed < len(results) {
+		call := calls[observed]
+		outcome := endNext()
+		if outcome.status == "cancelled" {
 			continue
 		}
 		if err := a.finishHostTool(call, outcome); err != nil {
@@ -95,16 +115,7 @@ func (a *Agent) runHostGroup(ctx context.Context, calls []model.Call, rerun bool
 
 func (a *Agent) finishHostTool(call model.Call, out hostOutcome) error {
 	record := out.record
-	status := "completed"
-	if out.failed || out.err != nil {
-		status = "error"
-	}
-	if out.err != nil {
-		record.Text = out.err.Error()
-	}
-	if a.Observer != nil {
-		a.Observer.EndTool(call, status, record.Text, nil)
-	}
+	status := out.status
 	if err := a.Session.FinishTool(call.ID, status, record); err != nil {
 		return err
 	}
