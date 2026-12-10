@@ -3343,6 +3343,50 @@ repo = tmp / "history" / "repo"
 repo.mkdir(parents=True)
 subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
 env = dict(os.environ, GX_HOME=str(repo.parent / "state"))
+# A scoped instruction hold reaches the provider before the shell can run.
+# Delivery survives restart and a changed file replaces its earlier version.
+scope_root = tmp / "scoped-instructions"
+scope_repo = scope_root / "repo"
+nested = scope_repo / "nested"
+nested.mkdir(parents=True)
+subprocess.run(["git", "init", "-q"], cwd=scope_repo, check=True)
+rules = nested / "AGENTS.md"
+rules.write_text("FIRST_SCOPED_RULE")
+marker = nested / "executions"
+command = {"command": "echo x >> executions", "cwd": str(nested)}
+for run in ("first", "unchanged", "changed"):
+    if run == "changed":
+        rules.write_text("REPLACEMENT_SCOPED_RULE")
+    count_before = len(marker.read_text().splitlines()) if marker.exists() else 0
+    requests, reviews = [], []
+    steps = [("shell", command)]
+    if run != "unchanged":
+        def reissue_after_rules(request):
+            assert (len(marker.read_text().splitlines()) if marker.exists() else 0) == count_before
+            assert "Scoped project instructions were added before execution." in request["messages"][-1]["content"]
+            return command
+        steps.append(("shell", reissue_after_rules))
+    t = Terminal(resume=run != "first", flags=("--yolo",), workdir=scope_repo,
+                 extra_env={"GX_HOME": str(scope_root / "state")})
+    try:
+        t.send(("Run once in the nested directory, " + run).encode())
+        t.expect(b"Session continued.")
+        result = requests[1]["messages"][-1]
+        assert result["role"] == "tool"
+        if run == "unchanged":
+            assert '<scoped-rules-reminder from="nested/AGENTS.md" scope="nested">' in result["content"]
+            assert "FIRST_SCOPED_RULE" not in result["content"]
+        else:
+            assert '<scoped-rules from="nested/AGENTS.md" scope="nested">' in result["content"]
+            assert ("The rules below replace the earlier copy" in result["content"]) == (run == "changed")
+            assert ("REPLACEMENT_SCOPED_RULE" if run == "changed" else "FIRST_SCOPED_RULE") in result["content"]
+            assert "scoped-rules" not in requests[-1]["messages"][-1]["content"]
+        assert len(marker.read_text().splitlines()) == count_before + 1
+        assert b"Scoped project instructions were added before execution." not in t.output
+        assert not any("SCOPED_RULE" in m["content"] for m in requests[-1]["messages"] if m["role"] == "system")
+    finally:
+        t.close()
+
 # A real MCP server records exactly which calls make it through the terminal approval.
 for decision in ("deny", "once", "session", "narrow"):
     state = tmp / ("mcp-approval-" + decision)

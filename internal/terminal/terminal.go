@@ -751,6 +751,9 @@ func (t *Terminal) transcript() {
 	pendingWarning, warned := false, false
 	for i, m := range messages {
 		op, known := byID[m.ToolCallID]
+		if m.Role == "tool" && op.Status == "deferred" {
+			continue
+		}
 		if m.Role == "tool" && known && op.DisplayError != "" {
 			m.Content = op.DisplayError
 		}
@@ -831,7 +834,7 @@ func (t *Terminal) transcript() {
 			}
 		}
 		for _, call := range m.Calls {
-			if byID[call.ID].InterruptedBeforeResult() || m.InterruptedTool && cancelledFXRow(byID[call.ID]) != "" {
+			if byID[call.ID].Status == "deferred" || byID[call.ID].InterruptedBeforeResult() || m.InterruptedTool && cancelledFXRow(byID[call.ID]) != "" {
 				continue
 			}
 			if _, ok := byID[call.ID]; !ok {

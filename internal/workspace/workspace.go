@@ -407,6 +407,10 @@ func readTextFrom(f io.Reader, path string) (string, error) {
 
 // Instructions returns the root and nested AGENTS.md files in precedence order.
 func (w *Workspace) Instructions(path string) (string, error) {
+	return w.instructions(path, nil)
+}
+
+func (w *Workspace) instructions(path string, scoped *[]ScopedRule) (string, error) {
 	if w.OmitInstructions {
 		return "", nil
 	}
@@ -434,7 +438,7 @@ func (w *Workspace) Instructions(path string) (string, error) {
 			dirs = append(dirs, filepath.Join(dirs[len(dirs)-1], part))
 		}
 	}
-	return w.instructionBlocks(dirs)
+	return w.collectInstructionBlocks(dirs, scoped)
 }
 
 type Action struct {
@@ -465,6 +469,7 @@ type Action struct {
 	skill           *skillRead
 	Call            model.Call
 	Edit            *model.Edit
+	ScopedRules     []ScopedRule
 	Instructions    string
 	Routine         bool
 	// Target is the canonical path or shell working directory shown to the reviewer.
@@ -670,7 +675,8 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			return nil, fileFailure(call.Name, target, err)
 		}
 	}
-	ins, err := w.Instructions(target)
+	var scoped []ScopedRule
+	ins, err := w.instructions(target, &scoped)
 	if err != nil {
 		var pe *os.PathError
 		if errors.Is(err, os.ErrPermission) && errors.As(err, &pe) {
@@ -678,7 +684,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		}
 		return nil, err
 	}
-	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, find: find, lines: lines, args: args, Instructions: ins, shell: run}
+	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, find: find, lines: lines, args: args, Instructions: ins, ScopedRules: scoped, shell: run}
 	rel, _ := w.relative(target)
 	inside := w.containingRoot(target) != ""
 	switch call.Name {

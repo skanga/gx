@@ -193,6 +193,9 @@ func (step checkpointStep) messages(ops map[string]model.Call) ([]model.Message,
 		status := "completed"
 		if failed {
 			status = "error"
+			if *r.Output == DeferredForInstructions {
+				status = "deferred"
+			}
 		}
 		msg := model.Message{Role: "tool", ToolCallID: r.ID, Content: *r.Output, ToolFailed: failed, SentAtMS: r.Created}
 		if len(r.Images) > 0 {

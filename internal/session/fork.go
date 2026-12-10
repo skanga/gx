@@ -275,6 +275,7 @@ func (state *snapshot) trimForkHistory(sourceID string, end int) {
 	state.RestoredDraft = nil
 	state.PendingSteering = nil
 	state.PendingApprovalFeedback = nil
+	state.PendingRuleNotes = nil
 	state.DeferredFeedback = nil
 	state.PendingPrompts = nil
 	state.PendingFollowUps = nil

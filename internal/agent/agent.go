@@ -1132,6 +1132,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	permissionTurn := permissions.Turn{ReviewSkipped: a.recordSkippedReview}
 	seenInstructions := map[string]bool{instructions: true, "": true}
+	var delivery scopedDelivery
+	delivery.prior, delivery.current = a.Session.ScopedRuleStamps()
 	refold := a.Session.NeedsReasoningRefold()
 	var silentSteps, stopContinuations int
 	var askedSummary, continuedText, emptyNudged bool
@@ -1179,6 +1181,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		start := time.Now()
 		defer func() { progress.compaction += time.Since(start) }()
 		changed, err := a.compact(ctx, keep, "", "auto", sent)
+		if changed {
+			delivery.prior, delivery.current = a.Session.ScopedRuleStamps()
+		}
 		if keep > 0 && errors.Is(err, ErrCompactHookBlocked) {
 			return false, nil
 		}
@@ -1613,6 +1618,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return nil
 		}
 		learned := make(map[string]bool)
+		delivery.batch = make(map[string]uint64)
 		lifecycle := toolHooks{agent: a, capture: progress.capture}
 		effectiveCalls := slices.Clone(reply.Calls)
 		for i, call := range effectiveCalls {
@@ -1631,7 +1637,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				}
 				continue
 			}
-			if err = a.handle(ctx, &turnWorkspace, &effectiveCalls[i], catalog, seenInstructions, learned, &permissionTurn, &lifecycle); err != nil {
+			if err = a.handle(ctx, &turnWorkspace, &effectiveCalls[i], catalog, seenInstructions, learned, delivery, &permissionTurn, &lifecycle); err != nil {
 				return err
 			}
 		}
@@ -1647,6 +1653,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		step++
 		maps.Copy(seenInstructions, learned)
+		maps.Copy(delivery.current, delivery.batch)
 	}
 	if err := a.Session.Append(model.Message{Role: "assistant", Content: ErrStepLimit.Error(), WorkspaceCaptures: progress.capture.end(), TurnSummary: progress.summaryAt(time.Now())}); err != nil {
 		return err
@@ -1872,7 +1879,7 @@ func (a *Agent) permissionRules(w *workspace.Workspace, mode string) (profile.Pe
 	return profile.EffectivePermissionRules(a.Profile, w.Root)
 }
 
-func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *model.Call, catalog []workspace.Skill, seen, learned map[string]bool, permissionTurn *permissions.Turn, lifecycle *toolHooks) error {
+func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *model.Call, catalog []workspace.Skill, seen, learned map[string]bool, delivery scopedDelivery, permissionTurn *permissions.Turn, lifecycle *toolHooks) error {
 	call := *effective
 	ctx = context.WithValue(ctx, approvalFeedbackKey{}, approvalFeedbackTarget{a.Session, call.ID})
 	outerName := call.Name
@@ -2013,7 +2020,19 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 				break
 			}
 		}
-		newInstructions = !seen[action.Instructions]
+		if (action.Edit != nil || action.Call.Name == "shell") && delivery.needsReview(action.ScopedRules) {
+			if err := a.Session.DeferForInstructions(call, delivery.notes(action.ScopedRules)); err != nil {
+				return err
+			}
+			if a.Observer != nil {
+				a.Observer.ToolResult(call, "deferred", session.DeferredForInstructions)
+			}
+			if a.ToolEvent != nil {
+				a.ToolEvent(call, action.Target, "deferred", session.DeferredForInstructions, nil)
+			}
+			return nil
+		}
+		newInstructions = len(action.ScopedRules) == 0 && !seen[action.Instructions]
 		if newInstructions {
 			if action.Edit != nil || action.Call.Name == "shell" {
 				learned[action.Instructions] = true
@@ -2151,6 +2170,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		record = visionRecord(*action.VisionResult)
 	} else if protocol != nil {
 		record.Text, record.DisplayError = modelOutput, output
+	}
+	if !errors.As(runErr, &fileFailure) {
+		record.RuleNotes = delivery.notes(action.ScopedRules)
 	}
 	if a.Observer != nil {
 		a.Observer.EndTool(call, status, record.Text, record.Usage)

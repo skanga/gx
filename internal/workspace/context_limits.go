@@ -2,10 +2,10 @@ package workspace
 
 import (
 	"bufio"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"gx/internal/model"
 	"io"
 	"maps"
 	"os"
@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gx/internal/model"
 	"gx/internal/profile"
 )
 
@@ -100,7 +101,7 @@ func loadProfileLimits(layers []profile.SettingsLayer) (ContextLimits, error) {
 }
 
 // Validate all input while retaining only the configured UTF-8 prefix.
-func (w *Workspace) instructionBlock(file, sourcePath, rel string) (text, marker string, err error) {
+func (w *Workspace) instructionBlock(file, sourcePath, rel string, rule *ScopedRule) (text, marker string, err error) {
 	limit, source := w.ContextLimits.Resolve(instructionFile, 64<<10)
 	f, err := w.openTextFile(file)
 	if err != nil {
@@ -135,6 +136,15 @@ func (w *Workspace) instructionBlock(file, sourcePath, rel string) (text, marker
 			w.ContextNotice(fmt.Sprintf("[context] project instruction file \"%s\" truncated: observed=%d bytes effective=%d bytes source=%s; override with --context-limit %s=BYTES|off", model.ContextScalar(sourcePath), observed, limit, source, instructionFile))
 		}
 	}
+	if rule != nil && strings.TrimSpace(content) != "" {
+		size, mtime, ctime, inode := instructionFileMetadata(f, info)
+		// fx stores this native-endian Wyhash as an exactly representable JSON number.
+		var data [32]byte
+		for i, v := range []uint64{size, mtime, ctime, inode} {
+			binary.NativeEndian.PutUint64(data[i*8:], v)
+		}
+		*rule = ScopedRule{Source: model.NoteSource{Path: sourcePath, Stamp: (toolboxWyhash(data[:]) & ((1 << 53) - 1)) | 1}, Relative: filepath.ToSlash(rel), Content: model.EscapeCarriedTags(content)}
+	}
 	return fmt.Sprintf("\n[%s]\n%s\n", model.ContextScalar(filepath.ToSlash(rel)), model.EscapeCarriedTags(content)), marker, nil
 }
 
@@ -146,6 +156,15 @@ func (w *Workspace) instructionOmission(path, rel, reason, repair string) string
 }
 
 func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
+	return w.collectInstructionBlocks(dirs, nil)
+}
+
+type ScopedRule struct {
+	Source            model.NoteSource
+	Relative, Content string
+}
+
+func (w *Workspace) collectInstructionBlocks(dirs []string, scoped *[]ScopedRule) (string, error) {
 	var files []string
 	for _, dir := range dirs {
 		file := filepath.Join(dir, "AGENTS.md")
@@ -159,6 +178,7 @@ func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
 		files = append(files, file)
 	}
 	blocks := make([]string, len(files))
+	rules := make([]ScopedRule, len(files))
 	total, source := w.ContextLimits.Resolve(instructionTotal, 128<<10)
 	used, observed := 0, 0
 	var omitted, markers []string
@@ -178,7 +198,11 @@ func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
 			return "", fmt.Errorf("instruction file resolves outside workspace: %s", file)
 		}
 		rel, _ := w.relative(file)
-		block, marker, err := w.instructionBlock(resolved, file, rel)
+		var rule *ScopedRule
+		if scoped != nil && filepath.Dir(file) != w.Root {
+			rule = &rules[i]
+		}
+		block, marker, err := w.instructionBlock(resolved, file, rel, rule)
 		if err != nil {
 			return "", err
 		}
@@ -187,12 +211,14 @@ func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
 		}
 		observed += len(block)
 		if len(block) > total-used {
+			rules[i] = ScopedRule{}
 			omitted = append(omitted, model.ContextScalar(file))
 			continue
 		}
 		blocks[i] = block
 		used += len(block)
 	}
+
 	result := strings.TrimSpace(strings.Join(blocks, ""))
 	if len(omitted) > 0 {
 		marker := fmt.Sprintf("<context_limit name=\"%s\" action=\"omitted\" omitted_count=\"%d\" observed_bytes=\"%d\" effective_bytes=\"%d\" source=\"%s\" override=\"--context-limit %s=BYTES|off\" />", instructionTotal, len(omitted), observed, total, source, instructionTotal)
@@ -200,6 +226,15 @@ func (w *Workspace) instructionBlocks(dirs []string) (string, error) {
 		if w.ContextNotice != nil {
 			w.ContextNotice(fmt.Sprintf("[context] project instructions omitted %d source(s) (%s): observed=%d bytes effective=%d bytes source=%s; override with --context-limit %s=BYTES|off", len(omitted), strings.Join(omitted, ", "), observed, total, source, instructionTotal))
 		}
+	}
+	for _, r := range rules {
+		if r.Source.Path != "" {
+			*scoped = append(*scoped, r)
+		}
+	}
+	if scoped != nil && len(*scoped) > 0 && len(markers) > 0 {
+		last := &(*scoped)[len(*scoped)-1]
+		last.Content += "\n\n" + strings.Join(markers, "\n\n")
 	}
 	return strings.TrimSpace(result + "\n\n" + strings.Join(markers, "\n\n")), nil
 }

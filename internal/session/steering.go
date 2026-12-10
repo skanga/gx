@@ -491,7 +491,13 @@ func (s *Session) SaveApprovalFeedback(callID, text string) error {
 	return s.save(next)
 }
 
-func (s *snapshot) placeApprovalFeedback() {
+func (s *snapshot) finishToolBatch() {
+	if len(s.PendingRuleNotes) > 0 {
+		s.Messages = slices.Clone(s.Messages)
+		last := &s.Messages[len(s.Messages)-1]
+		last.BoundaryNotes = append(slices.Clip(last.BoundaryNotes), s.PendingRuleNotes...)
+		s.PendingRuleNotes = nil
+	}
 	if len(s.PendingApprovalFeedback) == 0 {
 		return
 	}

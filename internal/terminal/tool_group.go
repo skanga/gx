@@ -460,6 +460,13 @@ func (g toolGroup) text(collapsed bool) string {
 func (t *Terminal) observeTool(c model.Call, target, status, result string, edit *session.EditSummary, live bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if status == "deferred" {
+		if live && t.raw && !t.collapseTools {
+			t.progress.phase = ""
+			t.paintTurnProgressLocked()
+		}
+		return
+	}
 	if c.Name == "ask_user_question" {
 		t.flushGroupLocked()
 		return

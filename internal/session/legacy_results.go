@@ -63,6 +63,9 @@ func importLegacyResult(artifacts fxArtifacts, c InspectCall, r InspectResult, o
 	msg := model.Message{Role: "tool", ToolCallID: c.ID, ToolFailed: r.Status == "failure", Content: r.Output}
 	if msg.ToolFailed {
 		op.Status = "error"
+		if r.Output == DeferredForInstructions {
+			op.Status = "deferred"
+		}
 	}
 	if body != nil {
 		if len(*body) != r.StoredBytes || ResultHandle(*body) != r.Handle {

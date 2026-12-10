@@ -193,7 +193,7 @@ func TestNestedInstructionsReachModelBeforeMutation(t *testing.T) {
 				t.Fatal("file exists before instructions reached model", err)
 			}
 			result := h[len(h)-1]
-			if result.Role != "tool" || !strings.Contains(result.Content, "app-specific note") || strings.Contains(result.Content, "library-only instruction") {
+			if !result.RuntimeNote || h[len(h)-2].ToolCallID != "first" || !strings.Contains(result.Content, "app-specific note") || strings.Contains(result.Content, "library-only instruction") {
 				t.Fatalf("%#v", result)
 			}
 			call = toolCall("revised", "write_file", map[string]string{"path": "app/nested/new", "content": "app-specific note"})
@@ -313,9 +313,9 @@ func TestBatchedReadAndEditWaitForNestedInstructions(t *testing.T) {
 		if turn == 1 {
 			return model.Message{Role: "assistant", Calls: []model.Call{read, edit}}, nil
 		}
-		result := h[len(h)-2]
-		if result.ToolCallID != "read" || !strings.Contains(result.Content, "nested policy") {
-			t.Fatal(result)
+		read, held, note := h[len(h)-3], h[len(h)-2], h[len(h)-1]
+		if read.ToolCallID != "read" || held.ToolCallID != "edit" || held.Content != session.DeferredForInstructions || !note.RuntimeNote || !strings.Contains(note.Content, "nested policy") {
+			t.Fatal(read, held, note)
 		}
 		return model.Message{Role: "assistant", Content: "done"}, nil
 	})

@@ -176,7 +176,7 @@ func (a *Action) mutationPermissionEntries() []mutationEntry {
 // was prepared against, including the directories used to reach its target.
 func (a *Action) SameMutationPreview(b *Action) bool {
 	return a.Edit != nil && b.Edit != nil && *a.Edit == *b.Edit &&
-		a.Target == b.Target && a.Instructions == b.Instructions &&
+		a.Target == b.Target && a.Instructions == b.Instructions && slices.Equal(a.ScopedRules, b.ScopedRules) &&
 		slices.Equal(a.mutationEntries, b.mutationEntries)
 }
 

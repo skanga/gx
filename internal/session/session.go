@@ -116,26 +116,27 @@ type snapshot struct {
 	TurnSeals               []turnSeal             `json:",omitempty"`
 	Operations              []Operation
 	Messages                []model.Message
-	Ultrafast               *bool           `json:",omitempty"`
-	FastBinding             string          `json:",omitempty"`
-	Fast                    *bool           `json:",omitempty"`
-	Effort                  string          `json:",omitempty"`
-	Title                   string          `json:",omitempty"`
-	Interrupted             bool            `json:",omitempty"`
-	SuspendedSystem         *string         `json:",omitempty"`
-	ChildTasks              []ChildTask     `json:",omitempty"`
-	ChildReports            []string        `json:",omitempty"`
-	PendingFollowUps        []FollowUp      `json:",omitempty"`
-	PendingPrompts          []model.Message `json:",omitempty"`
-	PendingHostSteers       []HostSteer     `json:",omitempty"`
-	PendingEditorInputs     []string        `json:",omitempty"`
-	PendingApprovalFeedback []model.Message `json:",omitempty"`
-	DeferredFeedback        []model.Message `json:",omitempty"`
-	PendingSteering         []model.Message `json:",omitempty"`
-	TurnYielded             bool            `json:",omitempty"`
-	TurnRunning             bool            `json:",omitempty"`
-	TurnCrashes             uint8           `json:",omitempty"`
-	RestoredDraft           *RestoredDraft  `json:",omitempty"`
+	Ultrafast               *bool                `json:",omitempty"`
+	FastBinding             string               `json:",omitempty"`
+	Fast                    *bool                `json:",omitempty"`
+	Effort                  string               `json:",omitempty"`
+	Title                   string               `json:",omitempty"`
+	Interrupted             bool                 `json:",omitempty"`
+	SuspendedSystem         *string              `json:",omitempty"`
+	ChildTasks              []ChildTask          `json:",omitempty"`
+	ChildReports            []string             `json:",omitempty"`
+	PendingFollowUps        []FollowUp           `json:",omitempty"`
+	PendingPrompts          []model.Message      `json:",omitempty"`
+	PendingHostSteers       []HostSteer          `json:",omitempty"`
+	PendingEditorInputs     []string             `json:",omitempty"`
+	PendingRuleNotes        []model.BoundaryNote `json:",omitempty"`
+	PendingApprovalFeedback []model.Message      `json:",omitempty"`
+	DeferredFeedback        []model.Message      `json:",omitempty"`
+	PendingSteering         []model.Message      `json:",omitempty"`
+	TurnYielded             bool                 `json:",omitempty"`
+	TurnRunning             bool                 `json:",omitempty"`
+	TurnCrashes             uint8                `json:",omitempty"`
+	RestoredDraft           *RestoredDraft       `json:",omitempty"`
 }
 
 func (s snapshot) workspace() string {
@@ -628,8 +629,11 @@ func (s *Session) recover(moved bool) error {
 			resolve(op.Call)
 		}
 	}
-	if len(next.PendingApprovalFeedback) > 0 {
-		next.placeApprovalFeedback()
+	if len(next.PendingRuleNotes) > 0 && (len(next.Messages) == 0 || next.Messages[len(next.Messages)-1].Role != "tool") {
+		return ErrInvalidSessionFormat
+	}
+	if len(next.PendingApprovalFeedback) > 0 || len(next.PendingRuleNotes) > 0 {
+		next.finishToolBatch()
 		changed = true
 	}
 	if changed || moved {
@@ -1690,6 +1694,7 @@ func (s *Session) finish(id, status, result string, edit *model.Edit, fullFileVi
 
 // ToolResultRecord records a tool response with its attachments, usage, and context in one transaction.
 type ToolResultRecord struct {
+	RuleNotes                                    []model.BoundaryNote
 	OpenedRecord                                 *OpenedRecord
 	SubagentStarted                              bool
 	CommandResult                                *model.CommandResult
@@ -1757,6 +1762,7 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		msg := model.Message{ContextNote: r.ContextNote, Usage: r.Usage, Role: "tool", ToolCallID: id, Content: op.modelOutput(), ToolFailed: status != "completed", ToolImageHandle: handle}
 		msg.Images = images
 		next.Messages = append(slices.Clip(next.Messages), msg)
+		next.PendingRuleNotes = append(slices.Clip(next.PendingRuleNotes), r.RuleNotes...)
 		if r.ChildTask != nil {
 			next.ChildTasks = append(slices.Clip(next.ChildTasks), *r.ChildTask)
 		}
@@ -1765,7 +1771,7 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 			next.PendingSteering = append(slices.Clip(next.PendingSteering), model.Message{Role: "steering", ChildMail: true, Content: r.ChildMail, SentAtMS: time.Now().UnixMilli()})
 		}
 		if len(s.pending) == 1 && s.pending[id] {
-			next.placeApprovalFeedback()
+			next.finishToolBatch()
 		}
 		if err := s.save(next); err != nil {
 			return err
@@ -1784,19 +1790,30 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 
 // Skip records a tool call that never executed.
 func (s *Session) Skip(call model.Call, status, reason string) error {
+	return s.skip(call, status, reason, nil)
+}
+
+const DeferredForInstructions = "Scoped project instructions were added before execution. Review them and reissue this tool call if it is still appropriate."
+
+func (s *Session) DeferForInstructions(call model.Call, notes []model.BoundaryNote) error {
+	return s.skip(call, "deferred", DeferredForInstructions, notes)
+}
+
+func (s *Session) skip(call model.Call, status, reason string, notes []model.BoundaryNote) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if status != "denied" && status != "cancelled" && status != "invalid" && status != "error" {
+	if status != "denied" && status != "cancelled" && status != "invalid" && status != "error" && status != "deferred" {
 		return fmt.Errorf("invalid skipped tool status %q", status)
 	}
 	if err := s.checkNew(call); err != nil {
 		return err
 	}
 	next := s.state
+	next.PendingRuleNotes = append(slices.Clip(next.PendingRuleNotes), notes...)
 	next.Operations = append(slices.Clip(next.Operations), Operation{Call: call, Approval: reason, Status: status, Result: reason})
 	next.Messages = append(slices.Clip(next.Messages), model.Message{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: reason})
 	if len(s.pending) == 1 && s.pending[call.ID] {
-		next.placeApprovalFeedback()
+		next.finishToolBatch()
 	}
 	if err := s.save(next); err != nil {
 		return err

@@ -684,3 +684,42 @@ func TestApprovalFeedbackPortableCheckpoint(t *testing.T) {
 		requireOK(t, err)
 	}
 }
+
+func TestScopedRulesAtInterruptedBatchBoundary(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "inspect"}, "system", true))
+	calls := []model.Call{{ID: "one", Name: "shell", Arguments: "{}"}, {ID: "two", Name: "read_file", Arguments: "{}"}}
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: calls}))
+	source := model.NoteSource{Path: filepath.Join(repo, "sub", "AGENTS.md"), Stamp: 37}
+	note := model.BoundaryNote{Text: "scoped rule", Sources: []model.NoteSource{source}}
+	requireOK(t, s.DeferForInstructions(calls[0], []model.BoundaryNote{note}))
+	if last := s.Messages()[2]; len(last.BoundaryNotes) != 0 {
+		t.Fatal(last)
+	}
+	requireOK(t, s.Close())
+	restored, err := OpenID(root, repo, s.ID())
+	requireOK(t, err)
+	defer restored.Close()
+	last := restored.Messages()[3]
+	if last.ToolCallID != "two" || !reflect.DeepEqual(last.BoundaryNotes, []model.BoundaryNote{note}) {
+		t.Fatal(last)
+	}
+	requireOK(t, restored.Append(model.Message{Role: "assistant", Content: "done"}))
+	portable, err := restored.EngineCheckpoint()
+	requireOK(t, err)
+	continued := NewEphemeral(repo)
+	requireOK(t, continued.RestoreEngineCheckpoint(portable))
+	if op := continued.Operations()[0]; op.Status != "deferred" || op.Result != DeferredForInstructions {
+		t.Fatal(op)
+	}
+	prior, current := continued.ScopedRuleStamps()
+	if len(prior) != 0 || current[source.Path] != source.Stamp {
+		t.Fatal(prior, current)
+	}
+	requireOK(t, continued.BeginTurn(model.Message{Role: "user", Content: "continue"}, "system", false))
+	prior, current = continued.ScopedRuleStamps()
+	if prior[source.Path] != source.Stamp || len(current) != 0 {
+		t.Fatal(prior, current)
+	}
+}

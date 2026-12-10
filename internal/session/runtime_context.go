@@ -73,3 +73,34 @@ const runtimeUpdateSuffix = "\n</fx-context-update>"
 func runtimeUpdateMessage(value string) model.Message {
 	return model.Message{Role: "system", RuntimeNote: true, Content: runtimeUpdatePrefix + value + runtimeUpdateSuffix}
 }
+
+// ScopedRuleStamps separates notes from earlier turns and the active turn.
+// Compacted-away rules must reach the model again before a tool uses them.
+func (s *Session) ScopedRuleStamps() (prior, current map[string]uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prior, current = make(map[string]uint64), make(map[string]uint64)
+	start := 0
+	if n := len(s.state.Checkpoints); n > 0 {
+		start = s.state.Checkpoints[n-1].End
+	}
+	turn := len(s.state.Messages)
+	for turn > start {
+		turn--
+		if s.state.Messages[turn].Role == "user" {
+			break
+		}
+	}
+	for i, m := range s.state.Messages[start:] {
+		stamps := prior
+		if start+i >= turn {
+			stamps = current
+		}
+		for _, note := range m.BoundaryNotes {
+			for _, src := range note.Sources {
+				stamps[src.Path] = src.Stamp
+			}
+		}
+	}
+	return prior, current
+}
