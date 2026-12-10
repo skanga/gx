@@ -527,6 +527,15 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 		}
 		r.Cause = failure.Cause
 
+		if r.Cause == "unreadable" {
+			r.UnreadableReplies++
+			if r.UnreadableReplies >= 3 {
+				r.Cause = "dropped"
+				route.Trace(ctx, a.Profile, r.Attempt, false)
+				show("failed", fmt.Sprintf("⚠ Network interrupted · unreadable reply · stopped after %d attempts", r.Attempt))
+				return reply, err
+			}
+		}
 		if errors.Is(err, provider.ErrUnexpectedSocket) {
 			r.UnexpectedErrors++
 		}

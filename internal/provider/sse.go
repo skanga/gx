@@ -13,6 +13,37 @@ import (
 	"gx/internal/model"
 )
 
+// StreamDecodeError identifies the provider protocol whose frame could not be decoded.
+type StreamDecodeError string
+
+func (e StreamDecodeError) ProviderErrorCode() string { return string(e) }
+
+func (e StreamDecodeError) Error() string {
+	if e == "MalformedInteractionsEvent" {
+		return "malformed interactions event"
+	}
+	return "unreadable reply"
+}
+
+func (c *Client) malformedStreamCode() StreamDecodeError {
+	switch {
+	case c.google():
+		return "MalformedInteractionsEvent"
+	case c.Protocol == "gateway":
+		return "MalformedGatewaySseEvent"
+	case c.grok():
+		return "MalformedXaiGrokSseEvent"
+	case c.Protocol == "codex":
+		return "MalformedOpenAICodexSseEvent"
+	case c.responses():
+		return "MalformedResponsesEvent"
+	case c.anthropic():
+		return "MalformedMessagesEvent"
+	default:
+		return "MalformedChatCompletionsChunk"
+	}
+}
+
 // A damaged JSON frame is retryable. A complete but ambiguous or excessively
 // nested value is a protocol violation and must end the turn.
 func decodeStreamEvent(data string, event any) error {

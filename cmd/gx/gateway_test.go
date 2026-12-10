@@ -74,6 +74,12 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 	if os.Getenv("GX_TEST_GATEWAY_SOCKET_ERROR") != "" {
 		return nil, os.NewSyscallError("socket", syscall.EPERM)
 	}
+	if mode := os.Getenv("GX_TEST_GARBLED_STREAM"); mode != "" {
+		f.turns++
+		if mode == "always" || f.turns == 1 {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: {broken\n\n"))}, nil
+		}
+	}
 	if denial := os.Getenv("GX_TEST_GATEWAY_FORBIDDEN"); denial != "" {
 		return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(denial))}, nil
 	}
@@ -284,6 +290,41 @@ func TestGatewayUnexpectedSocketStopsAfterThreeAttempts(t *testing.T) {
 	recovery := result.Recovery
 	if recovery.Attempt != 3 || recovery.State != "failed" || recovery.Cause != "dropped" || !strings.Contains(recovery.Message, "stopped after 3 attempts") || len(result.Notices) != 5 || result.Notices[4].Text != recovery.Message {
 		t.Fatalf("recovery %+v, notices %+v", recovery, result.Notices)
+	}
+}
+
+func TestGatewayUnreadableStream(t *testing.T) {
+	for _, mode := range []string{"always", "once"} {
+		t.Run(mode, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "requests")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--provider", "gateway", "--model", "fixture", "--no-save", "--json", "hello")
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_CREDITS={}", "GX_TEST_IMAGE_REQUEST_LOG="+log, "GX_TEST_FINAL_REPLY=recovered", "GX_TEST_GARBLED_STREAM="+mode)
+			out, err := cmd.Output()
+			var r askResult
+			if json.Unmarshal(out, &r) != nil {
+				t.Fatal(err, string(out))
+			}
+			raw, readErr := os.ReadFile(log)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			// The title request shares the endpoint. Only the turn requests include tools.
+			n := 0
+			for _, line := range strings.Split(string(raw), "\n") {
+				var request struct{ Tools []json.RawMessage }
+				if json.Unmarshal([]byte(line), &request) == nil && len(request.Tools) > 0 {
+					n++
+				}
+			}
+			if mode == "once" {
+				if err != nil || n != 2 || r.Final != "recovered" {
+					t.Fatal(n, err, string(out))
+				}
+			} else if err == nil || n != 3 || cmd.ProcessState.ExitCode() != 1 || r.Error != "MalformedGatewaySseEvent" || r.Recovery == nil || r.Recovery.Message != "⚠ Network interrupted · unreadable reply · stopped after 3 attempts" {
+				t.Fatal(n, err, string(out))
+			}
+		})
 	}
 }
 

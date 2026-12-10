@@ -930,6 +930,13 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	var streamRetry *model.RetryFailure
 	if errors.As(err, &streamRetry) {
 		streamRetry.Fast = options["service_tier"] == "priority"
+		if streamRetry.Cause == "unreadable" {
+			code := c.malformedStreamCode()
+			if c.google() {
+				return msg, code
+			}
+			streamRetry.Err = code
+		}
 	}
 	if (err == nil || errors.Is(err, model.ErrOutputLimit)) && msg.Usage != nil && msg.Usage.Input != nil && *msg.Usage.Input > 0 {
 		if cost.Bytes == 0 {

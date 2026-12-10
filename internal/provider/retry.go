@@ -28,8 +28,9 @@ type TransportError struct {
 
 var ErrUnexpectedSocket = TransportError{"Unexpected", "unexpected"}
 
-func (e TransportError) Error() string { return e.message }
-func (e TransportError) Unwrap() error { return errProviderConnection }
+func (e TransportError) ProviderErrorCode() string { return e.Code }
+func (e TransportError) Error() string             { return e.message }
+func (e TransportError) Unwrap() error             { return errProviderConnection }
 
 func connectionFailure(err error) error {
 	var timed *phaseTimeout

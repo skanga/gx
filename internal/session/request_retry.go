@@ -14,6 +14,7 @@ type RequestRetry struct {
 	MalformedCalls      int                `json:",omitempty"`
 	ToolRecovery        model.ToolRecovery `json:",omitempty"`
 	RegenerateLocalCall bool               `json:",omitempty"`
+	UnreadableReplies   int                `json:",omitempty"`
 	UnexpectedErrors    int                `json:",omitempty"`
 	ServerStreak        int
 	FilterResends       int

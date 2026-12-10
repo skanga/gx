@@ -958,9 +958,12 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		return errors.Join(errReported, &askFailure{1, err})
 	}
-	var transport provider.TransportError
-	if errors.As(err, &transport) {
-		failure := fail(1, transport.Code, transport)
+	var coded interface {
+		error
+		ProviderErrorCode() string
+	}
+	if errors.As(err, &coded) {
+		failure := fail(1, coded.ProviderErrorCode(), coded)
 		if o.json || o.events {
 			return errors.Join(errReported, failure)
 		}
