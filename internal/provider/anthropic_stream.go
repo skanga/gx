@@ -61,8 +61,7 @@ func readAnthropic(body io.Reader, emit func(string), allowTools bool) (model.Me
 }
 
 func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string, report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
-	reader := newEventReader(body)
-	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
+	reader := newEventReader(body, "anthropic")
 	state := anthropicReader{capture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
 	for count := 0; count < 100000; count++ {
 		data, err := reader.next()
@@ -86,7 +85,7 @@ func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, form
 			return state.finish(prior)
 		}
 	}
-	return model.Message{}, errors.New("too many Anthropic stream events")
+	return model.Message{}, StreamDecodeError("TooManyEvents")
 }
 
 func (s *anthropicReader) accept(e anthropicEvent) error {

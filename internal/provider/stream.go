@@ -20,7 +20,6 @@ import (
 var errIncomplete = errors.New("incomplete provider stream")
 var errInvalid = errors.New("invalid provider stream")
 
-const maxEvent = 4 << 20
 const maxStream = 64 << 20
 const maxToolIDBytes = 256
 
@@ -136,16 +135,15 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 	return nil
 }
 
-func readModelStream(body io.Reader, codex bool, requestedModel string, emit func(string), report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
+func readModelStream(body io.Reader, protocol, requestedModel string, emit func(string), report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
 	s := stream{visionCapture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
-	reader := newEventReader(body)
-	if !codex {
-		reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
-	}
+	reader := newEventReader(body, protocol)
+	responses := protocol == "codex" || protocol == "grok" || protocol == "openai-responses"
+	jsonBytes := 0
 	for count := 0; ; count++ {
 		data, err := reader.next()
 		if err == io.EOF {
-			if codex {
+			if responses {
 				return model.Message{}, incompleteStream()
 			}
 			if err := s.chatFinish(); err != nil {
@@ -157,11 +155,27 @@ func readModelStream(body io.Reader, codex bool, requestedModel string, emit fun
 			return model.Message{}, streamReadFailure(err)
 		}
 		var done bool
-		if codex {
+		if responses {
+			if data == "[DONE]" {
+				return model.Message{}, incompleteStream()
+			}
+			if count >= 100000 || protocol == "codex" && len(data) > maxStream-jsonBytes {
+				switch protocol {
+				case "codex":
+					return model.Message{}, StreamDecodeError("OpenAICodexResourceLimitExceeded")
+				case "grok":
+					return model.Message{}, StreamDecodeError("XaiGrokResourceLimitExceeded")
+				default:
+					return model.Message{}, StreamDecodeError("ResourceLimitExceeded")
+				}
+			}
+			if protocol == "codex" {
+				jsonBytes += len(data)
+			}
 			done, err = s.responsesEvent(data)
 		} else {
 			if count >= 100000 {
-				return model.Message{}, errors.New("too many Chat Completions stream events")
+				return model.Message{}, StreamDecodeError("TooManyEvents")
 			}
 			done, err = s.chatEvent(data)
 		}

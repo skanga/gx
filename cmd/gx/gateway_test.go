@@ -93,6 +93,11 @@ func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) 
 	if reply := os.Getenv("GX_TEST_FINAL_REPLY"); reply != "" {
 		data, _ := json.Marshal(map[string]string{"type": "text-delta", "id": "answer", "delta": reply})
 		prefix := os.Getenv("GX_TEST_GATEWAY_STREAM_PREFIX")
+		if prefix == "large-comment" {
+			prefix = strings.Repeat(":", 5<<20) + "\n"
+		} else if prefix == "oversized-line" {
+			prefix = strings.Repeat(":", (32<<20)+1) + "\n"
+		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(prefix + "data: " + string(data) + "\n\ndata: " + `{"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"))}, nil
 	}
 	var req struct {
@@ -371,6 +376,26 @@ func TestGatewayStreamEventValidation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGatewayStreamSizeLimit(t *testing.T) {
+	for _, mode := range []string{"large-comment", "oversized-line"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--provider", "gateway", "--model", "fixture", "--no-save", "--json", "hello")
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:8196", "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_CREDITS={}", "GX_TEST_GATEWAY_STREAM_PREFIX="+mode, "GX_TEST_FINAL_REPLY=done")
+		out, err := cmd.Output()
+		var r askResult
+		if json.Unmarshal(out, &r) != nil {
+			t.Fatal(err, string(out))
+		}
+		if mode == "large-comment" {
+			if err != nil || r.Final != "done" {
+				t.Fatal(err, string(out))
+			}
+		} else if err == nil || r.Exit != 1 || r.Recovery != nil || r.Error != "GatewaySseEventTooLarge" {
+			t.Fatal(err, string(out))
+		}
 	}
 }
 

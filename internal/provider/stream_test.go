@@ -19,7 +19,11 @@ import (
 )
 
 func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, error) {
-	return readModelStream(body, codex, "", emit, nil, nil, nil)
+	protocol := "chat"
+	if codex {
+		protocol = "codex"
+	}
+	return readModelStream(body, protocol, "", emit, nil, nil, nil)
 }
 
 func events(data ...string) string {
@@ -165,6 +169,26 @@ func TestInvalidStreamFrameCodes(t *testing.T) {
 			if !errors.As(err, &code) || string(code) != input.code || errors.As(err, &retry) {
 				t.Fatalf("%s/%s: want %s, got %v", tc.protocol, tc.configured, input.code, err)
 			}
+		}
+	}
+}
+
+func TestResponsesStreamSizeLimits(t *testing.T) {
+	// The same ignored line fits Codex but exceeds the Grok and configured limits.
+	wire := ":" + strings.Repeat("x", 1<<20) + "\n" + events(responseEnd)
+	for _, tc := range []struct {
+		protocol string
+		code     StreamDecodeError
+	}{
+		{"codex", ""}, {"grok", "XaiGrokSseEventTooLarge"}, {"openai-responses", "ResponsesEventTooLarge"}, {"chat", "EventTooLarge"},
+	} {
+		_, err := readModelStream(strings.NewReader(wire), tc.protocol, "", nil, nil, nil, nil)
+		if tc.code == "" {
+			if err != nil {
+				t.Fatal(tc.protocol, err)
+			}
+		} else if err != tc.code {
+			t.Fatal(tc.protocol, tc.code, err)
 		}
 	}
 }
@@ -476,7 +500,7 @@ func TestStreamProgressBeforeToolCompletion(t *testing.T) {
 		reasoning, arguments uint64
 	}{
 		{"chat", events(`{"choices":[{"delta":{"reasoning":"thinking","tool_calls":[{"index":0,"id":"one","function":{"name":"read","arguments":"{\"path\":\"ok\"}"}}]}}]}`, chatTools, "[DONE]"), 2, model.TextTokens(arg)},
-		{"responses", events(`{"type":"response.reasoning_summary_text.delta","output_index":1,"delta":"thinking"}`, responseStart, `{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"path\":"}`, responseDone, responseEnd), 2, model.TextTokens(arg)},
+		{"openai-responses", events(`{"type":"response.reasoning_summary_text.delta","output_index":1,"delta":"thinking"}`, responseStart, `{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"path\":"}`, responseDone, responseEnd), 2, model.TextTokens(arg)},
 		{"anthropic", anthropicFixture(t, "tool_call"), 0, model.TextTokens(`{"path":"/home/user/note.txt"}`)},
 	} {
 		t.Run(tc.protocol, func(t *testing.T) {
@@ -487,7 +511,7 @@ func TestStreamProgressBeforeToolCompletion(t *testing.T) {
 			if tc.protocol == "anthropic" {
 				_, err = readAnthropicReply(strings.NewReader(tc.wire), emit, true, nil, "", report, nil, nil)
 			} else {
-				_, err = readModelStream(strings.NewReader(tc.wire), tc.protocol == "responses", "", emit, report, nil, nil)
+				_, err = readModelStream(strings.NewReader(tc.wire), tc.protocol, "", emit, report, nil, nil)
 			}
 			if err != nil || gotR != tc.reasoning || gotA != tc.arguments {
 				t.Fatalf("reasoning=%d arguments=%d error=%v", gotR, gotA, err)

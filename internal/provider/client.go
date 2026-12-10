@@ -910,7 +910,11 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		}
 	} else {
 		prior := newGatewayCallIDs(ctx, view)
-		msg, err = readModelStream(resp.Body, codex, name, emit, model.StreamProgressFrom(ctx), &prior, capture)
+		protocol := c.Protocol
+		if c.Connection != nil {
+			protocol = c.Connection.Protocol
+		}
+		msg, err = readModelStream(resp.Body, protocol, name, emit, model.StreamProgressFrom(ctx), &prior, capture)
 	}
 
 	if model.ToolCallsDisabled(ctx) && (c.Connection != nil || c.google() || c.Protocol == "chat" || c.Protocol == "") && len(msg.Calls) > 0 {

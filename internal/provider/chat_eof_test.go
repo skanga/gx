@@ -70,9 +70,48 @@ func TestChatEmptyLegacyCallAndUsageAtEOF(t *testing.T) {
 		t.Fatal(msg, err)
 	}
 }
+
+// Port of fx's "provider framing bounds lines assembled events and ignored wire".
+func TestSSEFramingLimits(t *testing.T) {
+	for _, tc := range []struct {
+		wire  string
+		limit int
+		want  string
+		code  StreamDecodeError
+	}{
+		{"data: 12\n\n", 8, "12", ""},
+		{"data: 12\n\n", 7, "", "ResponsesEventTooLarge"},
+		{"data:12\ndata:34\ndata:56\n\n", 8, "12\n34\n56", ""},
+		{"data:12\ndata:34\ndata:56\n\n", 7, "", "ResponsesEventTooLarge"},
+	} {
+		r := newEventReader(iotest.OneByteReader(strings.NewReader(tc.wire)), "openai-responses")
+		r.eventLimit = tc.limit
+		got, err := r.next()
+		if got != tc.want || (tc.code == "" && err != nil) || (tc.code != "" && err != tc.code) {
+			t.Fatal(tc, got, err)
+		}
+	}
+	const wire = ": ignored\r\nevent: message\r\ndata:x\r\n\r\n"
+	for _, limit := range []int{len(wire), len(wire) - 2} {
+		r := newEventReader(strings.NewReader(wire), "grok")
+		r.streamLimit = limit
+		got, err := r.next()
+		if limit == len(wire) {
+			if got != "x" || err != nil {
+				t.Fatal(got, err)
+			}
+			if _, err = r.next(); err != io.EOF {
+				t.Fatal(err)
+			}
+		} else if err != StreamDecodeError("XaiGrokResourceLimitExceeded") {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSSEFrameBoundaries(t *testing.T) {
 	wire := "\ufeff: heartbeat\revent: message\r\ndata: one\rdata:  two \n\ndata\n\n"
-	reader := newEventReader(iotest.OneByteReader(strings.NewReader(wire)))
+	reader := newEventReader(iotest.OneByteReader(strings.NewReader(wire)), "chat")
 	for _, want := range []string{"one\n two ", ""} {
 		got, err := reader.next()
 		if err != nil || got != want {
@@ -82,8 +121,8 @@ func TestSSEFrameBoundaries(t *testing.T) {
 	if _, err := reader.next(); err != io.EOF {
 		t.Fatal(err)
 	}
-	tooManyComments := strings.Repeat(": heartbeat\n", maxEvent/12+1)
-	if _, err := newEventReader(strings.NewReader(tooManyComments)).next(); err == nil || err == io.EOF {
+	tooManyComments := strings.Repeat(": heartbeat\n", (1<<20)/12+1)
+	if _, err := newEventReader(strings.NewReader(tooManyComments), "chat").next(); err == nil || err == io.EOF {
 		t.Fatal("comments exceeded frame budget", err)
 	}
 	// Neither completed protocol should wait for a subsequent read.
@@ -130,7 +169,7 @@ func TestChatServedModel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reply, err := readModelStream(strings.NewReader(events(string(raw))), false, tc.requested, nil, nil, nil, nil)
+		reply, err := readModelStream(strings.NewReader(events(string(raw))), "chat", tc.requested, nil, nil, nil, nil)
 		if err != nil || reply.ServedModel != tc.want || reply.GenerationID != `a\x0a` {
 			t.Fatal(reply, err)
 		}
@@ -139,7 +178,7 @@ func TestChatServedModel(t *testing.T) {
 
 func TestServedIdentityFromProtocolSnapshots(t *testing.T) {
 	response := events(`{"type":"response.created","response":{"model":"provisional"}}`, `{"type":"response.completed","response":{"status":"completed","id":"finished","model":"llama3","output":[]}}`)
-	reply, err := readModelStream(strings.NewReader(response), true, "alias", nil, nil, nil, nil)
+	reply, err := readModelStream(strings.NewReader(response), "codex", "alias", nil, nil, nil, nil)
 	if err != nil || reply.RequestedModel != "alias" || reply.ServedModel != "llama3" || reply.GenerationID != "finished" {
 		t.Fatal(reply, err)
 	}

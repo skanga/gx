@@ -89,8 +89,7 @@ type googleStream struct {
 }
 
 func readGoogleReply(r io.Reader, emit func(string), name string, allowTools bool, report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
-	reader := newEventReader(r)
-	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
+	reader := newEventReader(r, "google")
 	s := googleStream{capture: capture, name: name, allowTools: allowTools, emit: emit, progress: streamProgress{firstOutput: traceOutput(r), report: report}, msg: model.Message{Role: "assistant"}}
 	for count := 0; count < 100000; count++ {
 		raw, err := reader.next()
@@ -108,7 +107,7 @@ func readGoogleReply(r io.Reader, emit func(string), name string, allowTools boo
 			return model.Message{}, err
 		}
 	}
-	return model.Message{}, errInvalid
+	return model.Message{}, StreamDecodeError("TooManyEvents")
 }
 
 func (s *googleStream) accept(e googleEvent) error {

@@ -97,6 +97,10 @@ func connectionFailure(err error) error {
 }
 
 func streamReadFailure(err error) error {
+	var frame StreamDecodeError
+	if errors.As(err, &frame) {
+		return err
+	}
 	var retry *model.RetryFailure
 	if errors.As(connectionFailure(err), &retry) {
 		return retry

@@ -21,6 +21,20 @@ func (e StreamDecodeError) ProviderErrorCode() string { return string(e) }
 
 func (e StreamDecodeError) Error() string {
 	switch e {
+	case "GatewaySseEventTooLarge", "OpenAICodexSseEventTooLarge", "XaiGrokSseEventTooLarge", "ResponsesEventTooLarge":
+		return "reply too large to read"
+	case "EventTooLarge":
+		return "event too large"
+	case "StreamTooLarge":
+		return "stream too large"
+	case "OpenAICodexResourceLimitExceeded":
+		return "open ai codex resource limit exceeded"
+	case "XaiGrokResourceLimitExceeded":
+		return "xai grok resource limit exceeded"
+	case "ResourceLimitExceeded":
+		return "resource limit exceeded"
+	case "TooManyEvents":
+		return "too many events"
 	case "JsonTooDeep":
 		return "json too deep"
 	case "InvalidChunk":
@@ -108,13 +122,31 @@ type eventReader struct {
 	progress                func()
 	reader                  *bufio.Reader
 	eventLimit, streamLimit int
+	wirePerEvent            bool
+	eventError, streamError StreamDecodeError
 	total                   int
 	first                   bool
 	skipLF                  bool
 }
 
-func newEventReader(r io.Reader) *eventReader {
-	reader := &eventReader{reader: bufio.NewReader(r), first: true, eventLimit: maxEvent, streamLimit: maxStream}
+func newEventReader(r io.Reader, protocol string) *eventReader {
+	reader := &eventReader{reader: bufio.NewReader(r), first: true, eventLimit: 1 << 20, streamLimit: 32 << 20, eventError: "EventTooLarge", streamError: "StreamTooLarge"}
+	switch protocol {
+	case "gateway":
+		reader.eventLimit, reader.streamLimit = 32<<20, 0
+		reader.eventError = "GatewaySseEventTooLarge"
+	case "codex":
+		reader.eventLimit, reader.streamLimit = 32<<20, 0
+		reader.eventError = "OpenAICodexSseEventTooLarge"
+	case "grok":
+		reader.streamLimit = maxStream
+		reader.eventError, reader.streamError = "XaiGrokSseEventTooLarge", "XaiGrokResourceLimitExceeded"
+	case "openai-responses":
+		reader.streamLimit = maxStream
+		reader.eventError = "ResponsesEventTooLarge"
+	default:
+		reader.wirePerEvent = true
+	}
 	if traced, ok := r.(*tracedBody); ok {
 		r = traced.ReadCloser
 	}
@@ -135,12 +167,14 @@ func (r *eventReader) next() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		r.total++
-		if r.total > r.streamLimit {
-			return "", errors.New("provider stream exceeds size limit")
-		}
-		if r.total-start > r.eventLimit {
-			return "", errors.New("provider event exceeds size limit")
+		if r.streamLimit > 0 {
+			if r.total == r.streamLimit {
+				return "", r.streamError
+			}
+			r.total++
+			if r.wirePerEvent && r.total-start > r.eventLimit {
+				return "", r.eventError
+			}
 		}
 		if r.skipLF {
 			r.skipLF = false
@@ -149,6 +183,9 @@ func (r *eventReader) next() (string, error) {
 			}
 		}
 		if b != '\r' && b != '\n' {
+			if line.Len() == r.eventLimit {
+				return "", r.eventError
+			}
 			line.WriteByte(b)
 			continue
 		}
@@ -166,10 +203,17 @@ func (r *eventReader) next() (string, error) {
 		}
 		key, val, _ := bytes.Cut(field, []byte(":"))
 		if bytes.Equal(key, []byte("data")) {
+			val = bytes.TrimPrefix(val, []byte(" "))
 			if sawData {
+				if data.Len() == r.eventLimit {
+					return "", r.eventError
+				}
 				data.WriteByte('\n')
 			}
-			data.Write(bytes.TrimPrefix(val, []byte(" ")))
+			if len(val) > r.eventLimit-data.Len() {
+				return "", r.eventError
+			}
+			data.Write(val)
 			sawData = true
 		}
 		line.Reset()

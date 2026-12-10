@@ -247,7 +247,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	var novelIDs []string
 	novel, repeated := map[string]bool{}, map[string]bool{}
 	var zero model.Message
-	reader := newEventReader(body)
+	reader := newEventReader(body, "gateway")
 	var text strings.Builder
 	capture, _ := ctx.Value(visionCaptureKey{}).(*visionCapture)
 	offset := func() int {

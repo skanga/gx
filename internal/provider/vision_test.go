@@ -351,7 +351,7 @@ func TestVisionResponsesChecksSnapshotBeyondCapture(t *testing.T) {
 		`{"type":"response.output_text.delta","item_id":"m","delta":"abc-old"}`,
 		`{"type":"response.completed","response":{"output":[{"type":"message","id":"m","content":[{"type":"output_text","text":"abc-new"}]}]}}`)
 	capture := visionCapture{capacity: 3}
-	_, err := readModelStream(strings.NewReader(wire), true, "eyes", nil, nil, nil, &capture)
+	_, err := readModelStream(strings.NewReader(wire), "codex", "eyes", nil, nil, nil, &capture)
 	if err != errInvalid || capture.observed != len("abc-old") {
 		t.Fatalf("observed %d bytes, error %v", capture.observed, err)
 	}
