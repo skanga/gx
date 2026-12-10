@@ -127,7 +127,7 @@ func (m *slashMenu) update(c *composer) {
 	spelling, arg, hasArg := strings.Cut(query, " ")
 	name := canonicalSlashName(spelling)
 	copyMenu := name == "/copy" && c.copyReplies != nil
-	if m.copySnapshot != nil && !copyMenu {
+	if (m.command == "/copy") != copyMenu {
 		m.dismissed = false
 		m.copySnapshot = nil
 		m.copyLabels = nil
@@ -172,6 +172,13 @@ func (m *slashMenu) update(c *composer) {
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
 		return
+	}
+	if copyMenu {
+		m.command = spelling
+		if m.dismissed && m.copySnapshot != nil && m.copySnapshot.query != arg {
+			m.copySnapshot = nil
+			m.copyLabels = nil
+		}
 	}
 	if m.dismissed || !copyMenu && c.cursor != len(c.text) {
 		return
@@ -610,6 +617,7 @@ func (c *composer) slashKey(k key) bool {
 			s, labels := m.copySnapshot, m.copyLabels
 			s.query = item.name
 			c.set(command)
+			c.slash.command = "/copy"
 			c.slash.copySnapshot, c.slash.copyLabels = s, labels
 			if k == '\t' {
 				c.slash.update(c)

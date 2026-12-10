@@ -377,3 +377,28 @@ func TestCopyPickerRecognizesBareAndFilteredInput(t *testing.T) {
 		}
 	}
 }
+
+func TestCopyPickerDismissalEndsOnTriggerChange(t *testing.T) {
+	replies := []string{"first"}
+	c := composer{copyReplies: func() (string, []string) { return "one", replies }}
+	c.set("/copy")
+	c.slash.update(&c)
+	c.slashKey(27)
+	replies = []string{"second"}
+	for _, r := range " all" {
+		c.edit(key(r))
+		c.slash.update(&c)
+	}
+	if !c.slash.dismissed || c.slash.copySnapshot != nil || c.slashKey('\r') {
+		t.Fatal("a new typed target inherited the dismissed selection")
+	}
+	for range 5 {
+		c.edit(127)
+		c.slash.update(&c)
+	}
+	c.edit('y')
+	c.slash.update(&c)
+	if c.slash.dismissed || c.slash.copySnapshot == nil {
+		t.Fatal("copy picker did not reopen after trigger changed")
+	}
+}
