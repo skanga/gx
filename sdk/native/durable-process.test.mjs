@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createGxAgent, memory } from '../node.mjs';
 
 for (const signal of ['SIGTERM', 'SIGKILL']) {
   test('local durable session recovers from ' + signal, {timeout: 60000}, async t => {
@@ -60,3 +61,43 @@ for (const signal of ['SIGTERM', 'SIGKILL']) {
     assert.match(receipt.content, /may have partly run/);
   });
 }
+
+test('a durable checkpoint reports when a host tool stops being idempotent', {timeout: 30000}, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'gx-durable-schema-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const server = createServer(async (req, res) => {
+    req.resume();
+    if (req.method === 'GET') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({data: [{id: 'fixture'}]}));
+      return;
+    }
+    res.setHeader('content-type', 'text/event-stream');
+    res.end('data: {"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise(resolve => server.close(resolve));
+  });
+  const durability = memory();
+  const events = [];
+  for (const [index, idempotent] of [true, false, false].entries()) {
+    const start = events.length;
+    const agent = createGxAgent({
+      nativeAddon: process.env.GX_NATIVE_ADDON, workspace: directory, stateDir: join(directory, 'profile'),
+      model: 'fixture', apiKey: 'fixture', baseURL: 'http://127.0.0.1:' + server.address().port + '/v1',
+      durability, handOffOnSigterm: false, onEvent: event => events.push(event),
+      tools: {lookup: {description: 'Lookup', inputSchema: {type: 'object'}, idempotent, execute() {}}},
+    });
+    try {
+      const result = await agent.session('schema-change').prompt('x'.repeat(96 * 1024)).result;
+      assert.equal(result.stopReason, 'end_turn', JSON.stringify(result.error));
+    } finally { await agent.close(); }
+    assert.ok(events.slice(start).some(event => event.type === 'checkpoint.save'), 'session saved a checkpoint');
+    const changed = events.filter(event => event.type === 'checkpoint.mismatch');
+    assert.deepEqual(changed.map(event => event.changed), index === 0 ? [] : [['toolSchemaHash']]);
+    if (index === 1) assert.equal(changed[0].sessionId, 'schema-change');
+  }
+});

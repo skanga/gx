@@ -406,7 +406,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
       });
       if (saved) {
         const changed = Object.keys(checkpointMeta).filter(key => saved[key] && saved[key] !== checkpointMeta[key]);
-        if (changed.length) emit('checkpoint.mismatch', { sessionId, changed, saved, current: { ...checkpointMeta } });
+        if (changed.length) emit('checkpoint.mismatch', { sessionId: durableId ?? sessionId, changed, saved, current: { ...checkpointMeta } });
       }
     }
     if (journal) observation?.journal('journal.restore', {...journal.loaded, resumable, openTurnId: savedTurnId, lastTurnId: lastTurnId ?? null});
