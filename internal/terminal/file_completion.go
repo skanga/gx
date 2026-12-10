@@ -8,11 +8,13 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 
 	"gx/internal/filetree"
 	"gx/internal/syntax"
+	"gx/internal/workspace"
 )
 
 // Source positions are rune offsets in the editable composer.
@@ -48,73 +50,35 @@ func composerFileQuery(text []rune, cursor int, root string) (fileQuery, bool) {
 	if cursor < 0 || cursor > len(text) || commandOwnsFileQuery(text) {
 		return fileQuery{}, false
 	}
-	for i := 0; i < cursor; i++ {
-		if text[i] != '@' || i > 0 && !strings.ContainsRune(" \t\r\n([{<'\"`", text[i-1]) {
-			continue
-		}
-		start := i
-		quoted := i+1 < len(text) && text[i+1] == '"'
-		if quoted {
-			i++
-		}
-		var value strings.Builder
-		j := i + 1
-		for ; j < cursor; j++ {
-			r := text[j]
-			if quoted && r == '"' || !quoted && unicode.IsSpace(r) {
-				break
-			}
-			if quoted && r == '\\' {
-				j++
-				if j >= cursor {
-					return fileQuery{}, false
-				}
-				r = text[j]
-			}
-			value.WriteRune(r)
-		}
-		i = j
-		if j != cursor {
-			continue
-		}
-		end := cursor
-		if quoted {
-			for k := cursor; k < len(text); k++ {
-				if text[k] == '\\' {
-					k++
-					continue
-				}
-				if text[k] == '"' {
-					end = k + 1
-					break
-				}
-			}
-		}
-		path := value.String()
-		if path == "." || path == ".." || path == "~" {
-			path += "/"
-		}
-		split := strings.LastIndexByte(path, '/') + 1
-		if !filetree.SafeName(path) {
+	if !slices.Contains(text[:cursor], '@') {
+		return fileQuery{}, false
+	}
+	draft := string(text)
+	path, first, last, ok := workspace.FileMentionQuery(draft, len(string(text[:cursor])))
+	if !ok {
+		return fileQuery{}, false
+	}
+	start := utf8.RuneCountInString(draft[:first])
+	end := start + utf8.RuneCountInString(draft[first:last])
+	if path == "." || path == ".." || path == "~" {
+		path += "/"
+	}
+	split := strings.LastIndexByte(path, '/') + 1
+	if split == 0 {
+		return fileQuery{start: start, end: end, name: path, parent: root}, true
+	}
+	prefix := path[:split]
+	dir := filepath.FromSlash(prefix)
+	if strings.HasPrefix(prefix, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
 			return fileQuery{}, false
 		}
-		if split == 0 {
-			return fileQuery{start: start, end: end, name: path, parent: root}, true
-		}
-		prefix := path[:split]
-		dir := filepath.FromSlash(prefix)
-		if strings.HasPrefix(prefix, "~/") {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return fileQuery{}, false
-			}
-			dir = filepath.Join(home, filepath.FromSlash(prefix[2:]))
-		} else if !filepath.IsAbs(dir) {
-			dir = filepath.Join(root, dir)
-		}
-		return fileQuery{start, end, prefix, path[split:], dir}, true
+		dir = filepath.Join(home, filepath.FromSlash(prefix[2:]))
+	} else if !filepath.IsAbs(dir) {
+		dir = filepath.Join(root, dir)
 	}
-	return fileQuery{}, false
+	return fileQuery{start, end, prefix, path[split:], dir}, true
 }
 
 type fileMatch struct {

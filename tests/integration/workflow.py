@@ -6059,6 +6059,18 @@ t.send(b"new \x05")
 t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert requests.pop()["messages"][-1]["content"] == 'Before @"./first-episode-late.txt" new after'
+
+# An unfinished filename on one line must leave the next line's quotes intact.
+os.write(t.fd, b'inspect @"./first\x1b[13;2ukeep "outside"')
+t.expect(b'keep "outside"')
+os.write(t.fd, b"\x1b[D" * len('\nkeep "outside"'))
+t.expect(b"first\x1b[0m-episode-late.txt")
+os.write(t.fd, b"\t")
+t.expect(b'@"./first-episode-late.txt"')
+t.send(b"")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == 'inspect @"./first-episode-late.txt"\nkeep "outside"'
 t.close()
 
 # A quoted explicit path can browse a folder with spaces. Selecting the file

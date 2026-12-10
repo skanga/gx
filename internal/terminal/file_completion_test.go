@@ -13,6 +13,30 @@ import (
 	"gx/internal/workspace"
 )
 
+func TestFileCompletionReplacementBounds(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		before, after, path, replaced string
+		active                        bool
+	}{
+		{`read @"./a\"b`, `.png" suffix`, `./a"b`, `@"./a\"b.png"`, true},
+		{`read @"./a`, "\nnext line\"", "./a", `@"./a`, true},
+		{`read @"./a`, "\\\nnext line\"", "./a", `@"./a`, true},
+		{`@"photo`, `.png"other.png`, "", "", false},
+		{`@"`, `"`, "", "", false},
+		{`@"dé`, `jà", next`, "dé", `@"déjà"`, true},
+		{"read @file\u00a0name", "", "file\u00a0name", "@file\u00a0name", true},
+		{`@"first"bad @later`, "", "later", "@later", true},
+		{`before @`, `"late"`, "", "", false},
+	} {
+		draft := []rune(tc.before + tc.after)
+		q, ok := composerFileQuery(draft, len([]rune(tc.before)), root)
+		if ok != tc.active || ok && (q.prefix+q.name != tc.path || string(draft[q.start:q.end]) != tc.replaced) {
+			t.Errorf("%q|%q: active=%v, query=%+v", tc.before, tc.after, ok, q)
+		}
+	}
+}
+
 func TestCommandFilePickerOwnership(t *testing.T) {
 	root := t.TempDir()
 	for _, tc := range []struct {

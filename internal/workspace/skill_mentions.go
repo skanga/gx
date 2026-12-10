@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gx/internal/filetree"
 	"gx/internal/gateway"
 	"gx/internal/model"
 )
@@ -113,7 +114,7 @@ func fileMentionAt(prompt string, i int) bool {
 // A quoted picker path ends at a line break even if the closing quote is
 // missing. After a closing quote, legacy shell-style suffixes can contain
 // spaces inside quotes. Bare paths treat embedded quotes as filename bytes.
-func fileMentionEnd(prompt string, start int) int {
+func fileMentionBounds(prompt string, start int) (pathEnd, tokenEnd int) {
 	i := start + 1
 	shellQuotes := i < len(prompt) && prompt[i] == '\''
 	if i < len(prompt) && prompt[i] == '"' {
@@ -121,22 +122,89 @@ func fileMentionEnd(prompt string, start int) int {
 		for i < len(prompt) {
 			switch prompt[i] {
 			case '\r', '\n', '\t':
-				return i
+				return i, i
 			case '\\':
 				if i+1 < len(prompt) {
 					if strings.IndexByte("\r\n\t", prompt[i+1]) >= 0 {
-						return i
+						return i, i
 					}
 					i++
 				}
 			case '"':
-				return fileMentionTail(prompt, i+1, true)
+				return i, fileMentionTail(prompt, i+1, true)
 			}
 			i++
 		}
-		return i
+		return i, i
 	}
-	return fileMentionTail(prompt, i, shellQuotes)
+	end := fileMentionTail(prompt, i, shellQuotes)
+	return end, end
+}
+
+func fileMentionEnd(prompt string, start int) int {
+	_, end := fileMentionBounds(prompt, start)
+	return end
+}
+
+// FileMentionQuery returns the decoded prefix at the cursor and the byte range
+// to replace. Only a complete quoted mention replaces text after the cursor.
+func FileMentionQuery(prompt string, cursor int) (string, int, int, bool) {
+	if cursor < 0 || cursor > len(prompt) {
+		return "", 0, 0, false
+	}
+	for i := 0; i < cursor; {
+		if !fileMentionAt(prompt, i) {
+			i++
+			continue
+		}
+		pathEnd, tokenEnd := fileMentionBounds(prompt, i)
+		if cursor > pathEnd {
+			i = tokenEnd
+			continue
+		}
+		first := i + 1
+		quoted := first < len(prompt) && prompt[first] == '"'
+		end := cursor
+		if quoted {
+			first++
+			if cursor < first {
+				break
+			}
+			if pathEnd < tokenEnd {
+				if first == pathEnd || !filetree.SafeName(prompt[first:pathEnd]) || strings.Trim(prompt[pathEnd+1:tokenEnd], ",.;:!?") != "" {
+					break
+				}
+				end = pathEnd + 1
+			}
+		}
+		prefix := prompt[first:cursor]
+		if !filetree.SafeName(prefix) || !quoted && strings.ContainsAny(prefix, " \t\r\n") {
+			break
+		}
+		if quoted && strings.Contains(prefix, `\`) {
+			var ok bool
+			prefix, ok = decodeFilePrefix(prefix)
+			if !ok {
+				break
+			}
+		}
+		return prefix, i, end, true
+	}
+	return "", 0, 0, false
+}
+
+func decodeFilePrefix(prefix string) (string, bool) {
+	var decoded strings.Builder
+	for i := 0; i < len(prefix); i++ {
+		if prefix[i] == '\\' {
+			i++
+			if i == len(prefix) {
+				return "", false
+			}
+		}
+		decoded.WriteByte(prefix[i])
+	}
+	return decoded.String(), true
 }
 
 func fileMentionTail(text string, i int, shellQuotes bool) int {
