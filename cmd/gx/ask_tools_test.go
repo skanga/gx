@@ -174,3 +174,39 @@ func TestAskToolRecordQuestion(t *testing.T) {
 		}
 	}
 }
+
+func TestAskToolGroupPermissionOutcomes(t *testing.T) {
+	var g askToolGroup
+	add := func(kind, status string) {
+		g.calls = append(g.calls, askToolRow{kind: kind, key: kind, status: status, label: kind, count: 1})
+	}
+	header := func(collapsed bool, want string) {
+		t.Helper()
+		got, _, _ := strings.Cut(g.text(100, collapsed, false), "\n")
+		if got != "● "+want {
+			t.Fatalf("header %q, want %q", got, want)
+		}
+	}
+	add("mcp", "denied")
+	add("command", "cancelled")
+	header(false, "1 denied · 1 cancelled")
+	add("mcp", "error")
+	header(true, "1 call failed · 1 denied · 1 cancelled")
+	add("tool open", "completed")
+	header(false, "Opened a tool · 1 denied · 1 cancelled")
+	add("mcp", "error")
+	header(true, "Opened a tool · 1 failed · 1 denied · 1 cancelled")
+	header(false, "Opened a tool · 1 denied · 1 cancelled")
+}
+
+func TestAskDenialAfterApprovalPrompt(t *testing.T) {
+	term := askTerminal{out: io.Discard}
+	term.header("fixture", "", false, false, false, syntax.Palette{})
+	call := model.Call{Name: "mcp_fixture_echo"}
+	term.tool(call, "", "started", "", nil)
+	term.finishLine()
+	term.tool(call, "", "denied", "User declined this request", nil)
+	if got := term.group.text(80, false, false); got != "● Denied mcp_fixture_echo · User declined this request" {
+		t.Fatal(got)
+	}
+}

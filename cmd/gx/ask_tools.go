@@ -242,14 +242,27 @@ func (g *askToolGroup) text(width int, collapsed, color bool) string {
 	kinds := []string{"edit", "command", "session", "mcp", "tool open", "skill open", "toolbox search", "read", "output read", "search", "other"}
 	counts := map[string]int{}
 	seen := map[[2]string]bool{}
-	var writes, changes, runningChanges, runningCommands, failed int
+	var writes, changes, runningChanges, runningCommands int
+	var denied, cancelled, commandFailures, otherFailures, endingFailures int
 	commandMark := ""
 	for _, r := range g.calls {
-		if r.status != "started" && r.status != "completed" {
-			failed++
+		switch r.status {
+		case "denied":
+			denied++
+			continue
+		case "cancelled", "interrupted":
+			cancelled++
+			continue
+		case "completed", "started":
+			endingFailures = 0
+		default:
 			if r.kind != "command" {
+				otherFailures++
+				endingFailures++
 				continue
 			}
+			commandFailures++
+			endingFailures = 0
 		}
 		id := [2]string{r.kind, r.key}
 		switch r.kind {
@@ -355,13 +368,34 @@ func (g *askToolGroup) text(width int, collapsed, color bool) string {
 		}
 		names = append(names, name)
 	}
+	var outcomes []string
+	if len(names) == 0 && otherFailures > 0 {
+		label := "calls failed"
+		if otherFailures == 1 {
+			label = "call failed"
+		}
+		names = append(names, fmt.Sprintf("%d %s", otherFailures, label))
+		endingFailures = 0
+	}
+	failed := commandFailures
+	if collapsed {
+		failed += endingFailures
+	}
+	if failed > 0 && !(failed == 1 && commandMark == " ✗" && commandIndex >= 0) {
+		outcomes = append(outcomes, fmt.Sprintf("%d failed", failed))
+	}
+	if denied > 0 {
+		outcomes = append(outcomes, fmt.Sprintf("%d denied", denied))
+	}
+	if cancelled > 0 {
+		outcomes = append(outcomes, fmt.Sprintf("%d cancelled", cancelled))
+	}
 	if len(names) == 0 {
-		names = append(names, fmt.Sprintf("%d calls failed", failed))
-		failed = 0
+		names, outcomes = outcomes[:1], outcomes[1:]
 	}
 	states := ""
-	if failed > 0 {
-		states = fmt.Sprintf(" · %d failed", failed)
+	if len(outcomes) > 0 {
+		states = " · " + strings.Join(outcomes, " · ")
 	}
 	if commandMark == " ✓" && runningCommands > 0 {
 		commandMark = ""
@@ -570,9 +604,22 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 			}
 		}
 	} else if status != "started" && status != "completed" {
+		actionLabel := label
 		label = "Failed: " + label
-		if status == "denied" {
-			label += " · " + printableSetting(permissions.DenialSummary(result))
+		if status == "denied" || status == "cancelled" || status == "interrupted" {
+			verb := "Cancelled"
+			if status == "denied" {
+				verb = "Denied"
+			}
+			label = verb + ": " + actionLabel
+			if activity, ok := workspace.DescribeToolboxActivity(call, false, result); ok {
+				label = strings.TrimSpace(verb + " " + printableSetting(activity.Subject))
+			}
+			if status == "denied" {
+				if reason := permissions.DenialSummary(result); reason != "" {
+					label += " · " + printableSetting(reason)
+				}
+			}
 		} else if kind == "output read" {
 			label = "Couldn't read more output"
 		} else if call.Name == "read_file" || call.Name == "glob_files" || call.Name == "grep_files" {
