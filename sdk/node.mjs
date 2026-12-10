@@ -89,8 +89,17 @@ function normalizeInstructions(value = '') {
 /** Start or reopen a local gx session and stream its prompt events. */
 export async function createGxEngine(options) {
   const { checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage, instructions, tools, toolContext, ...coreOptions } = options;
+  const imageStore = persistence?.[Symbol.for('libfx.persistenceImages')];
+  if (imageStore != null && (typeof imageStore.get !== 'function' || typeof imageStore.put !== 'function')) {
+    throw new TypeError('the persistence image store requires get and put');
+  }
+  if (coreOptions.readCheckpointImage === undefined && imageStore != null) {
+    coreOptions.readCheckpointImage = digest => imageStore.get(digest);
+  }
+  const writeImage = writeCheckpointImage === undefined && imageStore != null
+    ? (digest, bytes) => imageStore.put(digest, bytes) : writeCheckpointImage;
   if (instructions !== undefined || coreOptions.systemPrompt === undefined) {
     coreOptions.hostInstructions = normalizeInstructions(instructions);
   }
-  return connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage, tools, toolContext });
+  return connectEngine(openCore(coreOptions), { ...coreOptions, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage: writeImage, tools, toolContext });
 }

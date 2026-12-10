@@ -20,13 +20,16 @@ import (
 const imageHandlePrefix = "image-result-"
 
 type storedToolImage struct {
-	Ref       string        `json:"inline_ref,omitempty"`
-	Size      *int          `json:"inline_size,omitempty"`
-	Dropped   bool          `json:"dropped,omitempty"`
-	Type      string        `json:"type"`
-	MediaType string        `json:"mimeType"`
-	Data      *string       `json:"data,omitempty"`
-	SourceRef savedImageRef `json:"source_ref,omitempty"`
+	// Only the local artifact uses HostDigest. It keeps the host image's
+	// identity alongside the pixels needed by later model requests.
+	HostDigest string        `json:"gx_host_digest,omitempty"`
+	Ref        string        `json:"inline_ref,omitempty"`
+	Size       *int          `json:"inline_size,omitempty"`
+	Dropped    bool          `json:"dropped,omitempty"`
+	Type       string        `json:"type"`
+	MediaType  string        `json:"mimeType"`
+	Data       *string       `json:"data,omitempty"`
+	SourceRef  savedImageRef `json:"source_ref,omitempty"`
 }
 
 func imageResultNotice(handle string) string {
@@ -34,7 +37,11 @@ func imageResultNotice(handle string) string {
 }
 
 func toolImagePayload(images ...model.Image) ([]byte, error) {
-	return json.Marshal(storedToolImages(images))
+	pack := storedToolImages(images)
+	for i, im := range images {
+		pack[i].HostDigest = im.StoredDigest
+	}
+	return json.Marshal(pack)
 }
 
 func storedToolImages(images []model.Image) []storedToolImage {
@@ -184,8 +191,16 @@ func unpackToolImages(handle string, stored []storedToolImage, resolver *checkpo
 		if err != nil || im.MediaType == "" || attachment.MediaType(raw) != im.MediaType {
 			return nil, errors.New("invalid stored tool image")
 		}
+		var stored string
+		if resolver == nil && im.HostDigest != "" {
+			sum := sha256.Sum256(raw)
+			if hex.EncodeToString(sum[:]) != im.HostDigest {
+				return nil, errors.New("invalid stored tool image digest")
+			}
+			stored = im.HostDigest
+		}
 		w, h := attachment.Dimensions(raw, im.MediaType)
-		images = append(images, model.Image{Name: handle, SourceRef: string(im.SourceRef), MediaType: im.MediaType, Base64: data, Width: w, Height: h})
+		images = append(images, model.Image{StoredDigest: stored, Name: handle, SourceRef: string(im.SourceRef), MediaType: im.MediaType, Base64: data, Width: w, Height: h})
 	}
 	return images, nil
 }

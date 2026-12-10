@@ -2361,10 +2361,8 @@ func (a *Agent) recordSkipped(call model.Call, status, reason string) error {
 	if err := a.Session.Skip(call, status, reason); err != nil {
 		return err
 	}
-	if a.Journal != nil {
-		if err := a.Journal("tool_result", session.JournalToolResult(call, status, session.ToolResultRecord{Text: reason})); err != nil {
-			return err
-		}
+	if err := a.journalToolResult(call, status, session.ToolResultRecord{Text: reason}); err != nil {
+		return err
 	}
 	if a.Observer != nil {
 		a.Observer.ToolResult(call, status, reason)

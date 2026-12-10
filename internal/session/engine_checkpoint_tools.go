@@ -67,6 +67,30 @@ func hasProviderReplay(m *model.Message) bool {
 	return m.Gateway != nil || m.Chat != nil || m.Codex != nil || m.Anthropic != nil || m.Gemini != nil
 }
 
+func checkpointToolImages(images []model.Image, named bool) ([]storedToolImage, error) {
+	pack := storedToolImages(images)
+	if _, err := unpackToolImages("", pack, nil); err != nil {
+		return nil, err
+	}
+	if !named {
+		return pack, nil
+	}
+	for i, im := range images {
+		if im.StoredDigest == "" {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(im.Base64)
+		sum := sha256.Sum256(raw)
+		if err != nil || len(raw) == 0 || hex.EncodeToString(sum[:]) != im.StoredDigest {
+			return nil, invalidCheckpoint
+		}
+		size := len(raw)
+		pack[i].Data = nil
+		pack[i].Ref, pack[i].Size = im.StoredDigest, &size
+	}
+	return pack, nil
+}
+
 func (s *Session) checkpointBatch(request *model.Message, results []model.Message, namedImages bool) (checkpointStep, error) {
 	step := checkpointStep{Assistant: &request.Content}
 	if request.Role != "assistant" || len(request.Calls) != len(results) {
@@ -115,24 +139,9 @@ func (s *Session) checkpointBatch(request *model.Message, results []model.Messag
 		}
 		result := checkpointResult{Feedback: []string{}, ID: m.ToolCallID, Name: name, Status: status, Output: &output, OutputBytes: len(output), StoredBytes: len(output), Created: m.SentAtMS}
 		if len(images) > 0 {
-			result.Images = storedToolImages(images)
-			if _, err = unpackToolImages("", result.Images, nil); err != nil {
+			result.Images, err = checkpointToolImages(images, namedImages)
+			if err != nil {
 				return step, err
-			}
-			if namedImages {
-				for i, im := range images {
-					if im.StoredDigest == "" {
-						continue
-					}
-					raw, err := base64.StdEncoding.DecodeString(im.Base64)
-					sum := sha256.Sum256(raw)
-					if err != nil || len(raw) == 0 || hex.EncodeToString(sum[:]) != im.StoredDigest {
-						return step, invalidCheckpoint
-					}
-					size := len(raw)
-					result.Images[i].Data = nil
-					result.Images[i].Ref, result.Images[i].Size = im.StoredDigest, &size
-				}
 			}
 		}
 		step.Results = append(step.Results, result)

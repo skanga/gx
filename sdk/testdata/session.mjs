@@ -72,8 +72,9 @@ const persistence = {
 };
 const engine = await connectEngine(Duplex.from({ readable, writable }), {
   ...await journalOptions(),
+  ...(scenario === 'storedJournal' && {journalRecords: [await readFile(join(workspace,'named-journal.json'))]}),
   ...(['hostTools','autoYield'].includes(scenario) && { checkpointAfterBytes: 0 }),
-  ...(['compactHistory','reopenHistory','fencedFile'].includes(scenario) && { persistence }),
+  ...(['store','compactHistory','reopenHistory','fencedFile'].includes(scenario) && { persistence }),
   ...(['hostTools','fencedWrite','reopenWrites','resumeWrites','autoYield','restoreAutoYield'].includes(scenario) && { persistence,
     tools: {
       read: { description: 'Concurrent reads', inputSchema: { type: 'object' }, idempotent: true,
@@ -105,7 +106,7 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
         }] };
       } } }, toolContext: { marker: 42 },
   }),
-  writeCheckpointImage: ['store', 'storedRestore', 'window', 'restoreWindow'].includes(scenario) ? (...args) => storeImage(...args) : undefined,
+  writeCheckpointImage: ['store', 'storedRestore', 'storedJournal', 'autoYield', 'window', 'restoreWindow'].includes(scenario) ? (...args) => storeImage(...args) : undefined,
   [Symbol.for('libfx.imageWindow')]: scenario === 'window' ? { images: 1 } : undefined,
   resizeImage: scenario === 'resize' ? image => resize(image) : undefined,
   onEvent(event) {
@@ -344,6 +345,16 @@ try {
     assert.ok(checkpoint.length < 32768);
     assert.ok(checkpoint.includes(Buffer.from(digest)));
     await writeFile(join(workspace, 'named.fxcp'), checkpoint);
+    const journal = {format:'libfx-journal-v1', events:journalEvents()};
+    for (const event of journal.events) {
+      assert.equal(event.v, event.data.execution.schema_version >= 11 ? 4 : 3);
+      assert.deepEqual(event.data.user.images.map(image => image.inline_ref), [digest,digest]);
+    }
+    const record = JSON.stringify(journal);
+    assert.ok(record.length < 32768);
+    await writeFile(join(workspace, 'named-journal.json'), record);
+  } else if (scenario === 'storedJournal') {
+    assert.equal((await engine.prompt('Recall both journal images.').result).stopReason, 'end_turn');
   } else if (scenario === 'storedRestore') {
     const saved = await readFile(join(workspace, 'named.fxcp'));
     assert.deepEqual(Buffer.from(await engine.checkpoint()), saved);
@@ -503,11 +514,16 @@ try {
     assert.equal((await engine.prompt('duplicate', {turnId:'host-write'}).result).stopReason, 'end_turn');
     assert.equal(engine.resume(), null);
   } else if (scenario === 'autoYield') {
+    storeImage = (digest, bytes) => writeFile(join(workspace, digest), bytes);
     turn = engine.prompt('Pause after the saved tools.', {turnId:'save-yield'});
     for await (const _ of turn) {}
     assert.equal((await turn.result).stopReason, 'yielded');
     await engine.close();
     assert.equal(memory.checkpoint.through, memory.records.at(-1).cursor);
+    const result = journalEvents().find(event => event.type === 'tool_result' && event.data.images?.length);
+    assert.equal(result.v, 3);
+    assert.equal(typeof result.data.images[0].inline_ref,'string');
+    assert.equal(result.data.images[0].data, undefined);
     await writeFile(join(workspace,'yielded.fxsn'), memory.checkpoint.data);
   } else if (scenario === 'restoreAutoYield') {
     const resumed = engine.resume({onAmbiguous() {assert.fail('completed tool reported as running');}});

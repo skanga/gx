@@ -432,6 +432,8 @@ To restore an fx session, pass the FXSN bytes as `journalSnapshot` and any later
 
 Pass a host store as `persistence` to `createGxEngine` to record a live turn. gx loads the saved journal when the engine opens and waits for each append before proceeding. A tool runs only after the host accepts the intent record. If another writer takes over, reject the append with `FxFencedError`. A later engine can reopen the store and use `resume()` to inspect and resolve an interrupted turn.
 
+Live journals reference host-stored prompt and tool images by digest. When reopening a journal, supply the corresponding image reader. gx also accepts the image store attached to an fx persistence object through `Symbol.for("libfx.persistenceImages")`, using its `put` and `get` methods.
+
 A store can also implement `saveCheckpoint({ through, data })`. By default gx saves a snapshot after at least 1 MiB of journal records, when a turn ends or yields with no input waiting. Set `checkpointAfterBytes: 0` to save at every eligible turn boundary. `through` is the last journal cursor covered by the snapshot. Return the snapshot and any records after that cursor from `load()`. A failed checkpoint save emits `checkpoint.error` and gx retries at a later boundary.
 
 When gx compacts an active turn, it saves the summary and the remaining tool steps in one journal append. gx can resume from that record. For handoff to fx after compaction within a turn, use a checkpoint saved when the turn yields. With the raw journal alone, the local fx reference build can report a tool already covered by the summary as ambiguous.

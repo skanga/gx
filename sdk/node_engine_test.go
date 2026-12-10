@@ -35,7 +35,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 32; run++ {
+	for run := 0; run < 33; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -78,8 +78,11 @@ func TestNodeEngineTurns(t *testing.T) {
 		if run == 28 {
 			scenario = "autoYield"
 		}
-		if run >= 30 {
+		if run == 30 || run == 31 {
 			scenario = []string{"compactHistory", "reopenHistory"}[run-30]
+		}
+		if run == 32 {
+			scenario = "storedJournal"
 		}
 		if run == 29 {
 			scenario = "restoreAutoYield"
@@ -160,7 +163,7 @@ func TestNodeEngineTurns(t *testing.T) {
 				return nil, err
 			}
 			requests++
-			if run >= 30 {
+			if run == 30 || run == 31 {
 				if run == 31 {
 					var request struct {
 						Messages []struct {
@@ -277,7 +280,7 @@ func TestNodeEngineTurns(t *testing.T) {
 					t.Errorf("%s request %d: got %d images, dropped notice %v", scenario, requests, got, dropped)
 				}
 			}
-			if (scenario == "store" || scenario == "storedRestore") && bytes.Count(body, []byte("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB")) != 2 {
+			if (scenario == "store" || scenario == "storedRestore" || scenario == "storedJournal") && bytes.Count(body, []byte("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB")) != 2 {
 				t.Error("expected both stored images in model history")
 			}
 			if scenario == "resize" {
@@ -408,15 +411,15 @@ func TestNodeEngineTurns(t *testing.T) {
 		childWrite.Close()
 		opts := sdk.Options{Workspace: root, StateDir: state, Model: "fixture", APIKey: "fixture", HTTPClient: client}
 		reads := 0
-		if scenario == "storedRestore" || scenario == "restoreWindow" {
+		if scenario == "storedRestore" || scenario == "restoreWindow" || scenario == "storedJournal" || scenario == "restoreAutoYield" {
 			opts.ReadCheckpointImage = func(name string) ([]byte, error) {
 				reads++
 				return os.ReadFile(filepath.Join(root, name))
 			}
 		}
 		err = sdk.ServeACP(ctx, input, output, opts)
-		if (scenario == "storedRestore" || scenario == "restoreWindow") && reads != 1 {
-			t.Errorf("duplicate images required %d reads", reads)
+		if (scenario == "storedRestore" || scenario == "restoreWindow" || scenario == "storedJournal" || scenario == "restoreAutoYield") && reads != 1 {
+			t.Errorf("%s required %d image reads, expected one", scenario, reads)
 		}
 		input.Close()
 		output.Close()

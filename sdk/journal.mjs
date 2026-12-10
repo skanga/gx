@@ -115,6 +115,31 @@ function tooLarge() {
   return Object.assign(new RangeError('journal records are too large'), { code: 'FX_JOURNAL_TOO_LARGE' });
 }
 
+function namesImage(images) {
+  return images?.some(image => image.inline_ref || image.dropped);
+}
+
+function turnVersion(turn) {
+  const execution = turn?.execution;
+  if (execution?.schema_version >= 11) return 4;
+  if (namesImage(turn?.user?.images)) return 3;
+  for (const step of execution?.tool_steps ?? []) {
+    if (step.tool_results?.some(result => namesImage(result.tool_images))) return 3;
+  }
+  return 1;
+}
+
+function eventVersion(type, data) {
+  switch (type) {
+    case 'history_replaced': return data.reduce((version, turn) => Math.max(version, turnVersion(turn)), 1);
+    case 'turn_progress':
+    case 'turn_committed': return turnVersion(data);
+    case 'tool_result': return namesImage(data.images) ? 3 : 2;
+    case 'turn_resumed': return 5;
+    default: return 1;
+  }
+}
+
 // Load the host's cursor independently of the engine's event sequence. Host
 // cursors can name non-journal entries and need not be numbers.
 export async function openJournal(store) {
@@ -173,11 +198,11 @@ export async function openJournal(store) {
         // calls. Replace both in one host write so every durable cursor is resumable.
         const events = [];
         if (type === 'compacted_progress') {
-          events.push({ v: 1, seq: seq + 1, turn, type: 'history_replaced', data: data.history });
+          events.push({ v: eventVersion('history_replaced', data.history), seq: seq + 1, turn, type: 'history_replaced', data: data.history });
           type = 'turn_progress';
           data = data.progress;
         }
-        const event = { v: type === 'tool_result' ? 2 : type === 'turn_resumed' ? 5 : 1, seq: seq + events.length + 1, turn, type, ...extra };
+        const event = { v: eventVersion(type, data), seq: seq + events.length + 1, turn, type, ...extra };
         if (data != null) event.data = data;
         events.push(event);
         const marks = [];

@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { Duplex, PassThrough } from 'node:stream';
 import { connectEngine } from '../node-engine.mjs';
-import { openCore, createGxEngine, FxJournalVersionError } from '../node.mjs';
+import { openCore, createGxEngine, createMemoryPersistence, FxJournalVersionError } from '../node.mjs';
 
 test('native Node core initializes, creates a session and reopens it', { timeout: 10000 }, async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'gx-node-workspace-'));
@@ -210,6 +210,29 @@ test('Node restores fx host images once by digest', { timeout: 10000 }, async t 
     assert.ok(!exported.includes(pixels));
   } finally {
     await named.close();
+  }
+  const persistence = createMemoryPersistence();
+  const header = Buffer.alloc(22);
+  header.write('FXSN');
+  header[4] = 1;
+  header.writeBigUInt64LE(1n, 5);
+  header.writeBigUInt64LE(2n, 13);
+  const { cursor } = await persistence.append({expected:null, idempotencyKey:'prefix', data:new Uint8Array()});
+  await persistence.saveCheckpoint({through:cursor, data:Buffer.concat([header, options.checkpoint])});
+  let puts = 0, gets = 0;
+  persistence[Symbol.for('libfx.persistenceImages')] = {
+    get(name) { assert.equal(name, digest); gets++; return pixels; },
+    put(name) { assert.equal(name, digest); puts++; throw new Error('image store unavailable'); },
+  };
+  const durable = await createGxEngine({ ...options, checkpoint:undefined, persistence });
+  try {
+    assert.equal(gets, 1);
+    const turn = durable.prompt([{type:'image', data:pixels, mimeType:'image/png'}]);
+    await assert.rejects(turn.result, /image store unavailable/);
+    assert.equal(puts, 1);
+    assert.equal(persistence.records.length, 1);
+  } finally {
+    await durable.close();
   }
   // This fx fixture refers to the same pixels in a prompt and a later tool
   // result. A one-image window keeps only the tool occurrence.

@@ -21,7 +21,7 @@ func lastUserIndex(messages []model.Message) int {
 func (s *Session) JournalHistory() (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.encodeEngineTurns(s.state, CheckpointMeta{}, false, journalClosedHistory)
+	return s.encodeEngineTurns(s.state, CheckpointMeta{}, s.imageWindow.Images > 0, journalClosedHistory)
 }
 
 // JournalTurn serializes the current turn using the same history codec as
@@ -29,7 +29,7 @@ func (s *Session) JournalHistory() (json.RawMessage, error) {
 func (s *Session) JournalTurn(progress bool, modelName string, step uint64) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.journalTurn(progress, modelName, step, false)
+	return s.journalTurn(progress, modelName, step, s.imageWindow.Images > 0)
 }
 
 func (s *Session) journalTurn(progress bool, modelName string, step uint64, namedImages bool) (json.RawMessage, error) {
@@ -84,15 +84,22 @@ func (s *Session) JournalCrashes() uint8 {
 	return s.state.TurnCrashes
 }
 
-func JournalToolResult(call model.Call, status string, record ToolResultRecord) map[string]any {
+func (s *Session) JournalToolResult(call model.Call, status string, record ToolResultRecord) (map[string]any, error) {
 	result := map[string]any{"id": call.ID, "name": call.Name, "status": "success", "output": record.ModelOutput(status)}
 	if status != "completed" {
 		result["status"] = "failure"
 	}
 	if len(record.Images) > 0 {
-		result["images"] = storedToolImages(record.Images)
+		s.mu.Lock()
+		named := s.imageWindow.Images > 0
+		s.mu.Unlock()
+		images, err := checkpointToolImages(record.Images, named)
+		if err != nil {
+			return nil, err
+		}
+		result["images"] = images
 	}
-	return result
+	return result, nil
 }
 
 // JournalSnapshot returns nil when pending input or an active turn still

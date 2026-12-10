@@ -101,3 +101,21 @@ test('compaction replaces history and open progress at one durable cursor', asyn
   await journal.append('turn_committed', {});
   assert.equal(JSON.parse(Buffer.from(store.records[3].data)).events[0].seq, 5);
 });
+
+test('journal versions match the execution and image fields each event carries', async () => {
+  const store = createMemoryPersistence();
+  const journal = await openJournal(store);
+  const plain = {user:{images:[]}, execution:{schema_version:10, tool_steps:[]}, tool_state:'none'};
+  const dropped = {...plain, user:{images:[{dropped:true}]}};
+  const toolImage = {...plain, execution:{schema_version:10, tool_steps:[{tool_results:[{tool_images:[{inline_ref:'saved'}]}]}]}};
+  const notes = {...dropped, execution:{schema_version:11, tool_steps:[], context_notes:[{text:'note'}]}};
+  await journal.append('turn_progress', plain);
+  await journal.append('turn_progress', dropped);
+  await journal.append('turn_committed', toolImage);
+  await journal.append('compacted_progress', {history:[plain, toolImage, notes], progress:dropped});
+  await journal.append('tool_result', {images:[{data:'bytes'}]});
+  await journal.append('tool_result', {images:[{dropped:true}]});
+  await journal.append('turn_resumed', {crashes:1});
+  const versions = store.records.flatMap(row => JSON.parse(Buffer.from(row.data)).events.map(event => event.v));
+  assert.deepEqual(versions, [1, 3, 3, 4, 3, 2, 3, 5]);
+});
