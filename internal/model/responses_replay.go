@@ -7,8 +7,11 @@ import (
 	"unicode/utf8"
 )
 
-// CodexBaseURL is the subscription authority used for saved fx Codex replay.
-const CodexBaseURL = "https://chatgpt.com/backend-api/codex"
+// Default subscription endpoints identify the origin of saved Responses replay.
+const (
+	CodexBaseURL = "https://chatgpt.com/backend-api/codex"
+	GrokBaseURL  = "https://cli-chat-proxy.grok.com/v1"
+)
 
 // Responses replay contains reasoning items interleaved with byte ranges in
 // the assistant's visible text. Older saves tag the entire reply with a phase.

@@ -19,6 +19,11 @@ type fxReplay struct {
 	Parts string `json:"parts_json"`
 }
 
+var (
+	codexReplayEndpoint = fmt.Sprintf("%x", sha256.Sum256([]byte(model.CodexBaseURL)))
+	grokReplayEndpoint  = fmt.Sprintf("%x", sha256.Sum256([]byte(model.GrokBaseURL)))
+)
+
 func (r fxReplay) restore(reply *model.Message, calls []InspectCall, revision int) error {
 	binding := string(r.Source.Provider)
 	if strings.Contains(binding, ":fx-v1:") {
@@ -31,8 +36,11 @@ func (r fxReplay) restore(reply *model.Message, calls []InspectCall, revision in
 		}
 		return err
 	}
-	if r.Source.Provider == "codex" {
-		return r.restoreResponses(reply, revision, fmt.Sprintf("%x", sha256.Sum256([]byte(model.CodexBaseURL))))
+	switch r.Source.Provider {
+	case "codex":
+		return r.restoreResponses(reply, revision, codexReplayEndpoint)
+	case "grok":
+		return r.restoreResponses(reply, revision, grokReplayEndpoint)
 	}
 	replay, err := r.gateway(reply.Content, calls, revision)
 	if err == nil {

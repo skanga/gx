@@ -48,14 +48,7 @@ func decodeLegacyFrame(line []byte, number int, ordered bool) (legacyFrame, erro
 	}
 	switch frame.kind {
 	case "assistant":
-		var reply struct {
-			Text   *string
-			Replay json.RawMessage `json:"provider_replay"`
-		}
-		if json.Unmarshal(frame.data, &reply) != nil || reply.Text == nil {
-			return fail("is not a valid event")
-		}
-		if version == 1 && (*reply.Text == "" || (len(reply.Replay) > 0 && string(reply.Replay) != "null")) {
+		if !validLegacyAssistantFrame(frame.data, version) {
 			return fail("is not a valid event")
 		}
 	case "user", "steering":
@@ -70,6 +63,29 @@ func decodeLegacyFrame(line []byte, number int, ordered bool) (legacyFrame, erro
 		return fail("is out of order")
 	}
 	return frame, nil
+}
+
+func validLegacyAssistantFrame(data json.RawMessage, version int) bool {
+	standalone := false
+	reply := struct {
+		Text       *string   `json:"text"`
+		Standalone *bool     `json:"standalone_response"`
+		Replay     *fxReplay `json:"provider_replay"`
+	}{Standalone: &standalone}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&reply) != nil || reply.Text == nil || reply.Standalone == nil {
+		return false
+	}
+	if version == 1 {
+		return *reply.Text != "" && reply.Replay == nil
+	}
+	if reply.Replay == nil {
+		return true
+	}
+	r := reply.Replay
+	return r.Source.Provider != "" && len(r.Source.Model) > 0 && len(r.Source.Model) <= 1024 &&
+		len(r.Parts) > 0 && len(r.Parts) <= 4<<20
 }
 
 // The v1 format stores only text in a steering message. A user message may

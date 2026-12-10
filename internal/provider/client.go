@@ -1016,7 +1016,7 @@ func (c *Client) baseURL() string {
 		return "https://generativelanguage.googleapis.com/v1beta"
 	}
 	if c.grok() {
-		return "https://cli-chat-proxy.grok.com/v1"
+		return model.GrokBaseURL
 	}
 	if base := strings.TrimRight(c.BaseURL, "/"); base != "" {
 		return base

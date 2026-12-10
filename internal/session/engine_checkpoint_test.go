@@ -345,3 +345,32 @@ func TestFXToolboxAndEffortCheckpoint(t *testing.T) {
 		requireOK(t, err)
 	}
 }
+
+func TestGrokAssistantReplayCheckpoint(t *testing.T) {
+	const parts = `[{"id":"rs_1","type":"reasoning","encrypted_content":"opaque"}]`
+	source := map[string]string{"provider": "grok", "model": "grok-4.20"}
+	raw, err := json.Marshal(map[string]any{"source": source, "parts_json": parts})
+	requireOK(t, err)
+	reply := model.Message{Role: "assistant", Content: "done"}
+	requireOK(t, restoreCheckpointReplay(raw, &reply))
+	if reply.Codex == nil || reply.Codex.EndpointHash != grokReplayEndpoint || reply.Codex.Parts != parts {
+		t.Fatal(reply.Codex)
+	}
+	s := NewEphemeral(t.TempDir())
+	requireOK(t, s.Append(model.Message{Role: "user", Content: "inspect"}))
+	requireOK(t, s.Append(reply))
+	checkpoint, err := s.EngineCheckpoint()
+	requireOK(t, err)
+	h, _, err := decodeEngineHistory(checkpoint)
+	requireOK(t, err)
+	var saved fxReplay
+	requireOK(t, json.Unmarshal(h.History[0].Replay, &saved))
+	if saved.Source.Provider != "grok" || saved.Source.Model != "grok-4.20" || saved.Parts != parts {
+		t.Fatal(saved)
+	}
+	other := NewEphemeral(t.TempDir())
+	requireOK(t, other.RestoreEngineCheckpoint(checkpoint))
+	if !reflect.DeepEqual(other.Messages()[1].Codex, reply.Codex) {
+		t.Fatal("Grok reasoning changed during checkpoint restore")
+	}
+}

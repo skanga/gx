@@ -36,6 +36,8 @@ func TestRecoverLegacyJournal(t *testing.T) {
 		{"broken first frame", "{broken\n", false, false, 0, ErrRecoveryBoundary},
 		{"empty prompt", first + `{"schema_version":3,"seq":4,"timestamp_ms":103,"event":{"user":{"text":""}}}` + "\n", false, false, 1, nil},
 		{"input id on disk", first + `{"schema_version":3,"seq":4,"timestamp_ms":103,"event":{"user":{"text":"second","input_id":2}}}` + "\n", false, false, 1, nil},
+		{"replay without source", first + strings.Replace(second, `"text":"done"`, `"text":"done","provider_replay":{"parts_json":"[]"}`, 1), false, false, 1, nil},
+		{"null standalone flag", first + strings.Replace(second, `"text":"done"`, `"text":"done","standalone_response":null`, 1), false, false, 1, nil},
 		{"invalid suffix", first + "{broken\n", false, false, 1, nil},
 		{"invalid closing frame", first + second + "{broken\n", false, false, 1, nil},
 		{"bad permission rules", first + last, true, false, 2, nil},

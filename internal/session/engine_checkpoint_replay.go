@@ -2,9 +2,7 @@ package session
 
 import (
 	"cmp"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"gx/internal/model"
@@ -14,7 +12,7 @@ import (
 // and digest. Only an exact binding can carry opaque provider data forward.
 func checkpointReplaySource(binding string) (any, error) {
 	switch binding {
-	case "gateway", "google", "codex":
+	case "gateway", "google", "codex", "grok":
 		return binding, nil
 	}
 	name, digest, ok := strings.Cut(binding, ":fx-v1:")
@@ -36,8 +34,11 @@ func encodeCheckpointReplay(m *model.Message) (json.RawMessage, error) {
 	case m.Codex != nil:
 		r := m.Codex
 		binding, name, parts = cmp.Or(r.FXBinding, r.EndpointHash), r.Model, r.Parts
-		if binding == fmt.Sprintf("%x", sha256.Sum256([]byte(model.CodexBaseURL))) {
+		switch binding {
+		case codexReplayEndpoint:
 			binding = "codex"
+		case grokReplayEndpoint:
+			binding = "grok"
 		}
 		if parts == "" && len(r.Items) > 0 {
 			items := make([]map[string]any, 0, len(r.Items))
