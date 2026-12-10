@@ -295,8 +295,10 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 			history[i].ToolFailed = true
 		}
 	}
+	window := s.imageWindow
 	s.mu.Unlock()
 	s.materializeToolImages(history)
+	window.apply(history, state.SuspendedSystem != nil)
 	history = model.WithholdDroppedImages(history)
 	attachSkillContext(history)
 	return history

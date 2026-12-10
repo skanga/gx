@@ -469,6 +469,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return s.list(p.Params)
 	}
 	var a struct {
+		ImageWindow                    json.RawMessage
 		NamedImages                    bool
 		Checkpoint                     []byte
 		CheckpointMeta                 json.RawMessage
@@ -523,6 +524,14 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	switch p.Method {
 	case "session/new", "session/resume", "session/load":
+		var window session.ImageWindow
+		if s.embeddedClient {
+			var issue *rpcError
+			window, issue = imageWindow(a.ImageWindow)
+			if issue != nil {
+				return nil, issue
+			}
+		}
 		var prompt string
 		if p.Method == "session/new" {
 			var issue *rpcError
@@ -628,6 +637,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			s.active = v
 			s.workspaceRoot = run.Workspace.Root
 		}
+		v.a.Session.SetImageWindow(window)
 		s.permissionMode = startingMode
 		if s.permissionMode != "" && s.permissionMode != v.a.PermissionMode() {
 			if err := v.a.SetPermissionMode(s.permissionMode); err != nil {

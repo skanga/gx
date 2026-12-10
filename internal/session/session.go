@@ -153,6 +153,7 @@ func NewEphemeral(repo string) *Session {
 }
 
 type Session struct {
+	imageWindow        ImageWindow
 	PromptCache        promptcache.Warmer
 	captureMaintenance *captureJob
 	forkCapture        *captureJob
@@ -722,6 +723,11 @@ func (s *Session) saveWithSummary(next snapshot, activity int64, imported *displ
 	if next.SuspendedSystem == nil {
 		next.UpdateTurn = nil
 		next.PendingProgress = nil
+	}
+	if s.imageWindow.Images > 0 && next.SuspendedSystem == nil && (s.state.SuspendedSystem != nil || len(next.Messages) > len(s.state.Messages)) {
+		if err := s.commitImageWindow(&next); err != nil {
+			return err
+		}
 	}
 	next.sealFinishedTurns()
 	next.Language = next.conversationLanguage()

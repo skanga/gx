@@ -112,3 +112,30 @@ func (b promptBlock) image(embedded bool) (model.Image, *rpcError) {
 	img.SourceRef = ref
 	return img, nil
 }
+
+func imageWindow(raw json.RawMessage) (session.ImageWindow, *rpcError) {
+	var disabled session.ImageWindow
+	if raw == nil {
+		return disabled, nil
+	}
+	var limits map[string]int
+	invalid := &rpcError{-32602, "Invalid image window"}
+	if json.Unmarshal(raw, &limits) != nil || limits == nil {
+		return disabled, invalid
+	}
+	window := session.DefaultImageWindow()
+	for key, limit := range limits {
+		if limit <= 0 {
+			return disabled, invalid
+		}
+		switch key {
+		case "images":
+			window.Images = min(window.Images, limit)
+		case "bytes":
+			window.Bytes = min(window.Bytes, limit)
+		default:
+			return disabled, invalid
+		}
+	}
+	return window, nil
+}

@@ -34,7 +34,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 14; run++ {
+	for run := 0; run < 16; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -67,6 +67,12 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 7 {
 			scenario = "pressure"
+		}
+		if run == 14 {
+			scenario = "window"
+		}
+		if run == 15 {
+			scenario = "restoreWindow"
 		}
 		if run == 12 {
 			scenario = "store"
@@ -116,6 +122,17 @@ func TestNodeEngineTurns(t *testing.T) {
 			requests++
 			if scenario == "ambiguous" && bytes.Count(body, []byte("may have partly run")) != 1 {
 				t.Error("model did not receive exactly one uncertainty receipt")
+			}
+			if scenario == "window" || scenario == "restoreWindow" {
+				want := 1
+				if scenario == "window" && requests == 2 {
+					want = 2
+				}
+				got := bytes.Count(body, []byte("data:image/png;base64,"))
+				dropped := bytes.Contains(body, []byte("Image #1 is no longer in this session"))
+				if got != want || dropped != (requests == 3 || scenario == "restoreWindow") {
+					t.Errorf("%s request %d: got %d images, dropped notice %v", scenario, requests, got, dropped)
+				}
 			}
 			if (scenario == "store" || scenario == "storedRestore") && bytes.Count(body, []byte("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB")) != 2 {
 				t.Error("expected both stored images in model history")
@@ -248,14 +265,14 @@ func TestNodeEngineTurns(t *testing.T) {
 		childWrite.Close()
 		opts := sdk.Options{Workspace: root, StateDir: state, Model: "fixture", APIKey: "fixture", HTTPClient: client}
 		reads := 0
-		if scenario == "storedRestore" {
+		if scenario == "storedRestore" || scenario == "restoreWindow" {
 			opts.ReadCheckpointImage = func(name string) ([]byte, error) {
 				reads++
 				return os.ReadFile(filepath.Join(root, name))
 			}
 		}
 		err = sdk.ServeACP(ctx, input, output, opts)
-		if scenario == "storedRestore" && reads != 1 {
+		if (scenario == "storedRestore" || scenario == "restoreWindow") && reads != 1 {
 			t.Errorf("duplicate images required %d reads", reads)
 		}
 		input.Close()
@@ -272,7 +289,10 @@ func TestNodeEngineTurns(t *testing.T) {
 		if (run == 5 && requests != 2) || (run == 6 && requests != 1) {
 			t.Fatalf("checkpoint scenario %d made %d requests", run, requests)
 		}
-		if run >= 8 && requests != 1 {
+		if run == 14 && requests != 3 {
+			t.Fatalf("window made %d model requests", requests)
+		}
+		if run >= 8 && run != 14 && requests != 1 {
 			t.Fatalf("%s made %d model requests", scenario, requests)
 		}
 		if run == 7 && requests != 8 {

@@ -96,6 +96,23 @@ func (s *Session) engineCheckpoint(meta CheckpointMeta, namedImages bool) ([]byt
 		h.History = append(h.History, checkpointTurn{Kind: "compacted_summary", CompactedSummary: summary})
 		msgs = retained
 	}
+	if namedImages {
+		window := s.imageWindow
+		if window.Images == 0 {
+			window = DefaultImageWindow()
+		}
+		var err error
+		msgs, _, err = s.windowHistory(msgs, window)
+		if err != nil {
+			return nil, err
+		}
+		for i, m := range msgs {
+			if m.ToolImageHandle != "" {
+				msgs[i].Content = strings.TrimPrefix(m.Content, imageResultNotice(m.ToolImageHandle))
+				msgs[i].ToolImageHandle = ""
+			}
+		}
+	}
 	version := uint16(2)
 	var blobs [][]byte
 	size := checkpointHeader + 8

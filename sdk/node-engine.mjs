@@ -104,7 +104,7 @@ function steeringText(input) {
 }
 
 // Use the same client over a native stream or an editor transport.
-export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, resizeImage, writeCheckpointImage, checkpoint: initial }) {
+export async function connectEngine(stream, { workspace, sessionId, model, onEvent, confirm, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initial }) {
   // fx uses the FNV-1a digest of the JSON host tool descriptors. gx
   // currently exposes built-in tools and has an empty host descriptor list.
   const checkpointMeta = { libfxVersion: 'gx', toolSchemaHash: '741638a5', model: model ?? '' };
@@ -225,7 +225,7 @@ export async function connectEngine(stream, { workspace, sessionId, model, onEve
     emit('runtime.start');
     const info = await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { notices: {} } }, _meta: { fx: { terminal: false } } });
     if (info.agentInfo?.version) checkpointMeta.libfxVersion = 'gx/' + info.agentInfo.version;
-    const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId });
+    const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: resolve(workspace), mcpServers: [], sessionId, ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
     if (!sessionId) sessionId = session.sessionId;
     if (bytes !== undefined) {
       const { checkpointMeta: saved } = await request('libfx/restore', { sessionId, checkpoint: bytes });

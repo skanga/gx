@@ -30,7 +30,7 @@ func (r *checkpointImageResolver) resolve(name string, size *int, media string) 
 		return empty, invalidCheckpoint
 	}
 	r.count++
-	if r.count > 4096 || *size > 512<<20-r.bytes {
+	if r.count > maxWindowImages || *size > maxWindowBytes-r.bytes {
 		return empty, errors.New("checkpoint exceeds the image window")
 	}
 	r.bytes += *size
