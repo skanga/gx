@@ -199,7 +199,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 		}
 	} else {
 		f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
-		if err != nil && !(child != nil && errors.Is(err, os.ErrNotExist)) {
+		if err != nil && !((family.bulk || child != nil) && errors.Is(err, os.ErrNotExist)) {
 			return err
 		}
 		var journal io.Reader = strings.NewReader("")
@@ -325,15 +325,25 @@ func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, 
 			}
 			var frame struct {
 				Version int `json:"schema_version"`
-				Seq     int
-				Stamp   int64 `json:"timestamp_ms"`
+				Seq     *uint64
+				Stamp   *int64 `json:"timestamp_ms"`
 				Event   map[string]json.RawMessage
 			}
-			if json.Unmarshal(line, &frame) != nil || frame.Version != 3 || frame.Seq != seq || len(frame.Event) != 1 {
-				return ErrInvalidSessionFormat
+			if err := json.Unmarshal(line, &frame); err != nil {
+				var syntax *json.SyntaxError
+				if errors.As(err, &syntax) {
+					return legacyFormatError(fmt.Sprintf("events.jsonl line %d is not valid JSON", seq))
+				}
+				return legacyFormatError(fmt.Sprintf("events.jsonl line %d is not a valid event", seq))
+			}
+			if frame.Version != 3 || frame.Stamp == nil || frame.Seq == nil || len(frame.Event) != 1 {
+				return legacyFormatError(fmt.Sprintf("events.jsonl line %d is not a valid event", seq))
+			}
+			if *frame.Seq != uint64(seq) {
+				return legacyFormatError(fmt.Sprintf("events.jsonl line %d is out of order", seq))
 			}
 			for kind, data := range frame.Event {
-				lastStamp = frame.Stamp
+				lastStamp = *frame.Stamp
 				switch kind {
 				case "user":
 					open = true
@@ -355,7 +365,7 @@ func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, 
 				default:
 					return fmt.Errorf("unsupported v1 conversation event %q: %w", kind, ErrInvalidSessionFormat)
 				}
-				if err := emit(frame.Stamp, kind, data); err != nil {
+				if err := emit(*frame.Stamp, kind, data); err != nil {
 					return err
 				}
 				coverage.observe(kind, data)

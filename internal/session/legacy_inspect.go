@@ -81,12 +81,12 @@ func (p *legacyProvider) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-type legacyHeaderError string
+type legacyFormatError string
 
-func (e legacyHeaderError) Error() string { return string(e) }
-func (e legacyHeaderError) Unwrap() error { return ErrInvalidSessionFormat }
+func (e legacyFormatError) Error() string { return string(e) }
+func (e legacyFormatError) Unwrap() error { return ErrInvalidSessionFormat }
 
-const errInvalidLegacyMetadata = legacyHeaderError("session.json InvalidSessionMetadata")
+const errInvalidLegacyMetadata = legacyFormatError("session.json InvalidSessionMetadata")
 
 var legacyExponent = regexp.MustCompile(`^[+-]?[0-9](?:_?[0-9])*$`)
 
@@ -177,7 +177,11 @@ func readLegacyMemberHeader(dir, id string, rootsOnly bool) (legacyHeader, error
 		return meta, err
 	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return meta, legacyFormatError("session.json is not valid JSON")
+		}
 		return meta, ErrInvalidSessionFormat
 	}
 	number, err := legacyTimestamp(fields["schema_version"])
@@ -191,7 +195,7 @@ func readLegacyMemberHeader(dir, id string, rootsOnly bool) (legacyHeader, error
 		// v3 requires its authority file, handled above.
 		return meta, ErrInvalidSessionFormat
 	default:
-		return meta, legacyHeaderError("session.json can't be read in any format this fx knows (UnsupportedSessionSchema)")
+		return meta, legacyFormatError("session.json can't be read in any format this fx knows (UnsupportedSessionSchema)")
 	}
 	wire := struct {
 		*legacyHeader
@@ -205,7 +209,7 @@ func readLegacyMemberHeader(dir, id string, rootsOnly bool) (legacyHeader, error
 		}
 		marker := string(fields["subagent_child"])
 		if marker != "true" && marker != "false" {
-			return meta, legacyHeaderError("its subagent marker can't be read (InvalidSessionFormat)")
+			return meta, legacyFormatError("its subagent marker can't be read (InvalidSessionFormat)")
 		}
 		if rootsOnly && marker == "true" {
 			// A child is imported and validated while processing its parent.
@@ -219,7 +223,7 @@ func readLegacyMemberHeader(dir, id string, rootsOnly bool) (legacyHeader, error
 			return meta, err
 		}
 		if meta.ID != id {
-			return meta, legacyHeaderError("session.json names another session")
+			return meta, legacyFormatError("session.json names another session")
 		}
 		meta.Created, err = legacyTimestamp(wire.Created)
 		if err != nil {

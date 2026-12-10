@@ -268,3 +268,61 @@ func TestConversionRejectsMalformedV4Metadata(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertIncompleteLegacySession(t *testing.T) {
+	const id = "IerT7Kltrcr8"
+	for _, tc := range []struct {
+		name, file, contents, reason string
+		remove                       bool
+	}{
+		{name: "missing header", file: "session.json", remove: true},
+		{name: "missing events", file: "events.jsonl", remove: true},
+		{name: "invalid header", file: "session.json", contents: "{", reason: "session.json is not valid JSON"},
+		{name: "invalid JSON", file: "events.jsonl", contents: "\n", reason: "events.jsonl line 1 is not valid JSON"},
+		{name: "invalid frame", file: "events.jsonl", contents: "{}\n", reason: "events.jsonl line 1 is not a valid event"},
+		{name: "out of order", file: "events.jsonl", contents: "{\"schema_version\":3,\"seq\":2,\"timestamp_ms\":0,\"event\":{\"user\":{\"text\":\"x\",\"images\":[]}}}\n", reason: "events.jsonl line 1 is out of order"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			repo := t.TempDir()
+			dir := filepath.Join(root, "sessions", id)
+			requireOK(t, os.MkdirAll(dir, 0700))
+			meta := legacyFixtureHeader(id, repo)
+			header, err := json.Marshal(meta)
+			requireOK(t, err)
+			requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), header, 0600))
+			requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), nil, 0600))
+			path := filepath.Join(dir, tc.file)
+			if tc.remove {
+				requireOK(t, os.Remove(path))
+			} else {
+				requireOK(t, os.WriteFile(path, []byte(tc.contents), 0600))
+			}
+			report, err := ConvertLegacySessions(root)
+			requireOK(t, err)
+			switch {
+			case tc.reason != "":
+				if report.Converted != 0 || report.Unreadable != 1 || len(report.Skipped) != 1 || report.Skipped[0].Reason != tc.reason {
+					t.Fatal(report)
+				}
+				_, err := os.Stat(path)
+				requireOK(t, err)
+			case tc.file == "events.jsonl":
+				if report.Converted != 1 || report.Unreadable != 0 {
+					t.Fatal(report)
+				}
+				state, err := readSnapshot(root, repo, id)
+				requireOK(t, err)
+				if len(state.Messages) != 0 || state.Title != meta.Title {
+					t.Fatalf("unexpected converted session: title %q, %d messages", state.Title, len(state.Messages))
+				}
+			default:
+				if report.Unreadable != 0 || report.Converted != 0 || len(report.Skipped) != 0 {
+					t.Fatal(report)
+				}
+				_, err := os.Stat(filepath.Join(dir, "events.jsonl"))
+				requireOK(t, err)
+			}
+		})
+	}
+}

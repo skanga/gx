@@ -34,7 +34,7 @@ func TestLegacyBatchAndInterruptedCall(t *testing.T) {
 		t.Helper()
 		var b strings.Builder
 		for i, e := range records {
-			fmt.Fprintf(&b, "{\"schema_version\":3,\"seq\":%d,\"event\":%s}\n", i+1, e)
+			fmt.Fprintf(&b, "{\"schema_version\":3,\"seq\":%d,\"timestamp_ms\":0,\"event\":%s}\n", i+1, e)
 		}
 		requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(b.String()), 0600))
 	}

@@ -104,7 +104,7 @@ func TestLegacyCoverageInsideEarlierTurn(t *testing.T) {
 	seq := 0
 	add := func(kind, data string) {
 		seq++
-		fmt.Fprintf(log, "{\"schema_version\":3,\"seq\":%d,\"event\":{%q:%s}}\n", seq, kind, data)
+		fmt.Fprintf(log, "{\"schema_version\":3,\"seq\":%d,\"timestamp_ms\":0,\"event\":{%q:%s}}\n", seq, kind, data)
 	}
 	add("user", user)
 	add("assistant", answer)

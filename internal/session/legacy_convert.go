@@ -144,7 +144,11 @@ func convertLegacyRoot(root, base, id string, buckets []string, report *Conversi
 		return false, nil
 	}
 	meta, err := readLegacyMemberHeader(source, id, true)
-	var metadataError legacyHeaderError
+	var missing *os.PathError
+	if errors.As(err, &missing) && errors.Is(err, os.ErrNotExist) && missing.Path == filepath.Join(source, "session.json") {
+		return false, nil
+	}
+	var metadataError legacyFormatError
 	if errors.As(err, &metadataError) {
 		return false, metadataError
 	}
