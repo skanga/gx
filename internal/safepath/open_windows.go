@@ -11,10 +11,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Expand DOS short names without resolving reparse points. A temporary
+// LongPath expands DOS short names without resolving reparse points. A temporary
 // directory may be spelled with an 8.3 component even though the handle's
 // final path contains its long name.
-func longPath(path string) (string, error) {
+func LongPath(path string) (string, error) {
 	input, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return "", err
@@ -58,7 +58,7 @@ func Open(path string, directory bool) (*os.File, error) {
 		}
 		a, b := filepath.Clean(normalize(actual)), filepath.Clean(normalize(path))
 		if !strings.EqualFold(a, b) && strings.Contains(b, "~") {
-			long, err := longPath(path)
+			long, err := LongPath(path)
 			if err != nil {
 				f.Close()
 				return nil, err

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -172,6 +173,9 @@ func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorks
 			root := repositoryRoot(cwd)
 			if canonical, err := filepath.EvalSymlinks(root); err == nil {
 				root = canonical
+			}
+			if !allWorkspaces {
+				root = profile.WorkspaceKey(maps.Collect(objectFields(layers.Workspaces)), root)
 			}
 			for path, local := range objectFields(layers.Workspaces) {
 				if allWorkspaces || path == root {

@@ -147,7 +147,8 @@ func (p *hookFileParser) workspace(value any, layer string) {
 		p.problem("workspaces", "workspaces must be an object")
 		return
 	}
-	raw, ok := entries.fields[p.list.Workspace]
+	key := WorkspaceKey(entries.fields, p.list.Workspace)
+	raw, ok := entries.fields[key]
 	if !ok {
 		return
 	}
@@ -156,7 +157,7 @@ func (p *hookFileParser) workspace(value any, layer string) {
 		p.problem("workspaces", "a workspace must be an object")
 		return
 	}
-	prefix := fmt.Sprintf("workspaces[%q].", p.list.Workspace)
+	prefix := fmt.Sprintf("workspaces[%q].", key)
 	if events, ok := entry.fields["hooks"]; ok {
 		p.events(events, "workspace", prefix+"hooks")
 	}

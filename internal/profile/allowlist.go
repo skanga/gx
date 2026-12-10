@@ -51,7 +51,7 @@ func Rules(root, repo, scope string) ([]Rule, error) {
 	if err != nil {
 		return nil, err
 	}
-	local := file.Workspaces[repo]
+	local := file.Workspaces[WorkspaceKey(file.Workspaces, repo)]
 	rules := file.Global
 	if scope == "workspace" || (scope == "effective" && len(local) > 0) {
 		rules = local
@@ -90,6 +90,7 @@ func UpdateRules(root, repo, scope string, edit func([]Rule) []Rule) error {
 	}
 	prev := file.Global
 	if scope == "workspace" {
+		repo = WorkspaceKey(file.Workspaces, repo)
 		prev = file.Workspaces[repo]
 	}
 	next := edit(slices.Clone(prev))

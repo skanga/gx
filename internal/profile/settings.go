@@ -269,7 +269,7 @@ func readSettingsLayers(storage, root string) ([]settingsLayer, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	var local settingsLayer
-	if raw := settings.Workspaces[root]; raw != nil {
+	if raw := settings.Workspaces[WorkspaceKey(settings.Workspaces, root)]; raw != nil {
 		if err := json.Unmarshal(raw, &local); err != nil {
 			return nil, fmt.Errorf("%s: workspace settings: %w", path, err)
 		}
@@ -298,7 +298,7 @@ func SetUltrafastDefault(root, repo string, enabled bool) error {
 	_, err := editSettings(root, nil, true, func(doc map[string]any) (bool, error) {
 		settings := doc
 		workspaces, _ := doc["workspaces"].(map[string]any)
-		local, _ := workspaces[repo].(map[string]any)
+		local, _ := workspaces[WorkspaceKey(workspaces, repo)].(map[string]any)
 		if _, ok := local[UltrafastSetting]; ok {
 			settings = local
 		}
@@ -406,6 +406,7 @@ func decodeExperimentalLayers(data []byte, repo string) ([]ExperimentalLayer, er
 		return nil, err
 	}
 	var local layer
+	repo = WorkspaceKey(doc.Workspaces, repo)
 	if raw := doc.Workspaces[repo]; raw != nil && repo != "" {
 		if err := json.Unmarshal(raw, &local); err != nil {
 			return nil, err
@@ -521,7 +522,7 @@ func WorkspacePreferenceEnabled(storage, repo, key string) (bool, error) {
 		}
 	}
 	var workspace map[string]json.RawMessage
-	if data := workspaces[repo]; data != nil {
+	if data := workspaces[WorkspaceKey(workspaces, repo)]; data != nil {
 		if err := json.Unmarshal(data, &workspace); err != nil {
 			return false, err
 		}
@@ -718,7 +719,10 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 		return false, err
 	}
 	node := obj
-	for _, key := range keys {
+	for i, key := range keys {
+		if i == 1 && keys[0] == "workspaces" {
+			key = WorkspaceKey(node, key)
+		}
 		raw, exists := node[key]
 		child, ok := raw.(map[string]any)
 		if exists && !ok {
@@ -818,6 +822,7 @@ func RevokeWorkspaceMCP(root, repo string) (bool, error) {
 		if !ok {
 			return false, errors.New("workspaces must be an object")
 		}
+		repo = WorkspaceKey(workspaces, repo)
 		if _, ok := workspaces[repo]; !ok {
 			return false, nil
 		}

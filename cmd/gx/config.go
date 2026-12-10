@@ -69,6 +69,7 @@ func storedConfigEntries(root, key string, global, workspace, effective bool) ([
 	if err != nil {
 		return nil, err
 	}
+	repo = profile.WorkspaceKey(layers.Workspaces, repo)
 	var entries []configEntry
 	for _, layer := range []struct {
 		origin, workspace string

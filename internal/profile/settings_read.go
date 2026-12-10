@@ -169,7 +169,7 @@ func RetiredSkillSettingActive(storage, cwd string) bool {
 		return false
 	}
 	var settings struct{ Workspaces map[string]json.RawMessage }
-	return json.Unmarshal(raw, &settings) == nil && HasRetiredSkillMatch(settings.Workspaces[path])
+	return json.Unmarshal(raw, &settings) == nil && HasRetiredSkillMatch(settings.Workspaces[WorkspaceKey(settings.Workspaces, path)])
 }
 
 // The settings writer preserves legacy boolean values so another preference

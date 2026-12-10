@@ -91,7 +91,7 @@ func PermissionModeSettings(root, repo string) ([]ModeSetting, error) {
 	if global.Raw != nil {
 		layers = append(layers, global)
 	}
-	if raw := settings.Workspaces[repo]; repo != "" && raw != nil {
+	if raw := settings.Workspaces[WorkspaceKey(settings.Workspaces, repo)]; repo != "" && raw != nil {
 		var w struct {
 			Mode json.RawMessage `json:"permission_mode"`
 		}
