@@ -151,6 +151,12 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 	}
 	rules = append(rules, rule(4, "vision", pathArgs, "allow", "image", target, "image", second),
 		rule(5, "vision", idArgs, "deny", "target", "vision"))
+	const fetchArgs = `{"url":"https://example.com/docs"}`
+	const installArgs = `{"source":"example/pack","skill":"lint"}`
+	rules = append(rules,
+		rule(6, "web_fetch", fetchArgs, "allow", "target", "domain:example.com"),
+		rule(7, "install_skill", installArgs, "allow", "target", "example/pack#lint"),
+		rule(8, "web_fetch", `{"url":"https://example.com/private"}`, "deny", "target", "domain:example.com"))
 	a.Workspace.AttachmentCatalog = func() []model.Image { return []model.Image{{ID: 1}} }
 	a.Workspace.InspectImages = func(context.Context, string, []model.Image, int) (model.VisionResult, error) {
 		t.Fatal("preparing permission read image contents")
@@ -158,7 +164,7 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 	}
 	file := filepath.Join(store, "sessions", id, "permissions.json")
 	save := func(rows []map[string]any) {
-		raw, err := json.Marshal(map[string]any{"schema_version": 2, "next_generation": 7, "rules": rows})
+		raw, err := json.Marshal(map[string]any{"schema_version": 2, "next_generation": len(rows) + 1, "rules": rows})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +172,7 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	save(append(rules, rule(6, "unported", readArgs, "deny", "target", target)))
+	save(append(rules, rule(9, "unported", readArgs, "deny", "target", target)))
 	if s, err := session.OpenStoredID(store, root, id); err == nil {
 		s.Close()
 		t.Fatal("silently imported unsupported deny")
@@ -195,6 +201,12 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 			t.Fatalf("%s %s allow %v asked %v err %v", tool, args, allow, asked, err)
 		}
 	}
+	check("web_fetch", fetchArgs, true, false)
+	check("web_fetch", `{"url":"https://example.com/private"}`, false, false)
+	check("web_fetch", `{"url":"https://example.com/other"}`, false, true)
+	check("web_fetch", `{"url": "https://example.com/docs"}`, false, true)
+	check("install_skill", installArgs, true, false)
+	check("install_skill", `{"source":"example/pack","skill":"other"}`, false, true)
 	check("vision", pathArgs, true, false)
 	check("vision", idArgs, false, false)
 	check("vision", `{"paths":["second","sample"],"focus":"compare"}`, false, true)
@@ -204,6 +216,14 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 	check("glob_files", globArgs, false, false)
 	check("grep_files", grepArgs, true, false)
 	check("grep_files", `{"pattern":"changed","mode":"count"}`, false, true)
+	t.Run("configured fetch deny overrides imported allow", func(t *testing.T) {
+		a.Profile = store
+		settings := []byte(`{"permission":{"web_fetch":{"domain:example.com":"deny"}}}`)
+		if err := os.WriteFile(filepath.Join(store, "settings.json"), settings, 0600); err != nil {
+			t.Fatal(err)
+		}
+		check("web_fetch", fetchArgs, false, false)
+	})
 	t.Run("retargeted symlink", func(t *testing.T) {
 		other := filepath.Join(root, "new")
 		if err := os.Rename(target, other); err != nil {

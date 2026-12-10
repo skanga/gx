@@ -1855,7 +1855,9 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			return false, permissions.PolicyDenied(tool), nil
 		}
 	}
-	if action.Call.Name == "web_fetch" && (mode != "full-access" || hookDecision == "ask") {
+	checkFetch := action.Call.Name == "web_fetch" && (mode != "full-access" || hookDecision == "ask")
+	var fetchDecision string
+	if checkFetch {
 		var rules profile.PermissionRules
 		if a.Profile != "" {
 			rules, err = profile.EffectivePermissionRules(a.Profile, a.Workspace.Root)
@@ -1863,22 +1865,10 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 				return false, "Cannot read configured permission rules: " + err.Error(), nil
 			}
 		}
-		decision := rules.WebFetchDecision(action.Target)
-		if decision == "deny" {
+		fetchDecision = rules.WebFetchDecision(action.Target)
+		if fetchDecision == "deny" {
 			return false, permissions.PolicyDenied("web_fetch"), nil
 		}
-		if hookDecision == "ask" || decision == "ask" || retry != "" {
-			return decide("ask", nil, retry == "" && hookDecision != "ask")
-		}
-		if decision == "allow" {
-			return true, "Configured web_fetch domain allow rule", nil
-		}
-		for _, grant := range a.SessionGrants() {
-			if grant.Allows(action) {
-				return true, "Approved session grant", nil
-			}
-		}
-		return decide("ask", nil, true)
 	}
 	allowed := false
 	reason := "Approved session grant"
@@ -1924,6 +1914,20 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 				}
 			}
 		}
+	}
+	if checkFetch {
+		if hookDecision == "ask" || fetchDecision == "ask" || retry != "" {
+			return decide("ask", nil, retry == "" && hookDecision != "ask")
+		}
+		if fetchDecision == "allow" {
+			return true, "Configured web_fetch domain allow rule", nil
+		}
+		for _, grant := range a.SessionGrants() {
+			if grant.Allows(action) {
+				return true, "Approved session grant", nil
+			}
+		}
+		return decide("ask", nil, true)
 	}
 	if configured.Action == "ask" || fileDecision == "ask" || hookDecision == "ask" {
 		return decide("ask", nil, action.Edit != nil && retry == "" && hookDecision != "ask")

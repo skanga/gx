@@ -81,7 +81,7 @@ func ExactActionKey(a *workspace.Action) (ExactKey, bool) {
 		}
 		return encodeKey("structured_tool", fields...), true
 	}
-	if IsFileQuery(a.Call.Name) || a.Call.Name == "install_skill" {
+	if IsFileQuery(a.Call.Name) || a.Call.Name == "install_skill" || a.Call.Name == "web_fetch" {
 		target := a.Target
 		if a.Call.Name == "install_skill" {
 			var ok bool
@@ -130,7 +130,7 @@ func (key ExactKey) Supported() bool {
 		}
 		role := next()
 		if tool != "vision" {
-			return (IsFileQuery(tool) || tool == "install_skill") && role == "target" && next() != "" && data == ""
+			return (IsFileQuery(tool) || tool == "install_skill" || tool == "web_fetch") && role == "target" && next() != "" && data == ""
 		}
 		if role == "target" {
 			return next() == "vision" && data == ""
