@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,5 +41,35 @@ func TestRestartRecord(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal(err)
+	}
+}
+
+func TestSaveMonitorRecordBounds(t *testing.T) {
+	dir := NewLogDirectory(t.TempDir(), "session")
+	entries := make([]Entry, 17)
+	for i := range entries {
+		entries[i] = Entry{Label: "ci", Command: "watch"}
+	}
+	long := strings.Repeat("a", 4095) + "é"
+	entries[0] = Entry{Label: long, Command: long}
+	if err := dir.Save(entries); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir.root, "session.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct{ Monitors []Entry }
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Monitors) != 16 {
+		t.Fatalf("wrote %d entries, want 16", len(doc.Monitors))
+	}
+	if doc.Monitors[0] != (Entry{long[:4095], long[:4095]}) {
+		t.Fatalf("first label %d bytes, command %d bytes", len(doc.Monitors[0].Label), len(doc.Monitors[0].Command))
+	}
+	if entries[0].Command != long {
+		t.Fatal("saving modified the active command")
 	}
 }

@@ -5803,6 +5803,24 @@ for expected_message in ["started", "done\nmonitor ended: the command exited wit
     assert event["source"] == "monitor" and event["agent"] == "quiet-job", event
     assert event["message"] == expected_message, event
 assert len(requests) == 4 and Path(event["output_file"]).read_text() == "started\ndone\n"
+logged_directory = Path(event["output_file"]).parent
+# A silent exit names the monitor's log location without creating a file.
+requests.clear()
+steps = [("monitor", {"action": "start", "label": "silent", "command":
+    "while [ ! -f quiet-exit-release ]; do sleep 0.05; done; exit 7"})]
+t.send(b"Watch the silent job.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+(repo / "quiet-exit-release").touch()
+t.expect(b"from silent")
+t.expect(b"Session continued.")
+content = requests[-1]["messages"][-1]["content"]
+assert content.startswith(prefix), content
+event, _ = json.JSONDecoder().raw_decode(content[len(prefix):])
+assert event["message"] == "monitor ended: the command exited with code 7", event
+silent_log = Path(event["output_file"])
+assert silent_log.parent == logged_directory
+assert silent_log.name == event["child_id"] + ".log" and not silent_log.exists()
 t.close()
 requests.clear()
 

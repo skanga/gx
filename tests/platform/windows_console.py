@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -172,7 +173,9 @@ def fixture(work):
         "    pathlib.Path('child.tmp').write_text(str(os.getpid()))\n"
         "    os.replace('child.tmp', 'child.pid')\n"
         "    while not pathlib.Path('release-monitor').exists(): time.sleep(0.05)\n"
-        "    print('windows monitor tick', flush=True)\n"
+        "    for i in range(1, 33):\n"
+        "        print(f'windows tick-{i}', flush=True)\n"
+        "        time.sleep(0.3)\n"
         "    time.sleep(90)\n"
     )
     return ThreadingHTTPServer(("127.0.0.1", 0), Handler), requests, calls
@@ -191,7 +194,7 @@ def exercise(tmp):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = dict(os.environ, GX_HOME=str(tmp / "storage"), GX_PROVIDER="chat", GX_MODEL="fixture",
                GX_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1", GX_MODE="full-access",
-               GX_API_KEY="fixture")
+               GX_API_KEY="fixture", GX_TEST_MONITOR_GAP_MS="100")
 
     storage = Path(env["GX_HOME"])
     storage.mkdir()
@@ -272,7 +275,7 @@ def exercise(tmp):
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 logs = list((storage / "monitors").glob("*/*.log"))
-                if any("windows monitor tick" in log.read_text() for log in logs):
+                if any("windows tick-32\n" in log.read_text() for log in logs):
                     break
                 time.sleep(0.05)
             else:
@@ -283,8 +286,14 @@ def exercise(tmp):
             delivered = list(monitor_events(requests[-1]))
             assert len(delivered) == 1, delivered
             event = delivered[0]
-            assert (event["source"], event["agent"], event["message"]) == ("monitor", "worker", "windows monitor tick"), event
-            assert Path(event["output_file"]).read_text().splitlines() == ["windows monitor tick"]
+            assert (event["source"], event["agent"]) == ("monitor", "worker"), event
+            body = event["message"]
+            assert re.match(r"^\+[1-9]\d* earlier events? dropped\n", body), body
+            assert len(re.findall(r"^\[\d+[sm] ago\]$", body, re.M)) == 20, body
+            assert "windows tick-32" in body, body
+            assert Path(event["output_file"]).read_text().splitlines() == [
+                f"windows tick-{i}" for i in range(1, 33)
+            ]
             assert any(m["role"] == "tool" and "Unrelated user edit" in m["content"]
                        for m in requests[-1]["messages"])
             console.line("/quit")

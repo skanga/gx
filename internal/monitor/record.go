@@ -13,6 +13,9 @@ import (
 	"gx/internal/safepath"
 )
 
+const maxRecordEntries = 16
+const maxRecordText = 4096
+
 type Entry struct {
 	Label   string `json:"label"`
 	Command string `json:"command"`
@@ -52,9 +55,13 @@ func (d LogDirectory) Save(entries []Entry) error {
 	defer os.Remove(f.Name())
 	encoder := json.NewEncoder(f)
 	encoder.SetEscapeHTML(false)
+	saved := make([]Entry, min(len(entries), maxRecordEntries))
+	for i := range saved {
+		saved[i] = Entry{Label: cappedRecordText(entries[i].Label), Command: cappedRecordText(entries[i].Command)}
+	}
 	doc := struct {
 		Monitors []Entry `json:"monitors"`
-	}{entries}
+	}{saved}
 	err = encoder.Encode(doc)
 	if err == nil {
 		err = f.Sync()
@@ -107,7 +114,7 @@ func (d LogDirectory) RestartNote() string {
 		note.Write(b)
 		note.WriteByte('\n')
 		n++
-		if n == 16 {
+		if n == maxRecordEntries {
 			break
 		}
 	}
@@ -119,10 +126,14 @@ func recordText(raw json.RawMessage) string {
 	if json.Unmarshal(raw, &text) != nil {
 		return ""
 	}
-	if len(text) <= 4096 {
+	return cappedRecordText(text)
+}
+
+func cappedRecordText(text string) string {
+	if len(text) <= maxRecordText {
 		return text
 	}
-	end := 4096
+	end := maxRecordText
 	for !utf8.RuneStart(text[end]) {
 		end--
 	}

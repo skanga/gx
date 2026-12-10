@@ -52,3 +52,16 @@ func TestMonitorLogRejectsRedirectedDirectory(t *testing.T) {
 		t.Fatal(files, err)
 	}
 }
+
+func TestQuietMonitorOutputPath(t *testing.T) {
+	root := t.TempDir()
+	dir := NewLogDirectory(root, "session-1")
+	log := dir.Output("shell-1")
+	want := filepath.Join(dir.root, "session-1", "shell-1.log")
+	if log.Path() != want {
+		t.Fatalf("quiet monitor path %q, want %q", log.Path(), want)
+	}
+	if _, err := os.Stat(want); !os.IsNotExist(err) {
+		t.Fatalf("lookup created a file: %v", err)
+	}
+}

@@ -79,14 +79,13 @@ func (d LogDirectory) Output(id string) OutputLog {
 	if d.root == "" || !plainName(id) {
 		return OutputLog{}
 	}
-	return OutputLog{dir: d, name: id + ".log"}
+	return OutputLog{dir: d, path: filepath.Join(d.root, d.session, id+".log")}
 }
 
 // OutputLog holds the writer's file handle so subsequent polls cannot append
 // to a different file placed at the same path.
 type OutputLog struct {
 	dir     LogDirectory
-	name    string
 	file    *os.File
 	path    string
 	written int64
@@ -95,29 +94,27 @@ type OutputLog struct {
 func (l *OutputLog) Path() string { return l.path }
 
 func (l *OutputLog) Append(delta string) error {
-	if l.name == "" || delta == "" {
+	if l.path == "" || delta == "" {
 		return nil
 	}
 	if l.file == nil || l.written >= rotateBytes {
-		dir, err := l.dir.folder(true)
-		if err != nil {
+		if _, err := l.dir.folder(true); err != nil {
 			return err
 		}
-		path := filepath.Join(dir, l.name)
 		if l.written >= rotateBytes {
 			if err := l.Close(); err != nil {
 				return err
 			}
-			if err := os.Rename(path, path+".1"); err != nil {
+			if err := os.Rename(l.path, l.path+".1"); err != nil {
 				return err
 			}
 			l.written = 0
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		f, err := os.OpenFile(l.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return err
 		}
-		l.path, l.file = path, f
+		l.file = f
 	}
 	n, err := l.file.WriteString(delta)
 	l.written += int64(n)
