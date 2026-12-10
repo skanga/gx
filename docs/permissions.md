@@ -10,6 +10,8 @@ A file edit opens a review screen at the end of the proposed diff. Use the wheel
 
 At an inline tool prompt, use the arrow keys to highlight an approval choice and press Enter, or type its number and press Enter. The initial selection is **No**. **Yes** approves one call. When gx offers **Yes, for this session**, the prompt shows the scope of the grant. You can also type `y`, `n`, or `session` and press Enter.
 
+The interactive `/permissions remember` and `/permissions revoke` commands open with **Confirm** selected. Press Enter to apply the displayed rule change, or choose **Cancel** to keep the current rules. Use `/permissions` to find the rule ID for revocation.
+
 For `install_skill`, **Yes, for this session** covers the selected skill from that source until you close the session. A sibling skill prompts separately. To keep a decision after restart, use `/permissions remember allow install_skill {"source":"example/pack","skill":"lint"}` and confirm it. You can also save a deny. The rule applies to those exact arguments when you resume the same session. Confirming the rule leaves installation for a later tool call.
 
 For `web_fetch`, gx shows the canonical domain before making a network request. In ask and auto modes, an approval for the open session covers that domain. To allow a host in `settings.json`, use an exact lowercase rule such as `{"permission":{"web_fetch":{"domain:example.com":"allow"}}}`. A wildcard allow still requires approval. A matching deny also applies to cached results. To save a decision for a single request across restarts, use `/permissions remember allow web_fetch {"url":"https://example.com/docs"}` or change `allow` to `deny`. A different path on the same host requires its own decision.

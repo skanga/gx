@@ -27,14 +27,15 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 	verb, rest := nextWord(rest)
 	var change session.PermissionChange
 	var err error
-	var title, scope string
+	var title, explanation, scope string
 	if strings.EqualFold(verb, "revoke") {
 		id, e := strconv.ParseUint(rest, 10, 64)
 		if e != nil {
 			return errors.New(permissionUsage)
 		}
 		change, err = s.PrepareRevokeRule(id)
-		title = fmt.Sprintf("Revoke saved-session permission rule %d", id)
+		title = fmt.Sprintf("Revoke saved-session permission rule %d?", id)
+		explanation = "Remove this rule from the saved session."
 	} else {
 		decision, args := nextWord(rest)
 		decision = strings.ToLower(decision)
@@ -117,15 +118,25 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			scope = "\nTarget: " + gateway.SafeLine(target) + "\nArguments: " + gateway.SafeLine(args)
 		}
 		change, err = s.PrepareRule(key, display, decision)
-		title = "Remember " + decision + " for this saved session"
+		title = "Remember " + decision + " for this saved session?"
+		explanation = "Save this rule for future matching calls."
 		if change.RuleID() != 0 {
-			title = fmt.Sprintf("Replace saved-session permission rule %d with %s", change.RuleID(), decision)
+			explanation = fmt.Sprintf("Replace saved-session permission rule %d.", change.RuleID())
 		}
 	}
 	if err != nil {
 		return err
 	}
-	answer, err := t.awaitQuestion(question{ctx: ctx, approval: newApprovalMenu(""), text: title + "\n" + gateway.SafeLine(change.Identity()) + scope, status: title, response: make(chan string, 1)})
+	menu := &approvalMenu{choices: []approvalChoice{{"Confirm", "yes"}, {"Cancel", "no"}}}
+	prefix := "Allow? [y/N] "
+	if t.raw {
+		prefix = "Confirm? "
+	}
+	answer, err := t.awaitQuestion(question{
+		ctx: ctx, approval: menu, prefix: prefix, response: make(chan string, 1),
+		text:   title + "\n" + explanation + "\n" + gateway.SafeLine(change.Identity()) + scope,
+		status: title + " [1] Confirm [2] Cancel",
+	})
 	if err != nil {
 		return err
 	}

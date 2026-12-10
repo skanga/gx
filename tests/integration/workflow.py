@@ -15996,6 +15996,26 @@ saved_results = [m["content"] for m in requests[-1]["messages"] if m["role"] == 
 assert "Installed 1 skill" in saved_results[0], saved_results
 assert "denied" in saved_results[1].lower(), saved_results
 assert not (skill_approval_home / "skills/fallback-workflow").exists()
+# Rule changes have a confirmation picker. Cancel keeps the deny, while
+# confirming revocation removes just the allow after the next restart.
+for rule_id, keys, expected in [(2, b"\x1b[B\r", b"Permission change cancelled."),
+                                (1, b"\r", b"Saved-session permission rule updated.")]:
+    t.send(f"/permissions revoke {rule_id}".encode())
+    t.expect(b"Revoke saved-session permission rule")
+    t.expect("❯ [1] Confirm".encode())
+    t.expect(b"[2] Cancel")
+    os.write(t.fd, keys)
+    t.expect(expected)
+t.close()
+requests.clear()
+steps = [install_first, install_second]
+t = Terminal(resume=True, extra_env=skill_approval_env)
+t.send(b"Check which skill rule remains.")
+t.expect(b"Allow? [y/N]")
+t.send(b"n")
+t.expect(b"Session continued.")
+revoked_results = [m["content"] for m in requests[-1]["messages"] if m["role"] == "tool"][-2:]
+assert "user_denied" in revoked_results[0] and "policy_denied" in revoked_results[1], revoked_results
 t.close()
 
 requests.clear()
