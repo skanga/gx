@@ -27,7 +27,7 @@ func TestReopenedArchiveRows(t *testing.T) {
 		{`{"search":"T5"}`, "", "", "completed", ""},
 	} {
 		id := reopenedID(model.Call{Name: "read_tool_result", Arguments: tc.args})
-		got := reopenedRow(id, tc.status, &session.OpenedRecord{Kind: tc.kind, Target: tc.target})
+		got := ReopenedRow(id, tc.status, &session.OpenedRecord{Kind: tc.kind, Target: tc.target})
 		if got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.args, got, tc.want)
 		}

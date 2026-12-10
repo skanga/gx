@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"gx/internal/session"
 	"gx/internal/syntax"
 	"gx/internal/terminal"
 
@@ -16,6 +17,7 @@ import (
 // An open tool row stays visible while the tool runs. Finish it before writing
 // assistant text or an approval prompt, so both can use native scrollback.
 type askTerminal struct {
+	session       *session.Session
 	out           io.Writer
 	group         askToolGroup
 	painted       string

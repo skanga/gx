@@ -8603,7 +8603,7 @@ shell_handle = json.loads(shell_preview)["full_output_handle"]
 (repo / recall_name).unlink()
 requests.clear()
 steps = [("read_tool_result", {"handle": file_handle, "start_byte": len(f"<path>{recall_name}</path>\n<content>\n1 \t".encode()) + 2, "byte_count": 8}),
-         ("read_tool_result", {"request": {"handle": shell_handle, "query": "xxx"}})]
+         ("read_tool_result", {"request": json.dumps({"handle": shell_handle, "query": "xxx"})})]
 t = Terminal(flags=("ask", "--auto", "--resume", "last", "--no-color", "Recall both saved outputs."),
              first_output=b"gx ask --help", extra_env=recall_env)
 t.expect(b"Read more output from before-restart.txt")
@@ -13377,6 +13377,21 @@ assert "end of complete result" in records[2] and "(no matches)" not in records[
 t.close(terminate=True)
 t = Terminal(True, first_output=b"Re-read 3 earlier results from before compaction")
 t.close(terminate=True)
+
+
+# Ask can reopen the same compacted session and keeps failures visible.
+requests.clear()
+steps = [("read_tool_result", {"handle": "T1"}), ("read_tool_result", {"request": json.dumps({"handle": "M1"})}),
+         ("read_tool_result", {"handle": "T99999"}), ("read_tool_result", {"handle": "L1"})]
+t = Terminal(flags=("ask", "--resume", "last", "--yolo", "--no-color", "Review the archived records."),
+             first_output=b"gx ask --help", extra_env={"TERM": "xterm-256color"})
+t.expect(b"Reopened earlier read of large.txt")
+t.expect(b"Re-reading 2 earlier results")
+t.expect(b"Re-read 2 earlier results from before compaction")
+t.expect(b"Couldn't reopen an earlier tool call")
+t.expect(b"Reopened an earlier summary")
+t.expect(b"Session continued.")
+t.close(finished=True)
 
 requests.clear()
 steps = [("read_tool_result", {"search": "complete result"})]

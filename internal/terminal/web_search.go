@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"gx/internal/model"
+	"gx/internal/workspace"
 )
 
 type searchSite struct{ host, word, name string }
@@ -238,19 +239,12 @@ func (t *Terminal) savedWebQuery(c model.Call) (string, string) {
 	if c.Name != "read_tool_result" || t.Agent == nil || t.Agent.Session == nil {
 		return "", ""
 	}
-	type selector struct{ Handle, Query string }
-	var args struct {
-		selector
-		Request *selector
-	}
-	if json.Unmarshal([]byte(c.Arguments), &args) != nil {
+	args, err := workspace.ParseResultSelector(c)
+	if err != nil {
 		return "", ""
 	}
-	if args.Request != nil {
-		args.selector = *args.Request
-	}
 	q := strings.TrimSpace(args.Query)
-	h := strings.TrimSpace(args.Handle)
+	h := args.Handle
 	if q == "" || !t.Agent.Session.HasGatewayResult(h) {
 		return "", ""
 	}

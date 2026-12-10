@@ -641,7 +641,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		return &Action{Call: call, workspace: w, QuestionArgs: args, Target: call.Name, Routine: true}, nil
 	}
 	if call.Name == "read_tool_result" {
-		req, err := prepareResultRead(call)
+		req, err := ParseResultSelector(call)
 		if err != nil {
 			return nil, err
 		}

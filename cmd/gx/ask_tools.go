@@ -14,6 +14,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/session"
+	"gx/internal/terminal"
 	"gx/internal/workspace"
 
 	"github.com/charmbracelet/x/term"
@@ -106,7 +107,18 @@ func (g *askToolGroup) rows() []askToolRow {
 	var rows []askToolRow
 	keys := make(map[string][]string)
 	names := make(map[[2]string]string)
-	for _, call := range g.calls {
+	for index, call := range g.calls {
+		if call.kind == "archive" {
+			if index > 0 && g.calls[index-1].kind == "archive" && g.calls[index-1].status == "completed" && (call.status == "started" || call.status == "completed") {
+				row := &rows[len(rows)-1]
+				row.count++
+				row.status = call.status
+				row.label = terminal.ReopenedGroupRow(row.count, call.status == "started")
+			} else {
+				rows = append(rows, call)
+			}
+			continue
+		}
 		merged := false
 		for i, r := range rows {
 			if r.kind != call.kind || r.status != "completed" || (call.status != "completed" && call.status != "started") {
@@ -215,7 +227,7 @@ func (r askToolRow) text(width int, color bool) string {
 			unit = "changes"
 		}
 	}
-	if r.count > 1 {
+	if r.count > 1 && r.kind != "archive" {
 		if r.kind == "mcp" {
 			suffix = fmt.Sprintf(" ×%d", r.count)
 		} else {
@@ -270,6 +282,8 @@ func (g *askToolGroup) text(width int, collapsed, color bool) string {
 		}
 		id := [2]string{r.kind, r.key}
 		switch r.kind {
+		case "archive":
+			counts["search"]++
 		case "edit", "read", "search", "session":
 			if r.key == "" || !seen[id] {
 				counts[r.kind]++
@@ -507,12 +521,6 @@ func (t *askTerminal) rememberShellOutput(call model.Call, result string) (shell
 	return shell, true
 }
 
-type askResultSelector struct {
-	Handle, Query string
-	Search        json.RawMessage
-	Request       *askResultSelector
-}
-
 func (t *askTerminal) tool(call model.Call, target, status, result string, edit *session.EditSummary) {
 	label := askToolLabel(call.Name, target)
 	kind, key := "other", call.Name+":"+label
@@ -546,19 +554,29 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 			}
 		}
 	case "read_tool_result":
-		var args askResultSelector
-		if json.Unmarshal([]byte(call.Arguments), &args) == nil {
-			if args.Request != nil {
-				args = *args.Request
+		if args, err := workspace.ParseResultSelector(call); err == nil {
+			if id := session.ArchiveRecordID(args.Handle); id != "" {
+				var record *session.OpenedRecord
+				if status == "completed" && t.session != nil {
+					record = t.session.OpenedToolRecord(call.ID)
+				}
+				if row := terminal.ReopenedRow(id, status, record); row != "" {
+					kind, key, label = "archive", id, row
+					break
+				}
 			}
-			key = strings.TrimSpace(args.Handle)
+			key = args.Handle
 			if args.Query != "" || args.Search != nil {
 				kind, key = "search", call.Name+":"+call.Arguments
-				label = "Searched earlier conversation"
+				verb := "Searched"
+				if status == "started" {
+					verb = "Searching"
+				}
+				label = verb + " earlier conversation"
 				if args.Query != "" {
-					label = "Searched earlier output"
+					label = verb + " earlier output"
 					if source := t.outputSources[strings.TrimSpace(args.Handle)]; source != "" {
-						label = "Searched " + source + " output"
+						label = verb + " " + source + " output"
 					}
 				}
 				if args.Query != "" {
@@ -607,7 +625,7 @@ func (t *askTerminal) tool(call model.Call, target, status, result string, edit 
 				label = fmt.Sprintf("Failed: %s: exit %d", label, shell.ExitCode)
 			}
 		}
-	} else if status != "started" && status != "completed" {
+	} else if status != "started" && status != "completed" && kind != "archive" {
 		actionLabel := label
 		label = "Failed: " + label
 		if status == "denied" || status == "cancelled" || status == "interrupted" {

@@ -587,7 +587,7 @@ func (g *toolGroup) addReopened(row, status string) {
 		g.count("read_tool_result").n++
 		g.reopenedCalls++
 		if g.reopenedCalls > 1 {
-			g.rows[len(g.rows)-1] = fmt.Sprintf("Re-read %d earlier results from before compaction", g.reopenedCalls)
+			g.rows[len(g.rows)-1] = ReopenedGroupRow(g.reopenedCalls, false)
 			return
 		}
 	} else {
@@ -641,9 +641,9 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 			var args struct{ Path string }
 			_ = json.Unmarshal([]byte(c.Arguments), &args)
 			if id := reopenedID(c); id != "" {
-				t.progress.phase = reopenedRow(id, status, nil)
+				t.progress.phase = ReopenedRow(id, status, nil)
 				if n := t.group.reopenedCalls; n > 0 && !t.viewerOpen {
-					t.previewRow(len(t.group.rows)-1, fmt.Sprintf("Re-reading %d earlier results", n+1))
+					t.previewRow(len(t.group.rows)-1, ReopenedGroupRow(n+1, true))
 				}
 			} else if query != "" {
 				t.progress.phase = "Searching web results for " + query
@@ -671,7 +671,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 	}
 	var archiveRow string
 	if id := reopenedID(c); id != "" {
-		if row := reopenedRow(id, status, t.Agent.Session.OpenedToolRecord(c.ID)); row != "" {
+		if row := ReopenedRow(id, status, t.Agent.Session.OpenedToolRecord(c.ID)); row != "" {
 			if t.raw {
 				archiveRow = row
 			} else {

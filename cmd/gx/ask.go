@@ -710,7 +710,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	var display *askTerminal
 	readLine := terminal.NewPromptReader(os.Stdin)
 	if plain && term.IsTerminal(os.Stdout.Fd()) {
-		display = &askTerminal{out: os.Stdout}
+		display = &askTerminal{out: os.Stdout, session: s}
 		display.restoreOutputSources(ops)
 		color := !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
 		var background *bool

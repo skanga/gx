@@ -19,7 +19,8 @@ type ResultSelector struct {
 	Count   *uint64 `json:"byte_count"`
 }
 
-func prepareResultRead(call model.Call) (*ResultSelector, error) {
+// ParseResultSelector decodes the arguments of a saved output read or search.
+func ParseResultSelector(call model.Call) (*ResultSelector, error) {
 	var args map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
 		return nil, errors.New("expected an object for read_tool_result")

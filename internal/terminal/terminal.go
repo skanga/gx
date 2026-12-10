@@ -794,7 +794,7 @@ func (t *Terminal) transcript() {
 			}
 			t.flushGroup()
 			t.print(row + "\n")
-		} else if row := reopenedRow(reopenedID(op.Call), op.Status, op.OpenedRecord); m.Role == "tool" && row != "" {
+		} else if row := ReopenedRow(reopenedID(op.Call), op.Status, op.OpenedRecord); m.Role == "tool" && row != "" {
 			if t.raw {
 				t.mu.Lock()
 				t.group.addReopened(row, op.Status)

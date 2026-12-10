@@ -354,7 +354,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 				add(subagentMessageRow(target, m.Content, op.SubagentStarted))
 			}
 			if id := reopenedID(op.Call); id != "" {
-				if row := reopenedRow(id, op.Status, op.OpenedRecord); row != "" {
+				if row := ReopenedRow(id, op.Status, op.OpenedRecord); row != "" {
 					add(row + " (" + id + ")")
 				}
 			}

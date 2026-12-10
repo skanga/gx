@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"encoding/json"
+	"fmt"
 	"path"
 	"strconv"
 	"strings"
@@ -38,7 +39,16 @@ func reopenedID(c model.Call) string {
 	return session.ArchiveRecordID(args.Handle)
 }
 
-func reopenedRow(id, status string, record *session.OpenedRecord) string {
+// ReopenedGroupRow describes consecutive reads as one terminal row.
+func ReopenedGroupRow(count int, running bool) string {
+	if running {
+		return fmt.Sprintf("Re-reading %d earlier results", count)
+	}
+	return fmt.Sprintf("Re-read %d earlier results from before compaction", count)
+}
+
+// ReopenedRow describes one archive read using the saved call when available.
+func ReopenedRow(id, status string, record *session.OpenedRecord) string {
 	if id == "" {
 		return ""
 	}
