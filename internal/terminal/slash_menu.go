@@ -202,7 +202,7 @@ func (m *slashMenu) update(c *composer) {
 		}
 		return
 	}
-	providerMenu := (name == "/provider" || name == "/login") && c.providerOptions != nil
+	providerMenu := hasArg && (name == "/provider" || name == "/login") && c.providerOptions != nil
 	argumentMenu := modelMenu || effortMenu || copyMenu || hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
@@ -218,7 +218,7 @@ func (m *slashMenu) update(c *composer) {
 	if effortMenu || modelMenu {
 		m.command = spelling
 	}
-	if m.dismissed || !copyMenu && !modelMenu && !effortMenu && c.cursor != len(c.text) {
+	if m.dismissed || !copyMenu && !modelMenu && !effortMenu && !providerMenu && c.cursor != len(c.text) {
 		return
 	}
 	if argumentMenu {
@@ -236,27 +236,27 @@ func (m *slashMenu) update(c *composer) {
 		} else if providerMenu {
 			filter := strings.TrimSpace(arg)
 			names, current := c.providerOptions()
+			provider, rest, hasMethod := pickerArgument(arg)
 			// fx spells the built-in Gateway "vercel". Keep the alias available
 			// when completing it unless that name belongs to a configured connection.
 			gatewayName := "gateway"
 			if c.gatewayMethods && !slices.Contains(names, "vercel") && filter != "" {
-				first, _, _ := strings.Cut(filter, " ")
-				if strings.HasPrefix("vercel", first) {
+				if strings.HasPrefix("vercel", provider) {
 					names = append(slices.Clone(names), "vercel")
 					gatewayName = "vercel"
 				}
 			}
-			if rest, method := strings.CutPrefix(strings.TrimLeft(arg, " "), "google "); method && c.googleMethods {
+			if hasMethod && provider == "google" && c.googleMethods {
 				names = []string{"plan", "api-key"}
 				m.command += " google"
 				current = ""
 				filter = strings.TrimSpace(rest)
-			} else if rest, method := strings.CutPrefix(strings.TrimLeft(arg, " "), gatewayName+" "); method && c.gatewayMethods {
+			} else if hasMethod && provider == gatewayName && c.gatewayMethods {
 				names = []string{"oauth", "api-key"}
 				m.command += " " + gatewayName
 				current = ""
 				filter = strings.TrimSpace(rest)
-				if keys, ok := strings.CutPrefix(strings.TrimLeft(rest, " "), "api-key "); ok {
+				if method, keys, ok := pickerArgument(rest); ok && method == "api-key" {
 					names = c.gatewayKeys
 					current = c.gatewayActiveKey
 					m.command += " api-key"
@@ -585,6 +585,16 @@ func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata boo
 	selected := 1 + m.selected - m.first
 	rows[selected] = palette.Paint("selected_completion", rows[selected])
 	return rows
+}
+
+// pickerArgument keeps a trailing separator significant: it opens the next column.
+func pickerArgument(text string) (token, rest string, separated bool) {
+	text = strings.TrimLeft(text, " \t")
+	i := strings.IndexAny(text, " \t")
+	if i < 0 {
+		return text, "", false
+	}
+	return text[:i], strings.TrimLeft(text[i:], " \t"), true
 }
 
 func (c *composer) atKeyMethod() bool {

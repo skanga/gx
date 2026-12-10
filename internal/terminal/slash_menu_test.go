@@ -248,6 +248,31 @@ func TestProviderArgumentCompletion(t *testing.T) {
 	}
 }
 
+func TestProviderPickerKeepsColumnAcrossCursorAndTokenSpacing(t *testing.T) {
+	c := composer{
+		providerOptions: func() ([]string, string) { return []string{"google", "gateway"}, "google" },
+		googleMethods:   true, gatewayMethods: true, gatewayKeys: []string{"env", "saved"},
+	}
+	for _, command := range []string{"/provider", "/login"} {
+		for _, tc := range []struct{ arg, row string }{
+			{"goo", "google"},
+			{"google\t ap", "api-key"},
+			{"gateway\t oa", "oauth"},
+			{"vercel\t api-key\t sa", "saved"},
+		} {
+			c.set(command + " " + tc.arg)
+			c.cursor--
+			c.slash.update(&c)
+			if len(c.slash.items) != 1 || c.slash.items[0].name != tc.row {
+				t.Fatalf("%q at cursor %d: got %v, want %s", string(c.text), c.cursor, c.slash.items, tc.row)
+			}
+			if !c.slashKey('\t') || !strings.HasSuffix(string(c.text), " "+tc.row) {
+				t.Fatalf("completion did not select %s: %q", tc.row, string(c.text))
+			}
+		}
+	}
+}
+
 func TestConfiguredVercelKeepsItsOwnProviderEntry(t *testing.T) {
 	c := composer{gatewayMethods: true, providerOptions: func() ([]string, string) { return []string{"gateway", "vercel"}, "vercel" }}
 	c.set("/login vercel")

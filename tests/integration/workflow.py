@@ -12388,7 +12388,9 @@ if sys.platform.startswith("linux"):
     picker = Terminal(extra_env=gemini_env)
     for action in ("cancel", "invalid", "inline"):
         if action == "inline":
-            os.write(picker.fd, b"/login google api\t")
+            os.write(picker.fd, b"\x1b[200~/login google\tapi\x1b[201~")
+            picker.expect("❯ api-key".encode())
+            os.write(picker.fd, b"\x1b[D\t")
             picker.expect(b"gx> /login google api-key")
             os.write(picker.fd, b" ")
         else:
