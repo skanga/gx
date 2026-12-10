@@ -136,7 +136,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     stream.write(JSON.stringify(message) + '\n');
     return true;
   }
-  function request(method, params, beforeWrite) {
+  function request(method, params, beforeWrite, onWritten) {
     return new Promise((resolve, reject) => {
       if (ended || stream.writableEnded) throw new Error('gx engine closed');
       const id = ++seq;
@@ -145,7 +145,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         if (!send({ id, method, params }, beforeWrite)) {
           requests.delete(id);
           resolve({ stopReason: 'cancelled', usage: {} });
-        }
+        } else onWritten?.();
       } catch (err) { requests.delete(id); reject(err); }
     });
   }
@@ -561,12 +561,12 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     } else {
       active = turn;
       signal?.addEventListener('abort', cancel, { once: true });
-      function submit(prepared) {
+      function submit(prepared, markReady) {
         const params = { sessionId, prompt: prepared, _meta: { fx: { turnId, continueRecovery: recovery, ...(afterCutoff && { afterCutoff }), ...(rerun.length && { rerun }), ...(journal && { journal: true }), followUp, yieldAt } } };
-        return request('session/prompt', params, () => {
-          // The acp.send observer can cancel before the frame reaches the core.
-          submitted = !controller.signal.aborted;
-          return submitted;
+        // The acp.send observer can cancel before the frame reaches the core.
+        return request('session/prompt', params, () => !controller.signal.aborted, () => {
+          submitted = true;
+          markReady?.(true);
         });
       }
       let reply;
@@ -576,9 +576,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         reply = Promise.resolve().then(() => preparePromptImages(blocks, controller.signal, resizeImage, writeCheckpointImage)).then(prepared => {
           if (coreFailure) throw coreFailure;
           if (!prepared || controller.signal.aborted) return { stopReason: 'cancelled' };
-          const response = submit(prepared);
-          markReady(submitted);
-          return response;
+          return submit(prepared, markReady);
         });
         // Release queued controls after submission or failed preparation.
         reply = reply.then(value => {
@@ -636,6 +634,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
             const written = await promptReady;
             pendingSteers.delete(id);
             pendingSteerBytes -= bytes;
+            if (coreFailure) throw coreFailure;
             if (written instanceof Error) throw written;
             if (written !== true || controller.signal.aborted) throw new Error('no prompt is running');
             if (entry.withdrawn) return { id, withdrawn: true };
@@ -664,11 +663,13 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         }
         const receipt = sentSteers.get(id);
         if (!receipt) return 'already_placed';
-        try { await receipt; } catch { return 'already_placed'; }
-        if (active !== turn || controller.signal.aborted || sentSteers.get(id) !== receipt) return 'already_placed';
+        // Let the core withdraw the steer while its acceptance is still in flight.
         const reply = await request('libfx/withdraw', { sessionId, id });
         if (sentSteers.get(id) === receipt) sentSteers.delete(id);
-        if (journal && reply.result === 'withdrawn') await appendJournal('input_withdrawn', { id });
+        if (journal && reply.result === 'withdrawn') {
+          await receipt;
+          await appendJournal('input_withdrawn', { id });
+        }
         return reply.result;
       },
       [Symbol.asyncIterator]() {

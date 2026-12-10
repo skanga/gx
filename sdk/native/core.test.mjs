@@ -460,12 +460,13 @@ async function editorFixture(t, options = {}) {
   const next = async () => JSON.parse((await frames.next()).value);
   const wire = frame => JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n';
   const send = frame => responses.write(wire(frame));
-  const connected = connectEngine(Duplex.from({ writable: requests, readable: responses }), {
+  const stream = Duplex.from({ writable: requests, readable: responses });
+  const connected = connectEngine(stream, {
     workspace: process.cwd(), ...options,
   });
   send({ id: (await next()).id, result: { agentInfo: {} } });
   send({ id: (await next()).id, result: { sessionId: 'fixture', ...(options.observer && {_meta:{fx:{hooksVersion:1}}}) } });
-  return { engine: await connected, next, send, wire, responses };
+  return { engine: await connected, next, send, wire, responses, stream };
 }
 
 test('a slow turn reader bounds unread output and cancellation releases the pipe', { timeout: 10000 }, async t => {
@@ -1123,4 +1124,53 @@ test('a Blob reader can return a sliced byte view while a steer waits for submis
   await steer;
   send({id: prompt.id, result: {stopReason: 'end_turn'}});
   await turn.result;
+});
+
+test('a failed prompt write rejects queued steering without sending it', async t => {
+  const methods = [];
+  const {engine, stream} = await editorFixture(t, {
+    onEvent(event) {
+      if (event.type === 'acp.send') methods.push(event.message.method);
+    },
+  });
+  const failure = new Error('prompt write failed');
+  stream.write = () => { throw failure; };
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const turn = engine.prompt([{type: 'image', data: new Blob([png], {type: 'image/png'})}]);
+  const steer = turn.steer('Inspect the image');
+  await Promise.all([turn.result, steer].map(pending => assert.rejects(pending, error => error === failure)));
+  assert.deepEqual(methods.slice(2), ['session/prompt']);
+});
+
+test('withdraw reaches the core while steering acceptance is pending', {timeout: 5000}, async t => {
+  const {engine, next, send} = await editorFixture(t);
+  const turn = engine.prompt('Start');
+  const prompt = await next();
+  const steer = turn.steer('Change direction');
+  const offered = await next();
+  const withdrawn = turn.withdraw(steer.id);
+  const withdrawal = await next();
+  assert.equal(withdrawal.method, 'libfx/withdraw');
+  assert.equal(withdrawal.params.id, steer.id);
+  send({id: withdrawal.id, result: {result: 'withdrawn'}});
+  assert.equal(await withdrawn, 'withdrawn');
+  send({id: offered.id, result: {id: steer.id}});
+  assert.deepEqual(await steer, {id: steer.id});
+  send({id: prompt.id, result: {stopReason: 'end_turn'}});
+  await turn.result;
+});
+
+test('steering queued during image preparation enforces count and UTF-8 byte limits', async t => {
+  const {engine} = await editorFixture(t);
+  class HeldBlob extends Blob {
+    arrayBuffer() { return new Promise(() => {}); }
+  }
+  for (const [text, count] of [['x', 64], ['é'.repeat(32768), 16]]) {
+    const turn = engine.prompt([{type: 'image', data: new HeldBlob(['pixels'], {type: 'image/png'})}]);
+    const pending = Array.from({length: count}, () => assert.rejects(turn.steer(text), /no prompt is running/));
+    await assert.rejects(turn.steer(text), /steering queue is full/);
+    turn.cancel();
+    await Promise.all(pending);
+    assert.equal((await turn.result).stopReason, 'cancelled');
+  }
 });
