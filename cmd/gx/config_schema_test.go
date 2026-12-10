@@ -771,7 +771,7 @@ func TestInvalidShortcutInspectionAndRepair(t *testing.T) {
 	}
 }
 
-func TestNumericProfileSettings(t *testing.T) {
+func TestAgentProfileSettings(t *testing.T) {
 	repo, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -793,6 +793,20 @@ func TestNumericProfileSettings(t *testing.T) {
 		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	contextFile := filepath.Join(home, "context.enabled")
+	write(contextFile, "false\n")
+	if got := run("config", "get", "context"); strings.TrimSpace(got) != "false" {
+		t.Fatal(got)
+	}
+	if got := run("config", "set", "context", "true", "--json"); !strings.Contains(got, `"file":"$GX_HOME/settings.json"`) {
+		t.Fatal(got)
+	}
+	if _, err := os.Lstat(contextFile); !os.IsNotExist(err) {
+		t.Fatalf("legacy context file after migration: %v", err)
+	}
+	if got := run("config", "get", "context"); strings.TrimSpace(got) != "true" {
+		t.Fatal(got)
 	}
 	legacy := filepath.Join(home, "max_agent_steps")
 	write(legacy, "11\n")

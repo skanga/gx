@@ -674,20 +674,14 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			if err != nil {
 				return fail("InvalidProjectConfig", err.Error())
 			}
+			valid := op == "list" || profile.ValidProjectAgentSettings(maps.Collect(jsonwire.ObjectFields(settings)))
 			for k, value := range jsonwire.ObjectFields(settings) {
 				if key != "" && key != k {
 					continue
 				}
-				raw := string(value)
 				switch k {
-				case "context":
-					if raw == "true" || raw == "false" {
-						entries = append(entries, configEntry{k, raw == "true", "project", file, "", ""})
-					}
-				case profile.StepSetting, profile.ToolBytesSetting:
-					if n, ok := profile.ParseLimit(k, raw); ok {
-						entries = append(entries, configEntry{k, n, "project", file, "", ""})
-					}
+				case "context", profile.StepSetting, profile.ToolBytesSetting:
+					entries = appendAgentConfigEntry(entries, configEntry{Key: k, Origin: "project", File: file}, value, valid)
 				}
 			}
 		}
@@ -714,7 +708,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			entries = append(entries, configEntry{Key: profile.AutoUpgrade, Value: false, Origin: "env", Variable: "GX_AUTO_UPGRADE"})
 		}
 		if !workspace {
-			for _, k := range []string{"context", "fast_mode", historyKey} {
+			for _, k := range []string{"fast_mode", historyKey} {
 				if key != "" && key != k && !(key == "prompt_history" && k == historyKey) {
 					continue
 				}
@@ -758,16 +752,16 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		if key == "" || profile.NumericSetting(key) {
+		if key == "" || key == "context" || profile.NumericSetting(key) {
 			repo, err := configLaunchDir()
 			if err != nil {
 				return err
 			}
-			limits, err := profile.LimitEntries(root, repo, key, op == "get" && !workspace && !global)
+			agentSettings, err := profile.AgentSettingEntries(root, repo, key, op == "get" && !workspace && !global)
 			if err != nil {
 				return err
 			}
-			for _, l := range limits {
+			for _, l := range agentSettings {
 				if global && l.Origin != "global" || workspace && l.Origin != "workspace" {
 					continue
 				}
@@ -775,7 +769,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				if l.File != profile.SettingsFile {
 					file = filepath.Join(root, l.File)
 				}
-				entries = append(entries, configEntry{Key: l.Key, Value: l.Raw, Origin: l.Origin, File: file, Workspace: l.Workspace})
+				entries = appendAgentConfigEntry(entries, configEntry{Key: l.Key, Origin: l.Origin, File: file, Workspace: l.Workspace}, l.Raw, l.Valid || op == "list" || global || workspace)
 			}
 		}
 		for _, k := range []string{profile.StepSetting, profile.CompactSetting} {
@@ -922,8 +916,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 			entries = effectivePlacementEntries(key, entries, values)
 		}
+		agentSetting := key == "context" || profile.NumericSetting(key)
 		if op == "get" {
-			if len(entries) == 0 {
+			if len(entries) == 0 || agentSetting && !global && !workspace && !slices.ContainsFunc(entries, func(e configEntry) bool { return e.Key == key }) {
 				if key == "theme" || inspected || savedExperiment(key) || workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
@@ -943,7 +938,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				entries = append(entries, configEntry{key, v, "default", "", "", ""})
 			}
-			if inspected && head != "providers" {
+			if inspected && head != "providers" || agentSetting {
 				positions := make(map[string]int)
 				unique := entries[:0]
 				for _, e := range entries {
@@ -999,12 +994,23 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || shortcutKey && len(entries) > 1 || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey && (len(entries) > 1 || e.Key != key) {
+			if op == "list" || agentSetting && (len(entries) > 1 || e.Key != key) || shortcutKey && len(entries) > 1 || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey && (len(entries) > 1 || e.Key != key) {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)
 			switch values := e.Value.(type) {
-			case []string, map[string]any, json.RawMessage:
+			case json.RawMessage:
+				var text string
+				if len(values) > 0 && values[0] == '"' && json.Unmarshal(values, &text) == nil {
+					display = escapeTranscript(text, false)
+				} else {
+					raw, err := json.Marshal(values)
+					if err != nil {
+						return err
+					}
+					display = string(raw)
+				}
+			case []string, map[string]any:
 				raw, err := json.Marshal(values)
 				if err != nil {
 					return err
@@ -1176,7 +1182,10 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			enabled = &v
 			value = v
 		}
-		if soundKey {
+		if key == "context" {
+			file = configSettingsPath(root)
+			changed, err = profile.SaveContext(root, enabled)
+		} else if soundKey {
 			file = filepath.Join(root, profile.SettingsFile)
 			changed, err = profile.SetSoundField(root, strings.TrimPrefix(key, "sound."), enabled)
 		} else if key == historyKey {
@@ -1248,6 +1257,23 @@ func parseConfigLimit(key, raw string) (uint64, error) {
 		hint = "use a whole number from 10 to 80"
 	}
 	return 0, fmt.Errorf("invalid value for %s: %s (%s)", key, raw, hint)
+}
+
+// Config inspection exposes object members even when the setting expects a
+// scalar. Effective reads replace only that setting's own value with its default.
+func appendAgentConfigEntry(entries []configEntry, entry configEntry, raw json.RawMessage, includeValue bool) []configEntry {
+	children := false
+	for key, value := range jsonwire.ObjectFields(raw) {
+		children = true
+		child := entry
+		child.Key += "." + key
+		entries = appendAgentConfigEntry(entries, child, value, true)
+	}
+	if !children && includeValue {
+		entry.Value = raw
+		entries = append(entries, entry)
+	}
+	return entries
 }
 
 type configEntry struct {

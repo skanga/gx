@@ -309,6 +309,30 @@ func TestAskCLI(t *testing.T) {
 		t.Setenv("GX_TEST_CONTEXT", cfg.want)
 		check(invoke("inspect file", 0, "--no-save", "--json"))
 	}
+	// The saved workspace override controls the actual system message. The
+	// following request may override it without changing the settings file.
+	if err := os.MkdirAll(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := json.Marshal(map[string]any{"context": true, "workspaces": map[string]any{workspace: map[string]bool{"context": false}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "settings.json")
+	if err := os.WriteFile(path, doc, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GX_TEST_CONTEXT", "off")
+	check(invoke("inspect file", 0, "--no-save", "--json"))
+	t.Setenv("GX_TEST_CONTEXT", "on")
+	check(invoke("inspect file", 0, "--no-save", "--config", "context=on", "--json"))
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("GX_TEST_CONTEXT", "off")
 	check(invoke("inspect file", 0, "--no-save", "--config", "context=true", "--config", "context=off", "--json"))
 	t.Setenv("GX_TEST_CONTEXT", "on")

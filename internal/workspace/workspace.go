@@ -223,26 +223,23 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 		w.Routing = w.Routing.With(routing)
 	}
 	w.Routing = w.Routing.With(profile.RoutingEnvironment())
-	enabled, set, err := profile.BoolSetting(storage, profile.ContextSetting)
+	entries, err := profile.AgentSettingEntries(storage, primary, "", true)
 	if err != nil {
 		return nil, err
 	}
-	w.OmitInstructions = (!set && string(settings["context"]) == "false") || (set && !enabled)
-	limits, err := profile.LimitEntries(storage, primary, "", true)
-	if err != nil {
-		return nil, err
+	if settings == nil || !profile.ValidProjectAgentSettings(settings) {
+		settings = map[string]json.RawMessage{}
 	}
+	// The compaction threshold can only come from the profile or environment.
+	delete(settings, profile.CompactSetting)
+	for _, e := range entries {
+		if e.Valid {
+			settings[e.Key] = e.Raw
+		}
+	}
+	w.OmitInstructions = string(settings["context"]) == "false"
 	for _, key := range []string{profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting} {
-		var n uint64
-		var set bool
-		if key != profile.CompactSetting {
-			n, set = profile.ParseLimit(key, string(settings[key]))
-		}
-		for _, limit := range limits {
-			if limit.Key == key {
-				n, set = profile.ParseLimit(key, string(limit.Raw))
-			}
-		}
+		n, set := profile.ParseLimit(key, string(settings[key]))
 		if name := profile.LimitEnv(key); name != "" {
 			if override, ok := profile.ParseLimit(key, strings.TrimSpace(os.Getenv(name))); ok {
 				n, set = override, true

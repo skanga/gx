@@ -77,16 +77,50 @@ func legacyLimit(root, key string) (uint64, bool, error) {
 	return 0, false, fmt.Errorf("invalid saved setting %s", key)
 }
 
-var numericKeys = [...]string{StepSetting, ToolBytesSetting, CompactSetting}
+var agentSettingKeys = [...]string{"context", StepSetting, ToolBytesSetting, CompactSetting}
 
-type LimitEntry struct {
-	Key, Origin, File, Workspace string
-	Raw                          json.RawMessage
+func legacyAgentSetting(root, key string) (json.RawMessage, string, error) {
+	if key == "context" {
+		v, set, err := BoolSetting(root, ContextSetting)
+		if !set || err != nil {
+			return nil, ContextSetting, err
+		}
+		return json.RawMessage(strconv.FormatBool(v)), ContextSetting, nil
+	}
+	n, set, err := legacyLimit(root, key)
+	if !set || err != nil {
+		return nil, key, err
+	}
+	return json.RawMessage(strconv.FormatUint(n, 10)), key, nil
 }
 
-// LimitEntries returns global then workspace values. Inspection retains invalid
-// values, while runtime callers skip a layer with invalid numeric settings.
-func LimitEntries(root, repo, key string, effective bool) ([]LimitEntry, error) {
+func validAgentSetting(key, raw string) bool {
+	if key == "context" {
+		return raw == "true" || raw == "false"
+	}
+	_, ok := ParseLimit(key, raw)
+	return ok
+}
+
+// ValidProjectAgentSettings checks the settings a repository may supply for a turn.
+func ValidProjectAgentSettings(fields map[string]json.RawMessage) bool {
+	for _, key := range []string{"context", StepSetting, ToolBytesSetting} {
+		if raw := fields[key]; raw != nil && !validAgentSetting(key, string(raw)) {
+			return false
+		}
+	}
+	return true
+}
+
+type AgentSettingEntry struct {
+	Key, Origin, File, Workspace string
+	Raw                          json.RawMessage
+	Valid                        bool
+}
+
+// AgentSettingEntries returns global then workspace values. Inspection retains invalid
+// values. Valid identifies entries from layers that can configure a turn.
+func AgentSettingEntries(root, repo, key string, effective bool) ([]AgentSettingEntry, error) {
 	read := StoredSettingsJSON
 	if effective {
 		read = SettingsJSON
@@ -102,7 +136,7 @@ func LimitEntries(root, repo, key string, effective bool) ([]LimitEntry, error) 
 		}
 	}
 	repo = WorkspaceKey(doc.Workspaces, repo)
-	var entries []LimitEntry
+	var entries []AgentSettingEntry
 	for _, layer := range []struct {
 		origin, workspace string
 		raw               json.RawMessage
@@ -113,31 +147,33 @@ func LimitEntries(root, repo, key string, effective bool) ([]LimitEntry, error) 
 		seen := map[string]bool{}
 		valid := true
 		for k, v := range jsonwire.ObjectFields(layer.raw) {
-			if !NumericSetting(k) {
+			if k != "context" && !NumericSetting(k) {
 				continue
 			}
 			seen[k] = true
-			if _, ok := ParseLimit(k, string(v)); !ok {
+			if !validAgentSetting(k, string(v)) {
 				valid = false
 			}
 			if key == "" || key == k {
-				entries = append(entries, LimitEntry{Key: k, Raw: v, File: SettingsFile, Origin: layer.origin, Workspace: layer.workspace})
+				entries = append(entries, AgentSettingEntry{Key: k, Raw: v, File: SettingsFile, Origin: layer.origin, Workspace: layer.workspace, Valid: true})
 			}
 		}
-		if effective && !valid {
-			entries = entries[:start]
+		if !valid {
+			for i := start; i < len(entries); i++ {
+				entries[i].Valid = false
+			}
 		}
 		if layer.origin == "global" {
-			for _, k := range numericKeys {
+			for _, k := range agentSettingKeys {
 				if seen[k] || key != "" && key != k {
 					continue
 				}
-				n, set, err := legacyLimit(root, k)
+				raw, file, err := legacyAgentSetting(root, k)
 				if err != nil {
 					return nil, err
 				}
-				if set {
-					entries = append(entries, LimitEntry{Key: k, Raw: json.RawMessage(strconv.FormatUint(n, 10)), File: k, Origin: "global"})
+				if raw != nil {
+					entries = append(entries, AgentSettingEntry{Key: k, Raw: raw, File: file, Origin: "global", Valid: true})
 				}
 			}
 		}
@@ -146,19 +182,32 @@ func LimitEntries(root, repo, key string, effective bool) ([]LimitEntry, error) 
 }
 
 func SaveLimit(root, key string, value *uint64) (bool, error) {
-	path := filepath.Join(root, key)
-	_, legacy, err := legacyLimit(root, key)
+	if value == nil {
+		return saveAgentSetting(root, key, nil)
+	}
+	return saveAgentSetting(root, key, json.Number(strconv.FormatUint(*value, 10)))
+}
+
+func SaveContext(root string, value *bool) (bool, error) {
+	if value == nil {
+		return saveAgentSetting(root, "context", nil)
+	}
+	return saveAgentSetting(root, "context", *value)
+}
+
+func saveAgentSetting(root, key string, value any) (bool, error) {
+	legacy, file, err := legacyAgentSetting(root, key)
 	if err != nil {
 		return false, err
 	}
-	if legacy {
-		// Coordinate the migration with versions that still write the sidecar.
+	path := filepath.Join(root, file)
+	if legacy != nil {
 		lock, err := filelock.Try(path + ".lock")
 		if err != nil {
 			return false, err
 		}
 		defer lock.Close()
-		_, legacy, err = legacyLimit(root, key)
+		legacy, _, err = legacyAgentSetting(root, key)
 		if err != nil {
 			return false, err
 		}
@@ -167,7 +216,7 @@ func SaveLimit(root, key string, value *uint64) (bool, error) {
 		if err := os.Remove(path); err != nil {
 			return err
 		}
-		legacy = false
+		legacy = nil
 		return filelock.SyncDir(root)
 	}
 	changed, err := editSettings(root, nil, value != nil, func(doc map[string]any) (bool, error) {
@@ -177,21 +226,20 @@ func SaveLimit(root, key string, value *uint64) (bool, error) {
 		if value == nil {
 			delete(doc, key)
 		} else {
-			number := json.Number(strconv.FormatUint(*value, 10))
-			doc[key] = number
-			changed = old != number || migrated
+			doc[key] = value
+			changed = old != value || migrated
 		}
-		for _, k := range numericKeys {
+		for _, k := range agentSettingKeys {
 			if v, exists := doc[k]; exists {
-				number, _ := v.(json.Number)
-				if _, ok := ParseLimit(k, number.String()); !ok {
+				encoded, err := json.Marshal(v)
+				if err != nil || !validAgentSetting(k, string(encoded)) {
 					return false, ErrInvalidSettingsFormat
 				}
 			}
 		}
 		// Removing a shadowed legacy file first keeps its old value from
 		// reappearing if the process exits just after committing the JSON.
-		if value == nil && exists && legacy {
+		if value == nil && exists && legacy != nil {
 			if err := removeLegacy(); err != nil {
 				return false, err
 			}
@@ -201,7 +249,7 @@ func SaveLimit(root, key string, value *uint64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if legacy {
+	if legacy != nil {
 		return true, removeLegacy()
 	}
 	return changed, nil
