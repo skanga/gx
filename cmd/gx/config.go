@@ -1038,10 +1038,21 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			changed, err = profile.SetBoolSetting(root, name, enabled)
 		}
 	}
-	if experimentalKey && errors.Is(err, profile.ErrInvalidSettingsFormat) {
-		msg := fmt.Sprintf("failed to save %s: it isn't valid JSON; fix it or move it aside", configSettingsPath(root))
+	var code, reason string
+	switch {
+	case errors.Is(err, profile.ErrInvalidSettingsFormat):
+		code, reason = "InvalidSettingsFormat", "it isn't valid JSON; fix it or move it aside"
+	case errors.Is(err, profile.ErrSettingsPrimaryTooLarge):
+		code, reason = "SettingsPrimaryTooLarge", "it is larger than 64 KiB; remove settings you no longer use"
+	case errors.Is(err, profile.ErrUnsafeSettingsPath):
+		code, reason = "DurablePathUnsafe", "gx keeps settings only in a regular file in a folder it owns, not through a symlink or a hard link"
+	case errors.Is(err, profile.ErrSettingsTooLarge):
+		code, reason = "SettingsTooLarge", "SettingsTooLarge"
+	}
+	if code != "" {
+		msg := fmt.Sprintf("failed to save %s: %s", configSettingsPath(root), reason)
 		if asJSON {
-			if err := json.NewEncoder(out).Encode(map[string]string{"kind": "config", "error": msg, "code": "InvalidSettingsFormat"}); err != nil {
+			if err := json.NewEncoder(out).Encode(map[string]string{"kind": "config", "error": msg, "code": code}); err != nil {
 				return err
 			}
 			return errReported

@@ -2,6 +2,7 @@ package profile
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -57,5 +58,47 @@ func TestSettingsBackupRetention(t *testing.T) {
 	slices.Sort(sequences)
 	if !slices.Equal(sequences, []int{4, 5, 6, 7, 8}) {
 		t.Fatal(sequences)
+	}
+}
+
+func TestMalformedSettingsCopies(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, SettingsFile)
+	value := true
+	save := func(data []byte, want error) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			changed, err := SetJSONBoolSetting(root, SessionTitles, &value)
+			if changed || !errors.Is(err, want) {
+				t.Fatal(changed, err)
+			}
+		}
+		current, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(current, data) {
+			t.Fatal("primary changed", err)
+		}
+	}
+	for _, data := range []string{"", "[", `{"x":[{"a":1,"a":2}]}`, `{"text":"\ud800"}`, "[]", "null", "7"} {
+		save([]byte(data), ErrInvalidSettingsFormat)
+	}
+	save(bytes.Repeat([]byte("x"), maxSettingsBytes+1), ErrSettingsPrimaryTooLarge)
+	matches, err := filepath.Glob(filepath.Join(root, "backups", "settings.json.corrupt.*"))
+	if err != nil || len(matches) != 3 {
+		t.Fatal(matches, err)
+	}
+	var recovered []string
+	for _, p := range matches {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recovered = append(recovered, string(data))
+	}
+	slices.Sort(recovered)
+	if !slices.Equal(recovered, []string{"7", "[]", "null"}) {
+		t.Fatal(recovered)
 	}
 }

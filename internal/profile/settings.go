@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/jsonwire"
 	"gx/internal/model"
+	"gx/internal/safepath"
 )
 
 const HistorySetting = "prompt-history.enabled"
@@ -364,6 +366,12 @@ const HooksSetting = "experimental.hooks"
 const WorkspaceCaptureSetting = "experimental.workspace_capture"
 const MonitorSetting = "experimental.monitor"
 
+const maxSettingsBytes = 64 * 1024
+
+var ErrUnsafeSettingsPath = errors.New("unsafe settings file")
+var ErrSettingsPrimaryTooLarge = errors.New("settings file exceeds 64 KiB")
+var ErrSettingsTooLarge = errors.New("updated settings exceed 64 KiB")
+
 var ErrInvalidSettingsFormat = errors.New("invalid settings format")
 
 type ExperimentalLayer struct {
@@ -683,25 +691,51 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 	obj := map[string]any{}
 	info, err := os.Lstat(path)
 	if err == nil {
-		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			return false, fmt.Errorf("invalid settings file %s: %w", path, ErrInvalidSettingsFormat)
+		if info.Size() > maxSettingsBytes && info.Mode().IsRegular() {
+			return false, ErrSettingsPrimaryTooLarge
 		}
-		f, err := os.Open(path)
+		if !info.Mode().IsRegular() {
+			return false, ErrUnsafeSettingsPath
+		}
+		// Read the same checked file for parsing and backup. Resolve the
+		// profile directory separately so the settings entry cannot be a link.
+		canonical, err := filepath.EvalSymlinks(root)
 		if err != nil {
 			return false, err
 		}
-		data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+		canonical, err = filepath.Abs(canonical)
+		if err != nil {
+			return false, err
+		}
+		primary := filepath.Join(canonical, SettingsFile)
+		f, err := safepath.OpenSessionFile(primary)
+		if errors.Is(err, os.ErrInvalid) {
+			// Some Go ports cannot report hard-link counts.
+			f, err = safepath.Open(primary, false)
+		}
+		if err != nil {
+			if errors.Is(err, os.ErrPermission) {
+				return false, err
+			}
+			return false, fmt.Errorf("%w: %v", ErrUnsafeSettingsPath, err)
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxSettingsBytes+1))
 		f.Close()
 		if err != nil {
 			return false, err
 		}
-		if len(data) > 1<<20 || !json.Valid(data) {
+		if len(data) > maxSettingsBytes {
+			return false, ErrSettingsPrimaryTooLarge
+		}
+		if !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), len(data)) {
+			_ = copySettings(root, "corrupt", data, 3)
 			return false, fmt.Errorf("invalid settings file %s: %w", path, ErrInvalidSettingsFormat)
 		}
 		original = data
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.UseNumber()
 		if err := dec.Decode(&obj); err != nil || obj == nil {
+			_ = copySettings(root, "corrupt", data, 3)
 			return false, fmt.Errorf("invalid settings file %s: %w", path, ErrInvalidSettingsFormat)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -731,11 +765,17 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 	if err != nil {
 		return false, err
 	}
-	if len(data)+1 > 1<<20 {
-		return false, errors.New("settings file exceeds size limit")
+	if len(data)+1 > maxSettingsBytes {
+		data, err = json.Marshal(obj)
+		if err != nil {
+			return false, err
+		}
+		if len(data)+1 > maxSettingsBytes {
+			return false, ErrSettingsTooLarge
+		}
 	}
 	if original != nil {
-		_ = backupSettings(root, original)
+		_ = copySettings(root, "backup", original, 5)
 	} // Ordinary backups are best effort, as in fx.
 	err = replaceFile(path, append(data, '\n'))
 	return err == nil, err
