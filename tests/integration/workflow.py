@@ -8921,6 +8921,29 @@ t.expect(b"gx> keep drafXt")
 t.close(terminate=True)
 assert configure("unset", "shortcuts.ctrl+f")["changed"]
 
+def check_shortcut_routes():
+    state = tmp / "shortcut-routes"
+    state.mkdir()
+    keys = {"f5": "/stats", "f6": "/sound off", "f7": "/ultrafast always", "ctrl+j": "/stats"}
+    (state / "settings.json").write_text(json.dumps({"shortcuts": keys}))
+    t = Terminal(extra_env={"GX_HOME": str(state)})
+    os.write(t.fd, b"kept draft\x1b[15~")
+    t.expect(b"* stats: ansi_bytes=")
+    t.expect(b"gx> kept draft")
+    os.write(t.fd, b"\x1b[17~")
+    t.expect(b"Clear the draft")
+    t.expect(b"gx> kept draft")
+    os.write(t.fd, b"\x15\x1b[17~")
+    t.expect(b"gx> /sound off")
+    os.write(t.fd, b"\x15\x1b[18~")
+    t.expect(b"gx> /ultrafast always")
+    os.write(t.fd, b"\x15\x1b[106;5u")
+    t.expect(b"* stats: ansi_bytes=")
+    t.expect(b"gx> ")
+    t.close(terminate=True)
+
+check_shortcut_routes()
+
 # A profile chord opens the picker without consuming the draft. A preset
 # loaded at turn end changes all three model options on the next request.
 assert configure("set", "shortcuts.f8", "/credits")["changed"]

@@ -191,7 +191,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 			continue
 		}
 		ev := inputEvent{key: key(r)}
-		if r >= 1 && r <= 26 && r != 8 && r != 9 && r != 13 {
+		if r >= 1 && r <= 26 && r != 8 && r != 9 && r != 10 && r != 13 {
 			ev.chord = "ctrl+" + string('a'+r-1)
 		}
 		if !send(ev) {

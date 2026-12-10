@@ -126,6 +126,10 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	} else {
 		d.add("Config", "config", "ok", "configuration loaded", "")
 	}
+	if issue := shortcutDiagnostic(storage); issue != "" {
+		file := configSettingsPath(storage)
+		d.add("Config", "config", "warn", file+": "+issue, "fix or remove "+file+", then run gx doctor again")
+	}
 	d.checkHooks(storage)
 	for _, theme := range profile.ThemeCatalog(storage) {
 		if theme.Diagnostic != "" {

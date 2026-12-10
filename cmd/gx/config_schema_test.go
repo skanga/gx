@@ -718,3 +718,38 @@ func TestRetiredSkillSetting(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestInvalidShortcutInspectionAndRepair(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	settings := `{"theme":"light","shortcuts":{"ctrl+u":"/permissions ask","Alt+M":"/model","F8":{"provider":"codex","model":"sample","effort":"high","fast_mode":false}}}`
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(code int, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "config"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_DISABLE_KEYCHAIN=1")
+		out, _ := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code {
+			t.Fatalf("%v: %v %s", args, cmd.ProcessState, out)
+		}
+		return string(out)
+	}
+	if out := run(0, "get", "theme"); !strings.Contains(out, "key=shortcuts.ctrl+u") || !strings.HasSuffix(out, "light\n") {
+		t.Fatal(out)
+	}
+	if out := run(1, "get", "shortcuts.alt+m", "--json"); !strings.Contains(out, "ConfigKeyNotSet") {
+		t.Fatal(out)
+	}
+	if out := run(0, "list", "--json"); !strings.Contains(out, "shortcuts.Alt+M") || !strings.Contains(out, "/permissions ask") {
+		t.Fatal(out)
+	}
+	if out := run(0, "get", "shortcuts.f8", "--global"); out != "shortcuts.F8.provider=codex\nshortcuts.F8.model=sample\nshortcuts.F8.effort=high\nshortcuts.F8.fast_mode=false\n" {
+		t.Fatal(out)
+	}
+	run(0, "unset", "shortcuts.ctrl+u")
+	if out := run(0, "get", "shortcuts.alt+m"); out != "/model\n" {
+		t.Fatal(out)
+	}
+}

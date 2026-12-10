@@ -111,6 +111,9 @@ func storedConfigEntries(root, key string, global, workspace, effective bool) ([
 				continue
 			}
 
+			if name == "shortcuts" {
+				continue
+			}
 			if slices.Contains(refusedKeys, name) {
 				add(name, value)
 				continue
@@ -657,27 +660,11 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 		}
 		if !workspace && (key == "" || shortcutKey) {
-			bindings, err := profile.Shortcuts(root)
-			if err != nil && shortcutKey {
-				return fail("InvalidConfigValue", err.Error())
+			rows, err := shortcutConfigEntries(root, chord, field, op == "get" && !global)
+			if err != nil {
+				return err
 			}
-			for _, k := range slices.Sorted(maps.Keys(bindings)) {
-				if chord != "" && k != chord {
-					continue
-				}
-				v := bindings[k]
-				full := "shortcuts." + k
-				if field != "" {
-					preset, _ := v.(map[string]any)
-					var found bool
-					v, found = preset[field]
-					if !found {
-						continue
-					}
-					full += "." + field
-				}
-				entries = append(entries, configEntry{Key: full, Value: v, Origin: "global", File: filepath.Join(root, profile.SettingsFile)})
-			}
+			entries = append(entries, rows...)
 		}
 		if !global && !workspace && (key == "" || key == "context" || profile.NumericSetting(key)) {
 			settings, file, err := profile.ProjectSettings(".")
@@ -945,7 +932,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					}
 				}
 				entries = unique
-			} else if head == "providers" || key == "prompt_history" || experimentalKey || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey {
+			} else if head == "providers" || shortcutKey || key == "prompt_history" || experimentalKey || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -989,7 +976,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey && (len(entries) > 1 || e.Key != key) {
+			if op == "list" || shortcutKey && len(entries) > 1 || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey && (len(entries) > 1 || e.Key != key) {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"os"
@@ -99,6 +100,9 @@ func warnSettings(prefix, storage string) {
 	if profile.RetiredSkillSettingActive(storage, ".") {
 		fmt.Fprintln(os.Stderr, prefix+" config user:", profile.RetiredSkillDiagnostic)
 	}
+	if issue := shortcutDiagnostic(storage); issue != "" {
+		fmt.Fprintln(os.Stderr, prefix+" config user:", issue)
+	}
 	raw, file, _ := profile.ProjectSettingsJSON(".")
 	for key := range objectFields(raw) {
 		if projectSettingFix(key, file) != "" {
@@ -178,4 +182,68 @@ func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorks
 		}
 	}
 	return found, ignored
+}
+
+func shortcutDiagnostic(storage string) string {
+	_, err := profile.Shortcuts(storage)
+	var problem *profile.ShortcutProblem
+	if errors.As(err, &problem) {
+		return escapeTranscript(problem.Error(), false)
+	}
+	return ""
+}
+
+// Keep the saved spelling and order on display. Compare chords by identity,
+// including when the key name itself is punctuation.
+func shortcutConfigEntries(storage, chord, field string, effective bool) ([]configEntry, error) {
+	read := profile.StoredSettingsJSON
+	if effective {
+		_, err := profile.Shortcuts(storage)
+		var problem *profile.ShortcutProblem
+		if errors.As(err, &problem) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		read = profile.SettingsJSON
+	}
+	raw, err := read(storage)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	var doc struct{ Shortcuts json.RawMessage }
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	var entries []configEntry
+	add := func(key string, raw json.RawMessage) {
+		var value any = raw
+		if len(raw) > 0 && raw[0] == '"' {
+			var text string
+			if json.Unmarshal(raw, &text) == nil {
+				value = text
+			}
+		}
+		entries = append(entries, configEntry{Key: key, Value: value, Origin: "global", File: configSettingsPath(storage)})
+	}
+	for name, value := range objectFields(doc.Shortcuts) {
+		if chord != "" {
+			canonical, err := profile.ShortcutChord(name)
+			if err != nil || canonical != chord {
+				continue
+			}
+		}
+		key := "shortcuts." + name
+		if len(value) > 0 && value[0] == '{' {
+			for prop, val := range objectFields(value) {
+				if field == "" || prop == field {
+					add(key+"."+prop, val)
+				}
+			}
+		} else if field == "" {
+			add(key, value)
+		}
+	}
+	return entries, nil
 }

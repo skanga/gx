@@ -1798,7 +1798,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if len(shortcuts) > 0 {
 				outcome = "your previous shortcuts stay active"
 			}
-			t.print("invalid_shortcuts: " + gateway.SafeLine(err.Error()) + "; " + outcome + "\n")
+			t.print(gateway.SafeLine(err.Error()) + "; " + outcome + "\n")
 			return
 		}
 		lastShortcutIssue = ""
@@ -4001,7 +4001,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			action := shortcuts[ev.chord]
 			composerFocused := waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 && !usage.open &&
 				input.files == nil && input.inline == nil && len(input.slash.items) == 0 && len(input.workspaceActions) == 0
-			canDispatch := client != nil && clipboard.result == nil && wireClipboard.timer == nil && (done == nil || workingTurn && action == "/version")
+			canDispatch := client != nil && clipboard.result == nil && wireClipboard.timer == nil && (done == nil || workingTurn && (action == "/version" || action == "/stats"))
 			if action != nil && composerFocused && canDispatch {
 				disarmExit()
 				disarmEscape()
@@ -4020,36 +4020,29 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 					continue
 				case string:
-					if action == "/version" {
-						t.command(action)
-						t.draw(prefix, &input)
-						continue
-					}
-					if action == "/model" {
+					switch profile.ShortcutCommandRoute(action) {
+					case profile.ShortcutCatalog:
 						ev = inputEvent{key: 16}
-					} else {
-						head, _, args := strings.Cut(action, " ")
-						switch head {
-						case "/sound", "/fast", "/ultrafast", "/status", "/usage", "/help":
-							shortcutCommand = true
-						case "/effort":
-							shortcutCommand = args
-						}
-						if !shortcutCommand {
-							switch head {
-							case "/model", "/effort", "/credits", "/balance", "/statusline":
-								if len(input.text) > 0 || len(t.images) > 0 || input.draft.visible != "" {
-									t.print("Clear the draft to use this shortcut.\n")
-								} else {
-									input.set(action)
-								}
-							default:
-								t.print("Shortcut command is unavailable in gx: " + head + "\n")
-							}
+					case profile.ShortcutRun:
+						if action == "/version" || action == "/stats" {
+							t.command(action)
 							t.draw(prefix, &input)
 							continue
 						}
+						shortcutCommand = true
 						ev = inputEvent{line: action, submit: true}
+					case profile.ShortcutPreview:
+						if len(input.text) > 0 || len(t.images) > 0 || input.draft.visible != "" {
+							t.print("Clear the draft to use this shortcut.\n")
+						} else {
+							input.set(action)
+						}
+						t.draw(prefix, &input)
+						continue
+					default:
+						t.print("This command is unavailable from shortcuts.\n")
+						t.draw(prefix, &input)
+						continue
 					}
 				}
 			}
