@@ -52,7 +52,7 @@ type sessionPicker struct {
 	childSpeed                           string
 }
 
-func (t *Terminal) openResumePicker() *sessionPicker {
+func (t *Terminal) openResumePicker(allWorkspaces bool) *sessionPicker {
 	p := &sessionPicker{label: "Resume", localRows: []pickerItem{}}
 	rows, err := session.AllSummaries(t.Storage, t.Repo)
 	if err != nil {
@@ -76,13 +76,21 @@ func (t *Terminal) openResumePicker() *sessionPicker {
 		item.search += " " + strings.ToLower(s.Workspace)
 		p.globalRows = append(p.globalRows, item)
 	}
+	p.allWorkspaces = allWorkspaces
 	p.all = p.localRows
-	if len(p.globalRows) == 0 && t.Agent.Session.TranscriptPath() != "" {
+	if allWorkspaces {
+		p.all = p.globalRows
+	}
+	if !allWorkspaces && len(p.globalRows) == 0 && t.Agent.Session.TranscriptPath() != "" {
 		t.print("No earlier session in this repository.\n")
 		return nil
 	}
 	p.items = p.all
-	t.print("Resume a session. Current workspace. Tab for all workspaces, type to filter, Enter to resume, Esc or Ctrl-C to cancel.\n")
+	scope := "Current workspace. Tab for all workspaces"
+	if allWorkspaces {
+		scope = "All workspaces. Tab for current workspace"
+	}
+	t.print("Resume a session. " + scope + ", type to filter, Enter to resume, Esc or Ctrl-C to cancel.\n")
 	p.showRows(t)
 	return p
 }

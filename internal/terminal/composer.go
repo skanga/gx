@@ -54,6 +54,9 @@ const (
 	selectParagraphDown
 	insertNewline
 	continueLine
+	copySelection
+	cutSelection
+	openAllSessions
 )
 
 type boundSkill struct {
@@ -199,6 +202,17 @@ func (c *composer) draftKey(k key) key {
 }
 
 func (c *composer) edit(k key) {
+	if k == copySelection || k == cutSelection {
+		start, end := c.selectedRange()
+		if start == end || !writeClipboard(string(c.text[start:end])) {
+			return
+		}
+		if k == cutSelection {
+			c.autoSpaceCursor = 0
+			c.replaceText(start, end, nil, start)
+		}
+		return
+	}
 	motion, extend := selectionMotion[k]
 	if extend {
 		if !c.selecting {

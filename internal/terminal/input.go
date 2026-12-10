@@ -131,10 +131,16 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 					return
 				}
 			case "\x1b[M":
-				// X10 sends three mouse bytes after its CSI final.
+				// X10 encodes the button and two coordinates as raw bytes.
 				source.timed = true
-				_, _ = reader.Discard(3)
+				var report [3]byte
+				_, err := io.ReadFull(reader, report[:])
 				source.timed = false
+				if err == nil && report[0] >= 32 {
+					if k := wheelKey(int(report[0]) - 32); k != 0 && !send(inputEvent{key: k}) {
+						return
+					}
+				}
 			case "\x1b[200~":
 				source.timed = true
 				event, err := readPaste(reader)
@@ -158,15 +164,9 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 					if !send(inputEvent{wire: &clipboardWireEvent{mode: true, supported: rest[0] >= '1' && rest[0] <= '3'}}) {
 						return
 					}
-				} else if strings.HasPrefix(esc, "\x1b[<64;") || strings.HasPrefix(esc, "\x1b[<65;") {
-					if strings.HasSuffix(esc, "M") {
-						k := wheelUp
-						if strings.HasPrefix(esc, "\x1b[<65;") {
-							k = wheelDown
-						}
-						if !send(inputEvent{key: k}) {
-							return
-						}
+				} else if report, ok := strings.CutPrefix(esc, "\x1b[<"); ok {
+					if k := sgrWheelKey(report); k != 0 && !send(inputEvent{key: k}) {
+						return
 					}
 				} else if k, ok := escapeKeys[esc]; ok {
 					chord, _ := shortcutReport(esc)
@@ -301,6 +301,45 @@ func (ev inputEvent) pickerKey() key {
 }
 
 // A keyboard report with no binding still ends a pending double press.
+func wheelKey(button int) key {
+	if button&64 != 0 {
+		switch button & 3 {
+		case 0:
+			return wheelUp
+		case 1:
+			return wheelDown
+		}
+	}
+	return 0
+}
+
+func sgrWheelKey(report string) key {
+	fields, press := strings.CutSuffix(report, "M")
+	if !press || len(report) > 18 {
+		return 0
+	}
+	parts := strings.Split(fields, ";")
+	if len(parts) != 3 {
+		return 0
+	}
+	var button int
+	for i, field := range parts {
+		var value int
+		for _, digit := range field {
+			if digit < '0' || digit > '9' {
+				return 0
+			}
+			value = min(65535, value*10+int(digit-'0'))
+		}
+		if i == 0 {
+			button = value
+		} else if value == 0 {
+			return 0
+		}
+	}
+	return wheelKey(button)
+}
+
 func escapeKeyReport(sequence string) (inputEvent, bool) {
 	if len(sequence) == 2 && sequence[1] >= 32 && sequence[1] < 127 {
 		return inputEvent{ignoredKey: true}, true
@@ -422,8 +461,12 @@ func reportedTextKey(code, mods uint64) key {
 				return redoEdit
 			}
 			return 31
-		case 'c', 'x', 'r':
-			return 0
+		case 'c':
+			return copySelection
+		case 'x':
+			return cutSelection
+		case 'r':
+			return openAllSessions
 		}
 	}
 	if mods&5 == 5 {

@@ -3067,6 +3067,8 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         t.expect(b"Reasoning effort: minimal")
         t.send(b"/effort")
         t.expect(b"Effort [2/3]> ")
+        os.write(t.fd, b"min\x1b[114;9u")
+        t.expect(b"All workspaces. Tab for current workspace")
         os.write(t.fd, b"\x03")
         t.expect(b"gx> ")
         os.write(t.fd, b"\x14")
@@ -4779,7 +4781,8 @@ t.expect(b"press Ctrl+C again to exit")
 t.expect(b"gx> ")  # Expiry redraws the empty composer.
 os.write(t.fd, b"\x03")
 t.expect(b"press Ctrl+C again to exit")
-os.write(t.fd, b"\x03")
+# Scrolling outside a viewer leaves the armed exit gesture intact.
+os.write(t.fd, b"\x1b[<65;4;7M\x1b[M\x60!!\x03")
 t.close(finished=True)
 
 # A running shell finishes exactly once. Up takes back a pending steer so only
@@ -6281,6 +6284,31 @@ if sys.platform.startswith("linux") or sys.platform == "darwin":
     copy_env = {"PATH": str(copy_bin) + os.pathsep + os.environ["PATH"], "GX_COPY_CAPTURE": str(capture)}
     steps = []
     t = Terminal(extra_env=copy_env)
+    # Select one grapheme in a draft with an emoji and a combining mark.
+    draft = "pre 🇺🇸 e\u0301"
+    os.write(t.fd, draft.encode() + b"\x1b[1;2D\x1b[99;9u")
+    t.wait_for(lambda: capture.exists() and capture.read_bytes() == "e\u0301".encode(), "copied grapheme")
+    os.write(t.fd, b"\x1b[27;9;120~")
+    t.expect(b"gx> pre " + "🇺🇸 ".encode())
+    os.write(t.fd, b"\x1f!\r")
+    t.expect(b"Session continued.")
+    assert requests[-1]["messages"][-1]["content"] == "pre 🇺🇸 !e\u0301"
+    t.expect(b"gx> ")
+
+    # The clipboard gets the editable paste marker. Undoing a cut restores
+    # the marker and its original payload in the submitted prompt.
+    payload = b"X" * 1002
+    os.write(t.fd, b"\x1b[200~" + payload + b"\x1b[201~")
+    t.expect(b"[Pasted text #1")
+    os.write(t.fd, b"\x1b[97;9u\x1b[120;9u")
+    t.wait_for(lambda: capture.read_bytes().startswith(b"[Pasted text #1"), "cut paste marker")
+    os.write(t.fd, b"\x1f\r")
+    t.expect(b"Session continued.")
+    assert requests[-1]["messages"][-1]["content"] == payload.decode()
+    t.expect(b"gx> ")
+    selection_session = t.status(2, True)
+    t.close(terminate=True)
+    t = Terminal(extra_env=copy_env)
     t.send(b"/copy")
     t.expect(b"No assistant reply to copy.")
     t.expect(b"gx> ")
@@ -6305,11 +6333,56 @@ if sys.platform.startswith("linux") or sys.platform == "darwin":
     t.send(b"/copy missing_xyz")
     t.expect(b"Copy target not found.")
     t.expect(b"gx> ")
-    helper.write_text("#!/bin/sh\nexit 1\n")
+    working_helper = helper.read_text()
+    helper.write_text('#!/bin/sh\ntouch "$GX_COPY_CAPTURE.failed"\nexit 1\n')
     t.send(b"/copy all")
     t.expect(b"Failed to copy to clipboard.")
     t.expect(b"gx> ")
+    failure = Path(str(capture) + ".failed")
+    failure.unlink()
+    # Retry the copy after a failed cut. The helper must still receive the
+    # selected character, and typing at the end must keep the original text.
+    os.write(t.fd, b"keepXYZ\x1b[1;2D\x1b[120;9u")
+    t.wait_for(failure.exists, "failed cut")
+    helper.write_text(working_helper)
+    os.write(t.fd, b"\x1b[99;9u")
+    t.wait_for(lambda: capture.read_bytes() == b"Z", "selection preserved after failed cut")
+    os.write(t.fd, b"\x1b[CQ\r")
+    t.expect(b"Session continued.")
+    assert requests[-1]["messages"][-1]["content"] == "keepXYZQ"
+    t.expect(b"gx> ")
     t.close()
+
+    # Open the all-workspaces picker from a different repository. The
+    # shortcut preserves a draft and yields the keyboard to an open dialog.
+    other = repo.parent / "super-r-workspace"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=other, check=True)
+    t = Terminal(extra_env=copy_env, workdir=other)
+    try:
+        os.write(t.fd, b"draft\x1b[114;9u")
+        t.expect(b"Submit or clear the draft")
+        t.expect(b"gx> draft")
+        os.write(t.fd, b"\x15")
+        t.send(b"/help")
+        t.expect(b"esc close")
+        os.write(t.fd, b"\x1b[114;9u")
+        os.write(t.fd, b"\x1b")
+        t.expect(b"enter open")
+        os.write(t.fd, b"\x1b")
+        t.expect(b"gx> ")
+        os.write(t.fd, b"\x1b[27;9;114~")
+        t.expect(b"All workspaces. Tab for current workspace")
+        os.write(t.fd, b"\t")
+        t.expect(b"Current workspace")
+        t.expect(b"Resume [0/0]> ")
+        os.write(t.fd, b"\x1b[114;9u")
+        t.expect(b"All workspaces. Tab for current workspace")
+        t.send(selection_session.encode())
+        t.expect(b"Resumed ")
+        t.expect("pre 🇺🇸 !e\u0301".encode())
+    finally:
+        t.close(terminate=True)
 
 # /undo consumes only successful file operations from the open session.
 undo_file = repo / "undo-fixture.txt"
@@ -11947,6 +12020,19 @@ assert re.search(rb"Read the viewer fixture\.\x1b\[0m\r\n  [A-Z][a-z]{2} [0-9]{1
 t.expect(b"viewer-line-00")
 os.write(t.fd, b"\x1b[6~")
 t.expect(b"viewer-line-35")
+# Both mouse protocols scroll the same three rows as the arrow keys.
+t.expect(b"Esc close")
+def scroll_viewer(report):
+    os.write(t.fd, report)
+    t.expect(b"Full transcript")
+    t.expect(b"Esc close")
+    return re.findall(rb"viewer-line-\d+", t.output.rsplit(b"Full transcript", 1)[1])
+
+arrow_up = scroll_viewer(b"\x1b[A")
+arrow_down = scroll_viewer(b"\x1b[B")
+assert arrow_up and arrow_down and arrow_up != arrow_down
+assert scroll_viewer(b"\x1b[M\x60\xff\xe0") == arrow_up
+assert scroll_viewer(b"\x1b[<81;20;8M") == arrow_down
 fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 50, 0, 0))
 t.expect(b"Full transcript")
 os.write(t.fd, b"\x1b")

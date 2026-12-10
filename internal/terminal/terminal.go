@@ -1874,7 +1874,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var workspacePicker *workspaceMenu
 	var picker *sessionPicker
 	if t.PickSession {
-		picker = t.openResumePicker()
+		picker = t.openResumePicker(false)
 	}
 	startupPicker := picker
 	waitingStartup := t.PickSession && t.instance != nil
@@ -3766,6 +3766,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if (ev.key == wheelUp || ev.key == wheelDown) && (pager == nil || pager.agents != nil && pager.agents.browsing) {
+				continue
+			}
 			if ev.key == pageUp || ev.key == pageDown || ev.key == selectPageUp || ev.key == selectPageDown {
 				_, height, err := term.GetSize(t.fd)
 				if err == nil {
@@ -4595,6 +4598,32 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
+			if ev.key == openAllSessions && !ev.pasted {
+				if waiting != nil || catalogCommand != "" || picker != nil && (picker.previous != nil || picker.label != "Resume" && picker.label != "Effort") {
+					continue
+				}
+				t.hide()
+				if picker != nil && picker.label == "Effort" {
+					picker = nil
+					prefix = "gx> "
+				}
+				switch {
+				case input.hasUnsentDraft() || len(t.images) > 0 || picker != nil && picker.query != "":
+					t.print("Submit or clear the draft before switching sessions.\n")
+				case done != nil:
+					t.print("Resume is unavailable until the response finishes.\n")
+				default:
+					picker = t.openResumePicker(true)
+					prefix = "gx> "
+				}
+				if picker != nil {
+					prefix = picker.prefix()
+					t.drawPicker(picker, prefix)
+				} else {
+					t.draw(prefix, &input)
+				}
+				continue
+			}
 			if ev.key == 16 && !ev.pasted {
 				if shortcutModel || picker != nil && picker.label == "Model" {
 					interrupt()
@@ -5330,7 +5359,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if fields := strings.Fields(line); len(fields) > 0 && (fields[0] == "/fork" || line == "/resume") {
 				if line == "/resume" {
-					picker = t.openResumePicker()
+					picker = t.openResumePicker(false)
 				} else if line != "/fork" {
 					t.print("usage: /fork\n")
 				} else {

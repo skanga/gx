@@ -500,6 +500,23 @@ func TestEscapeInputReports(t *testing.T) {
 	}
 }
 
+func TestTerminalMouseWheelReports(t *testing.T) {
+	wire := "\x1b[<68;1;2M\x1b[<81;10;65536M" // Shift+Up, Ctrl+Down
+	wire += "\x1b[M\x60\xff\xe0\x1b[M\x69!!"  // X10 Up, Alt+Down
+	wire += "\x1b[<64;0;1M\x1b[<65;1;2m\x1b[<66;1;2M\x1b[<65;1M\x1b[M\x62!!"
+	wire += "x"
+	queue := make(chan inputEvent, 20)
+	readInput(strings.NewReader(wire), true, queue, nil)
+	for _, want := range []key{wheelUp, wheelDown, wheelUp, wheelDown, 'x'} {
+		if got := <-queue; got.key != want {
+			t.Fatalf("got %+v, want key %d", got, want)
+		}
+	}
+	if got := <-queue; !got.eof {
+		t.Fatalf("unexpected event %+v", got)
+	}
+}
+
 func TestBoundSkillDisplayAndCursor(t *testing.T) {
 	var c composer
 	c.setDraft("$a🇺🇸b $plain\n12345")
