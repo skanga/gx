@@ -1,3 +1,4 @@
+import { modelChoice } from './model-choice.mjs';
 import { createDurableAgentFactory, checkHandOffBound } from './durable.mjs';
 import { gxHarness } from './gx-harness.mjs';
 import { connectEngine } from './node-engine.mjs';
@@ -26,7 +27,7 @@ export function openCore({ nativeAddon = defaultAddon, workspace, stateDir, read
     throw new TypeError('readCheckpointImage must be a function');
   }
   const fds = addon.openCore(JSON.stringify({
-    ...options, workspace: resolve(workspace), stateDir: resolve(stateDir),
+    ...options, ...modelChoice(options), workspace: resolve(workspace), stateDir: resolve(stateDir),
     checkpointImageReader: readCheckpointImage !== undefined,
   }));
   const sockets = [];
@@ -96,6 +97,7 @@ function normalizeInstructions(value = '') {
 /** Start or reopen a local gx session and stream its prompt events. */
 export async function createGxEngine(options) {
   const { checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage, instructions, tools, toolContext, ...coreOptions } = options;
+  Object.assign(coreOptions, modelChoice(coreOptions));
   const imageStore = persistence?.[Symbol.for('libfx.persistenceImages')];
   if (imageStore != null && (typeof imageStore.get !== 'function' || typeof imageStore.put !== 'function')) {
     throw new TypeError('the persistence image store requires get and put');

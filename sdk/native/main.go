@@ -24,6 +24,8 @@ import (
 //export gxStartCore
 func gxStartCore(raw *C.char, descriptors *C.int) C.int {
 	var config struct {
+		Effort                                                                              string
+		Fast, Ultrafast                                                                     *bool
 		Workspace, StateDir, Provider, Model, BaseURL, APIKey, SystemPrompt, PermissionMode string
 		CheckpointImageReader                                                               bool
 		HostInstructions                                                                    *string
@@ -52,7 +54,7 @@ func gxStartCore(raw *C.char, descriptors *C.int) C.int {
 		fds[i] = C.int(pair[nodeEnd])
 		files = append(files, os.NewFile(uintptr(pair[1-nodeEnd]), "gx-node-pipe"))
 	}
-	opts := sdk.Options{Workspace: config.Workspace, StateDir: config.StateDir, Provider: config.Provider, Model: config.Model, BaseURL: config.BaseURL, APIKey: config.APIKey, SystemPrompt: config.SystemPrompt, HostInstructions: config.HostInstructions, PermissionMode: config.PermissionMode}
+	opts := sdk.Options{Workspace: config.Workspace, StateDir: config.StateDir, Provider: config.Provider, Model: config.Model, Effort: config.Effort, Fast: config.Fast, Ultrafast: config.Ultrafast, BaseURL: config.BaseURL, APIKey: config.APIKey, SystemPrompt: config.SystemPrompt, HostInstructions: config.HostInstructions, PermissionMode: config.PermissionMode}
 	if config.CheckpointImageReader {
 		opts.ReadCheckpointImage = func(digest string) ([]byte, error) { return readHostImage(files[2], files[3], digest) }
 	}

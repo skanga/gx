@@ -32,10 +32,15 @@ export interface GxListModelsOptions {
 }
 export function listModels(options: GxListModelsOptions): Promise<string[]>;
 
+export type GxModelChoice = string | { id: string; effort?: string; fast?: boolean; ultrafast?: boolean };
+
 export interface GxCoreOptions {
   workspace: string;
   stateDir: string;
-  model?: string;
+  model?: GxModelChoice;
+  effort?: string;
+  fast?: boolean;
+  ultrafast?: boolean;
   provider?: 'chat' | 'codex';
   nativeAddon?: string;
   readCheckpointImage?(sha256: string): ArrayBuffer | ArrayBufferView | null | undefined |
@@ -142,5 +147,5 @@ export type GxAgentOptions = Omit<GxEngineOptions, 'tools' | 'onEvent' | 'sessio
   handOffOnSigterm?: boolean | { within?: number };
 };
 export function createGxAgent(options: GxAgentOptions): import('./durable.mjs').DurableAgent<
-  string | readonly GxPromptBlock[], { model?: string; instructions?: string | readonly string[] }
+  string | readonly GxPromptBlock[], { model?: GxModelChoice; instructions?: string | readonly string[] }
 >;

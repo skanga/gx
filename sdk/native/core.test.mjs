@@ -379,7 +379,7 @@ test('Node reports changed checkpoint metadata and stamps the current runtime', 
   const changes = [];
   const options = {
     nativeAddon: process.env.GX_NATIVE_ADDON, workspace: dir, stateDir: join(dir, 'state'),
-    model: 'fixture-B', apiKey: 'fixture', onEvent(event) {
+    model: { id: 'fixture-B', effort: 'high', fast: false }, apiKey: 'fixture', onEvent(event) {
       if (event.type === 'checkpoint.mismatch') changes.push(event);
     },
   };

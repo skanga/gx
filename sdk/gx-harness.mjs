@@ -1,3 +1,4 @@
+import { modelChoice } from './model-choice.mjs';
 import { durableEngine, durableSessionId } from './node-engine.mjs';
 import { hostTools } from './host-tools.mjs';
 import { promptBlocks } from './prompt-input.mjs';
@@ -50,7 +51,7 @@ export function gxHarness(createEngine, normalizeInstructions) {
     return {
       ...(checkpoint === undefined ? {} : { seed: seedSnapshot(checkpoint) }),
       settings({ model, instructions } = {}) {
-        if (model !== undefined && (typeof model !== 'string' || !model.trim())) throw new TypeError('session model must be a model id');
+        if (model !== undefined) modelChoice({ model });
         if (instructions !== undefined) instructions = normalizeInstructions(instructions);
         if (model !== undefined || instructions !== undefined) return { model, instructions };
       },
@@ -60,7 +61,10 @@ export function gxHarness(createEngine, normalizeInstructions) {
         // both built-in and host tools execute only under a confirmed claim.
         if (ready && !(await ready)) throw Object.assign(new Error('worker lost its session claim'), { code: 'FX_FENCED' });
         const engine = await createEngine({
-          ...options, ...settings, [durableSessionId]: sessionId,
+          ...options,
+          ...(settings?.model === undefined ? {} : modelChoice({ model: settings.model })),
+          ...(settings?.instructions === undefined ? {} : { instructions: settings.instructions }),
+          [durableSessionId]: sessionId,
           persistence: { ...store, marks: true }, checkpointAfterBytes: 64 * 1024,
           ...(context == null ? {} : { toolContext: context }),
         });

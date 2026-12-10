@@ -26,6 +26,8 @@ type Options struct {
 	SessionID              string // Empty starts a new session.
 	Provider               string // chat (default) or codex.
 	Model, BaseURL, APIKey string
+	Effort                 string
+	Fast, Ultrafast        *bool
 	// Checkpoint restores a fresh session from FXCP bytes. ReadCheckpointImage
 	// supplies original bytes for images a checkpoint identifies by SHA-256.
 	Checkpoint          []byte
@@ -125,7 +127,11 @@ func openAgent(opts Options) (*agent.Agent, error) {
 		return nil, err
 	}
 	client.ReasoningEffort = s.ReasoningEffort
-	client.FastMode = func() bool { return s.FastMode(nil, false) }
+	if opts.Effort != "" {
+		client.ReasoningEffort = func() string { return opts.Effort }
+	}
+	client.FastMode = func() bool { return s.FastMode(opts.Fast, false) }
+	client.UltrafastMode = func() bool { return s.UltrafastMode(opts.Ultrafast) }
 	a := &agent.Agent{Session: s, Workspace: w, Provider: client, Profile: state, Mode: opts.PermissionMode, SystemPrompt: opts.SystemPrompt, HostInstructions: opts.HostInstructions, Print: func(string) {}, EmbeddedClient: true, HookSurface: "sdk"}
 	a.Confirm = func(ctx context.Context, request agent.ApprovalPrompt) (string, error) {
 		if opts.Confirm == nil {
