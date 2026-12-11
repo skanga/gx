@@ -33,6 +33,10 @@ type inputEvent struct {
 }
 
 func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan struct{}) {
+	readTerminalInput(in, raw, events, stop, nil)
+}
+
+func readTerminalInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan struct{}, tape *terminalTape) {
 	send := func(event inputEvent) bool {
 		select {
 		case events <- event:
@@ -55,7 +59,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 		send(inputEvent{eof: true, err: scanner.Err()})
 		return
 	}
-	source := &terminalInputReader{Reader: in}
+	source := &terminalInputReader{Reader: in, tape: tape}
 	reader := bufio.NewReader(source)
 	sendKey := func(ev inputEvent) bool {
 		ev.readAt = source.readAt
@@ -215,6 +219,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 
 // Apply an inactivity timeout while reading a framed paste or terminal reply.
 type terminalInputReader struct {
+	tape *terminalTape
 	io.Reader
 	timed  bool
 	readAt time.Time
@@ -228,6 +233,9 @@ func (r *terminalInputReader) Read(data []byte) (int, error) {
 	}
 	n, err := r.Reader.Read(data)
 	r.readAt = time.Now()
+	if n > 0 && r.tape != nil && r.tape.input {
+		r.tape.recordInput(data[:n])
+	}
 	return n, err
 }
 

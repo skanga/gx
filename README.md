@@ -33,6 +33,8 @@ Release maintainers can run `bash scripts/package-release.sh` from the repositor
 
 To keep settings and sessions in a separate profile, set `GX_HOME` to an absolute directory such as `"$HOME/.gx-work"`. gx reserves the filesystem root and your home directory. It creates the profile on first use. Use real directories for the profile and its immediate parent when saving or inspecting sessions.
 
+Set `GX_RECORD=/path/to/session.fxtape` to capture the interactive terminal, or `GX_DEBUG_RECORD=1` to create a private tape under `$GX_HOME/recordings/`. The tape includes visible terminal content and resizes across session switches. `GX_RECORD_INPUT=1` also records raw keystrokes, including hidden input. You can inspect a tape with the reference tool, for example `fx replay session.fxtape --frames`.
+
 Set `GX_DEBUG_REVIEW_RECORD=1` to save permission reviewer requests and answers under `$GX_HOME/review-records/`. Each JSONL entry includes the exact request body and may contain private workspace content. Recording is off by default. To diagnose missing records, set `GX_TRACE_STDERR=1` and `GX_TRACE_SCOPES=review_record`. If a record cannot be saved, gx reports the call ID, attempt, and filesystem error and continues the review.
 
 For a local OpenAI-compatible server, supply its API base URL and the name of a model it serves. For example, with a tool-capable model installed in Ollama:

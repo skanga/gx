@@ -637,6 +637,9 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 			}
 			entries = append(warnings, entries...)
 		}
+		if main && t.instance != nil && t.instance.host.tape != nil {
+			entries = append([]transcriptEntry{{text: t.instance.host.tape.notice}}, entries...)
+		}
 		for i := range p.cache {
 			if i >= len(entries) || !entries[i].equal(p.entries[i]) {
 				delete(p.cache, i)

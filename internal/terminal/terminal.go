@@ -1905,6 +1905,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		shortcuts.Reload(t.Storage, true)
 	}
 	t.banner()
+	if t.instance != nil {
+		if tape := t.instance.host.tape; tape != nil && !tape.silent {
+			t.print(tape.notice + "\n")
+		}
+	}
 	if count := len(t.ConfigWarnings); count != 0 {
 		noun := "configuration issue"
 		if count != 1 {
@@ -3650,6 +3655,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			redraw()
 		case s := <-signals:
 			if resized(s) {
+				if t.instance != nil && t.instance.host.tape != nil {
+					t.instance.host.tape.recordSize(t.instance.host.file)
+				}
 				redraw()
 			} else if runtime.GOOS != "windows" {
 				closeTurns(agent.ErrSessionClosing)

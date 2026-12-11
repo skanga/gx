@@ -8416,6 +8416,64 @@ assert requests.pop()["messages"][-1]["content"] == "pre alphabeta\ngamma!"
 assert t.output.count(b"The paste stopped before it finished") == 1
 t.close()
 
+# A tape captures the shared physical terminal. Raw keystrokes are opt-in.
+def check_terminal_tapes():
+    explicit = tmp / "trace-files" / "session.fxtape"
+    for capture_input in (False, True):
+        env = {"GX_HOME": str(tmp / "tape-profile"), "GX_RECORD": str(explicit)}
+        if capture_input:
+            env.update(GX_RECORD="", GX_DEBUG_RECORD="on", GX_RECORD_INPUT="true",
+                       GX_DEBUG_RECORD_SILENT_BANNER="yes")
+        t = Terminal(extra_env=env)
+        assert (b"visual terminal capture:" in t.output) != capture_input
+        fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 29, 85, 0, 0))
+        os.write(t.fd, b"tape draft")
+        t.expect(b"gx> tape draft")
+        os.write(t.fd, b"\x15")
+        if capture_input:
+            os.write(t.fd, b"\x0f")
+            t.expect(b"Full transcript")
+            t.expect(b"visual terminal capture:")
+            os.write(t.fd, b"\x1b")
+            t.expect(b"gx> ")
+            t.send(b"/launch main")
+            t.expect(b"gx 2/2")
+            t.expect(b"gx> ")
+        t.close()
+        path = next((tmp / "tape-profile" / "recordings").glob("*.fxtape")) if capture_input else explicit
+        assert path.stat().st_mode & 0o077 == 0
+        tape = path.read_bytes()
+        magic, cols, rows, epoch, version_len = struct.unpack_from("<5sHHqB", tape)
+        assert magic == b"FXTP\x01" and cols and rows and epoch > 0 and version_len
+        pos = 18 + version_len
+        frames = []
+        while pos < len(tape):
+            delta, kind, size = struct.unpack_from("<iBI", tape, pos)
+            assert delta >= 0 and pos + 9 + size <= len(tape)
+            frames.append((kind, tape[pos+9:pos+9+size]))
+            pos += 9 + size
+        assert (3, struct.pack("<HH", 85, 29)) in frames
+        shown = b"".join(data for kind, data in frames if kind == 1)
+        typed = b"".join(data for kind, data in frames if kind == 2)
+        assert b"gx> tape draft" in shown and shown.endswith(b"\x1b[?2004l")
+        if capture_input:
+            assert b"gx 2/2" in shown and typed == b"tape draft\x15\x0f\x1b/launch main\r/quit\r"
+        else:
+            assert not typed
+
+    fifo = tmp / "tape-fifo"
+    os.mkfifo(fifo)
+    t = Terminal(extra_env={"GX_RECORD": str(fifo)})
+    t.close()
+    t = Terminal(extra_env={"GX_RECORD": str(fifo), "GX_DEBUG_RECORD": "1"},
+                 first_output=b"unable to start terminal recording")
+    _, status = os.waitpid(t.pid, 0)
+    os.close(t.fd)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) != 0
+
+
+check_terminal_tapes()
+
 # Inline slash suggestions are literal prompt text. Enter sends only what was accepted.
 t = Terminal(extra_env={"GX_THEME":"dark","TERM":"xterm-256color","NO_COLOR":""})
 for draft, suffix, accept in (

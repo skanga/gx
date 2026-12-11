@@ -35,6 +35,7 @@ type instanceHost struct {
 	recordError      string
 	out              io.Writer
 	file             *os.File
+	tape             *terminalTape
 	raw              bool
 	cooked           *term.State
 	requests         chan instanceRequest
@@ -196,6 +197,15 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 	tty := h.file != nil && term.IsTerminal(in.Fd()) && term.IsTerminal(h.file.Fd())
 	h.raw = runtime.GOOS != "windows" && tty
 	if h.raw {
+		tape, err := openTerminalTape(h.file, first.Storage, first.Version)
+		if err != nil {
+			first.Agent.Session.Close()
+			return err
+		}
+		if tape != nil {
+			h.tape, h.out = tape, tape
+			defer tape.close()
+		}
 		state, err := term.MakeRaw(in.Fd())
 		if err != nil {
 			first.Agent.Session.Close()
@@ -345,7 +355,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 		}
 	}()
 	input := make(chan inputEvent)
-	go readInput(in, h.raw, input, h.stopped)
+	go readTerminalInput(in, h.raw, input, h.stopped, h.tape)
 	var pending inputEvent
 	havePending := false
 	var restartTimer *time.Timer
