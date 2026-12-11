@@ -46,53 +46,54 @@ func (s ExitSignal) Error() string { return syscall.Signal(s).String() }
 
 const modHelp = "/mods                 List, inspect, install, update, enable, disable, or remove mods\n"
 
+// Command order also breaks ties in slash completion, as in the fx registry.
 const help = `/help                 Show commands and keys
-/settings             Browse and change preferences
-/sound [on|off|max]   Toggle sounds and terminal bells
-/theme [name]         Show or change the terminal theme
-/statusline [context|session|workspace]  Choose which status line items appear
-/feedback             Open the gx feedback form
-/trace                Save a diagnostic report and copy the file on macOS
-/version              Show the gx build version
+/clear                Clear the screen and start a fresh session
+/new                  Start a fresh session
+/reset                Reset the current session context
+/resume [session-id]  Continue an earlier session
+/launch [profile]     Open another independent conversation
+/close                Close the current conversation
+/agents               Switch between open conversations
+/rename <title>       Name the current session
+/fork                 Fork before a prompt and edit it
+/login [provider]     Choose a provider or switch Vercel teams
+/logout [provider]    Sign out locally, or revoke Google access with --disconnect
+/provider [name]      Choose a model connection (/login also opens the picker)
 /stats                Show terminal rendering counters
-/status               Show current session and connection details
 /usage                Browse account usage by period and model
-/credits              Show Vercel AI Gateway credits
-/compact              Compact earlier conversation turns
-/paste                Attach an image from the local macOS clipboard
+/status               Show current session and connection details
 /image <path>         Attach a file to your next message
 /images [clear]       List or clear pending images
 /model [id [effort [speed]]]  Pick a model or switch directly
-/trust [yes]          Review and trust project hooks and MCP servers
-/hook <verb>          Inspect hooks and manage their workspace state
-/mcp list             List MCP servers and project approval status
-` + modHelp + `/skills               Pick a skill, or install with /skills add <source> [--skill <name>]
-/sandbox setup        Choose the Vercel team and project for remote commands
-/shell reload         Reload startup files for the next shell command
-/workspace [list|add PATH|remove PATH|clear]   Manage additional directories
-/copy [all|target]    Copy the latest reply or a named excerpt
-/diff                 Review this session's edits
-/undo                 Undo the latest tracked file operation
-/fork                 Fork before a prompt and edit it
-/launch [profile]     Open another independent conversation
-/agents               Switch between open conversations
-/close                Close the current conversation
-/new                  Start a fresh session
-/clear                Clear the screen and start a fresh session
-/reset                Reset the current session context
-/rename <title>       Name the current session
-/resume [session-id]  Continue an earlier session
-/logout [provider]    Sign out locally, or revoke Google access with --disconnect
-/login [provider]     Choose a provider or switch Vercel teams
-/provider [name]      Choose a model connection (/login also opens the picker)
-/fast [on|off]        Toggle priority service for supported models
-/ultrafast [on|off|status]  Request the Gateway Ultrafast tier
 /effort [level]       Choose a reasoning level for the current model
-/allowlist             Inspect or change configured allow rules
 /permissions [mode]   Inspect rules or change permission mode
 /permissions remember|revoke   Manage a saved-session rule
-/mode [mode]          Show or change auto, ask, full-access
+/allowlist             Inspect or change configured allow rules
+/undo                 Undo the latest tracked file operation
+/mcp list             List MCP servers and project approval status
+/hook <verb>          Inspect hooks and manage their workspace state
+` + modHelp + `/skills               Pick a skill, or install with /skills add <source> [--skill <name>]
+/copy [all|target]    Copy the latest reply or a named excerpt
+/feedback             Open the gx feedback form
+/trace                Save a diagnostic report and copy the file on macOS
+/compact              Compact earlier conversation turns
+/settings             Browse and change preferences
+/credits              Show Vercel AI Gateway credits
+/paste                Attach an image from the local macOS clipboard
+/fast [on|off]        Toggle priority service for supported models
+/ultrafast [on|off|status]  Request the Gateway Ultrafast tier
+/statusline [context|session|workspace]  Choose which status line items appear
+/sound [on|off|max]   Toggle sounds and terminal bells
+/theme [name]         Show or change the terminal theme
+/workspace [list|add PATH|remove PATH|clear]   Manage additional directories
+/shell reload         Reload startup files for the next shell command
+/sandbox setup        Choose the Vercel team and project for remote commands
+/trust [yes]          Review and trust project hooks and MCP servers
+/version              Show the gx build version
 /quit                 Save and exit
+/diff                 Review this session's edits
+/mode [mode]          Show or change auto, ask, full-access
 /exit                 Save and exit
 
 Enter sends input. Esc cancels an approval. Press Esc twice to interrupt a turn or clear a draft.

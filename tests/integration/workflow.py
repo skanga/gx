@@ -8417,16 +8417,22 @@ t.close()
 
 # Inline slash suggestions are literal prompt text. Enter sends only what was accepted.
 t = Terminal(extra_env={"GX_THEME":"dark","TERM":"xterm-256color","NO_COLOR":""})
-for accept in (b"\t", b"\x1b[C", b""):
-    os.write(t.fd, b"explain /he")
-    t.expect(b"gx> explain /he\x1b[38;5;255mlp\x1b[39m")
+for draft, suffix, accept in (
+    (b"explain /he", b"lp", b""),
+    (b"explain /cl", b"ear", b"\t"),
+    (b"/tmp/test /sta", b"ts", b"\x1b[C"),
+    (b"explain /log", b"in", b"\t"),
+):
+    os.write(t.fd, draft)
+    t.expect(b"gx> " + draft + b"\x1b[38;5;255m" + suffix + b"\x1b[39m")
     if accept:
         os.write(t.fd, accept)
-        t.expect(b"gx> explain /help")
+        draft += suffix
+        t.expect(b"gx> " + draft)
     os.write(t.fd, b"\r")
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
-    assert requests.pop()["messages"][-1]["content"] == ("explain /help" if accept else "explain /he")
+    assert requests.pop()["messages"][-1]["content"] == draft.decode()
 t.close()
 
 # Slash-like prose and absolute paths reach the model. A malformed local quit stays local.

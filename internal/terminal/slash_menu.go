@@ -178,9 +178,12 @@ func (m *slashMenu) update(c *composer) {
 	m.watchServers = false
 	m.moreArguments = false
 	m.suffix, m.suffixVisible = "", false
-	if !strings.HasPrefix(query, "/") {
+	argumentMenu := modelMenu || effortMenu || copyMenu || hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
+	lastSpace := strings.LastIndexAny(query, " \t\r\n")
+	inlineSlash := lastSpace >= 0 && strings.HasPrefix(query[lastSpace+1:], "/")
+	if !strings.HasPrefix(query, "/") || inlineSlash && !argumentMenu {
 		m.skillCatalog = nil
-		prefix := query[strings.LastIndexAny(query, " \t\r\n")+1:]
+		prefix := query[lastSpace+1:]
 		if c.cursor != len(c.text) || len(prefix) < 2 || prefix[0] != '/' {
 			m.dismissed = false
 			return
@@ -206,7 +209,6 @@ func (m *slashMenu) update(c *composer) {
 	if slashNameEndsAtNewline(query) {
 		return
 	}
-	argumentMenu := modelMenu || effortMenu || copyMenu || hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
 	if hasArg && !argumentMenu && slices.ContainsFunc(slashCommands, func(cmd slashCommand) bool { return cmd.name == name }) {
 		m.dismissed = false
 		return
