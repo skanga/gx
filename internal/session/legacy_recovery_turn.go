@@ -3,6 +3,8 @@ package session
 import (
 	"encoding/json"
 	"unicode/utf8"
+
+	"gx/internal/jsonwire"
 )
 
 func (r *legacyRecovery) replay(stamp int64, workID string, send legacyEventSink) error {
@@ -141,6 +143,20 @@ func (x *recoveryExecution) replay(stamp int64, archived bool, send legacyEventS
 				return err
 			}
 		}
+		results := make([]map[string]any, len(step.Results))
+		byID := make(map[string]map[string]any, len(results))
+		var resultKind string
+		for j, raw := range step.Results {
+			kind, result, err := recoveryResult(raw, x.Version, archived)
+			if err != nil {
+				return legacyCheckpointReadError{"InvalidRecoveryCheckpoint", err}
+			}
+			id := result["call_id"].(string)
+			if byID[id] != nil {
+				return ErrInvalidSessionFormat
+			}
+			results[j], byID[id], resultKind = result, result, kind
+		}
 		for _, raw := range step.Calls {
 			var fields map[string]json.RawMessage
 			if json.Unmarshal(raw, &fields) != nil || len(fields) != 4 {
@@ -159,9 +175,6 @@ func (x *recoveryExecution) replay(stamp int64, archived bool, send legacyEventS
 			if err != nil {
 				return err
 			}
-			if !json.Valid([]byte(args)) {
-				args = "{}"
-			}
 			var provider *string
 			if rawProvider := fields["provider_result"]; string(rawProvider) != "null" {
 				value, err := recoveryText(rawProvider)
@@ -170,16 +183,18 @@ func (x *recoveryExecution) replay(stamp int64, archived bool, send legacyEventS
 				}
 				provider = &value
 			}
+			result := byID[id]
+			if result == nil || result["tool_name"] != name {
+				return ErrInvalidSessionFormat
+			}
+			delete(byID, id)
+			args = repairLegacyArguments(args, name, provider != nil, result)
 			if err = emit("tool_call", map[string]any{"call_id": id, "tool_name": name, "arguments_json": args, "provider_result": provider}); err != nil {
 				return err
 			}
 		}
-		for _, raw := range step.Results {
-			kind, result, err := recoveryResult(raw, x.Version, archived)
-			if err != nil {
-				return err
-			}
-			if err = emit(kind, result); err != nil {
+		for _, result := range results {
+			if err := emit(resultKind, result); err != nil {
 				return err
 			}
 		}
@@ -201,12 +216,14 @@ func recoveryResult(raw json.RawMessage, version int, archived bool) (string, ma
 		Bytes        *int    `json:"output_bytes"`
 		Native       *bool   `json:"provider_native"`
 		Truncated    *bool
-		Created      *int64            `json:"created_at_ms"`
-		Feedback     []string          `json:"permission_feedback"`
-		Presentation json.RawMessage   `json:"committed_file_presentation"`
-		Replay       json.RawMessage   `json:"command_output_replay"`
-		Images       []json.RawMessage `json:"tool_images"`
-		ImageHandle  *string           `json:"tool_image_handle"`
+		Created      *int64                    `json:"created_at_ms"`
+		Feedback     []jsonwire.DurableText    `json:"permission_feedback"`
+		Presentation json.RawMessage           `json:"committed_file_presentation"`
+		Replay       json.RawMessage           `json:"command_output_replay"`
+		Process      *checkpointProcess        `json:"command_process_presentation"`
+		Terminal     *checkpointTerminalAction `json:"terminal_action_presentation"`
+		Images       []json.RawMessage         `json:"tool_images"`
+		ImageHandle  *string                   `json:"tool_image_handle"`
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
@@ -248,6 +265,9 @@ func recoveryResult(raw json.RawMessage, version int, archived bool) (string, ma
 	if json.Unmarshal(raw, &r) != nil || r.Stored == nil || r.Bytes == nil || r.Native == nil || r.Truncated == nil || r.Created == nil {
 		return "", nil, ErrInvalidSessionFormat
 	}
+	if *r.Stored < 0 || *r.Bytes < 0 || (r.Status != "success" && r.Status != "failure") || (version >= 2 && r.Feedback == nil) {
+		return "", nil, ErrInvalidSessionFormat
+	}
 	id, err := recoveryText(r.ID)
 	if err != nil {
 		return "", nil, err
@@ -256,19 +276,18 @@ func recoveryResult(raw json.RawMessage, version int, archived bool) (string, ma
 	if err != nil {
 		return "", nil, err
 	}
-	body, err := recoveryText(r.Output)
-	if err != nil {
+	var body jsonwire.DurableText
+	if err := json.Unmarshal(r.Output, &body); err != nil {
 		return "", nil, err
 	}
 	preview := body
 	if string(r.Preview) != "null" {
-		preview, err = recoveryText(r.Preview)
-		if err != nil {
+		if err := json.Unmarshal(r.Preview, &preview); err != nil {
 			return "", nil, err
 		}
 	} else if len(preview) > 4096 {
 		n := 4096
-		for !utf8.RuneStart(preview[n]) {
+		for n > 0 && !utf8.RuneStart(preview[n]) {
 			n--
 		}
 		preview = preview[:n]
@@ -319,7 +338,7 @@ func recoveryResult(raw json.RawMessage, version int, archived bool) (string, ma
 	if r.Handle != nil {
 		v["artifact_ref"] = *r.Handle
 	} else {
-		v["artifact_ref"], v["stored_bytes"], v["body"] = ResultHandle(body), len(body), body
+		v["artifact_ref"], v["stored_bytes"], v["body"] = ResultHandle(string(body)), len(body), body
 	}
 	if archived {
 		v["original_preview"], v["original_output"] = r.Preview, body

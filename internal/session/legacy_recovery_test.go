@@ -64,6 +64,8 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 		{"closed valid", 6, "", "", false, false},
 		{"spent retry budget", 5, "", "", false, true},
 		{"empty retired model", 5, "", "", false, true},
+		{"malformed saved arguments", 5, "", "", false, true},
+		{"invalid command presentation", 5, "", "", true, false},
 		{"base64 UTF-8 partial", 5, "", "", true, false},
 		{"closed binary partial", 6, "", "", false, false},
 		{"closed malformed step", 6, "", "", true, false},
@@ -98,7 +100,8 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 			requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), log.Bytes(), 0600))
 			savedBody := "saved body" + strings.Repeat("x", 4085) + "界tail"
 			result := map[string]any{"tool_call_id": "same", "tool_name": "read_file", "status": "success", "output": savedBody, "output_handle": nil, "preview": nil, "output_bytes": len(savedBody), "stored_output_bytes": len(savedBody), "truncated": false, "provider_native": false, "created_at_ms": 10, "permission_feedback": []any{}, "committed_file_presentation": nil, "command_output_replay": nil, "command_process_presentation": nil, "terminal_action_presentation": nil, "review_feedback": false}
-			step := map[string]any{"assistant": "looking", "tool_calls": []any{map[string]any{"id": "same", "name": "read_file", "arguments_json": "{}", "provider_result": nil}}, "tool_results": []any{result}, "provider_replay": nil}
+			call := map[string]any{"id": "same", "name": "read_file", "arguments_json": "{}", "provider_result": nil}
+			step := map[string]any{"assistant": "looking", "tool_calls": []any{call}, "tool_results": []any{result}, "provider_replay": nil}
 			checkpoint := map[string]any{"version": 2, "turn_id": 1, "user": map[string]any{"text": "recovered prompt", "images": []any{}}, "assistant_source": "recovered partial", "execution": map[string]any{"schema_version": 10, "tool_steps": []any{step}, "files": []any{}, "steering": []any{map[string]any{"text": "note", "assistant_prefix": nil, "after_tool_step_count": 1}}, "turn_summary": nil}, "cause": "response_interrupted", "action": "continuing_response", "tool_state": "confirmed", "authority": map[string]any{"provider": "gateway", "model": "old-model", "credential_source": nil, "credential_identity": nil}, "requested_fast_mode": false, "fast_mode": false, "max_provider_attempts": 4, "consumed_provider_attempts": 2, "outstanding_reservation": false}
 			if tc.name == "closed malformed step" {
 				step["assistant"] = 42
@@ -107,6 +110,10 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 			case "spent retry budget":
 				checkpoint["consumed_provider_attempts"] = 4
 				checkpoint["outstanding_reservation"] = true
+			case "malformed saved arguments":
+				call["arguments_json"] = `{"path":`
+			case "invalid command presentation":
+				result["command_process_presentation"] = map[string]string{"kind": "unexpected"}
 			case "empty retired model":
 				checkpoint["authority"].(map[string]any)["model"] = ""
 			case "base64 UTF-8 partial":
@@ -180,6 +187,18 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 				t.Fatal(s.Messages())
 			}
 			resultView := last.Execution.Steps[0].Results[0]
+			if tc.name == "malformed saved arguments" {
+				want := malformedSavedToolOutput("read_file")
+				if last.Execution.Steps[0].Calls[0].Arguments != "{}" || resultView.Status != "failure" || resultView.Output != want || resultView.Preview == nil || *resultView.Preview != want {
+					t.Fatal(resultView)
+				}
+				body, err := s.ToolResult(ResultHandle(want))
+				requireOK(t, err)
+				if body != want {
+					t.Fatal(body)
+				}
+				return
+			}
 			if resultView.Output != savedBody || resultView.Preview == nil || *resultView.Preview != savedBody[:4095] {
 				t.Fatal("restored result lost its full body or split a UTF-8 preview")
 			}

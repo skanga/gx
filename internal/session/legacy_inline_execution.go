@@ -143,14 +143,7 @@ func (step inlineExecutionStep) replay(version int, send func(string, any) error
 			return ErrInvalidSessionFormat
 		}
 		delete(byID, c.ID)
-		args, malformed := savedToolArguments(c.Arguments, (c.ProviderResult != nil && string(c.ProviderResult) != "null") || r["provider_native"] == true)
-		c.Arguments = args
-		if malformed {
-			body := malformedSavedToolOutput(c.Name)
-			r["body"], r["inline_output"], r["preview"], r["artifact_ref"] = body, body, nil, ResultHandle(body)
-			r["stored_bytes"], r["output_bytes"] = len(body), len(body)
-			r["status"], r["provider_native"], r["completeness"] = "failure", false, "complete"
-		}
+		c.Arguments = repairLegacyArguments(c.Arguments, c.Name, c.ProviderResult != nil && string(c.ProviderResult) != "null", r)
 		if err := send("tool_call", map[string]any{"call_id": c.ID, "tool_name": c.Name, "arguments_json": c.Arguments, "provider_result": c.ProviderResult}); err != nil {
 			return err
 		}

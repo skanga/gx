@@ -299,7 +299,7 @@ func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, 
 					// A validated base64 user text contains non-UTF-8 bytes.
 					// The conversation event requires UTF-8 in both text fields.
 					if recovery.user["text"][0] != '"' || !utf8.ValidString(recovery.partial) {
-						return legacyFormatError("the conversion failed (InvalidConversationEvent)")
+						return errInvalidConvertedEvent
 					}
 					// The checkpoint describes the whole open turn. Only the
 					// operations and compactions from prior turns survive as-is.
@@ -358,6 +358,8 @@ func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, 
 }
 
 type legacyEventSink func(int64, string, json.RawMessage) error
+
+const errInvalidConvertedEvent = legacyFormatError("the conversion failed (InvalidConversationEvent)")
 
 func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, restoreImages func(string, []legacyPromptImage) ([]model.Image, error), read func(legacyEventSink) error) error {
 	var prompt, reply *model.Message
@@ -664,6 +666,9 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			running.Calls = slices.DeleteFunc(running.Calls, func(c InspectCall) bool { return c.ID == id })
 		case "tool_result", "legacy_recovery_result", "legacy_archived_result":
 			if !step.addLegacyResult(data) {
+				if kind == "legacy_recovery_result" {
+					return errInvalidConvertedEvent
+				}
 				return ErrInvalidSessionFormat
 			}
 			result := step.Results[len(step.Results)-1]
@@ -690,6 +695,9 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 					Images json.RawMessage
 				}
 				if err := json.Unmarshal(data, &saved); err != nil {
+					if kind == "legacy_recovery_result" {
+						return errInvalidConvertedEvent
+					}
 					return err
 				}
 				body, images = saved.Body, saved.Images

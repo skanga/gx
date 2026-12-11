@@ -19,6 +19,25 @@ func savedToolArguments(raw string, providerExecuted bool) (arguments string, ma
 	return raw, false
 }
 
+// Normalize the call and its matching result before either enters history.
+func repairLegacyArguments(raw, name string, providerResult bool, result map[string]any) string {
+	args, malformed := savedToolArguments(raw, providerResult || result["provider_native"] == true)
+	if malformed {
+		body := malformedSavedToolOutput(name)
+		result["body"], result["artifact_ref"] = body, ResultHandle(body)
+		result["preview"] = body
+		if _, inline := result["inline_output"]; inline {
+			result["inline_output"], result["preview"] = body, nil
+		}
+		if _, archived := result["original_output"]; archived {
+			result["original_output"], result["original_preview"] = body, nil
+		}
+		result["stored_bytes"], result["output_bytes"] = len(body), len(body)
+		result["status"], result["provider_native"], result["completeness"] = "failure", false, "complete"
+	}
+	return args
+}
+
 func malformedSavedToolOutput(tool string) string {
 	name, _ := json.Marshal(tool)
 	return `{"error":{"type":"tool_execution_failed","tool_name":` + string(name) + `,"message":"Tool arguments were not valid JSON.","suggestion":"Reissue the tool call with complete valid JSON arguments matching the tool schema."}}`
