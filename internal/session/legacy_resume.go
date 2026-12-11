@@ -744,6 +744,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				Files       []FileEvidence
 				Partial     *string  `json:"partial_text"`
 				Reason      string   `json:"terminal_reason"`
+				FXReason    string   `json:"reason"`
 				Completed   []string `json:"completed_tool_names"`
 				Replay      *string  `json:"command_replay_ref"`
 				Artifact    string   `json:"command_artifact_ref"`
@@ -760,6 +761,9 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			}
 			if prompt == nil || json.Unmarshal(data, &end) != nil {
 				return ErrInvalidSessionFormat
+			}
+			if fxPieceEnd {
+				end.Reason = end.FXReason
 			}
 			var partial string
 			if end.Partial != nil {

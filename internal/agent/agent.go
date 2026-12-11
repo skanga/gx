@@ -779,6 +779,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			saveErr = a.Session.SuspendRequest(savedSystem, *progress.summaryAt(time.Now()))
 		} else {
 			summary := progress.summaryAt(time.Now())
+			summary.Failed = ctx.Err() == nil && !errors.Is(runErr, ErrCompactionCancelled) && !errors.Is(runErr, context.Canceled) && !errors.Is(runErr, ErrUserInterrupt) && !errors.Is(runErr, ErrEditorPromptCancelled)
 			if errors.Is(runErr, ErrCompactionCancelled) {
 				summary.CancellationOrigin = "compaction"
 			}

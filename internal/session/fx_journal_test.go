@@ -319,3 +319,35 @@ func TestFXResumeExplicitlyInterruptedCall(t *testing.T) {
 		}
 	}
 }
+
+func TestFXFutureJournalRecords(t *testing.T) {
+	const id = "FutureRecords"
+	profile, repo := t.TempDir(), t.TempDir()
+	fxFamilyFixture(t, profile, repo)(id, "root", "",
+		`"kind":"future_event","turn":{},"blobs":false`,
+		`"kind":"item","type":"future_item","turn":1,"data":null`,
+		`"kind":"turn_started","turn":1,"images":false`,
+		`"kind":"item","type":"user","turn":1,"data":{"text":"original prompt","images":[]}`,
+		`"kind":"item","type":"future_item","turn":2,"data":{"$blob":"unknown-format"}`,
+		`"kind":"turn_interrupted","turn":1,"reason":"failed"`,
+		`"kind":"item","type":"future_item","turn":1,"data":{}`,
+		`"kind":"input_accepted","id":2,"text":"later prompt","turn":{}`)
+	dir := filepath.Join(profile, "sessions", "v2", id)
+	detail, err := inspectFXJournal(dir, id, 0)
+	requireOK(t, err)
+	if len(detail.History) != 1 || detail.History[0].User.Text != "original prompt" || detail.History[0].Kind != "interrupted" {
+		t.Fatal(detail)
+	}
+	s, err := OpenID(profile, repo, id)
+	requireOK(t, err)
+	defer s.Close()
+	messages, _, notices := s.EditorTranscript()
+	if len(messages) == 0 || len(notices) != 1 || notices[len(messages)-1] != "Failed" {
+		t.Fatalf("replayed %d messages with notices %v", len(messages), notices)
+	}
+	draft, err := s.TakeRestoredDraft()
+	requireOK(t, err)
+	if draft == nil || len(draft.Prompts) != 1 || draft.Prompts[0].Content != "later prompt" {
+		t.Fatal(draft)
+	}
+}

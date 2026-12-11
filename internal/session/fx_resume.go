@@ -175,13 +175,6 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 			default:
 				return fmt.Errorf("gx cannot import fx setting %s yet", r.Key)
 			}
-		case "item":
-			switch r.Type {
-			case "user", "assistant", "tool_call", "tool_result", "interruption", "turn_end", "steering", "turn_closing", "turn_yielded",
-				"context_note", "tool_running", "assistant_running", "toolbox_menu", "toolbox_noted", "runtime_context", "model_call", "recovery", "model_recovery", "own_resend", "turn_effort", "cancelled_command", "cancelled_wait", "subagent_started", "opened_record", "tool_display_output", "file_review", "author", "child_report":
-			default:
-				return fmt.Errorf("gx cannot import fx turn item %s yet", r.Type)
-			}
 		case "input_accepted", "input_delivered", "input_withdrawn":
 			var id uint64
 			if json.Unmarshal(r.ID, &id) != nil || id == 0 {
@@ -192,9 +185,7 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 			} else {
 				settled[id] = true
 			}
-		case "closed", "snapshot":
-		default:
-			return fmt.Errorf("gx cannot import fx journal record %s yet", r.Kind)
+
 		}
 		return nil
 	}

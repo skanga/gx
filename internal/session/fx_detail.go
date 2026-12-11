@@ -314,7 +314,11 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 			if observe != nil {
 				kind = "fx_interrupted"
 			}
-			return apply(r, kind, json.RawMessage(`{"files":[]}`))
+			data := json.RawMessage(`{"files":[]}`)
+			if r.Reason == "failed" {
+				data = json.RawMessage(`{"files":[],"terminal_reason":"failed"}`)
+			}
+			return apply(r, kind, data)
 		case "compacted":
 			return apply(r, "fx_compacted", r.Data)
 		}

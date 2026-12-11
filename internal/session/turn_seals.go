@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+
+	"gx/internal/model"
 )
 
 type forkChild struct {
@@ -121,4 +123,33 @@ func (s *snapshot) trimSeals(end int) {
 			return
 		}
 	}
+}
+
+// EditorTranscript returns the history and each interrupted turn's final
+// status at the same revision. The key is the last message of the turn.
+func (s *Session) EditorTranscript() ([]model.Message, []Operation, map[int]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	notices := make(map[int]string)
+	start := 0
+	for _, seal := range s.state.TurnSeals {
+		if seal.End <= start || seal.End > len(s.state.Messages) {
+			break
+		}
+		if seal.Interrupted {
+			notice := "Cancelled"
+			if details := s.state.Messages[start].InterruptionDetails; details != nil && details.TerminalReason == "failed" {
+				notice = "Failed"
+			}
+			if summary := s.state.Messages[seal.End-1].TurnSummary; summary != nil && summary.Failed {
+				notice = "Failed"
+			}
+			notices[seal.End-1] = notice
+		}
+		start = seal.End
+	}
+	if s.state.stoppedBeforeFinish() && start < len(s.state.Messages) {
+		notices[len(s.state.Messages)-1] = "gx stopped before this turn finished"
+	}
+	return s.cloneMessages(), s.cloneOperations(), notices
 }

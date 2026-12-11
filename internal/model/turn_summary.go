@@ -9,6 +9,7 @@ type InterruptionDetails struct {
 
 // TurnSummary is stored with the last message of a settled turn.
 type TurnSummary struct {
+	Failed             bool   `json:",omitempty"`
 	CancellationOrigin string `json:",omitempty"`
 	// fx v2 uses the origin when resuming but omits it from session detail.
 	FXJournalOrigin bool `json:",omitempty"`

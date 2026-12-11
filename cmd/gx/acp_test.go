@@ -778,7 +778,7 @@ func TestEditorLoadsLiteralLegacySessionID(t *testing.T) {
 				t.Fatal(list)
 			}
 			loaded := call("session/load", obj{"sessionId": "last", "cwd": repo})
-			if loaded["error"] != nil || !slices.Equal(replay, []string{"older question", "saved answer", "unfinished question", "partial reply"}) {
+			if loaded["error"] != nil || !slices.Equal(replay, []string{"older question", "saved answer", "unfinished question", "partial reply", "Cancelled"}) {
 				t.Fatal(loaded, replay)
 			}
 			if attempt == 0 {

@@ -80,7 +80,7 @@ func (s *server) sessionInfo(saved *session.Session) error {
 
 func (s *server) replay(saved *session.Session) error {
 	id := saved.ID()
-	_, messages, operations := saved.TranscriptSince(0)
+	messages, operations, interruptions := saved.EditorTranscript()
 	ops := map[string]session.Operation{}
 	for _, op := range operations {
 		ops[op.Call.ID] = op
@@ -183,6 +183,11 @@ func (s *server) replay(saved *session.Session) error {
 		}
 		if err := text("agent_message_chunk", m.InterruptedReply); err != nil {
 			return err
+		}
+		if notice := interruptions[i]; notice != "" {
+			if err := s.update(id, object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": notice}}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

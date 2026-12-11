@@ -92,8 +92,8 @@ func (v fxJournalView) readConversation(id string, writable bool, visit func(fxR
 				}
 			}
 		case "item":
-			if current == nil || r.Turn != current.number {
-				return ErrInvalidSessionFormat
+			if current == nil {
+				return nil // No open turn owns this item.
 			}
 			switch r.Type {
 			case "user":
@@ -189,6 +189,13 @@ func (v fxJournalView) readConversation(id string, writable bool, visit func(fxR
 			turn = turns[n]
 			n++
 		case "item", "turn_interrupted", "turn_committed":
+			if r.Kind == "item" {
+				if turn == nil {
+					return nil
+				}
+				// fx attaches pieces to the turn open at this journal position.
+				r.Turn = turn.number
+			}
 			if v.file != nil && turn != nil && r.Kind != "item" && r.Turn != 0 {
 				r.Turn = turn.number
 			}
@@ -198,10 +205,14 @@ func (v fxJournalView) readConversation(id string, writable bool, visit func(fxR
 		default:
 			return visit(r, nil)
 		}
-		if turn.skip {
+		active := turn
+		if r.Kind == "turn_committed" || r.Kind == "turn_interrupted" {
+			turn = nil
+		}
+		if active.skip {
 			return nil
 		}
-		return visit(r, turn)
+		return visit(r, active)
 	})
 	summary.Turns -= removed
 	return summary, root, err

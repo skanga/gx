@@ -7,6 +7,7 @@ import (
 	"errors"
 	"hash/crc32"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -203,6 +204,41 @@ type fxRecord struct {
 	offset    int64
 }
 
+// Decode fields in the namespace of their event kind. A future event can
+// use a familiar field name for a value of any type.
+func (r *fxRecord) readBody(line []byte) bool {
+	var fields map[string]any
+	switch r.Kind {
+	case "session_created":
+		fields = map[string]any{"id": &r.ID, "role": &r.Role, "host": &r.Host, "workspace": &r.Workspace, "parent": &r.Parent, "forked_from": &r.ForkedFrom}
+	case "turn_started", "turn_committed":
+		fields = map[string]any{"turn": &r.Turn}
+	case "turn_interrupted":
+		fields = map[string]any{"turn": &r.Turn, "reason": &r.Reason}
+	case "set":
+		fields = map[string]any{"key": &r.Key, "value": &r.Value, "blobs": &r.Blobs}
+	case "item":
+		fields = map[string]any{"type": &r.Type, "data": &r.Data, "turn": &r.Turn, "blobs": &r.Blobs}
+	case "compacted":
+		fields = map[string]any{"data": &r.Data, "turn": &r.Turn}
+	case "child_spawned", "child_finished":
+		fields = map[string]any{"child": &r.Child, "work_id": &r.WorkID, "data": &r.Data}
+		if r.Kind == "child_finished" {
+			fields["outcome"] = &r.Outcome
+		}
+	case "snapshot":
+		fields = map[string]any{"state": &r.State, "covers_seq": &r.CoversSeq}
+	case "input_accepted":
+		fields = map[string]any{"id": &r.ID, "text": &r.Text, "images": &r.Images, "blobs": &r.Blobs}
+	case "input_delivered", "input_withdrawn":
+		fields = map[string]any{"id": &r.ID}
+	case "closed":
+	default:
+		return true
+	}
+	return json.Valid(line) && decodeFXFields(line, fields)
+}
+
 func readFXJournal(path, id string, visit func(fxRecord) error) (Summary, bool, error) {
 	f, err := openSnapshotFile(path)
 	if err != nil {
@@ -222,8 +258,13 @@ func scanFXJournal(f io.Reader, size int64, id string, goodBytes *int64, visit f
 	var offset int64
 	var role, original string
 	err := readFXFrames(f, size, false, func(line []byte) error {
-		var rec fxRecord
-		if json.Unmarshal(line, &rec) != nil || rec.V == 0 || rec.Seq != seq+1 || rec.TS == nil || *rec.TS < 0 || rec.Kind == "" {
+		rec, ts, ok := parseFXHeader(line, seq+1)
+		if !ok || ts > math.MaxInt64 {
+			return ErrInvalidSessionFormat
+		}
+		stamp := int64(ts)
+		rec.TS = &stamp
+		if !rec.readBody(line) {
 			return ErrInvalidSessionFormat
 		}
 		rec.offset = offset

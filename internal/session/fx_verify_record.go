@@ -10,22 +10,36 @@ import (
 // fx locates the body by reading this canonical prefix before decoding JSON.
 var fxVerificationHeader = regexp.MustCompile(`^\{"v":([1-9][0-9]{0,9}),"seq":([1-9][0-9]{0,19}),"ts":(0|[1-9][0-9]{0,19}),"kind":"([a-z_]{1,32})"`)
 
-func parseFXVerificationRecord(line []byte, expected uint64) (fxRecord, bool) {
+func parseFXHeader(line []byte, expected uint64) (fxRecord, uint64, bool) {
 	m := fxVerificationHeader.FindSubmatch(line)
 	if m == nil {
-		return fxRecord{}, false
+		return fxRecord{}, 0, false
 	}
-	_, versionErr := strconv.ParseUint(string(m[1]), 10, 32)
+	version, versionErr := strconv.ParseUint(string(m[1]), 10, 32)
 	seq, seqErr := strconv.ParseUint(string(m[2]), 10, 64)
-	_, timeErr := strconv.ParseUint(string(m[3]), 10, 64)
+	ts, timeErr := strconv.ParseUint(string(m[3]), 10, 64)
 	if versionErr != nil || seqErr != nil || seq != expected || timeErr != nil {
-		return fxRecord{}, false
+		return fxRecord{}, 0, false
 	}
-	r := fxRecord{Seq: seq, Kind: string(m[4])}
-	switch r.Kind {
+	return fxRecord{V: version, Seq: seq, Kind: string(m[4])}, ts, true
+}
+
+func knownFXEvent(kind string) bool {
+	switch kind {
 	case "session_created", "turn_started", "turn_committed", "turn_interrupted", "compacted",
 		"item", "set", "child_spawned", "child_finished", "snapshot", "closed",
 		"input_accepted", "input_delivered", "input_withdrawn":
+		return true
+	}
+	return false
+}
+
+func parseFXVerificationRecord(line []byte, expected uint64) (fxRecord, bool) {
+	r, _, ok := parseFXHeader(line, expected)
+	if !ok {
+		return fxRecord{}, false
+	}
+	if knownFXEvent(r.Kind) {
 		var fields fxBodyFields
 		if json.Unmarshal(line, &fields) != nil || !fields.verificationBody(&r) {
 			return fxRecord{}, false
