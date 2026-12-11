@@ -3428,7 +3428,8 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
     t.send(b"/effort minimal")
     t.expect(b"Reasoning effort: minimal")
     initial_id = t.status(0, False)
-    t.send(b"Fix the failing test and verify the change.")
+    repair_request = "Fix the failing test and verify the change."
+    t.send(repair_request.encode())
     def approve_tool(name, command=None):
         if name == "edit_file":
             t.expect(b"+       return a + b")
@@ -3527,6 +3528,9 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
     assert bool(reviews) == (not ask), "auto mode reviews the nonroutine command and ask mode prompts the user"
     assert len(requests) == (7 if crash else 6)
     history = requests[-1].get("messages") or requests[-1]["input"]
+    user_messages = [json.dumps(m["content"]) for m in history if m.get("role") == "user"]
+    assert sum(repair_request in message for message in user_messages) == 1, user_messages
+    assert "Summarize the result." in user_messages[-1], user_messages
     results = [m.get("content", m.get("output")) for m in history
                if m.get("role") == "tool" or m.get("type") == "function_call_output"]
     assert len(results) == 5, results

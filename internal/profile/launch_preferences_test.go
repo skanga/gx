@@ -18,6 +18,8 @@ func TestWorkspaceLaunchPreferences(t *testing.T) {
 		{"inherit project", map[string]any{SandboxTeam: "local", AutoUpgrade: false, RexResumeRule: true}, "local", "app", false, true},
 		{"invalid destination", map[string]any{SandboxTeam: "local", SandboxProject: "..", AutoUpgrade: false}, "global", "app", true, false},
 		{"invalid switch", map[string]any{SandboxTeam: "local", RexResumeRule: nil}, "global", "app", true, false},
+		{"mistyped sibling", map[string]any{SandboxTeam: "local", AutoUpgrade: false, "fast_mode": "true"}, "global", "app", true, false},
+		{"false sibling", map[string]any{SandboxTeam: "local", AutoUpgrade: false, "fast_mode": false}, "local", "app", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data, err := json.Marshal(map[string]any{SandboxTeam: "global", SandboxProject: "app", AutoUpgrade: true, RexResumeRule: false, "workspaces": map[string]any{repo: tc.local}})

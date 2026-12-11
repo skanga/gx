@@ -41,6 +41,14 @@ func ReadLaunchPreferences(storage, repo string) (LaunchPreferences, error) {
 	repo = WorkspaceKey(workspaces, repo)
 	prefs := LaunchPreferences{}
 	merge := func(fields map[string]json.RawMessage, workspace string) {
+		for _, key := range []string{
+			"context", "fast_mode", "fast_mode_model_bound", "yolo_acknowledged", "provider_strict", "ultrafast_mode",
+			CacheWarming, SessionTitles, SlashMenuCategories, CollapseToolCalls, MessageBackground, RexSessionRename,
+		} {
+			if field := string(fields[key]); field != "" && field != "true" && field != "false" {
+				return
+			}
+		}
 		if theme := fields["theme"]; len(theme) > 0 && theme[0] != '"' {
 			return
 		}
