@@ -18,8 +18,8 @@ func (e *InvalidSessionFolder) Error() string {
 	return path + " is not a session folder in this profile"
 }
 
-// folderID resolves filesystem aliases before checking the owning profile.
-func folderID(root, path string) (string, error) {
+// IDFromFolder resolves filesystem aliases before checking the owning profile.
+func IDFromFolder(root, path string) (string, error) {
 	profile, err := profileDir(root)
 	if err != nil {
 		return "", err
@@ -70,7 +70,7 @@ func ResumeFolder(root, id string) string {
 	if err != nil {
 		return ""
 	}
-	resolved, err := folderID(root, path)
+	resolved, err := IDFromFolder(root, path)
 	if err != nil || resolved != id {
 		return ""
 	}

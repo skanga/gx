@@ -533,6 +533,7 @@ func TestAskPromptInput(t *testing.T) {
 		{"invalid UTF-8", []string{"--json"}, "\xff", "", "InvalidPromptText", 1, false},
 		{"NUL", []string{"--stream-events"}, "a\x00b", "", "InvalidPromptText", 1, true},
 		{"missing", []string{"--json"}, "\r\n", "", "MissingPrompt", 2, false},
+		{"foreign resume folder without prompt", []string{"--resume", repo, "--json"}, "", "", "InvalidAskArgs", 2, false},
 		{"unknown option", []string{"prompt", "--bogus", "--json"}, "", "", "InvalidAskArgs", 2, false},
 		{"invalid output switch after JSON", []string{"--json", "--stream-events=false"}, "", "", "InvalidAskArgs", 2, false},
 		{"invalid JSON switch before events", []string{"--json=true", "--stream-events"}, "", "", "InvalidAskArgs", 2, true},

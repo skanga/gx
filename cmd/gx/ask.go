@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -219,6 +220,7 @@ type askOptions struct {
 	contextLimits                                           workspace.ContextLimits
 	imagePaths                                              []string
 	json, events, quiet, noSave, promptPermissions, noColor bool
+	resumeLast                                              bool
 	resume, system                                          string
 	timeout                                                 *time.Duration
 }
@@ -240,6 +242,14 @@ func (o *askOptions) flags(f *flag.FlagSet) {
 		o.resume = strings.Trim(value, " \t\r\n")
 		if o.resume == "" {
 			return errors.New("--resume requires last, a session ID or an absolute session folder")
+		}
+		o.resumeLast = o.resume == "last"
+		if filepath.IsAbs(o.resume) {
+			id, err := session.IDFromFolder("", o.resume)
+			if err != nil {
+				return err
+			}
+			o.resume = id
 		}
 		return nil
 	})
@@ -654,16 +664,12 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	switch {
 	case o.noSave:
 		s = session.NewEphemeral(cwd)
-	case o.resume == "" || o.resume == "last":
-		s, err = session.Open(storage, cwd, o.resume == "last")
+	case o.resume == "" || o.resumeLast:
+		s, err = session.Open(storage, cwd, o.resumeLast)
 	default:
-		s, err = session.OpenID(storage, cwd, o.resume)
+		s, err = session.OpenStoredID(storage, cwd, o.resume)
 	}
 	if err != nil {
-		var folder *session.InvalidSessionFolder
-		if errors.As(err, &folder) {
-			return o.inputFailure(2, "InvalidAskArgs", folder.Error())
-		}
 		if o.resume != "" {
 			switch {
 			case errors.Is(err, session.ErrInvalidSessionFormat):

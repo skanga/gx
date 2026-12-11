@@ -478,7 +478,7 @@ func newSessionInDir(dir, repo string) (*Session, error) {
 
 func OpenID(root, repo, target string) (*Session, error) {
 	if filepath.IsAbs(target) {
-		id, err := folderID(root, target)
+		id, err := IDFromFolder(root, target)
 		if err != nil {
 			return nil, err
 		}
