@@ -478,29 +478,37 @@ func (c *Client) Login(ctx context.Context, present func(string)) error {
 		if err != nil {
 			return err
 		}
-		return c.save(cred)
+		if err := c.save(cred); err != nil {
+			return err
+		}
+		// A failed cleanup can be retried without losing the new login.
+		c.processCodexSignOut(ctx, false, cred, nil)
+		return nil
 	}
 }
 
-func (c *Client) Logout() error {
+func (c *Client) processCodexSignOut(ctx context.Context, logout bool, cred credentials, readErr error) (gateway.LogoutResult, error) {
+	if errors.Is(readErr, ErrLoginRequired) {
+		readErr = os.ErrNotExist
+	}
+	queue := filepath.Join(filepath.Dir(c.AuthPath), "chatgpt-revocations.json")
+	return gateway.ProcessSubscriptionSignOut(ctx, c.AuthPath, queue, logout, cred.AccessToken, cred.RefreshToken, readErr, c.revokeCodex)
+}
+
+func (c *Client) Logout() (gateway.LogoutResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	unlock, err := c.lock(ctx)
 	if err != nil {
-		return err
+		return gateway.LogoutResult{}, err
 	}
 	defer unlock()
-	if _, err := os.Lstat(c.AuthPath); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	cred, readErr := c.load()
-	if err := os.Remove(c.AuthPath); err != nil {
-		return err
-	}
-	if readErr != nil {
-		return errors.New("credentials removed locally; could not revoke the stored token")
-	}
-	form := url.Values{"client_id": {clientID}, "token": {cred.RefreshToken}, "token_type_hint": {"refresh_token"}}
+	cred, err := c.load()
+	return c.processCodexSignOut(ctx, true, cred, err)
+}
+
+func (c *Client) revokeCodex(ctx context.Context, refresh string) error {
+	form := url.Values{"client_id": {clientID}, "token": {refresh}, "token_type_hint": {"refresh_token"}}
 	req, err := http.NewRequestWithContext(ctx, "POST", c.authURL("/oauth/revoke"), strings.NewReader(form.Encode()))
 	if err != nil {
 		return errors.New("credentials removed locally; invalid revocation endpoint")

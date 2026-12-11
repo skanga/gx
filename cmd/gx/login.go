@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"syscall"
 
@@ -47,36 +46,37 @@ func loginGoogle(ctx context.Context, activate func(context.Context, string) err
 	return err
 }
 
-// Login and logout use the Gateway account when no provider is named.
+// Interactive login offers a picker. Scripts and bare logout default to Vercel.
 func gatewayLogin(command []string, activate func(context.Context, string) error) (bool, error) {
 	verb, args := command[0], command[1:]
-	usage := "gx login [vercel|google|codex|grok] [--api-key]"
+	option := "--api-key"
 	if verb == "logout" {
-		usage = "gx logout [codex | vercel | grok | google [--disconnect]]"
+		option = "--disconnect"
 	}
+	usage := "gx " + verb + " [vercel|google|codex|grok] [" + option + "]"
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Println(usage)
 		return true, nil
 	}
-	if verb == "login" {
-		options, err := parseCommandArgs(args, []string{"--api-key"})
-		if err != nil {
-			return true, &usageError{err.Error() + "\nusage: " + usage}
-		}
-		name := "vercel"
-		if len(options.words) > 1 {
+	options, err := parseCommandArgs(args, []string{option})
+	if err != nil {
+		return true, &usageError{err.Error() + "\nusage: " + usage}
+	}
+	name := "vercel"
+	if len(options.words) > 1 {
+		return true, &usageError{"usage: " + usage}
+	}
+	if len(options.words) == 1 {
+		name = strings.ToLower(options.words[0])
+		switch name {
+		case "gateway", "ai-gateway":
+			name = "vercel"
+		case "vercel", "google", "codex", "grok":
+		default:
 			return true, &usageError{"usage: " + usage}
 		}
-		if len(options.words) == 1 {
-			name = strings.ToLower(options.words[0])
-			switch name {
-			case "gateway", "ai-gateway":
-				name = "vercel"
-			case "vercel", "google", "codex", "grok":
-			default:
-				return true, &usageError{"usage: " + usage}
-			}
-		}
+	}
+	if verb == "login" {
 		if _, key := options.values["--api-key"]; key {
 			if name != "vercel" && name != "google" {
 				return true, &usageError{"--api-key works only with vercel or google"}
@@ -97,19 +97,10 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 			}
 			name = names[i]
 		}
-		args = []string{name}
-	} else if len(args) == 0 {
-		args = []string{"vercel"}
 	}
-	if len(args) == 1 && args[0] == "codex" {
-		return false, nil
-	}
-	if verb == "logout" && slices.Contains(args, "--disconnect") {
-		if !slices.Contains(args, "google") {
+	if _, disconnect := options.values["--disconnect"]; disconnect {
+		if name != "google" {
 			return true, &usageError{"--disconnect works only with google"}
-		}
-		if len(args) != 2 {
-			return true, &usageError{"usage: " + usage}
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -122,7 +113,10 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 		}
 		return true, err
 	}
-	if verb == "login" && len(args) == 1 && args[0] == "grok" {
+	if name == "codex" {
+		return false, nil
+	}
+	if verb == "login" && name == "grok" {
 		ctx, stop := askContext()
 		defer stop()
 		err := watchLoginTerminal(ctx, func(ctx context.Context) error {
@@ -147,30 +141,15 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 		}
 		return true, err
 	}
-	if verb == "logout" && len(args) == 1 && args[0] == "grok" {
+	if verb == "logout" && name == "grok" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		result, err := gateway.GrokLogout(ctx)
-		if result.Deleted {
-			fmt.Println("Signed out of Grok.")
-		} else if err == nil {
-			fmt.Println("No Grok login session found.")
-		}
-		if result.Unconfirmed {
-			msg := "gx logout: local Grok session removed, but remote revocation could not be confirmed"
-			if !result.Deleted {
-				msg = "gx logout: an earlier Grok sign-out could not be confirmed"
-			}
-			if result.RetryKept {
-				msg += "; gx will try again later"
-			}
-			fmt.Fprintln(os.Stderr, msg)
-		}
+		reportSubscriptionLogout("Grok", result, err)
 		return true, err
 	}
-	if slices.Contains(args, "google") {
-		switch {
-		case verb == "login" && len(args) == 1:
+	if name == "google" {
+		if verb == "login" {
 			ctx, stop := askContext()
 			defer stop()
 			err := watchLoginTerminal(ctx, func(ctx context.Context) error {
@@ -181,17 +160,14 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 				return true, interrupted
 			}
 			return true, err
-		case verb == "logout" && len(args) == 1:
-			message, err := googleauth.Logout(context.Background())
-			if err == nil {
-				fmt.Println(message)
-			}
-			return true, err
-		default:
-			return true, fmt.Errorf("usage: %s", usage)
 		}
+		message, err := googleauth.Logout(context.Background())
+		if err == nil {
+			fmt.Println(message)
+		}
+		return true, err
 	}
-	if verb == "logout" && len(args) == 1 && args[0] == "vercel" {
+	if verb == "logout" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		result, err := gateway.VercelLogout(ctx)
@@ -203,12 +179,9 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 		}
 		return true, err
 	}
-	if verb != "login" {
-		return true, fmt.Errorf("usage: %s", usage)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
 	defer stop()
-	err := gateway.DeviceLogin(ctx, func(page, code string) { fmt.Printf("Open %s and verify code %s.\n", page, code) }, pickLoginTeam)
+	err = gateway.DeviceLogin(ctx, func(page, code string) { fmt.Printf("Open %s and verify code %s.\n", page, code) }, pickLoginTeam)
 	if err == nil {
 		err = activate(ctx, "gateway")
 	}
@@ -223,6 +196,16 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 		}
 	}
 	return true, err
+}
+
+func reportSubscriptionLogout(name string, result gateway.LogoutResult, err error) {
+	message, warning := result.SubscriptionMessages(name)
+	if err == nil || result.Deleted {
+		fmt.Println(message)
+	}
+	if warning != "" {
+		fmt.Fprintln(os.Stderr, "gx logout:", warning)
+	}
 }
 
 func pasteLoginKey(name string) error {

@@ -27,6 +27,9 @@ func TestGoogleDisconnectCLI(t *testing.T) {
 		message string
 	}{
 		{[]string{"google", "--disconnect"}, true, "No Google Account session found."},
+		{[]string{"--disconnect", "GOOGLE", "--disconnect"}, true, "No Google Account session found."},
+		{[]string{"CODEX"}, true, "No Codex login session found."},
+		{[]string{"ai-gateway"}, true, "No Vercel login session found."},
 		{[]string{"--disconnect", "google"}, true, "No Google Account session found."},
 		{[]string{"codex", "--disconnect"}, false, "--disconnect works only with google"},
 	} {

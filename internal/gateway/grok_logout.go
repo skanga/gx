@@ -70,55 +70,5 @@ func grokSignOut(ctx context.Context, logout bool) (r LogoutResult, err error) {
 	}
 	defer lock.Close()
 	live, loadErr := readGrokSession(path)
-	if logout && !errors.Is(loadErr, os.ErrNotExist) {
-		info, err := os.Lstat(path)
-		if err != nil {
-			return r, err
-		}
-		if info.IsDir() {
-			return r, errors.New("Grok login path is a directory")
-		}
-		var items []PendingToken
-		var kept bool
-		if loadErr == nil {
-			items, err = KeepPendingToken(queue, live.Refresh)
-			kept = err == nil
-		}
-		if err := os.Remove(path); err != nil {
-			if kept {
-				err = errors.Join(err, SavePendingTokens(queue, items[:len(items)-1]))
-			}
-			return r, err
-		}
-		r.Deleted = true
-		if err := filelock.SyncDir(root); err != nil {
-			return r, err
-		}
-		r.Unconfirmed = loadErr != nil
-		if loadErr == nil {
-			if err := revokeGrok(ctx, live.Refresh); err != nil {
-				r.Unconfirmed = true
-				r.RetryKept = kept
-				return r, nil
-			}
-			if kept {
-				if err := SavePendingTokens(queue, items[:len(items)-1]); err != nil {
-					return r, err
-				}
-			}
-		}
-		live = grokSession{}
-	} else if loadErr != nil && !errors.Is(loadErr, os.ErrNotExist) {
-		return r, loadErr
-	}
-	items, err := LoadPendingTokens(queue)
-	if err != nil {
-		return r, err
-	}
-	remoteErr, storageErr := RetryPendingTokens(ctx, queue, items, func(token string) bool { return token == live.Refresh || token == live.Token }, revokeGrok)
-	if remoteErr != nil {
-		r.Unconfirmed = true
-		r.RetryKept = true
-	}
-	return r, storageErr
+	return ProcessSubscriptionSignOut(ctx, path, queue, logout, live.Token, live.Refresh, loadErr, revokeGrok)
 }

@@ -110,3 +110,60 @@ func RetryPendingTokens(ctx context.Context, path string, items []PendingToken, 
 	}
 	return nil, nil
 }
+
+// ProcessSubscriptionSignOut removes the local login and retries queued grants.
+// The caller holds the credential file lock through the operation. A missing
+// credential is reported in loadErr as os.ErrNotExist.
+func ProcessSubscriptionSignOut(ctx context.Context, path, queue string, logout bool, access, refresh string, loadErr error, revoke func(context.Context, string) error) (r LogoutResult, err error) {
+	if logout && !errors.Is(loadErr, os.ErrNotExist) {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return r, err
+		}
+		if info.IsDir() {
+			return r, errors.New("login path is a directory")
+		}
+		var items []PendingToken
+		var kept bool
+		if loadErr == nil {
+			items, err = KeepPendingToken(queue, refresh)
+			kept = err == nil
+		}
+		if err := os.Remove(path); err != nil {
+			if kept {
+				err = errors.Join(err, SavePendingTokens(queue, items[:len(items)-1]))
+			}
+			return r, err
+		}
+		r.Deleted = true
+		if err := filelock.SyncDir(filepath.Dir(path)); err != nil {
+			return r, err
+		}
+		r.Unconfirmed = loadErr != nil
+		if loadErr == nil {
+			if err := revoke(ctx, refresh); err != nil {
+				r.Unconfirmed = true
+				r.RetryKept = kept
+				return r, nil
+			}
+			if kept {
+				if err := SavePendingTokens(queue, items[:len(items)-1]); err != nil {
+					return r, err
+				}
+			}
+		}
+		refresh, access = "", ""
+	} else if loadErr != nil && !errors.Is(loadErr, os.ErrNotExist) {
+		return r, loadErr
+	}
+	items, err := LoadPendingTokens(queue)
+	if err != nil {
+		return r, err
+	}
+	remoteErr, storageErr := RetryPendingTokens(ctx, queue, items, func(token string) bool { return token == refresh || token == access }, revoke)
+	if remoteErr != nil {
+		r.Unconfirmed = true
+		r.RetryKept = true
+	}
+	return r, storageErr
+}

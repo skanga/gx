@@ -823,7 +823,9 @@ func run() error {
 		}
 		client = newClient("codex")
 		if verb == "logout" {
-			return client.Logout()
+			result, err := client.Logout()
+			reportSubscriptionLogout("Codex", result, err)
+			return err
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()

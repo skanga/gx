@@ -71,6 +71,24 @@ type LogoutResult struct {
 	Deleted, Unconfirmed, RetryKept bool
 }
 
+// SubscriptionMessages describes the local result and any outstanding revocation.
+func (r LogoutResult) SubscriptionMessages(provider string) (message, warning string) {
+	message = "No " + provider + " login session found."
+	if r.Deleted {
+		message = "Signed out of " + provider + "."
+	}
+	if r.Unconfirmed {
+		warning = "an earlier " + provider + " sign-out could not be confirmed"
+		if r.Deleted {
+			warning = "local " + provider + " session removed, but remote revocation could not be confirmed"
+		}
+		if r.RetryKept {
+			warning += "; gx will try again later"
+		}
+	}
+	return message, warning
+}
+
 func (r LogoutResult) Message() string {
 	if r.Deleted {
 		return "Signed out of Vercel."

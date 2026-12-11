@@ -5813,9 +5813,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						return
 					}
 					if target == "codex" {
-						err := t.NewProvider("codex").Logout()
-						if err == nil {
-							t.print("Signed out of Codex.\n")
+						result, err := t.NewProvider("codex").Logout()
+						message, warning := result.SubscriptionMessages("Codex")
+						if warning != "" {
+							t.print(warning + "\n")
+						}
+						if err == nil || result.Deleted {
+							t.print(message + "\n")
 						}
 						ch <- err
 						return
