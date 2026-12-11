@@ -38,8 +38,12 @@ func (t *Terminal) forkBefore(index int, bringChildren bool) (model.Message, err
 	if err = t.activateSession(next, t.Model); err != nil {
 		return model.Message{}, err
 	}
+	if err := t.clearSessionScreen(); err != nil {
+		return model.Message{}, err
+	}
 	t.transcript()
-	t.print(fmt.Sprintf("Forked before prompt %d. Resume the source with gx --resume %s\n", index+1, source))
+	t.showSessionNotice("forked")
+	t.print(fmt.Sprintf("Resume the original session with:\ngx --resume %s\n\n", source))
 	// A saved API or editor prompt can exceed the interactive input limit.
 	if len(draft.Content) > pasteLimit {
 		return model.Message{}, nil

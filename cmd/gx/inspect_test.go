@@ -364,7 +364,7 @@ func TestInteractiveForkChildChoice(t *testing.T) {
 			cmd.Env = append(os.Environ(), "GX_HOME="+root, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_API_KEY=fixture", "GX_TEST_NO_HTTP=1")
 			cmd.Stdin = strings.NewReader("/fork\n2\n" + answer + "\n/quit\n")
 			out, err := cmd.CombinedOutput()
-			if err != nil || strings.Count(string(out), "Bring 1 subagent into the fork?") != 1 || !strings.Contains(string(out), "Forked before prompt 2.") {
+			if err != nil || strings.Count(string(out), "Bring 1 subagent into the fork?") != 1 || !strings.Contains(string(out), "\nResume the original session with:\ngx --resume "+src.ID()+"\n\n") {
 				t.Fatalf("%v: %s", err, out)
 			}
 			ids, err := session.List(root, repo)

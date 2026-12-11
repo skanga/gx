@@ -1011,10 +1011,10 @@ func (t *Terminal) transcript() {
 	}
 }
 
-func (t *Terminal) showResumeNotice() {
+func (t *Terminal) showSessionNotice(action string) {
 	title, _ := t.Agent.Session.DisplayMetadata()
 	var notice strings.Builder
-	notice.WriteString("* session resumed: ")
+	fmt.Fprintf(&notice, "* session %s: ", action)
 	for _, r := range title {
 		if unicode.IsControl(r) {
 			notice.WriteString(gateway.SafeLine(string(r)))
@@ -1024,6 +1024,13 @@ func (t *Terminal) showResumeNotice() {
 	}
 	notice.WriteByte('\n')
 	t.print(notice.String())
+}
+
+func (t *Terminal) clearSessionScreen() error {
+	if t.raw {
+		return t.writeControl("\x1b[0m\x1b[2J\x1b[3J\x1b[H")
+	}
+	return nil
 }
 
 func (t *Terminal) resume(id string) error {
@@ -1039,12 +1046,10 @@ func (t *Terminal) resume(id string) error {
 			return err
 		}
 	}
-	if t.raw {
-		if err := t.writeControl("\x1b[0m\x1b[2J\x1b[3J\x1b[H"); err != nil {
-			return err
-		}
+	if err := t.clearSessionScreen(); err != nil {
+		return err
 	}
-	t.showResumeNotice()
+	t.showSessionNotice("resumed")
 	t.transcript()
 	return nil
 }
@@ -2037,7 +2042,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	if resumed {
 		if !t.upgradeRelaunch {
-			t.showResumeNotice()
+			t.showSessionNotice("resumed")
 		}
 		t.transcript()
 	}

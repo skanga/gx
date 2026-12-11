@@ -799,7 +799,7 @@ func TestTerminalDelegation(t *testing.T) {
 				switch {
 				case strings.Contains(line, "Resume a session."), strings.Contains(line, "Fork before a prompt"):
 					_, err = io.WriteString(in, "1\n")
-				case strings.Contains(line, "Started a new session."), strings.Contains(line, "Forked before prompt"), strings.Contains(line, "* session resumed: "):
+				case strings.Contains(line, "Started a new session."), strings.Contains(line, "* session forked: "), strings.Contains(line, "* session resumed: "):
 					_, err = io.WriteString(in, "After switching sessions\n")
 				}
 				if err != nil {

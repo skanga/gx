@@ -67,7 +67,7 @@ func TestResumedTitlePreservesJoinedEmojiAndEscapesTerminalControls(t *testing.T
 	}
 	var output bytes.Buffer
 	term := &Terminal{Agent: &agent.Agent{Session: s}, Out: &output}
-	term.showResumeNotice()
+	term.showSessionNotice("resumed")
 	if got := output.String(); got != "* session resumed: Repair 👩‍💻 \\u{009b}31m\n" {
 		t.Fatalf("resume notice: %q", got)
 	}
