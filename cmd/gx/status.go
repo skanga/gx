@@ -18,10 +18,24 @@ import (
 
 const statusUsage = "gx status [--json]"
 
+const creditsUsage = "gx credits [--json]"
+
+const creditsHelp = `gx credits
+
+Show the AI Gateway credit balance
+
+Usage:
+  ` + creditsUsage + `
+
+Options:
+  --json  Emit machine-readable JSON instead of text`
+
 func validateDiagnosticArgs(verb string, args []string) error {
 	usage := statusUsage
 	flags := []string{"--json"}
 	switch verb {
+	case "credits":
+		usage = creditsUsage
 	case "doctor":
 		usage = doctorUsage
 		flags = append(flags, "--fix", "--deep")

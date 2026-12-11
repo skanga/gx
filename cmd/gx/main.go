@@ -398,31 +398,34 @@ func run() error {
 	if verb == "balance" {
 		verb = "credits"
 	}
-	if verb == "help" && (subcommand == "credits" || subcommand == "balance") || verb == "credits" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") {
-		fmt.Println("gx credits [--json]\nShow Vercel AI Gateway credit and Token Pass balances.")
+	if verb == "help" && (subcommand == "credits" || subcommand == "balance") || verb == "credits" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(creditsHelp)
 		return nil
 	}
 	if verb == "credits" {
-		if len(command) > 2 || len(command) == 2 && subcommand != "--json" {
-			return &usageError{"usage: gx credits [--json]"}
+		if err := validateDiagnosticArgs(verb, command[1:]); err != nil {
+			return err
 		}
+		asJSON := slices.Contains(command, "--json")
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		c, err := gateway.FetchCredits(ctx)
 		if err != nil {
-			if subcommand == "--json" {
+			if asJSON {
 				if e := json.NewEncoder(os.Stdout).Encode(map[string]string{"kind": "credits", "error": err.Error()}); e != nil {
 					return e
 				}
 			} else {
-				fmt.Println("[credits] error: " + gateway.SafeLine(err.Error()))
+				fmt.Fprintln(os.Stderr, "[credits] error: "+gateway.SafeLine(err.Error()))
 			}
 			return errReported
 		}
-		if subcommand == "--json" {
+		if asJSON {
 			return json.NewEncoder(os.Stdout).Encode(c)
 		}
-		_, err = fmt.Fprintln(os.Stdout, c.Text("[credits] "))
+		if text := c.Text("[credits] "); text != "" {
+			_, err = fmt.Fprintln(os.Stdout, text)
+		}
 		return err
 	}
 	if verb == "help" && subcommand == "replay" || verb == "replay" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {

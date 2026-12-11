@@ -46,7 +46,7 @@ func (c Credits) Text(prefix string) string {
 		add("token_pass_remaining", c.TokenPass.Remaining)
 		add("token_pass_resets_at", c.TokenPass.ResetsAt)
 	}
-	if len(lines) == 0 {
+	if len(lines) == 0 && c.TokenPass == nil {
 		return prefix + "no data returned by gateway"
 	}
 	return strings.Join(lines, "\n")
@@ -128,20 +128,25 @@ func fetchCredits(ctx context.Context, origin, key, team string) (Credits, error
 			}
 		}
 		req.Header.Set("Accept", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			return zero, errors.New("failed to fetch credits from gateway")
-		}
 		const limit = 1 << 20
-		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-		resp.Body.Close()
-		if errors.Is(err, io.ErrUnexpectedEOF) && attempt == 0 {
+		var body []byte
+		resp, err := client.Do(req)
+		if err == nil {
+			body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			resp.Body.Close()
+		}
+		// A response can be cut off in either its headers or its body.
+		cutOff := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		if cutOff && attempt == 0 {
 			select {
 			case <-ctx.Done():
 				return zero, ctx.Err()
 			case <-time.After(250 * time.Millisecond):
 				continue
 			}
+		}
+		if err != nil && resp == nil && !cutOff {
+			return zero, errors.New("failed to fetch credits from gateway")
 		}
 		if err != nil || len(body) > limit {
 			return zero, errors.New("unexpected response from gateway")
