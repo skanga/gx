@@ -131,12 +131,21 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 }
 
 type traceCall struct {
-	Type        string `json:"type,omitempty"`
-	Name        string `json:"name"`
-	ID          string `json:"call_id,omitempty"`
-	Outcome     string `json:"outcome"`
-	Cause       string `json:"cause,omitempty"`
-	FailureKept bool   `json:"failure_kept,omitempty"`
+	Args          string `json:"args,omitempty"`
+	ArgsTail      string `json:"args_tail,omitempty"`
+	ArgsBytes     int    `json:"args_bytes,omitempty"`
+	ArgsOmitted   int    `json:"args_omitted_bytes,omitempty"`
+	Result        string `json:"result,omitempty"`
+	ResultPreview string `json:"result_preview,omitempty"`
+	ResultTail    string `json:"result_tail,omitempty"`
+	ResultBytes   int    `json:"result_bytes,omitempty"`
+	ResultOmitted int    `json:"result_omitted_bytes,omitempty"`
+	Type          string `json:"type,omitempty"`
+	Name          string `json:"name"`
+	ID            string `json:"call_id,omitempty"`
+	Outcome       string `json:"outcome"`
+	Cause         string `json:"cause,omitempty"`
+	FailureKept   bool   `json:"failure_kept,omitempty"`
 }
 
 func traceOutcome(op *session.Operation) string {
@@ -184,7 +193,7 @@ func toolTraceRows(operations []session.Operation) (rows, problems []any) {
 			continue
 		}
 		row := traceCall{Name: model.RedactDiagnostic(op.Call.Name), ID: model.RedactDiagnostic(op.Call.ID), Outcome: outcome}
-		if outcome == "tool_failed" && (op.Call.MCPTool != "" || strings.HasPrefix(op.Call.Name, "mcp_")) && strings.HasPrefix(op.DisplayError, "arguments rejected:") {
+		if outcome == "tool_failed" && (op.Call.MCPTool != "" || strings.HasPrefix(op.Call.Name, "mcp_")) && (strings.HasPrefix(op.DisplayError, "arguments rejected:") || op.DisplayError == "the server rejected the call's parameters (-32602)") {
 			row.Cause = model.RedactDiagnostic(op.DisplayError)
 		}
 		if keepFailure {
@@ -192,12 +201,12 @@ func toolTraceRows(operations []session.Operation) (rows, problems []any) {
 				problems = append(problems, map[string]any{"type": "problem", "kind": "tool_call", "call": row})
 			}
 			row.Type = "failed_tool_call"
-			failed = append(failed, row)
+			failed = append(failed, row.withPayload(op, true))
 		}
 		if len(recent) < recentLimit {
 			row.Type = "tool_call"
 			row.FailureKept = keepFailure && row.ID != ""
-			recent = append(recent, row)
+			recent = append(recent, row.withPayload(op, false))
 			window[outcome]++
 		}
 	}

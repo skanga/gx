@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 
 	"gx/internal/model"
@@ -55,5 +56,39 @@ func TestToolTraceFailureRetention(t *testing.T) {
 	summary = rows[0].(map[string]any)
 	if summary["failed_complete"] != true || summary["complete"] != true {
 		t.Fatal(summary)
+	}
+}
+
+func TestToolTraceExcerpts(t *testing.T) {
+	op := session.Operation{Call: model.Call{Name: "shell", Arguments: `{"command":"exit 2","api_key":"SECRET VALUE"}`}, Result: "failed with PASSWORD=hidden here\n" + strings.Repeat("z", 9000) + "\nOUTPUT_TAIL"}
+	row := traceCall{Outcome: "command_failed"}.withPayload(&op, true)
+	if row.Args != `{"command":"exit 2","api_key":"[redacted]"}` || row.ResultTail != "\nOUTPUT_TAIL" || row.ResultBytes != len(op.Result) || row.ResultOmitted != len(op.Result)-4096-len(row.ResultTail) || strings.Contains(row.Result, "hidden") {
+		t.Fatal(row)
+	}
+	op.Call.Name = "web_fetch"
+	if row := (traceCall{}).withPayload(&op, true); row != (traceCall{}) {
+		t.Fatal(row)
+	}
+	op.Call.Name = "read_file"
+	op.Result = "<path>README.md</path>\n<content>\n:\n" + strings.Repeat("é", 110) + "\nprivate second line\n</content>"
+	row = traceCall{Outcome: "succeeded"}.withPayload(&op, false)
+	if row.ResultPreview != strings.Repeat("é", 90) || row.Result != "" {
+		t.Fatal(row)
+	}
+}
+
+func TestTraceMasksCredentialsAcrossCutsAndLineBreaks(t *testing.T) {
+	for _, s := range []string{
+		"sk-ant-api03-ABCD" + strings.Repeat("A", 9000) + `\nLIVEQTAIL ok`,
+		"Authorization: Bearer ABCDEF\r\n   LIVEQTAIL ok",
+		"PASSWORD='quoted LIVEQTAIL value'",
+		`{"command":"PASSWORD=\"first LIVEQTAIL\" exec"}`,
+		"API_KEY=FIRST\nAPI_KEY='LIVEQTAIL'",
+		"https://user:LIVEQTAIL@example.test/",
+	} {
+		e := toolExcerpt(s, 8192, true)
+		if strings.Contains(e.head+e.tail, "LIVEQ") || strings.Contains(e.head+e.tail, "AAAA") || !strings.Contains(e.head, "[redacted]") {
+			t.Errorf("bad masking: %q %q", e.head, e.tail)
+		}
 	}
 }

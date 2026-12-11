@@ -14341,6 +14341,10 @@ def check_cause_trace(t):
     call,=[r for r in rows if r["type"]=="tool_call" and r.get("cause")==detail]
     failure,=[r["call"] for r in rows if r["type"]=="problem" and r["kind"]=="tool_call" and r["call"].get("cause")==detail]
     assert call["call_id"]==failure["call_id"] and call["outcome"]=="tool_failed"
+    kept,=[r for r in rows if r["type"]=="failed_tool_call" and r.get("call_id")==call["call_id"]]
+    assert call["failure_kept"] and kept["cause"]==detail
+    assert call["result_bytes"]==kept["result_bytes"] and kept["result_bytes"]>2000
+    assert "fixture-detail-only" in kept["result"] and "fixture-detail-only" not in json.dumps(failure)
 check_cause_trace(t)
 t.close()
 t=Terminal(resume=True, extra_env=trace_env)
