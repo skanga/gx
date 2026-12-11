@@ -29,6 +29,7 @@ export interface GxBrowserTerminal {
 export function createGxTerminal(options: Omit<GxWasmOptions, 'instructions' | 'model'> & {
   model: GxModelChoice;
   instructions?: string | readonly string[];
+  env?: Readonly<Record<string, string>>;
   clipboard?: {writeText(text: string): unknown} | null;
   openUrl?(url: string): unknown;
   terminal: Omit<import('./xterm.mjs').GxTerminalAdapter, 'onKeyData'> & {

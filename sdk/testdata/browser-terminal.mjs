@@ -14,6 +14,8 @@ export async function checkBrowserTerminal(wasm) {
     write(bytes) {
       screen += decoder.decode(bytes, {stream:true});
       if (screen.includes('fixture answer')) answerSeen();
+      if (screen.includes('partial answer')) partialSeen();
+      if (screen.includes('resumed answer')) resumedSeen();
       if (screen.includes('Restored /project/answer.txt')) undoSeen();
     },
     drain() { drained = true; },
@@ -22,15 +24,29 @@ export async function checkBrowserTerminal(wasm) {
     onResize: cb => subscribe('resize', cb),
   };
   const savedFetch = globalThis.fetch;
-  let prompt, answerSeen, undoSeen;
+  let prompt, answerSeen, undoSeen, resumedHistory;
+  let partialSeen, stopped, resumedSeen;
+  const resumed = new Promise(resolve => { resumedSeen = resolve; });
+  const partial = new Promise(resolve => { partialSeen = resolve; });
+  const interrupted = new Promise(resolve => { stopped = resolve; });
   const undone = new Promise(resolve => { undoSeen = resolve; });
   const answer = new Promise(resolve => { answerSeen = resolve; });
   globalThis.fetch = async (url, init) => {
     if (String(url).endsWith('/models')) return Response.json({data:[{id:'fixture'}]});
     const body = JSON.parse(await new Response(init.body).text());
     prompt = body.messages.filter(m => m.role === 'user').at(-1)?.content;
+    if (JSON.stringify(prompt).includes('Start a long reply')) {
+      const chunk = 'data: {"choices":[{"delta":{"content":"partial answer"}}]}\n\n';
+      const stream = new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode(chunk)); },
+        cancel() { stopped(); },
+      });
+      init.signal.addEventListener('abort', stopped, {once:true});
+      return new Response(stream, {headers:{'content-type':'text/event-stream'}});
+    }
+    if (JSON.stringify(prompt).includes('Continue the task')) resumedHistory = body.messages;
     const edited = body.messages.some(m => m.role === 'tool');
-    const delta = edited ? {content:'fixture answer'} : {tool_calls:[{index:0, id:'write', type:'function',
+    const delta = edited ? {content:resumedHistory ? 'resumed answer' : 'fixture answer'} : {tool_calls:[{index:0, id:'write', type:'function',
       function:{name:'write_file', arguments:JSON.stringify({path:'answer.txt', content:'after\n'})}}]};
     const frame = {choices:[{delta, finish_reason:edited ? 'stop' : 'tool_calls'}]};
     return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n',
@@ -38,6 +54,7 @@ export async function checkBrowserTerminal(wasm) {
   };
   const copies = [], urls = [], events = [];
   const options = {wasm, terminal, workspace:'/project', stateDir:'/profile', model:'fixture', apiKey:'fixture', permissionMode:'full-access',
+    env:{NO_COLOR:'1'},
     clipboard:{async writeText(text) {
       copies.push(text);
       if (copies.length === 1) throw new Error('fixture clipboard denied');
@@ -55,7 +72,7 @@ export async function checkBrowserTerminal(wasm) {
     await Promise.race([answer, term.exited.then(() => { throw new Error('terminal exited before model answer'); })]);
     if (!JSON.stringify(prompt).includes('hello')) throw new Error('composer edit missing from prompt');
     if (decoder.decode(globalThis.fs.snapshot()['/project/answer.txt']) !== 'after\n') throw new Error('file edit failed');
-    term.write('/copy\r/feedback\r/diff\r/undo\r');
+    term.write('/theme fx\r/copy\r/feedback\r/diff\r/undo\r');
     await Promise.race([undone, term.exited.then(() => { throw new Error('terminal exited before undo'); })]);
     if (!screen.includes('-before') || !screen.includes('+after') ||
         decoder.decode(globalThis.fs.snapshot()['/project/answer.txt']) !== 'before\n') {
@@ -67,8 +84,13 @@ export async function checkBrowserTerminal(wasm) {
         !events.some(e => e.type === 'clipboard.copy' && e.length === 'fixture answer'.length)) {
       throw new Error('browser host did not receive the clipboard text or feedback URL');
     }
+    if (!screen.includes('NO_COLOR is set')) throw new Error('terminal environment was not applied');
     handlers.get('data')('/versio');
     handlers.get('key')('n\r');
+    term.write('Start a long reply\r');
+    await partial;
+    term.write('\x03');
+    await interrupted;
     term.write('/quit\r');
     if (await term.exited !== 0 || handlers.size || !screen.includes('gx> /version')) throw new Error('browser terminal command failed: ' + screen);
     if (screen.includes('Could not save prompt history') ||
@@ -76,16 +98,38 @@ export async function checkBrowserTerminal(wasm) {
           path.startsWith('/profile/') && bytes && new TextDecoder().decode(bytes).includes('"hello"'))) {
       throw new Error('terminal did not save the edited prompt in profile history');
     }
+    const saved = globalThis.fs.snapshot();
+    const journal = Object.keys(saved).find(path => path.startsWith('/profile/sessions/') && path.endsWith('.json'));
+    if (!journal) throw new Error('terminal did not save the session');
+    const sessionId = journal.split('/').pop().slice(0, -5);
+    globalThis.fs = createWorkspaceFS(saved, {writable:true});
+    screen = '';
     let openingLink;
     const pendingLink = new Promise(resolve => { openingLink = resolve; });
-    const next = await createGxTerminal({...options, openUrl() {
+    const next = await createGxTerminal({...options, env:{}, openUrl() {
       openingLink();
       return new Promise(() => {});
     }});
     await next.interactive;
+    next.write('/resume ' + sessionId + '\r/theme fx\r/copy\rContinue the task\r');
+    await Promise.race([resumed, next.exited.then(() => { throw new Error('terminal exited before resumed reply'); })]);
     next.write('/feedback\r');
     await pendingLink;
+    if (!screen.includes('Resumed ' + sessionId) || copies.length !== 4 || copies[3] !== 'fixture answer' ||
+        !screen.includes('assistant> partial answer') || !screen.includes('[interrupted]') ||
+        !resumedHistory.some(m => m.role === 'assistant' && JSON.stringify(m.content).includes('partial answer')) ||
+        screen.includes('NO_COLOR is set')) {
+      throw new Error('reopened terminal did not restore the reply with its own environment: ' + screen);
+    }
     next.abort();
     if (await next.exited !== 130 || handlers.size) throw new Error('terminal abort left active subscriptions');
+
+    globalThis.fs = createWorkspaceFS({'/project':null});
+    const ephemeral = await createGxTerminal(options);
+    await ephemeral.interactive;
+    ephemeral.write('/quit\r');
+    if (await ephemeral.exited !== 0 || Object.keys(globalThis.fs.snapshot()).length !== 1) {
+      throw new Error('read-only workspace could not run an ephemeral session');
+    }
   } finally { term.abort(); globalThis.fetch = savedFetch; }
 }

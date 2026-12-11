@@ -28,6 +28,7 @@ export async function createGxTerminal(options = {}) {
   const interactive = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
   interactive.catch(() => {});
   const host = {
+    env: options.env,
     get cols() { return terminal.cols; },
     get rows() { return terminal.rows; },
     ready() { Promise.resolve().then(() => terminal.drain?.()).then(resolveReady, rejectReady); },

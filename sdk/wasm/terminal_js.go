@@ -34,6 +34,8 @@ func run(s transport, opts sdk.Options) error {
 		_, err := io.Copy(w, s)
 		w.CloseWithError(err)
 	}()
+	// A host with descriptor locks can safely retain sessions in the profile.
+	opts.InMemory = js.Global().Get("fs").Get("gxTryLock").Type() != js.TypeFunction
 	err := sdk.RunTerminal(r, s, opts, size, resized, func() { host.Call("ready") })
 	r.Close()
 	host.Call("endInput")

@@ -2,11 +2,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
+	"sync"
 	"syscall/js"
 
 	"gx/internal/attachment"
@@ -57,7 +59,27 @@ func (browserTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
 	req.Header.Set("js.fetch:redirect", "error")
 	req.Header.Set("js.fetch:credentials", "omit")
-	return http.DefaultTransport.RoundTrip(req)
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	// The Go Fetch transport watches the context until headers arrive. A stalled
+	// SSE body also needs its browser reader cancelled when the turn ends.
+	closeBody := sync.OnceValue(resp.Body.Close)
+	stop := context.AfterFunc(req.Context(), func() { closeBody() })
+	resp.Body = &browserBody{Reader: resp.Body, stop: stop, closeBody: closeBody}
+	return resp, nil
+}
+
+type browserBody struct {
+	io.Reader
+	stop      func() bool
+	closeBody func() error
+}
+
+func (b *browserBody) Close() error {
+	b.stop()
+	return b.closeBody()
 }
 
 func main() {
@@ -71,7 +93,6 @@ func main() {
 	var opts sdk.Options
 	err := json.Unmarshal([]byte(host.Get("config").String()), &opts)
 	if err == nil {
-		opts.InMemory = true
 		opts.HTTPClient = &http.Client{Transport: browserTransport{}}
 		stream := transport{host}
 		if host.Get("readImage").Type() == js.TypeFunction {

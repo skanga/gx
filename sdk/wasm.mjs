@@ -13,6 +13,15 @@ export async function runWasm({wasm, workspace, stateDir, model, provider, baseU
   signal?.throwIfAborted();
   const providerOptions = coreProviderOptions(provider, model);
   const go = new globalThis.Go();
+  if (terminal?.env !== undefined) {
+    const env = Object.entries(terminal.env);
+    for (const [name, value] of env) {
+      if (!name || /[=\0]/.test(name) || typeof value !== 'string' || value.includes('\0')) {
+        throw new TypeError('invalid terminal environment entry');
+      }
+    }
+    go.env = Object.fromEntries(env);
+  }
   const instantiated = await WebAssembly.instantiate(wasm, go.importObject);
   signal?.throwIfAborted();
   const key = 'gx-acp-' + crypto.randomUUID();
