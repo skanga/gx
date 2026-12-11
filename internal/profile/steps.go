@@ -155,13 +155,13 @@ func agentSettingEntries(root, repo, key string, raw json.RawMessage) ([]AgentSe
 		seen := map[string]bool{}
 		valid := true
 		for k, v := range jsonwire.ObjectFields(layer.raw) {
+			if !validProfilePreference(k, v) {
+				valid = false
+			}
 			if k != "context" && k != "fast_mode" && !NumericSetting(k) {
 				continue
 			}
 			seen[k] = true
-			if !validAgentSetting(k, string(v)) {
-				valid = false
-			}
 			if key == "" || key == k {
 				entries = append(entries, AgentSettingEntry{Key: k, Raw: v, File: SettingsFile, Origin: layer.origin, Workspace: layer.workspace, Valid: true})
 			}
