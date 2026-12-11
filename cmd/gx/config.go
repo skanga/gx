@@ -412,28 +412,27 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	switch {
 	case len(words) > 3:
 		invalid = "takes at most a command, a key, and a value; quote a value with spaces"
+	case !slices.Contains([]string{"list", "get", "set", "unset", "schema"}, op):
+		invalid = "the first word is list, get, set, unset, or schema"
+	case project && op != "schema":
+		invalid = "--project goes with gx config schema"
 	case op == "get" || op == "unset":
 		if len(words) == 1 {
-			invalid = "get and unset need a key, as in gx config get " + historyKey
+			invalid = "get and unset need a key, as in gx config get fast_mode"
 		} else if len(words) > 2 {
 			invalid = "get and unset take one key"
 		}
 	case op == "set":
 		if len(words) != 3 {
-			invalid = "set needs a key and a value, as in gx config set " + historyKey + " true"
+			invalid = "set needs a key and a value, as in gx config set fast_mode true"
 		}
 	case op == "list" || op == "schema":
 		if len(words) != 1 {
 			invalid = "list and schema take no key"
 		}
-	default:
-		invalid = "the first word is list, get, set, unset, or schema"
 	}
 	if invalid == "" && op == "schema" && (asJSON || origin || global || workspace) {
 		invalid = "schema takes only --project"
-	}
-	if invalid == "" && project && op != "schema" {
-		invalid = "--project goes with gx config schema"
 	}
 	if invalid != "" {
 		if !asJSON {
@@ -1009,6 +1008,13 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	name := settingFile(key)
 	file := filepath.Join(root, name)
+	if origin {
+		message := "--show-origin goes with list and get"
+		if !asJSON {
+			message += "\nusage: " + configUsage
+		}
+		return fail("InvalidConfigArgs", message)
+	}
 	if workspace {
 		return fail("WorkspaceConfigWrite", "preferences apply to every workspace, so set and unset don't take --workspace")
 	}

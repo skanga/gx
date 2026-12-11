@@ -202,9 +202,6 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 			positional = true
 		}
 	}
-	if positional && (path == "ask" || path == "pr" || path == "issue") {
-		return nil
-	}
 	current := words[len(words)-1]
 	var candidates []string
 	switch {
@@ -255,6 +252,8 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 			}
 			if path == "config schema" {
 				candidates = []string{"--project", "--help"}
+			} else if strings.HasPrefix(path+" ", "config set ") || strings.HasPrefix(path+" ", "config unset ") {
+				candidates = strings.Fields("--global --json --help")
 			} else if path == "config" || strings.HasPrefix(path, "config ") {
 				candidates = strings.Fields("--global --workspace --json --show-origin --help")
 			} else {

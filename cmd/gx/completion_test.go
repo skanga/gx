@@ -34,6 +34,8 @@ func TestCompletionCLI(t *testing.T) {
 		{[]string{"config", "set", "exp"}, "experimental.hooks\nexperimental.monitor\nexperimental.sandbox_execution\n"},
 		{[]string{"config", "get", "theme", ""}, ""},
 		{[]string{"config", "schema", "--"}, "--help\n--project\n"},
+		{[]string{"config", "set", "fast_mode", "true", "--"}, "--global\n--help\n--json\n"},
+		{[]string{"config", "unset", "--"}, "--global\n--help\n--json\n"},
 		{[]string{"--context-limit", "skill_file_bytes=0", "config", "set", "max_"}, "max_agent_steps\nmax_tool_result_bytes\n"},
 		{[]string{"--add-dir", "/another", "as"}, "ask\n"},
 		{[]string{"--add-dir", "/another", "ask", "--stream"}, "--stream-events\n"},
@@ -61,7 +63,10 @@ func TestCompletionCLI(t *testing.T) {
 		{[]string{"session", "fork", "last", "--j"}, "--json\n"},
 		{[]string{"sessions", "ls", "--li"}, "--limit\n--live\n"},
 		{[]string{"--", ""}, ""},
-		{[]string{"ask", "prompt", "--"}, ""},
+		{[]string{"ask", "prompt", "--str"}, "--stream-events\n"},
+		{[]string{"pr", "draft context", "--cr"}, "--create\n"},
+		{[]string{"issue", "draft context", "--provider", "co"}, "codex\n"},
+		{[]string{"ask", "--", "prompt", "--str"}, ""},
 	} {
 		if got := invoke(append([]string{"--words"}, tc.words...)...); got != tc.want {
 			t.Errorf("complete %q: got %q, want %q", tc.words, got, tc.want)

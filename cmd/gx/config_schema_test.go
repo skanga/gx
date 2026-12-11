@@ -49,7 +49,8 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 			t.Fatal(raw)
 		}
 	}
-	for _, args := range [][]string{{"config", "schema", "--json"}, {"config", "list", "--project", "--json"}, {"config", "schema", "extra", "--json"}} {
+	for _, args := range [][]string{{"config", "schema", "--json"}, {"config", "list", "--project", "--json"}, {"config", "schema", "extra", "--json"},
+		{"config", "set", "fast_mode", "true", "--show-origin", "--json"}, {"config", "unset", "fast_mode", "--workspace", "--show-origin", "--json"}} {
 		if raw := run(2, args...); !strings.Contains(raw, "InvalidConfigArgs") {
 			t.Fatal(raw)
 		}
