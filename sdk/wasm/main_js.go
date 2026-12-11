@@ -2,7 +2,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -98,7 +97,7 @@ func main() {
 		if host.Get("readImage").Type() == js.TypeFunction {
 			opts.ReadCheckpointImage = stream.readImage
 		}
-		err = sdk.ServeACP(context.Background(), stream, stream, opts)
+		err = run(stream, opts)
 	}
 	if err != nil {
 		host.Call("finish", err.Error())

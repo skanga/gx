@@ -140,7 +140,23 @@ func (q question) visibleIn(pager *transcriptPager) bool {
 	return !list.browsing && list.selected == q.childID
 }
 
+// HostTerminal supplies the device operations of an embedded terminal.
+type HostTerminal struct {
+	Size    func() (int, int)
+	Resized <-chan struct{}
+	Ready   func()
+}
+
+func (t *Terminal) size() (int, int, error) {
+	if t.Host != nil {
+		w, h := t.Host.Size()
+		return w, h, nil
+	}
+	return term.GetSize(t.fd)
+}
+
 type Terminal struct {
+	Host                 *HostTerminal
 	ConfigWarnings       []string
 	counters             renderCounters
 	folderReview         *profile.FolderHookReview
@@ -363,7 +379,7 @@ func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteE
 	fmt.Fprint(t.Out, "\x1b[H\x1b[2J")
 	t.frame, t.frameAbove, t.lineOpen = "", 0, false
 	t.display.painted, t.display.next = "", len(t.display.entries)
-	if w, h, err := term.GetSize(t.fd); err == nil && w > 0 && h >= 2 {
+	if w, h, err := t.size(); err == nil && w > 0 && h >= 2 {
 		t.repaintTranscriptLocked(w, h, 1, nil)
 		t.viewerOutput.Reset()
 	}
@@ -406,7 +422,7 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		fmt.Fprint(t.Out, prefix)
 		return
 	}
-	if c.approval.fullScreen(t.fd) {
+	if c.approval.fullScreen(t) {
 		if !t.viewerOpen || t.approvalScreenOpen {
 			t.drawApprovalScreen(c)
 		}
@@ -415,7 +431,7 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 	if t.approvalScreenOpen && c.approval != nil && c.approval.command != nil {
 		t.closeTranscript()
 	}
-	width, height, err := term.GetSize(t.fd)
+	width, height, err := t.size()
 	if err != nil || width < 1 {
 		width, height = 80, 24
 	}
@@ -1337,7 +1353,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 	case "/stats":
 		t.showRenderStats()
 	case "/version":
-		t.print("gx " + t.Version + "\n")
+		t.print("gx " + cmp.Or(t.Version, terminalBuild()) + "\n")
 	case "/help":
 		if t.ModCommand != nil {
 			t.print(help)
@@ -1635,7 +1651,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
 		var err error
-		t.profileModel, err = profile.Model(t.Storage, c.ConnectionID())
+		t.profileModel, err = profile.WorkspaceModel(t.Storage, t.launchDirectory(), c.ConnectionID())
 		if err != nil {
 			return err
 		}
@@ -1702,16 +1718,24 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		outputFile = t.instance.host.file
 		outputOK = outputFile != nil
 	}
-	interactiveTTY := inputOK && outputOK && term.IsTerminal(inputFile.Fd()) && term.IsTerminal(outputFile.Fd())
+	interactiveTTY := t.Host != nil || inputOK && outputOK && term.IsTerminal(inputFile.Fd()) && term.IsTerminal(outputFile.Fd())
+	if interactiveTTY && t.Host == nil {
+		t.fd = outputFile.Fd()
+	}
 	if interactiveTTY {
 		t.Agent.MCP.Notice = func(s string) { t.print(s + "\n") }
 		t.Agent.MCP.Confirm = formPresenter{selectAnswer: t.selectFormAnswer, urlNotice: t.print}.confirmMCP
 	}
 	var cooked *term.State
-	if t.instance != nil && t.instance.host.raw {
+	if t.Host != nil {
+		t.raw = true
+		t.display.width, t.display.height = t.Host.Size()
+		fmt.Fprint(t.Out, "\x1b[?2004h\x1b[?5522h")
+		defer fmt.Fprint(t.Out, "\x1b[?5522l\x1b[?2004l")
+	} else if t.instance != nil && t.instance.host.raw {
 		cooked = t.instance.host.cooked
 		t.raw, t.fd = true, outputFile.Fd()
-		t.display.width, t.display.height, _ = term.GetSize(t.fd)
+		t.display.width, t.display.height, _ = t.size()
 	} else if runtime.GOOS != "windows" && interactiveTTY {
 		state, err := term.MakeRaw(inputFile.Fd())
 		if err != nil {
@@ -1719,7 +1743,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		cooked = state
 		t.raw, t.fd = true, outputFile.Fd()
-		t.display.width, t.display.height, _ = term.GetSize(t.fd)
+		t.display.width, t.display.height, _ = t.size()
 		fmt.Fprint(t.Out, "\x1b[?2004h\x1b[?5522h")
 		defer func() {
 			fmt.Fprint(t.Out, "\x1b[?5522l\x1b[?2004l")
@@ -1959,6 +1983,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if !t.raw || hint {
 			t.draw(prefix, &input)
 		}
+	}
+	var hostResize <-chan struct{}
+	if t.Host != nil {
+		hostResize = t.Host.Resized
+		t.Host.Ready()
 	}
 	var catalog []provider.CatalogModel
 	var catalogLoaded time.Time
@@ -3205,7 +3234,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.mu.Unlock()
 				if done == nil || waiting != nil || len(input.text) > 0 || hasFrame || t.updateLabel != "" {
 					t.draw(prefix, &input)
-				} else if w, h, err := term.GetSize(t.fd); err == nil {
+				} else if w, h, err := t.size(); err == nil {
 					t.mu.Lock()
 					t.resizeTranscriptLocked(w, h, 1)
 					t.mu.Unlock()
@@ -3398,7 +3427,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				fmt.Fprint(t.Out, leaveTranscriptScreen, "\x1b[H\x1b[2J")
 				t.frame, t.frameAbove, t.lineOpen = "", 0, false
 				t.display.painted, t.display.next = "", len(t.display.entries)
-				if w, h, err := term.GetSize(t.fd); err == nil && w > 0 && h >= 2 {
+				if w, h, err := t.size(); err == nil && w > 0 && h >= 2 {
 					t.repaintTranscriptLocked(w, h, 1, nil)
 				}
 			}
@@ -3549,6 +3578,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 				}
 			}
+		case <-hostResize:
+			redraw()
 		case s := <-signals:
 			if resized(s) {
 				redraw()
@@ -4061,7 +4092,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if ev.key == pageUp || ev.key == pageDown || ev.key == selectPageUp || ev.key == selectPageDown {
-				_, height, err := term.GetSize(t.fd)
+				_, height, err := t.size()
 				if err == nil {
 					ev.pageRows = draftPageRows(height)
 				}
@@ -4194,7 +4225,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				if list.showingApproval() {
-					if answer, ok := list.approvalInput(ev.key, t.fd); ok {
+					if answer, ok := list.approvalInput(ev.key, t); ok {
 						list.approval.response <- answer
 						list.approval = nil
 						waiting = nil
@@ -4571,9 +4602,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				disarmExit()
 			}
 			if ev.eof {
+				if t.Host != nil {
+					closeTurns(agent.ErrSessionClosing)
+					return ev.err
+				}
 				if t.raw && (ev.err == nil || errors.Is(ev.err, syscall.EIO) && !term.IsTerminal(inputFile.Fd())) {
 					closeTurns(agent.ErrSessionClosing)
-					return ExitSignal(syscall.SIGHUP)
+					return exitHangup()
 				}
 				return ev.err
 			}
@@ -5380,7 +5415,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.compactionFeedback = ""
 				if input.approval != nil {
 					line = input.approval.answer(line)
-					if r := input.approval.review; r != nil && (line == "yes" || line == "session") && !r.canConfirm(t.fd) {
+					if r := input.approval.review; r != nil && (line == "yes" || line == "session") && !r.canConfirm(t) {
 						input.set("")
 						t.draw(prefix, &input)
 						continue

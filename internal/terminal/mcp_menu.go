@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/x/term"
 	"gx/internal/gateway"
 	"gx/internal/mcp"
 )
@@ -353,7 +352,7 @@ func (m *mcpMenu) render(width, height int) []string {
 }
 
 func (t *Terminal) drawMCPMenu(m *mcpMenu) {
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
 	}

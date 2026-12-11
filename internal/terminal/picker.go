@@ -12,8 +12,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/charmbracelet/x/term"
-
 	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/profile"
@@ -90,7 +88,7 @@ func (t *Terminal) openResumePicker(allWorkspaces bool) *sessionPicker {
 	}
 	height := 0
 	if t.raw {
-		_, height, _ = term.GetSize(t.fd)
+		_, height, _ = t.size()
 	}
 	p.resumePageSize = resumePageLimit(height)
 	p.filter("")

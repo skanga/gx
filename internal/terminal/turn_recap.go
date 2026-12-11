@@ -9,7 +9,6 @@ import (
 	"gx/internal/session"
 	"gx/internal/workspace"
 
-	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 )
 
@@ -100,6 +99,6 @@ func (t *Terminal) showTurnRecap(r turnRecap, summary model.TurnSummary) {
 		}
 		return line + "\n"
 	}
-	width, _, _ := term.GetSize(t.fd)
+	width, _, _ := t.size()
 	t.printWithLayout(layout(width), layout)
 }

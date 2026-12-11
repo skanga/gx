@@ -12,7 +12,7 @@ results = queue.Queue()
 with tempfile.TemporaryDirectory() as temp:
     root = pathlib.Path(temp)
     (root / "sdk").symlink_to(sdk)
-    for name, source in zip(("wasm_exec.js", "gx-acp.wasm"), sys.argv[1:], strict=True):
+    for name, source in zip(("wasm_exec.js", "gx-acp.wasm", "gx-term.wasm"), sys.argv[1:], strict=True):
         (root / name).symlink_to(pathlib.Path(source).resolve())
 
     class Handler(SimpleHTTPRequestHandler):

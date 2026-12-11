@@ -8,7 +8,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 	"gx/internal/gateway"
 	"gx/internal/provider"
@@ -298,7 +297,7 @@ func usageAverage(sum float64, count uint64, suffix string) string {
 	return fmt.Sprintf("%.1f%s", value, suffix)
 }
 func (t *Terminal) drawUsage(p *usagePanel) {
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
 	}

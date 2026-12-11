@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 )
 
@@ -135,7 +134,7 @@ func (entry slashCommand) takesArguments() bool {
 }
 
 func (t *Terminal) drawHelp(p *commandHelp) {
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
 	}

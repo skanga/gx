@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/x/term"
-
 	"gx/internal/model"
 	"gx/internal/monitor"
 	"gx/internal/session"
@@ -532,7 +530,7 @@ func wrapRows(line string, width int) []string {
 }
 
 func (p *transcriptPager) render(t *Terminal, k key) {
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil {
 		w, h = 80, 24
 	}

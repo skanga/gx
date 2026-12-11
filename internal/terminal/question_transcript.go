@@ -6,8 +6,6 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/syntax"
-
-	"github.com/charmbracelet/x/term"
 )
 
 func (t *Terminal) showQuestionResult(status, result string) bool {
@@ -29,7 +27,7 @@ func (t *Terminal) showQuestionResult(status, result string) bool {
 	}
 	width := 80
 	if t.raw {
-		if w, _, err := term.GetSize(t.fd); err == nil && w > 0 {
+		if w, _, err := t.size(); err == nil && w > 0 {
 			width = w
 		}
 	}

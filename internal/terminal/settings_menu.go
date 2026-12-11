@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 
 	"gx/internal/model"
@@ -215,7 +214,7 @@ func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
 		t.drawPicker(p.picker, p.picker.prefix())
 		return
 	}
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
 	}

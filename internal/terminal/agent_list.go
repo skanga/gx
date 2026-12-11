@@ -346,9 +346,9 @@ func (l *agentList) showingApproval() bool {
 	return l.approval != nil && !l.browsing && l.approval.childID == l.selected
 }
 
-func (l *agentList) approvalInput(k key, fd uintptr) (string, bool) {
+func (l *agentList) approvalInput(k key, t *Terminal) (string, bool) {
 	m := l.approval.approval
-	if (m.fullScreen(fd) && m.scroll(k)) || (m.hasReview() && m.moveChoice(k)) {
+	if (m.fullScreen(t) && m.scroll(k)) || (m.hasReview() && m.moveChoice(k)) {
 		return "", false
 	}
 	switch k {
@@ -366,7 +366,7 @@ func (l *agentList) approvalInput(k key, fd uintptr) (string, bool) {
 		l.approvalOffset = max(0, l.approvalOffset-5)
 	case '\r', '\n':
 		answer := m.answer("")
-		if m.review != nil && answer != "no" && !m.review.canConfirm(fd) {
+		if m.review != nil && answer != "no" && !m.review.canConfirm(t) {
 			return "", false
 		}
 		m.submitFeedback(answer)

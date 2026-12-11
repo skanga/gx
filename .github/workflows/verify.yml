@@ -39,7 +39,8 @@ jobs:
           env -i PATH="$PATH" HOME="$HOME" "$runner" "$RUNNER_TEMP/gx-sdk.test.wasm" -test.run '^TestMemorySessionCheckpointResume$' -test.v
           GOOS=js GOARCH=wasm go build -o "$RUNNER_TEMP/gx-acp.wasm" ./sdk/wasm
           node sdk/testdata/wasm-acp.mjs "$(dirname "$runner")/wasm_exec.js" "$RUNNER_TEMP/gx-acp.wasm"
-          python3 sdk/testdata/run-browser-turn.py "$(dirname "$runner")/wasm_exec.js" "$RUNNER_TEMP/gx-acp.wasm"
+          GOOS=js GOARCH=wasm go build -tags gx_terminal -o "$RUNNER_TEMP/gx-term.wasm" ./sdk/wasm
+          python3 sdk/testdata/run-browser-turn.py "$(dirname "$runner")/wasm_exec.js" "$RUNNER_TEMP/gx-acp.wasm" "$RUNNER_TEMP/gx-term.wasm"
       - name: Exercise the browser SDK in Chrome
         if: runner.os == 'Linux'
         run: |

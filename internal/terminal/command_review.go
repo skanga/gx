@@ -6,8 +6,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/charmbracelet/x/term"
-
 	"gx/internal/agent"
 	"gx/internal/syntax"
 )
@@ -115,7 +113,7 @@ func (m *approvalMenu) inlineCommandRows(w, h int, typed, title string, palette 
 	return append(rows, m.rows(w, h-len(rows), typed, palette)...)
 }
 
-func (m *approvalMenu) fullScreen(fd uintptr) bool {
+func (m *approvalMenu) fullScreen(t *Terminal) bool {
 	if m == nil {
 		return false
 	}
@@ -125,7 +123,7 @@ func (m *approvalMenu) fullScreen(fd uintptr) bool {
 	if m.command == nil {
 		return false
 	}
-	w, h, err := term.GetSize(fd)
+	w, h, err := t.size()
 	return err == nil && m.command.needsScreen(w, h)
 }
 

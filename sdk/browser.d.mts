@@ -18,3 +18,20 @@ export function createGxEngine(options: BrowserOptions<GxEngineOptions>): Promis
 export function createGxAgent(options: BrowserOptions<GxAgentOptions>): import('./durable.mjs').DurableAgent<
   string | readonly GxPromptBlock[], {model?: GxModelChoice; instructions?: string | readonly string[]}
 >;
+
+export interface GxBrowserTerminal {
+  interactive: Promise<void>;
+  exited: Promise<number>;
+  write(data: string | Uint8Array): void;
+  resize(): void;
+  abort(): void;
+}
+export function createGxTerminal(options: Omit<GxWasmOptions, 'instructions' | 'model'> & {
+  model: GxModelChoice;
+  instructions?: string | readonly string[];
+  terminal: Omit<import('./xterm.mjs').GxTerminalAdapter, 'onKeyData'> & {
+    onKeyData?(callback: (data: string) => void): () => void;
+    drain?(): void | Promise<void>;
+  };
+  onEvent?(event: {type: string; timestamp: number; [key: string]: unknown}): void;
+}): Promise<GxBrowserTerminal>;

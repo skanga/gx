@@ -9,7 +9,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 
 	"gx/internal/provider"
@@ -130,7 +129,7 @@ func statusRows(fields []statusField, width int) []string {
 // Keep the cursor at the first panel row so streaming output can erase
 // the panel, write complete transcript lines, then repaint it below them.
 func (t *Terminal) drawStatus(fields []statusField, offset int) int {
-	width, height, err := term.GetSize(t.fd)
+	width, height, err := t.size()
 	if err != nil || width < 2 || height < 4 {
 		width, height = 80, 24
 	}

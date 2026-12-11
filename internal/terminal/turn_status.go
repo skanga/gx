@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"gx/internal/agent"
 	"time"
-
-	"github.com/charmbracelet/x/term"
 )
 
 type turnClock struct {
@@ -116,7 +114,7 @@ func (t *Terminal) paintTurnProgressLocked() {
 	if t.frame != "" || t.viewerOpen || (t.progress.phase == "" && t.progress.compacting.IsZero()) {
 		return
 	}
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil || h < 2 || w < 2 {
 		return
 	}

@@ -7,6 +7,8 @@ try {
   const {checkBrowserTurn} = await import('./browser-turn.mjs');
   const wasm = await WebAssembly.compileStreaming(fetch('/gx-acp.wasm'));
   await checkBrowserTurn(wasm);
+  const {checkBrowserTerminal} = await import('./browser-terminal.mjs');
+  await checkBrowserTerminal(await WebAssembly.compileStreaming(fetch('/gx-term.wasm')));
   await fetch('/result', {method:'POST', body:'passed'});
 } catch (error) {
   await fetch('/result', {method:'POST', body:String(error.stack ?? error)});

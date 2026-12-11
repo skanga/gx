@@ -2,8 +2,12 @@ import { coreProviderOptions } from './custom-provider.mjs';
 
 // Run one Go instance per ACP connection. Each instance receives only its own
 // stream endpoints, even when several hosts share the same JavaScript realm.
-export async function serveACP({wasm, workspace, stateDir, model, provider, baseURL, apiKey,
-  instructions, effort, fast, ultrafast, permissionMode, signal, readCheckpointImage}, input, output) {
+export function serveACP(options, input, output) {
+  return runWasm(options, input, output);
+}
+
+export async function runWasm({wasm, workspace, stateDir, model, provider, baseURL, apiKey,
+  instructions, effort, fast, ultrafast, permissionMode, signal, readCheckpointImage}, input, output, terminal) {
   if (typeof globalThis.Go !== 'function') throw new Error('load the matching Go wasm_exec.js before serveACP');
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
   signal?.throwIfAborted();
@@ -31,7 +35,7 @@ export async function serveACP({wasm, workspace, stateDir, model, provider, base
     });
   }
   globalThis[key] = {
-    config,
+    config, terminal,
     ...(readCheckpointImage && {async readImage(digest) {
       const value = await interruptible(Promise.resolve().then(() => readCheckpointImage(digest)));
       if (value == null) return null;
@@ -58,6 +62,7 @@ export async function serveACP({wasm, workspace, stateDir, model, provider, base
   };
   try {
     go.argv = ['gx-acp', key];
+    terminal?.start();
     await go.run(instantiated.instance ?? instantiated);
     signal?.throwIfAborted();
     if (!finished) throw new Error('gx WebAssembly core exited before completing ACP');

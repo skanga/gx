@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/x/term"
-
 	"gx/internal/profile"
 )
 
@@ -71,7 +69,7 @@ func (m *workspaceMenu) move(delta int) {
 }
 
 func (t *Terminal) drawWorkspaceMenu(m *workspaceMenu) {
-	width, height, err := term.GetSize(t.fd)
+	width, height, err := t.size()
 	if err != nil {
 		width, height = 80, 24
 	}

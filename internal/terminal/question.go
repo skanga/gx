@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 
 	"gx/internal/agent"
@@ -538,7 +537,7 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 	q := b.entries[i]
 	width, height := 80, 24
 	if t.raw {
-		if w, h, err := term.GetSize(t.fd); err == nil && w >= 2 && h >= 2 {
+		if w, h, err := t.size(); err == nil && w >= 2 && h >= 2 {
 			width, height = w, h
 		}
 	}

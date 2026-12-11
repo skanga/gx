@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
-
-	"github.com/charmbracelet/x/term"
 )
 
 type renderCounters struct {
@@ -49,7 +47,7 @@ func (t *Terminal) showRenderStats() {
 	}
 	width := 0
 	if t.raw {
-		width, _, _ = term.GetSize(t.fd)
+		width, _, _ = t.size()
 	}
 	t.printWithLayout(layout(width), layout)
 }

@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !js
 
 package terminal
 
@@ -71,3 +71,5 @@ func waitTerminalInput(f *os.File) error {
 		return nil
 	}
 }
+
+func exitHangup() error { return ExitSignal(syscall.SIGHUP) }

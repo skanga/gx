@@ -8,8 +8,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/x/term"
-
 	"gx/internal/agent"
 	"gx/internal/syntax"
 )
@@ -347,7 +345,7 @@ func (t *Terminal) drawApprovalScreen(c *composer) {
 			m.review.history = transcriptEntries(msgs, ops)
 		}
 	}
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil {
 		w, h = 80, 24
 	}
@@ -362,7 +360,7 @@ func (t *Terminal) drawApprovalScreen(c *composer) {
 	t.paintFileReview(m, max(1, w), max(1, h), string(c.text), "Permission needed · Review change", t.currentPalette(t.colorEnabled()))
 }
 
-func (r *fileReview) canConfirm(fd uintptr) bool {
-	w, h, err := term.GetSize(fd)
+func (r *fileReview) canConfirm(t *Terminal) bool {
+	w, h, err := t.size()
 	return r.ready && err == nil && w == r.width && h == r.height
 }
