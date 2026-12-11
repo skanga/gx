@@ -176,7 +176,7 @@ func (t *Terminal) paintCommandReview(m *approvalMenu, w, h int, typed, title st
 		rows = append(rows, row)
 	}
 	rows = append(rows, controls...)
-	_ = t.writeControl("\x1b[?2026h\x1b[H\x1b[2J" + strings.Join(rows, "\r\n") + "\x1b[?2026l")
+	_ = t.writePanel("\x1b[H\x1b[2J" + strings.Join(rows, "\r\n"))
 }
 
 func commandDecisionHint(width, choices int, scroll bool, amendHint string) string {

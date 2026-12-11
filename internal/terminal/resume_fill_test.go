@@ -93,6 +93,7 @@ func TestResizeLongResumedScrollback(t *testing.T) {
 }
 
 func TestResumeOutputPausesInViewer(t *testing.T) {
+	t.Setenv("GX_SYNC_UPDATES", "1")
 	var tape resumeTape
 	out := resumeOutput{out: &tape}
 	history := strings.Repeat("saved transcript row\r\n", 6000)

@@ -250,6 +250,23 @@ func (t *Terminal) writeControl(s string) error {
 	return err
 }
 
+func syncUpdatesEnabled() bool {
+	switch strings.ToLower(os.Getenv("GX_SYNC_UPDATES")) {
+	case "1", "true", "on":
+		return true
+	case "0", "false", "off":
+		return false
+	}
+	return os.Getenv("TERM") != "dumb"
+}
+
+func (t *Terminal) writePanel(body string) error {
+	if syncUpdatesEnabled() {
+		body = "\x1b[?2026h" + body + "\x1b[?2026l"
+	}
+	return t.writeControl(body)
+}
+
 func manualCompactionNotice(name string, raw bool) string {
 	if !model.FromOpenAIOrAnthropic(name) {
 		return ""
@@ -720,23 +737,38 @@ func (t *Terminal) paintFrame(frame string, above, width, height int) {
 	}
 	t.clearProgressLocked()
 	t.resizeTranscriptLocked(width, height, strings.Count(frame, "\n")+1)
+	var update strings.Builder
+	sync := syncUpdatesEnabled()
+	if sync {
+		update.WriteString("\x1b[?2026h")
+	}
+	update.WriteString("\x1b[?25l")
 	if t.lineOpen {
 		t.display.append("\n", nil)
-		fmt.Fprint(t.Out, "\r\n")
+		update.WriteString("\r\n")
 		t.lineOpen = false
 	}
-	t.eraseFrame()
+	update.WriteString(t.eraseSequence())
+	update.WriteString(frame)
+	if sync {
+		update.WriteString("\x1b[?2026l")
+	}
+	update.WriteString("\x1b[?25h")
 	t.frameAbove = above
 	t.frame = frame
-	fmt.Fprint(t.Out, frame)
+	io.WriteString(t.Out, update.String())
 }
 
 // Called under t.mu with the cursor on the active frame row.
 func (t *Terminal) eraseFrame() {
+	io.WriteString(t.Out, t.eraseSequence())
+}
+
+func (t *Terminal) eraseSequence() string {
 	if t.frameAbove > 0 {
-		fmt.Fprintf(t.Out, "\x1b[%dA", t.frameAbove)
+		return fmt.Sprintf("\x1b[%dA\r\x1b[J", t.frameAbove)
 	}
-	fmt.Fprint(t.Out, "\r\x1b[J")
+	return "\r\x1b[J"
 }
 
 func (t *Terminal) hide() {

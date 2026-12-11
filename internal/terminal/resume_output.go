@@ -128,7 +128,7 @@ func (w *resumeOutput) advance(footer resumeFooter) {
 	// frame between them never flashes. Control sequences may span slices
 	// within an exceptionally long row.
 	var frame bytes.Buffer
-	synchronized := !w.partial && complete
+	synchronized := !w.partial && complete && syncUpdatesEnabled()
 	if synchronized {
 		frame.WriteString("\x1b[?2026h")
 	}

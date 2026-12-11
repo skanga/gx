@@ -180,7 +180,7 @@ func (t *Terminal) paintMCPReview(m *approvalMenu, width, height int, typed, hea
 	controls := m.rows(width, height, typed, palette)
 	rows = rows[:min(len(rows), max(0, height-len(controls)))]
 	rows = append(rows, controls...)
-	_ = t.writeControl("\x1b[?2026h\x1b[H\x1b[2J" + strings.Join(rows, "\r\n") + "\x1b[?2026l")
+	_ = t.writePanel("\x1b[H\x1b[2J" + strings.Join(rows, "\r\n"))
 }
 
 func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Palette) []string {
@@ -285,7 +285,7 @@ func (t *Terminal) paintFileReview(m *approvalMenu, width, height int, typed, he
 		if len(compact) < height {
 			compact = append(compact, clipPanelText("Enlarge terminal to review · Esc cancel", width))
 		}
-		_ = t.writeControl("\x1b[?2026h\x1b[H\x1b[2J" + strings.Join(compact, "\r\n") + "\x1b[?2026l")
+		_ = t.writePanel("\x1b[H\x1b[2J" + strings.Join(compact, "\r\n"))
 		return
 	}
 	controls := wrapRows(heading, width)
@@ -328,7 +328,7 @@ func (t *Terminal) paintFileReview(m *approvalMenu, width, height int, typed, he
 	if end > len(r.rows) {
 		visible = append(visible, controls[max(0, start-len(r.rows)):end-len(r.rows)]...)
 	}
-	if t.writeControl("\x1b[?2026h\x1b[H\x1b[2J"+strings.Join(visible, "\r\n")+"\x1b[?2026l") != nil {
+	if t.writePanel("\x1b[H\x1b[2J"+strings.Join(visible, "\r\n")) != nil {
 		return
 	}
 	r.observed = r.observed || changedVisible

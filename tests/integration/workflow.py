@@ -3003,7 +3003,7 @@ class Terminal:
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
         env = dict(os.environ, GX_HOME=str(repo.parent / "state"), GX_MODEL=model,
-                   GX_PROVIDER=protocol, GX_MODE="auto", GX_API_KEY="fixture",
+                   GX_PROVIDER=protocol, GX_MODE="auto", GX_API_KEY="fixture", GX_SYNC_UPDATES="1",
                    GX_BASE_URL=f"http://127.0.0.1:{port}/v1", GX_FIXTURE_READ=str(reply_read), GX_FIXTURE_WRITE=str(request_write))
         extra_pipe = None
         if second_http and not server:
@@ -8417,6 +8417,20 @@ assert t.output.count(b"The paste stopped before it finished") == 1
 t.close()
 
 # A tape captures the shared physical terminal. Raw keystrokes are opt-in.
+def read_terminal_tape(path):
+    tape = path.read_bytes()
+    magic, cols, rows, epoch, version_len = struct.unpack_from("<5sHHqB", tape)
+    assert magic == b"FXTP\x01" and cols and rows and epoch > 0 and version_len
+    pos = 18 + version_len
+    frames = []
+    while pos < len(tape):
+        delta, kind, size = struct.unpack_from("<iBI", tape, pos)
+        assert delta >= 0 and pos + 9 + size <= len(tape)
+        frames.append((kind, tape[pos+9:pos+9+size]))
+        pos += 9 + size
+    return frames
+
+
 def check_terminal_tapes():
     explicit = tmp / "trace-files" / "session.fxtape"
     for capture_input in (False, True):
@@ -8442,16 +8456,7 @@ def check_terminal_tapes():
         t.close()
         path = next((tmp / "tape-profile" / "recordings").glob("*.fxtape")) if capture_input else explicit
         assert path.stat().st_mode & 0o077 == 0
-        tape = path.read_bytes()
-        magic, cols, rows, epoch, version_len = struct.unpack_from("<5sHHqB", tape)
-        assert magic == b"FXTP\x01" and cols and rows and epoch > 0 and version_len
-        pos = 18 + version_len
-        frames = []
-        while pos < len(tape):
-            delta, kind, size = struct.unpack_from("<iBI", tape, pos)
-            assert delta >= 0 and pos + 9 + size <= len(tape)
-            frames.append((kind, tape[pos+9:pos+9+size]))
-            pos += 9 + size
+        frames = read_terminal_tape(path)
         assert (3, struct.pack("<HH", 85, 29)) in frames
         shown = b"".join(data for kind, data in frames if kind == 1)
         typed = b"".join(data for kind, data in frames if kind == 2)
@@ -8464,6 +8469,46 @@ def check_terminal_tapes():
             assert b"gx 2/2" in shown and typed == b"tape draft\x15\x0f\x1b/launch main\r/quit\r"
         else:
             assert not typed
+
+    for sync in ("0", "1"):
+        path = tmp / ("composer-" + sync + ".fxtape")
+        t = Terminal(first_output=b"state=idle:app=gx",
+                     extra_env={"GX_RECORD": str(path), "GX_RECORD_INPUT": "1",
+                                "GX_SYNC_UPDATES": sync, "TERM": "xterm-256color"})
+        try:
+            for index, key in enumerate(b"why"):
+                os.write(t.fd, bytes([key]))
+                t.expect(b"gx> " + b"why"[:index+1])
+        finally:
+            os.write(t.fd, b"\x15")
+            t.expect(b"gx> ")
+            t.close()
+        frames = read_terminal_tape(path)
+        output = b"".join(data for kind, data in frames if kind == 1)
+        if sync == "0":
+            assert b"\x1b[?2026h" not in output and b"\x1b[?2026l" not in output
+        inputs = [i for i, (kind, _) in enumerate(frames) if kind == 2]
+        # Replay the exact prefix that ended with the final draft.
+        boundary = inputs[3]
+        assert frames[boundary][1] == b"\x15"
+        frames = frames[:boundary]
+        inputs = inputs[:3]
+        assert [frames[i][1] for i in inputs] == [b"w", b"h", b"y"]
+        for n, i in enumerate(inputs):
+            end = inputs[n+1] if n+1 < len(inputs) else len(frames)
+            frame = next(data for kind, data in frames[i+1:end] if kind == 1)
+            start = b"\x1b[?2026h" if sync == "1" else b""
+            finish = b"\x1b[?2026l" if sync == "1" else b""
+            assert frame.startswith(start + b"\x1b[?25l"), frame
+            assert b"gx> " + b"why"[:n+1] in frame, frame
+            assert frame.endswith(finish + b"\x1b[?25h"), frame
+        golden = tmp / ("composer-" + sync + ".grid")
+        tape = path.read_bytes()
+        prefix_size = 18 + tape[17] + sum(9 + len(data) for _, data in frames)
+        prefix = path.with_suffix(".draft.fxtape")
+        prefix.write_bytes(tape[:prefix_size])
+        subprocess.run([binary, "replay", prefix, "--golden", golden], check=True, stdout=subprocess.DEVNULL)
+        assert "gx> why" in golden.read_text()
 
     fifo = tmp / "tape-fifo"
     os.mkfifo(fifo)
