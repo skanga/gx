@@ -14326,10 +14326,11 @@ exchange(t,"Check the rejected field.")
 seen=requests[-1]["messages"][-1]["content"]
 assert seen.startswith("MCP protocol error -32602: validating") and "; data=" in seen and "fixture-detail-only" in seen
 assert "data truncated:" in seen and len(seen)<16384
-assert b"arguments rejected: limit is a string, the schema wants a number" in t.output and b"fixture-detail-only" not in t.output
+cause = "Couldn't use Fixture to echo · arguments rejected: limit is a string, the schema wants a number".encode()
+assert cause in t.output and b"fixture-detail-only" not in t.output
 t.close()
 t=Terminal(resume=True)
-assert b"fixture-detail-only" not in t.output
+assert cause in t.output and b"fixture-detail-only" not in t.output
 t.close()
 steps=[]
 # Folder trust reviews the current hook files and starts approved project servers.

@@ -2365,6 +2365,9 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		patch, summary = text, &stats
 	}
 	if a.ToolEvent != nil {
+		if protocol != nil && record.DisplayError == output {
+			call.MCPFailureCause = record.DisplayError
+		}
 		a.ToolEvent(call, action.Target, status, output, summary)
 	}
 	if errors.Is(runErr, mcp.ErrInputCancelled) {

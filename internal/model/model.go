@@ -379,6 +379,7 @@ type Call struct {
 	ID, Name, Arguments string
 	MCPServer           string `json:",omitempty"` // Display identity from the catalog at execution time.
 	MCPTool             string `json:",omitempty"`
+	MCPFailureCause     string `json:"-"`          // Display-only diagnostic for a finished call.
 	ProviderExecuted    bool   `json:",omitempty"` // The provider ran this historical call and supplied its result.
 	OriginalControlArgs string `json:",omitempty"` // Submitted shell-control arguments before action inference or unwrapping.
 	GatewayRepeatOf     string `json:",omitempty"` // Prior call ID sent back to the provider; ID identifies this ledger entry.

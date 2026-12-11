@@ -68,6 +68,9 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		result = permissions.DenialSummary(result)
 	}
 	if activity, ok := workspace.DescribeToolboxActivity(c, status, result); ok {
+		if activity.Kind == "mcp" && status != "denied" {
+			result = c.MCPFailureCause
+		}
 		g.addToolbox(activity, status, result)
 		return
 	}
@@ -241,7 +244,7 @@ func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, resul
 			subject = "toolbox search " + subject
 		}
 		label = strings.TrimSpace(verb + " " + subject)
-		if reason := statusLine(result, 150); reason != "" && (activity.Kind != "mcp" || status == "denied") {
+		if reason := statusLine(result, 150); reason != "" {
 			label += " · " + g.palette.Paint("tool_stderr", reason)
 		}
 	}

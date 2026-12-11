@@ -785,6 +785,7 @@ func (t *Terminal) transcript() {
 		}
 		if m.Role == "tool" && known && op.DisplayError != "" {
 			m.Content = op.DisplayError
+			op.Call.MCPFailureCause = op.DisplayError
 		}
 		if t.raw && m.Role == "tool" && known {
 			recap.observe(op)
