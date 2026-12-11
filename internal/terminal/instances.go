@@ -261,6 +261,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 	updates := first.Updates
 	latestUpdate := ""
 	start := func(t *Terminal, resume, focus bool) {
+		t.upgradeRelaunch = restored != nil
 		t.Relaunch = first.Relaunch
 		t.updateLabel = latestUpdate
 		i := &terminalInstance{host: h, rendered: &t.counters, idleProbe: make(chan chan bool, 1), update: make(chan string, 1), notice: make(chan struct{}, 1), closeRequests: make(chan instanceCloseRequest, 1), refresh: make(chan struct{}, 1), events: make(chan inputEvent), stop: make(chan struct{}), redraw: make(chan struct{}, 1)}

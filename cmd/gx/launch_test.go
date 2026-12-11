@@ -112,6 +112,11 @@ func TestInteractiveLaunchAndContinue(t *testing.T) {
 				break
 			}
 		}
+		output := transcript.String()
+		notice := strings.Index(output, "* session resumed: inspect file\n")
+		if resume && (notice < 0 || notice > strings.Index(output, "Verified.")) || !resume && notice >= 0 {
+			t.Fatalf("unexpected resume notice (resume=%v): %s", resume, output)
+		}
 		if _, err = reader.ReadString('>'); err != nil {
 			t.Fatal(err)
 		}

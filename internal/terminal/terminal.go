@@ -197,6 +197,7 @@ type Terminal struct {
 	Relaunch            *RelaunchRequest
 	checkInterrupted    bool
 	continueUpdate      bool
+	upgradeRelaunch     bool
 	updateLabel         string
 	sessionTitles       bool
 	sound               profile.Sound
@@ -2011,6 +2012,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.print(gateway.SafeLine(themeNotice) + "\n")
 	}
 	if resumed {
+		if !t.upgradeRelaunch {
+			title, _ := t.Agent.Session.DisplayMetadata()
+			t.print("* session resumed: " + gateway.SafeLine(title) + "\n")
+		}
 		t.transcript()
 	}
 	var input composer
