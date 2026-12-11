@@ -8,13 +8,30 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-
 	"strings"
 
 	"gx/internal/profile"
 )
 
 const workspaceUsage = "gx workspace [list|add PATH|remove PATH|clear] [--json]"
+
+const workspaceHelp = `gx workspace
+
+Manage additional workspace directories
+
+Usage:
+  ` + workspaceUsage + `
+
+Commands:
+  list         List the primary and additional directories (default)
+  add PATH     Persist an existing additional directory
+  remove PATH  Remove an additional directory
+  clear        Remove all additional directories
+
+Options:
+  --json  Emit machine-readable JSON instead of text
+
+Additional directories are stored for the current primary workspace.`
 
 func workspaceCommand(storage string, args []string, out io.Writer) error {
 	var words []string
@@ -27,9 +44,6 @@ parse:
 			break parse
 		case "--json":
 			asJSON = true
-		case "--help", "-h":
-			_, err := fmt.Fprintln(out, workspaceUsage)
-			return err
 		default:
 			if strings.HasPrefix(arg, "-") {
 				unknown = true
@@ -46,13 +60,7 @@ parse:
 	}
 	valid := (action == "list" || action == "clear") && len(words) <= 1 || (action == "add" || action == "remove") && len(words) == 2 && path != ""
 	if !valid || unknown {
-		if !asJSON {
-			return &usageError{"usage: " + workspaceUsage}
-		}
-		if err := json.NewEncoder(out).Encode(map[string]string{"kind": "workspace", "code": "InvalidWorkspaceArgs", "error": "invalid arguments"}); err != nil {
-			return err
-		}
-		return errors.Join(errReported, &usageError{"invalid arguments"})
+		return sessionUsageFailure(out, asJSON, "workspace", "InvalidWorkspaceArgs", workspaceUsage, errors.New("invalid arguments"))
 	}
 	primary, err := os.Getwd()
 	if err != nil {

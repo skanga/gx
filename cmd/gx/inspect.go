@@ -94,7 +94,7 @@ func sessionArgs(args []string, command string) (parsedSessionArgs, error) {
 func parseCommandArgs(args, allowed []string) (parsedSessionArgs, error) {
 	options := parsedSessionArgs{values: make(map[string]string), limit: 100}
 
-	var issue, countError error
+	var issue, valueError error
 	badCursor := false
 	for i := 0; i < len(args); i++ {
 		word := args[i]
@@ -114,7 +114,7 @@ func parseCommandArgs(args, allowed []string) (parsedSessionArgs, error) {
 			continue
 		}
 		switch key {
-		case "--id", "--tail", "--limit", "--cursor":
+		case "--id", "--tail", "--limit", "--cursor", "--period":
 			if !attached {
 				i++
 				if i == len(args) {
@@ -137,12 +137,16 @@ func parseCommandArgs(args, allowed []string) (parsedSessionArgs, error) {
 		if options.pagingFlag == "" && (key == "--cursor" || key == "--limit") {
 			options.pagingFlag = key
 		}
-		if countError == nil {
+		if valueError == nil {
 			switch key {
+			case "--period":
+				if value != "today" && value != "7d" && value != "month" {
+					valueError = errors.New("invalid arguments")
+				}
 			case "--tail":
-				options.tail, countError = sessionCount(key, value, 1000)
+				options.tail, valueError = sessionCount(key, value, 1000)
 			case "--limit":
-				options.limit, countError = sessionCount(key, value, 100)
+				options.limit, valueError = sessionCount(key, value, 100)
 			case "--cursor":
 				if _, _, err := session.ParseCursor(value); err != nil {
 					badCursor = true
@@ -153,8 +157,8 @@ func parseCommandArgs(args, allowed []string) (parsedSessionArgs, error) {
 	if issue != nil {
 		return options, issue
 	}
-	if countError != nil {
-		return options, countError
+	if valueError != nil {
+		return options, valueError
 	}
 	if badCursor {
 		return options, errors.New("invalid arguments")

@@ -536,7 +536,7 @@ func (r UsageReport) Text() string {
 	if r.Reason != nil {
 		msg := map[string]string{
 			"cache":                "Refresh failed: couldn't save the usage cache.",
-			"no_gateway_sign_in":   "Usage needs an AI Gateway sign-in: run gx login vercel or set an API key.",
+			"no_gateway_sign_in":   "Usage needs an AI Gateway sign-in: run gx login or set an API key.",
 			"no_team":              "Usage needs a team: run gx teams and pick one.",
 			"unsupported_provider": "Usage isn't shown for this provider yet; it reads AI Gateway.",
 			"refresh_needed":       "The sign-in needs a refresh: send a message in gx, then run gx usage again.",

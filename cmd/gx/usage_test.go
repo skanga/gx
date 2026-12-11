@@ -29,6 +29,8 @@ func TestUnsignedUsageAndArguments(t *testing.T) {
 	}{
 		{[]string{"--json"}, "month", ""},
 		{[]string{"--period=7d", "--json"}, "7d", ""},
+		{[]string{"--json", "--"}, "month", ""},
+		{[]string{"--period=bad", "--period=today", "--json"}, "", "InvalidUsageArgs"},
 		{[]string{"--period", "bad", "--json"}, "", "InvalidUsageArgs"},
 	} {
 		var out bytes.Buffer

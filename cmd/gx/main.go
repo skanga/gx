@@ -391,8 +391,8 @@ func run() error {
 	if verb == "teams" && len(command) != 1 {
 		return &usageError{"usage: gx teams"}
 	}
-	if verb == "help" && subcommand == "usage" || verb == "usage" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") {
-		fmt.Println("gx usage [--period today|7d|month] [--json]\nShow account usage over UTC days. The default period is month.")
+	if verb == "help" && subcommand == "usage" || verb == "usage" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(usageHelp)
 		return nil
 	}
 	if verb == "balance" {
@@ -483,8 +483,8 @@ func run() error {
 		fmt.Println(modUsage)
 		return nil
 	}
-	if verb == "help" && subcommand == "workspace" {
-		fmt.Println(workspaceUsage)
+	if verb == "help" && subcommand == "workspace" || verb == "workspace" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(workspaceHelp)
 		return nil
 	}
 	if verb == "help" && subcommand == "config" {

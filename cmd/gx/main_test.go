@@ -45,7 +45,7 @@ func TestRepositoryRoot(t *testing.T) {
 
 func TestHelpOutput(t *testing.T) {
 	var guide string
-	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"--provider", "chat", "--help"}, {"ask", "--help"}, {"ask", "--bad", "-h"}, {"ask", "--config", "--help"}, {"ask", "--", "--help"}, {"--resume", "--help"}, {"--unknown-option"}} {
+	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"--provider", "chat", "--help"}, {"ask", "--help"}, {"ask", "--bad", "-h"}, {"ask", "--config", "--help"}, {"ask", "--", "--help"}, {"--resume", "--help"}, {"workspace", "add", "--", "--help"}, {"usage", "--period", "today", "-h"}, {"--unknown-option"}} {
 		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
 		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir())
 		var stderr bytes.Buffer
@@ -64,6 +64,14 @@ func TestHelpOutput(t *testing.T) {
 		case "ask":
 			if !bytes.Contains(out, []byte("--stream-events")) || bytes.Contains(out, []byte(rootGuide)) {
 				t.Fatalf("unexpected ask help: %s", out)
+			}
+		case "workspace":
+			if string(out) != workspaceHelp+"\n" {
+				t.Fatalf("unexpected workspace help: %s", out)
+			}
+		case "usage":
+			if string(out) != usageHelp+"\n" {
+				t.Fatalf("unexpected usage help: %s", out)
 			}
 		case "--resume":
 			if string(out) != resumeHelp+"\n" {
