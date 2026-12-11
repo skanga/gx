@@ -15825,10 +15825,7 @@ reports=tmp/"interrupted-tool-trace"
 reports.mkdir()
 t = Terminal(flags=("--full-access",),extra_env={"TMPDIR":str(reports)})
 t.send(b"Call the blocking fixture.")
-deadline = time.monotonic() + 5
-while not started_call.exists() or not started_call.read_text():
-    assert time.monotonic() < deadline, wire.read_text()
-    time.sleep(.01)
+t.wait_for(lambda: started_call.exists() and started_call.read_text(), "MCP fixture started the tool call")
 os.write(t.fd, b"\x03")
 t.expect(b"Interrupted.")
 try:
@@ -15861,10 +15858,7 @@ wire.write_text("")
 requests.clear()
 t = Terminal(flags=("--full-access",))
 t.send(b"Call the fixture once.")
-deadline = time.monotonic() + 5
-while not started_call.exists() or not started_call.read_text():
-    assert time.monotonic() < deadline, wire.read_text()
-    time.sleep(.01)
+t.wait_for(lambda: started_call.exists() and started_call.read_text(), "MCP fixture started the tool call")
 server_pid, parent_pid = map(int, started_call.read_text().split())
 if can_share:
     args = subprocess.check_output(["ps", "-p", str(parent_pid), "-o", "args="], text=True)
@@ -15900,10 +15894,7 @@ t.send(b"y")  # approve the initial toolbox search
 t.expect("MCP tool · mcp_fixture_echo".encode())
 t.expect(b"Allow this MCP tool call?")
 trigger.touch()
-deadline = time.monotonic() + 5
-while not Path(str(trigger) + ".observed").exists():
-    assert time.monotonic() < deadline, wire.read_text()
-    time.sleep(.01)
+t.wait_for(lambda: Path(str(trigger) + ".observed").exists(), "MCP fixture observed the tools change")
 t.send(b"y")
 t.expect("MCP tool · mcp_fixture_fresh".encode())
 t.expect(b"Allow this MCP tool call?")
