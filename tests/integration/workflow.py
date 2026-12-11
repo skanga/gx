@@ -8510,6 +8510,14 @@ def check_terminal_tapes():
         subprocess.run([binary, "replay", prefix, "--golden", golden], check=True, stdout=subprocess.DEVNULL)
         assert "gx> why" in golden.read_text()
 
+    path = tmp / "dumb-terminal.fxtape"
+    t = Terminal(extra_env={"TERM": "dumb", "GX_SYNC_UPDATES": "1", "GX_RECORD": str(path)},
+                 first_output=b"gx: TERM=dumb can't show the interactive session; use gx ask, or run gx in a terminal that supports cursor movement")
+    _, status = os.waitpid(t.pid, 0)
+    os.close(t.fd)
+    assert os.waitstatus_to_exitcode(status) == 1 and not path.exists()
+    assert b"\x1b[" not in t.output
+
     fifo = tmp / "tape-fifo"
     os.mkfifo(fifo)
     t = Terminal(extra_env={"GX_RECORD": str(fifo)})

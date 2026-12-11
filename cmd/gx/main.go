@@ -818,6 +818,9 @@ func run() error {
 	default:
 		return fmt.Errorf("unknown command %q (use gx -h)", verb)
 	}
+	if os.Getenv("TERM") == "dumb" && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
+		return errors.New("TERM=dumb can't show the interactive session; use gx ask, or run gx in a terminal that supports cursor movement")
+	}
 	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err

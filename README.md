@@ -33,7 +33,7 @@ Release maintainers can run `bash scripts/package-release.sh` from the repositor
 
 To keep settings and sessions in a separate profile, set `GX_HOME` to an absolute directory such as `"$HOME/.gx-work"`. gx reserves the filesystem root and your home directory. It creates the profile on first use. Use real directories for the profile and its immediate parent when saving or inspecting sessions.
 
-The interactive terminal redraws the prompt in a single write and restores the cursor after each edit. Set `GX_SYNC_UPDATES=0` to disable synchronized terminal updates, or `GX_SYNC_UPDATES=1` to force them on. By default gx enables them unless `TERM=dumb`.
+The interactive terminal redraws the prompt in a single write and restores the cursor after each edit. Set `GX_SYNC_UPDATES=0` to disable synchronized terminal updates, or `GX_SYNC_UPDATES=1` to force them on. gx enables synchronized updates by default. On a terminal with `TERM=dumb`, use `gx ask` for a plain-text reply.
 
 Set `GX_RECORD=/path/to/session.fxtape` to capture the interactive terminal, or `GX_DEBUG_RECORD=1` to create a private tape under `$GX_HOME/recordings/`. The tape includes visible terminal content and resizes across session switches. `GX_RECORD_INPUT=1` also records raw keystrokes, including hidden input. Run `gx replay session.fxtape` to see its final screen. Add `--frames` to see each update, `--json` for frame metadata, or `--frames-dir DIR` to export per-frame grids and cursor positions. `--golden PATH` saves the final grid. The reader also accepts fx recordings.
 
