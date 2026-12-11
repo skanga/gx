@@ -3702,7 +3702,7 @@ for decision in ("deny", "once", "session", "narrow"):
     if decision == "session":
         steps.append(("toolbox", {"run": "mcp_fixture_second", "arguments": {"text": "different-tool"}}))
     requests, reviews = [], []
-    t = Terminal(flags=("--ask",), extra_env={"GX_HOME": str(state)})
+    t = Terminal(flags=("--ask",), extra_env={"GX_HOME": str(state), "TMPDIR":str(state)})
     try:
         if decision == "narrow":
             fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 44, 0, 0))
@@ -3741,6 +3741,13 @@ for decision in ("deny", "once", "session", "narrow"):
         if decision == "session":
             expected.append({"text": "review-second"})
         assert actual == expected, (decision, actual)
+        t.send(b"/trace")
+        t.expect(b"Review and redact it before sharing.")
+        report,=state.glob("gx-trace-*.jsonl")
+        rows=[json.loads(line) for line in report.read_text().splitlines()]
+        grants=[r for r in rows if r["type"]=="permission_grant"]
+        assert next(r for r in rows if r["type"]=="permissions")["grants"]==len(grants)
+        assert [r["tool"] for r in grants]==(["mcp_fixture_echo"] if decision=="session" else [])
     finally:
         t.close(terminate=True)
 
@@ -15175,7 +15182,9 @@ cfg["env"].update(MODE="stall-once", STARTED_CALL=str(started_call))
 mcp_file.write_text(json.dumps({"mcpServers": {"fixture": cfg}}))
 wire.write_text("")
 requests.clear()
-t = Terminal(flags=("--full-access",))
+reports=tmp/"interrupted-tool-trace"
+reports.mkdir()
+t = Terminal(flags=("--full-access",),extra_env={"TMPDIR":str(reports)})
 t.send(b"Call the blocking fixture.")
 deadline = time.monotonic() + 5
 while not started_call.exists() or not started_call.read_text():
@@ -15189,6 +15198,15 @@ except ProcessLookupError:
     pass
 else:
     raise AssertionError("interrupted MCP process survived the turn")
+t.send(b"/trace")
+t.expect(b"Review and redact it before sharing.")
+report,=reports.glob("gx-trace-*.jsonl")
+rows=[json.loads(line) for line in report.read_text().splitlines()]
+stopped,=[r for r in rows if r["type"]=="interrupted_turn"]
+problem,=[r for r in rows if r["type"]=="problem" and r["kind"]=="interrupted_turn"]
+assert stopped["in_flight_tool"]==problem["in_flight_tool"]=="toolbox"
+assert json.loads(stopped["in_flight_args"])=={"run":alias,"arguments":typed}
+assert stopped["completed_tools"]==[] and problem["completed_tools"]==0
 requests.clear()
 exchange(t, "Call the fixture on a new connection.")
 assert wire.read_text().count("server/discover") == 2 and wire.read_text().count("tools/call") == 2

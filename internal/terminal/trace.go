@@ -13,6 +13,7 @@ import (
 	"gx/internal/agent"
 	"gx/internal/mcp"
 	"gx/internal/model"
+	"gx/internal/permissions"
 	"gx/internal/session"
 )
 
@@ -25,7 +26,7 @@ func (t *Terminal) saveTrace(ctx context.Context) {
 		if err == nil {
 			var path string
 			counts, recent, held := t.Agent.ReviewTraces()
-			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held, t.Agent.Session.ToolTraceHistory())
+			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held, t.Agent.SessionGrants(), t.Agent.Session.ToolTraceHistory())
 			if err == nil {
 				t.print(traceNotice(ctx, runtime.GOOS, path) + "\n")
 				return
@@ -47,7 +48,7 @@ func traceNotice(ctx context.Context, platform, path string) string {
 	return "Clipboard copy failed. " + saved
 }
 
-func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace, history session.TraceHistory) (string, error) {
+func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace, grants []permissions.Grant, history session.TraceHistory) (string, error) {
 	now := time.Now().UTC()
 	events, dropped := mcp.SignInEvents()
 	latest := make(map[string]string)
@@ -59,6 +60,26 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 	network, problems := networkTraceRows()
 	toolCalls, toolProblems := toolTraceRows(history)
 	problems = append(problems, toolProblems...)
+	var interruption map[string]any
+	if stopped := history.Interrupted; stopped != nil {
+		names := make([]string, len(stopped.Completed))
+		for i, name := range stopped.Completed {
+			names[i] = traceToolName(name)
+		}
+		interruption = map[string]any{"type": "interrupted_turn", "completed_tools": names}
+		problem := map[string]any{"type": "problem", "kind": "interrupted_turn", "completed_tools": len(names)}
+		if c := stopped.Call; c != nil {
+			name := traceToolName(c.Name)
+			interruption["in_flight_tool"] = name
+			problem["in_flight_tool"] = name
+			if c.Arguments != "" {
+				excerpt := toolExcerpt(c.Arguments, 1200, false)
+				interruption["in_flight_args"] = excerpt.head
+				interruption["in_flight_args_bytes"] = excerpt.total
+			}
+		}
+		problems = append(problems, problem)
+	}
 	for _, server := range servers {
 		if server.Issue == "" {
 			continue
@@ -93,6 +114,11 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 			mcp.SignInEvent
 		}{"mcp_sign_in_event", event})
 	}
+	rows = append(rows, map[string]any{"type": "permissions", "grants": len(grants)})
+	for _, grant := range grants {
+		tool, target := grant.TraceScope()
+		rows = append(rows, map[string]string{"type": "permission_grant", "tool": traceToolName(tool), "target": maskedTraceSlice(target, 0, len(target), traceSecretSpans(target))})
+	}
 	total := counts.Reviews + counts.Reused
 	rows = append(rows, map[string]any{"type": "auto_reviews", "reviews": counts.Reviews, "reused": counts.Reused, "outcomes": counts.Outcomes, "held_retained": len(held), "held_complete": total-counts.Outcomes["clear"] <= len(held), "recent_retained": len(recent), "recent_complete": total <= len(recent)})
 	for _, group := range []struct {
@@ -100,11 +126,15 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 		reviews []agent.ReviewTrace
 	}{{"held_auto_review", held}, {"auto_review", recent}} {
 		for _, review := range group.reviews {
+			review.Tool = traceToolName(review.Tool)
 			rows = append(rows, struct {
 				Type string `json:"type"`
 				agent.ReviewTrace
 			}{group.kind, review})
 		}
+	}
+	if interruption != nil {
+		rows = append(rows, interruption)
 	}
 	rows = append(rows, toolCalls...)
 	rows = append(rows, network...)
@@ -212,7 +242,7 @@ func toolTraceRows(history session.TraceHistory) (rows, problems []any) {
 		if len(recent) >= recentLimit && !keepFailure {
 			continue
 		}
-		row := traceCall{Source: "parent", Name: model.RedactDiagnostic(op.Call.Name), ID: model.RedactDiagnostic(op.Call.ID), Outcome: outcome}
+		row := traceCall{Source: "parent", Name: model.RedactDiagnostic(traceToolName(op.Call.Name)), ID: model.RedactDiagnostic(op.Call.ID), Outcome: outcome}
 		if record.SubagentID != 0 {
 			row.Source = "subagent"
 			row.SubagentID = record.SubagentID
@@ -270,4 +300,11 @@ func toolTraceRows(history session.TraceHistory) (rows, problems []any) {
 		rows = append(rows, row)
 	}
 	return rows, problems
+}
+
+func traceToolName(name string) string {
+	if model.IsProviderSearchAlias(name) {
+		return "web_search"
+	}
+	return name
 }

@@ -52,6 +52,7 @@ func (s *Session) traceBranchLocked() traceBranch {
 }
 
 type TraceHistory struct {
+	Interrupted         *InterruptedTools
 	Operations          []TraceOperation
 	UnavailableChildren int
 	WebSearchStatuses   []string
@@ -111,9 +112,74 @@ func (s *Session) ToolTraceHistory() TraceHistory {
 	s.mu.Lock()
 	branch := s.traceBranchLocked()
 	searches := traceProviderSearches(s.state)
+	interrupted := traceInterruptedTurn(s.state)
 	s.mu.Unlock()
 	visit(branch, root, s.id, 0, 0)
 	// The fx windows follow completion order across parallel workers.
 	slices.SortStableFunc(ops, func(a, b TraceOperation) int { return cmp.Compare(a.FinishedAtMS, b.FinishedAtMS) })
-	return TraceHistory{Operations: ops, UnavailableChildren: missing, WebSearchStatuses: searches}
+	return TraceHistory{Interrupted: interrupted, Operations: ops, UnavailableChildren: missing, WebSearchStatuses: searches}
+}
+
+// A pending prompt can follow the last sealed turn. fx reports an interruption
+// only when the newest turn in retained history ended that way.
+func traceInterruptedTurn(state snapshot) *InterruptedTools {
+	end := len(state.Messages)
+	if n := len(state.TurnSeals); n > 0 {
+		seal := state.TurnSeals[n-1]
+		if !seal.Interrupted {
+			return nil
+		}
+		end = seal.End
+	} else if !state.Interrupted {
+		return nil
+	}
+	if end <= 0 || end > len(state.Messages) {
+		return nil
+	}
+	messages := state.Messages[:end]
+	if n := len(state.Checkpoints); n > 0 {
+		cp := state.Checkpoints[n-1]
+		if cp.End >= end {
+			return nil
+		}
+		messages = messages[cp.End:]
+		if cp.FX != nil {
+			messages = cp.FX.retained(messages)
+		}
+	}
+	start := lastUserIndex(messages)
+	if start < 0 {
+		return nil
+	}
+	user := messages[start]
+	turn := InspectTurn{Execution: &TurnExecution{}}
+	if user.ImportedInterruption {
+		turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
+		if d := user.InterruptionDetails; d != nil {
+			turn.Completed = slices.Clone(d.CompletedTools)
+		}
+	}
+	for _, m := range messages[start+1:] {
+		if m.Role != "assistant" {
+			continue
+		}
+		if m.InterruptedTool && len(m.Calls) == 1 {
+			c := m.Calls[0]
+			if turn.InterruptedTools == nil {
+				turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
+			}
+			turn.Call = &InspectCall{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
+			continue
+		}
+		step := InspectStep{}
+		step.recoveredGatewayResults(m)
+		for _, c := range m.Calls {
+			step.Calls = append(step.Calls, InspectCall{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
+		}
+		if len(step.Calls) > 0 {
+			turn.Execution.Steps = append(turn.Execution.Steps, step)
+		}
+	}
+	turn.interrupt(state.operationIndex())
+	return turn.InterruptedTools
 }

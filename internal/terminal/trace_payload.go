@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,17 +18,27 @@ const traceWord = `[a-zA-Z0-9_./+=-]+`
 var traceContinuation = regexp.MustCompile(`^(?:` + traceBreak + traceWord + `)+`)
 
 var traceSecrets = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)authorization:[ \t]*((?:bearer|basic)[ \t]+[^\s,"';}]+)`),
 	regexp.MustCompile(`(?s)(-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$))`),
-	regexp.MustCompile(`(?i)(?:[a-z0-9_.-]*(?:api[_-]?key|token|password|secret|secret_key|private_key|secret_access_key)|database_url)["']?\s*[:=]\s*(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$)|[^\s,"';}]+)`),
-	regexp.MustCompile(`(?i)(?:bearer|authorization:[ \t]*basic)[ \t]+(` + traceWord + `)`),
+	regexp.MustCompile(`(?i)(?:[a-z0-9_.-]*(?:api[_-]?key|token|password|secret|private_key|access_key)[a-z0-9_.-]*|passwd|database_url)["']?\s*[:=]\s*(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:\\.|[^"\\])*(?:"|$)|'[^']*(?:'|$)|[^\s,"';}]+)`),
+	regexp.MustCompile(`(?i)bearer[ \t]+(` + traceWord + `)`),
 	regexp.MustCompile(`((?:sk-|sk_live_|pk_live_|github_pat_|xox[bp]-|gh[pousr]_|vcp_|AKIA|ASIA|AIDA|AGPA|AROA|ANPA)[a-zA-Z0-9_-]+)`),
 	regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://([^\s/@]+:[^\s/@]+)@`),
 }
+
+var traceQueryValue = regexp.MustCompile(`[?&]([^=?&#\s"']+)=([^&#\s"'<>]+)`)
+var secretQueryKey = regexp.MustCompile(`(?i)^sig$|password|passwd|token|api[_-]?key|secret|authorization|cookie|signature|credential|access_key|private_key`)
 
 type traceSpan struct{ start, end int }
 
 func traceSecretSpans(s string) []traceSpan {
 	var spans []traceSpan
+	for _, m := range traceQueryValue.FindAllStringSubmatchIndex(s, -1) {
+		key, err := url.QueryUnescape(s[m[2]:m[3]])
+		if err == nil && secretQueryKey.MatchString(key) {
+			spans = append(spans, traceSpan{m[4], m[5]})
+		}
+	}
 	for _, re := range traceSecrets {
 		for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
 			start, end := m[2], m[3]

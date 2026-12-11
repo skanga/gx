@@ -120,6 +120,15 @@ func (g Grant) MutationScope() (string, error) {
 	return fmt.Sprintf("file changes under %q", g.target), nil
 }
 
+// TraceScope reports the approval scope shown in diagnostics. Shell grants
+// identify the approved command. Other grants identify a path or tool target.
+func (g Grant) TraceScope() (tool, target string) {
+	if g.kind == "shell" {
+		return g.kind, g.command
+	}
+	return g.kind, g.target
+}
+
 func (g Grant) String() string {
 	switch g.kind {
 	case "terminal":

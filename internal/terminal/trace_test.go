@@ -2,17 +2,21 @@ package terminal
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"gx/internal/agent"
 	"gx/internal/model"
+	"gx/internal/permissions"
 	"gx/internal/session"
+	"gx/internal/workspace"
 )
 
 func TestToolTraceFailureRetention(t *testing.T) {
@@ -91,6 +95,9 @@ func TestTraceMasksCredentialsAcrossCutsAndLineBreaks(t *testing.T) {
 		`{"command":"PASSWORD=\"first LIVEQTAIL\" exec"}`,
 		"API_KEY=FIRST\nAPI_KEY='LIVEQTAIL'",
 		"https://user:LIVEQTAIL@example.test/",
+		"https://example.test/signed?a=1&%73ig=LIVEQTAIL",
+		"DATABASE_PASSWORD_OLD=LIVEQTAIL",
+		"ACCESS_KEY=LIVEQTAIL",
 	} {
 		e := toolExcerpt(s, 8192, true)
 		if strings.Contains(e.head+e.tail, "LIVEQ") || strings.Contains(e.head+e.tail, "AAAA") || !strings.Contains(e.head, "[redacted]") {
@@ -170,7 +177,7 @@ func TestSavedTraceAttributesCallsAcrossAgents(t *testing.T) {
 	}
 	check := func(s *session.Session) {
 		t.Helper()
-		path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, nil, nil, s.ToolTraceHistory())
+		path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, nil, nil, nil, s.ToolTraceHistory())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -288,5 +295,128 @@ func TestTraceHostedWebSearchStatusOnly(t *testing.T) {
 		if got := row.(map[string]string); !maps.Equal(got, map[string]string{"type": "web_search_call", "status": want}) {
 			t.Fatal(i, got)
 		}
+	}
+}
+
+func TestTraceGrantScopesAndSearchNames(t *testing.T) {
+	dir := t.TempDir()
+	w, err := workspace.Open(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const command = "curl -H 'Authorization: Bearer TraceGrantBearer1234567890abcdef' -H 'x-api-key: sk-ant-api03-TraceGrantKey1234567890abcdef' https://example.com"
+	args, err := json.Marshal(map[string]string{"command": command})
+	if err != nil {
+		t.Fatal(err)
+	}
+	action, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: string(args)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants := []permissions.Grant{permissions.Offer(dir, &workspace.Action{Call: model.Call{Name: "exa_search"}, Target: "*"}), permissions.Offer(dir, action)}
+	review := agent.ReviewTrace{Tool: "parallel_search"}
+	history := session.TraceHistory{Operations: []session.TraceOperation{{Operation: session.Operation{Call: model.Call{Name: "perplexity_search"}, Status: "error"}}}}
+	path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, []agent.ReviewTrace{review}, nil, grants, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"TraceGrantBearer", "TraceGrantKey", "exa_search", "parallel_search", "perplexity_search"} {
+		if bytes.Contains(data, []byte(s)) {
+			t.Fatalf("report contains %q", s)
+		}
+	}
+	want := []string{"*", "curl -H 'Authorization: [redacted]' -H 'x-api-key: [redacted]' https://example.com"}
+	var targets []string
+	var count int
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var row struct {
+			Type, Target, Tool string
+			Grants             int
+		}
+		if err = json.Unmarshal(line, &row); err != nil {
+			t.Fatal(err)
+		}
+		switch row.Type {
+		case "permissions":
+			count = row.Grants
+		case "permission_grant":
+			targets = append(targets, row.Target)
+		case "auto_review":
+			if row.Tool != "web_search" {
+				t.Fatal(row)
+			}
+		}
+	}
+	if count != 2 || !slices.Equal(targets, want) {
+		t.Fatalf("grants %d, targets %q", count, targets)
+	}
+}
+
+func TestTraceInterruptedTurnAfterResume(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s, err := session.Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	require := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	require(s.Append(model.Message{Role: "user", Content: "inspect"}))
+	for i, name := range []string{"read_file", "parallel_search", "exa_search"} {
+		c := model.Call{ID: strconv.Itoa(i), Name: name, Arguments: "{}"}
+		if i == 2 {
+			c.Arguments = `{"command":"PASSWORD=trace-secret make","pad":"` + strings.Repeat("x", 1200) + `"}`
+		}
+		require(s.Append(model.Message{Role: "assistant", Calls: []model.Call{c}}))
+		require(s.Start(c, "allowed"))
+		if i < 2 {
+			require(s.Finish(c.ID, "completed", "ok", nil))
+		} else {
+			require(s.Finish(c.ID, "cancelled", "Interrupted", nil))
+		}
+	}
+	require(s.MarkInterrupted(""))
+	require(s.Close())
+	resumed, err := session.Open(root, repo, true)
+	require(err)
+	defer resumed.Close()
+	path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, nil, nil, nil, resumed.ToolTraceHistory())
+	require(err)
+	defer os.Remove(path)
+	data, err := os.ReadFile(path)
+	require(err)
+	var count int
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var row map[string]any
+		require(json.Unmarshal(line, &row))
+		if row["type"] == "interrupted_turn" {
+			count++
+			if row["in_flight_tool"] != "web_search" || row["in_flight_args_bytes"].(float64) <= 1200 || !strings.HasPrefix(row["in_flight_args"].(string), `{"command":"PASSWORD=[redacted] make"`) || fmt.Sprint(row["completed_tools"]) != "[read_file web_search]" {
+				t.Fatal(row)
+			}
+		}
+		if row["type"] == "problem" && row["kind"] == "interrupted_turn" {
+			count++
+			if row["in_flight_tool"] != "web_search" || row["completed_tools"] != float64(2) || row["in_flight_args"] != nil {
+				t.Fatal(row)
+			}
+		}
+	}
+	if count != 2 || bytes.Contains(data, []byte("trace-secret")) {
+		t.Fatal("missing interruption details or unmasked arguments")
+	}
+	require(resumed.Append(model.Message{Role: "user", Content: "finish"}))
+	require(resumed.Append(model.Message{Role: "assistant", Content: "done"}))
+	if resumed.ToolTraceHistory().Interrupted != nil {
+		t.Fatal("stale interruption after completed turn")
 	}
 }
