@@ -1,4 +1,4 @@
-import {createWorkspaceFS, createGxEngine, createGxAgent} from '../browser.mjs';
+import {createWorkspaceFS, createGxEngine, createGxAgent, createMemoryPersistence} from '../browser.mjs';
 
 export async function checkBrowserTurn(wasm) {
   const root = '/project';
@@ -47,8 +47,63 @@ export async function checkBrowserTurn(wasm) {
         throw new Error('durable browser agent repeated a delivered prompt');
       }
     } finally { await agent.close(); }
+    await checkToolHandoff(options);
   } finally {
     await engine?.close();
     globalThis.fetch = originalFetch;
   }
+}
+
+async function checkToolHandoff(options) {
+  const persistence = createMemoryPersistence();
+  let starts = 0;
+  let requests = 0;
+  let started;
+  const running = new Promise(resolve => { started = resolve; });
+  const tools = {
+    lookup: {
+      description: 'Look up a value', inputSchema: {type:'object', properties:{}},
+      idempotent: true,
+      async execute(_, {signal}) {
+        starts++;
+        if (starts > 1) return 'resumed lookup';
+        started();
+        await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
+        throw signal.reason;
+      },
+    },
+  };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({data:[{id:'fixture'}]});
+    const body = JSON.parse(await new Response(init.body).text());
+    if (String(url) !== 'https://custom.invalid/v1/chat/completions' || body.temperature !== 0.25 ||
+        init.redirect !== 'error' || init.credentials !== 'omit' || init.headers.get('Authorization') !== 'Bearer fixture' ||
+        !body.messages.some(m => m.role === 'system' && JSON.stringify(m.content).includes('Browser fixture instructions.'))) {
+      throw new Error('custom browser provider settings or instructions missing');
+    }
+    requests++;
+    if (requests === 2 && !body.messages.some(m => m.role === 'tool' && JSON.stringify(m.content).includes('resumed lookup'))) {
+      throw new Error('resumed provider request lost the tool result');
+    }
+    const delta = requests === 1 ? {tool_calls:[{index:0, id:'lookup-1', type:'function',
+      function:{name:'lookup', arguments:'{}'}}]} : {content:'Lookup complete.'};
+    const frame = {choices:[{delta, finish_reason:requests === 1 ? 'tool_calls' : 'stop'}]};
+    return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n', {headers:{'content-type':'text/event-stream'}});
+  };
+  const config = {...options, tools, persistence, baseURL:undefined, instructions:'Browser fixture instructions.',
+    provider:{name:'fixtureChat', baseUrl:'https://custom.invalid/v1', models:{fixture:{request:{temperature:0.25}}}}};
+  let engine = await createGxEngine(config);
+  try {
+    const turn = engine.prompt('Look up a value.', {turnId:'lookup-turn'});
+    await Promise.race([running, turn.result.then(() => { throw new Error('tool never started'); })]);
+    turn.cancel({reason:'handoff'});
+    if ((await turn.result).stopReason !== 'cancelled') throw new Error('handoff did not cancel the turn');
+    await engine.close();
+    engine = await createGxEngine(config);
+    const resumed = engine.resume({onAmbiguous: () => 'rerun'});
+    if (resumed?.id !== 'lookup-turn' || (await resumed.result).stopReason !== 'end_turn' ||
+        starts !== 2 || requests !== 2 || engine.resume() !== null) {
+      throw new Error('browser engine did not finish the interrupted tool turn');
+    }
+  } finally { await engine.close(); }
 }

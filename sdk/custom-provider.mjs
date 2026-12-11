@@ -147,3 +147,11 @@ export function customProviderSpec({ name, chatUrl }, sessionId) {
     },
   };
 }
+
+/** Translate the public provider option into the Go core's settings. */
+export function coreProviderOptions(provider, model, sessionId) {
+  if (provider === null || typeof provider !== 'object') return {provider};
+  const definition = customProviderDefinition(provider);
+  if (!model && !sessionId) throw new TypeError('a custom provider needs a model');
+  return {provider: definition.name, customProvider: JSON.parse(definition.json)};
+}

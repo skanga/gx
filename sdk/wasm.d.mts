@@ -3,7 +3,7 @@ export interface GxWasmOptions {
   workspace: string;
   stateDir: string;
   model?: string;
-  provider?: 'chat' | 'codex';
+  provider?: import('./engine-types.mjs').GxCoreOptions['provider'];
   baseURL?: string;
   apiKey?: string;
   effort?: string;

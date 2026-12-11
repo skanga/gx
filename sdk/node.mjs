@@ -1,4 +1,4 @@
-import { customProviderDefinition } from './custom-provider.mjs';
+import { coreProviderOptions } from './custom-provider.mjs';
 import { normalizeObserve } from './observation.mjs';
 import { modelChoice, normalizeInstructions } from './model-choice.mjs';
 import { createDurableAgentFactory, checkHandOffBound } from './durable.mjs';
@@ -24,18 +24,13 @@ const defaultAddon = fileURLToPath(new URL('../dist/libgx.node', import.meta.url
 /** Open an in-process, duplex ACP transport. End the stream to release the session. */
 export function openCore({ nativeAddon = defaultAddon, workspace, stateDir, readCheckpointImage, ...options }) {
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
-  if (options.provider !== null && typeof options.provider === 'object') {
-    const definition = customProviderDefinition(options.provider);
-    if (!options.model && !options.sessionId) throw new TypeError('a custom provider needs a model');
-    options.provider = definition.name;
-    options.customProvider = JSON.parse(definition.json);
-  }
+  const provider = coreProviderOptions(options.provider, options.model, options.sessionId);
   const addon = require(resolve(nativeAddon));
   if (readCheckpointImage !== undefined && typeof readCheckpointImage !== 'function') {
     throw new TypeError('readCheckpointImage must be a function');
   }
   const fds = addon.openCore(JSON.stringify({
-    ...options, ...modelChoice(options), workspace: resolve(workspace), stateDir: resolve(stateDir),
+    ...options, ...provider, ...modelChoice(options), workspace: resolve(workspace), stateDir: resolve(stateDir),
     checkpointImageReader: readCheckpointImage !== undefined,
   }));
   const sockets = [];

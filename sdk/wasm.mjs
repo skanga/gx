@@ -1,3 +1,5 @@
+import { coreProviderOptions } from './custom-provider.mjs';
+
 // Run one Go instance per ACP connection. Each instance receives only its own
 // stream endpoints, even when several hosts share the same JavaScript realm.
 export async function serveACP({wasm, workspace, stateDir, model, provider, baseURL, apiKey,
@@ -5,11 +7,12 @@ export async function serveACP({wasm, workspace, stateDir, model, provider, base
   if (typeof globalThis.Go !== 'function') throw new Error('load the matching Go wasm_exec.js before serveACP');
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
   signal?.throwIfAborted();
+  const providerOptions = coreProviderOptions(provider, model);
   const go = new globalThis.Go();
   const instantiated = await WebAssembly.instantiate(wasm, go.importObject);
   signal?.throwIfAborted();
   const key = 'gx-acp-' + crypto.randomUUID();
-  const config = JSON.stringify({workspace, stateDir, model, provider, baseURL, apiKey,
+  const config = JSON.stringify({workspace, stateDir, model, ...providerOptions, baseURL, apiKey,
     hostInstructions: instructions, effort, fast, ultrafast, permissionMode});
   const reader = input.getReader();
   let writer;

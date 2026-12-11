@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"syscall/js"
 
@@ -69,6 +70,17 @@ func (t transport) readImage(name string) ([]byte, error) {
 	return pixels, nil
 }
 
+// Browser fetch owns connection establishment. Keep the Go provider from
+// installing a native socket dialer and let fetch enforce redirect rejection.
+type browserTransport struct{}
+
+func (browserTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set("js.fetch:redirect", "error")
+	req.Header.Set("js.fetch:credentials", "omit")
+	return http.DefaultTransport.RoundTrip(req)
+}
+
 func main() {
 	if len(os.Args) != 2 {
 		return
@@ -81,6 +93,7 @@ func main() {
 	err := json.Unmarshal([]byte(host.Get("config").String()), &opts)
 	if err == nil {
 		opts.InMemory = true
+		opts.HTTPClient = &http.Client{Transport: browserTransport{}}
 		stream := transport{host}
 		if host.Get("readImage").Type() == js.TypeFunction {
 			opts.ReadCheckpointImage = stream.readImage
