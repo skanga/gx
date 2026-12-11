@@ -8433,6 +8433,15 @@ for draft, suffix, accept in (
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
     assert requests.pop()["messages"][-1]["content"] == draft.decode()
+# A Tab without a completion leaves the cursor and draft untouched.
+os.write(t.fd, b"left-right\x1b[D\t!\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "left-righ!t"
+# A finished theme name followed by a space has no further arguments.
+os.write(t.fd, b"/theme off \tX")
+t.expect(b"gx> /theme off X")
+os.write(t.fd, b"\x15")
 t.close()
 
 # Slash-like prose and absolute paths reach the model. A malformed local quit stays local.

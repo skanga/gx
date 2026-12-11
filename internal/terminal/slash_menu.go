@@ -328,7 +328,7 @@ func (m *slashMenu) update(c *composer) {
 				}
 			}
 		} else if name == "/theme" && c.themeOptions != nil {
-			filter := strings.ToLower(strings.TrimSpace(arg))
+			filter := strings.ToLower(arg)
 			if m.themeRows == nil {
 				m.themeRows = c.themeOptions()
 			}

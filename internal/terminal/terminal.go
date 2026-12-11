@@ -5251,6 +5251,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					ev.key = input.draftKey(ev.key)
 				}
 				switch ev.key {
+				case '\t':
+					if t.raw && waiting == nil && !ev.pasted {
+						continue
+					}
 				case backTab:
 					if !ev.pasted && waiting == nil {
 						next := nextPermissionMode(t.Agent.PermissionMode(), 1)
