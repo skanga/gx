@@ -1334,13 +1334,7 @@ func (t *Terminal) runMods(ctx context.Context, line string) error {
 
 func (t *Terminal) command(line string) (quit, handled bool) {
 	fields := strings.Fields(line)
-	if fields[0] == "/mods" && t.ModCommand != nil {
-		if err := t.runMods(context.Background(), line); err != nil {
-			t.print(err.Error() + "\n")
-		}
-		return false, true
-	}
-	switch fields[0] {
+	switch line {
 	case "/quit", "/exit":
 		return true, true
 	case "/feedback":
@@ -1350,16 +1344,28 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		} else {
 			t.print("Could not open " + url + ". Open it manually.\n")
 		}
+		return false, true
 	case "/stats":
 		t.showRenderStats()
+		return false, true
 	case "/version":
 		t.print("gx " + cmp.Or(t.Version, terminalBuild()) + "\n")
+		return false, true
 	case "/help":
 		if t.ModCommand != nil {
 			t.print(help)
 		} else {
 			t.print(strings.Replace(help, modHelp, "", 1))
 		}
+		return false, true
+	}
+	if fields[0] == "/mods" && t.ModCommand != nil {
+		if err := t.runMods(context.Background(), line); err != nil {
+			t.print(err.Error() + "\n")
+		}
+		return false, true
+	}
+	switch fields[0] {
 	case "/sound":
 		level := onOff(!t.sound.TurnEnd)
 		if len(fields) == 2 {
@@ -1566,7 +1572,11 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		if t.Agent.Workspace.SlashSkill(line) {
 			return false, false
 		}
-		t.print("Unknown command. Type /help.\n")
+		if line == "/setup" {
+			t.print("/setup was removed; use /provider\n")
+		} else {
+			t.print("Unknown command. Try /help.\n")
+		}
 	}
 	return false, true
 }
@@ -4287,7 +4297,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				if prompt, handled := list.editChild(ev); handled {
 					if prompt != "" {
-						if list.permissionCommand(prompt, changeChildMode) {
+						if slashNameEndsAtNewline(prompt) {
+							list.draft().clear()
+							list.notice = "Unknown command. Try /help."
+							pager.render(t, 0)
+							continue
+						}
+						if list.mainSessionCommand(prompt) || list.permissionCommand(prompt, changeChildMode) {
 							pager.render(t, 0)
 							continue
 						}
@@ -5277,6 +5293,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				line = input.expandedDraft()
 			}
+			if waiting == nil && slashNameEndsAtNewline(line) {
+				rememberInput(line)
+				t.print("Unknown command. Try /help.\n")
+				t.draw(prefix, &input)
+				continue
+			}
+			localCommand := routeSlashCommand(line, input.slash.dismissed)
 			if waiting == nil && t.instance != nil {
 				fields := strings.Fields(line)
 				if len(fields) > 0 && (fields[0] == "/launch" || fields[0] == "/close" || fields[0] == "/agents") {
@@ -5376,7 +5399,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
-				if !workingTurn || strings.HasPrefix(strings.TrimSpace(line), "/") {
+				if !workingTurn || localCommand {
 					t.print("Turn in progress. Press Ctrl-C to interrupt.\n")
 					continue
 				}
@@ -5423,7 +5446,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					input.approval.submitFeedback(line)
 					closeApprovalScreen()
 				}
-				if waiting == nil && !isSlashCommand(line) && (strings.TrimSpace(line) != "" || len(t.images)+len(input.draftImages()) > 0) {
+				if waiting == nil && !localCommand && (strings.TrimSpace(line) != "" || len(t.images)+len(input.draftImages()) > 0) {
 					t.printUserMessage(prefix, line, spans)
 				} else {
 					t.print(prefix + line + "\n")
@@ -5439,7 +5462,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
-			if strings.HasPrefix(strings.TrimSpace(line), "/") {
+			if localCommand {
 				line = strings.TrimSpace(line)
 			}
 			draftImages := input.draftImages()
@@ -5877,9 +5900,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				line = prompt
+				localCommand = false
 				t.printUserMessage(prefix, line, nil)
 			}
-			if strings.HasPrefix(line, "/") {
+			if localCommand {
 				priorID := t.Agent.Session.ID()
 				if checkedCopyReplies != nil && len(fields) > 0 && fields[0] == "/copy" {
 					t.copyReply(strings.TrimSpace(strings.TrimPrefix(line, "/copy")), checkedCopyReplies)

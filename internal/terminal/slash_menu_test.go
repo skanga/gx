@@ -603,3 +603,45 @@ func TestSlashMCPServerTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestPastedSlashCommandSeparators(t *testing.T) {
+	for draft, want := range map[string]string{
+		"/sound\tma": "/sound max", "/statusline\tcon": "/statusline context",
+		"/permissions\tful": "/permissions full-access",
+	} {
+		var c composer
+		c.setDraft(draft)
+		c.slash.update(&c)
+		if !c.slashKey('\t') || string(c.text) != want {
+			t.Errorf("Tab on %q produced %q", draft, string(c.text))
+		}
+	}
+	var c composer
+	c.setDraft("\n  /workspace\tad")
+	c.updateWorkspaceActions()
+	if !c.workspaceActionKey('\t') || string(c.text) != "/workspace add " {
+		t.Fatal("workspace path completion:", string(c.text))
+	}
+	for _, draft := range []string{"/exit\t", "/quit\nextra", "/version extra", "/sound\non"} {
+		c.setDraft(draft)
+		c.slash.update(&c)
+		if len(c.slash.items) != 0 {
+			t.Errorf("unexpected completions for %q: %v", draft, c.slash.items)
+		}
+	}
+}
+
+func TestRouteSlashSubmission(t *testing.T) {
+	for _, tc := range []struct {
+		text             string
+		dismissed, local bool
+	}{
+		{"/quit extra", false, true}, {"/exit", true, true}, {"/setup", false, true},
+		{"/he", true, false}, {"/output quiet", false, false}, {"/tmp/test.go", false, false},
+		{"  /tmp/test.go needs fixing", false, false}, {"/unknown ", false, false},
+	} {
+		if got := routeSlashCommand(tc.text, tc.dismissed); got != tc.local {
+			t.Errorf("routeSlashCommand(%q, %v) = %v", tc.text, tc.dismissed, got)
+		}
+	}
+}

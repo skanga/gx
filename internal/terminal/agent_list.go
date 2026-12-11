@@ -314,6 +314,16 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 	return "", true
 }
 
+func (l *agentList) mainSessionCommand(prompt string) bool {
+	switch name := firstCommand(prompt); name {
+	case "/new", "/resume", "/fork", "/clear", "/reset":
+		l.draft().clear()
+		l.notice = name + " works on main's screen. Press Ctrl+X and pick main to go back."
+		return true
+	}
+	return false
+}
+
 // Permission commands are handled on the selected screen before model input.
 func (l *agentList) permissionCommand(prompt string, change func(string, bool, bool)) bool {
 	fields := strings.Fields(prompt)

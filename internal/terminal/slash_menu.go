@@ -135,12 +135,7 @@ func (m *slashMenu) update(c *composer) {
 	m.hasSkills = false
 	m.selected, m.first = 0, 0
 	query := strings.TrimLeft(string(c.text), " \t\r\n")
-	spelling, arg, hasArg := strings.Cut(query, " ")
-	// Allowlist subcommands accept a tab between words, including after the
-	// slash command when a complete draft is pasted into the composer.
-	if rest, ok := strings.CutPrefix(query, "/allowlist\t"); ok {
-		spelling, arg, hasArg = "/allowlist", strings.TrimLeft(rest, " \t"), true
-	}
+	spelling, arg, hasArg := pickerArgument(query)
 	name := canonicalSlashName(spelling)
 	providerMenu := hasArg && (name == "/provider" || name == "/login") && c.providerOptions != nil
 	previous, _, _ := strings.Cut(m.command, " ")
@@ -206,6 +201,9 @@ func (m *slashMenu) update(c *composer) {
 				}
 			}
 		}
+		return
+	}
+	if slashNameEndsAtNewline(query) {
 		return
 	}
 	argumentMenu := modelMenu || effortMenu || copyMenu || hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")

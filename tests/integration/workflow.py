@@ -8285,6 +8285,35 @@ for accept in (b"\t", b"\x1b[C", b""):
     assert requests.pop()["messages"][-1]["content"] == ("explain /help" if accept else "explain /he")
 t.close()
 
+# Slash-like prose and absolute paths reach the model. A malformed local quit stays local.
+t = Terminal()
+for draft in (b"/output quiet", b"/tmp/test.go needs fixing", b"/tmp/test.go"):
+    t.send(draft)
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    assert requests.pop()["messages"][-1]["content"] == draft.decode()
+os.write(t.fd, b"/he")
+t.expect(b"/help")
+os.write(t.fd, b"\x1b")
+time.sleep(0.1)
+os.write(t.fd, b"\r")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+assert requests.pop()["messages"][-1]["content"] == "/he"
+os.write(t.fd, b"\x1b[200~/permissions\nfull-access\x1b[201~")
+t.expect(b"full-access")
+time.sleep(.1)
+os.write(t.fd, b"\r")
+t.expect(b"Unknown command. Try /help.")
+t.send(b"/mode")
+t.expect(b"Permission mode: auto")
+t.send(b"/quit extra")
+t.expect(b"Unknown command. Try /help.")
+t.send(b"/setup")
+t.expect(b"/setup was removed; use /provider")
+t.close()
+assert not requests
+
 # Aliases stay local when submitted, including image paths with spaces.
 t = Terminal()
 alias_image = repo / "alias image.png"
@@ -11740,6 +11769,10 @@ def check_rejected_child():
     t.expect(b"Agents 2")
     os.write(t.fd,b"\x1b[B\r")
     t.expect(b"Ctrl+X agents")
+    for command in ("/new", "/resume", "/fork", "/clear", "/reset"):
+        t.send(command.encode())
+        t.expect((command + " works on main's screen").encode())
+    assert len(rejected_child_calls) == 5
     child_draft = b"Unsent reviewer draft"
     os.write(t.fd,child_draft)
     t.expect(child_draft)

@@ -104,8 +104,8 @@ func (c *composer) updateWorkspaceActions() {
 	if c.cursor != len(c.text) {
 		return
 	}
-	query, ok := strings.CutPrefix(string(c.text), "/workspace ")
-	if !ok {
+	command, query, separated := pickerArgument(strings.TrimLeft(string(c.text), " \t\r\n"))
+	if command != "/workspace" || !separated {
 		return
 	}
 	query = strings.ToLower(strings.TrimSpace(query))
