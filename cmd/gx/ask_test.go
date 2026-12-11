@@ -534,6 +534,15 @@ func TestAskPromptInput(t *testing.T) {
 		{"NUL", []string{"--stream-events"}, "a\x00b", "", "InvalidPromptText", 1, true},
 		{"missing", []string{"--json"}, "\r\n", "", "MissingPrompt", 2, false},
 		{"unknown option", []string{"prompt", "--bogus", "--json"}, "", "", "InvalidAskArgs", 2, false},
+		{"invalid output switch after JSON", []string{"--json", "--stream-events=false"}, "", "", "InvalidAskArgs", 2, false},
+		{"invalid JSON switch before events", []string{"--json=true", "--stream-events"}, "", "", "InvalidAskArgs", 2, true},
+		{"interactive flag before JSON", []string{"--profile", "--json"}, "", "", "InvalidAskArgs", 2, false},
+		{"bad permission mode before override", []string{"--mode", "bogus", "--ask", "--json"}, "", "", "InvalidAskArgs", 2, false},
+		{"mode alias", []string{"--permission-mode", "ASK", "--json", "hello"}, "", "hello", "", 0, false},
+		{"invalid provider name", []string{"--provider", "--json", "--stream-events"}, "", "", "InvalidAskArgs", 2, true},
+		{"undefined provider", []string{"--provider", "absent", "prompt", "--json"}, "", "", "UnknownConfiguredProvider", 2, false},
+		{"undefined provider without prompt", []string{"--provider", "absent", "--json"}, "", "", "MissingPrompt", 2, false},
+		{"blank model before valid model", []string{"--model", "  ", "--model", "fixture", "--json"}, "", "", "InvalidAskArgs", 2, false},
 		{"conflict", []string{"prompt", "--resume", "last", "--json"}, "", "", "InvalidAskArgs", 2, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

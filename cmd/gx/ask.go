@@ -295,6 +295,12 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string) error {
 			continue
 		}
 		f := cli.Lookup(key)
+		if !askFlagAfterCommand(key) {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("unknown flag --%s for gx ask", key)
+			}
+			continue
+		}
 		if f == nil {
 			if firstErr == nil {
 				if word == "-help" {
@@ -308,22 +314,32 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string) error {
 			}
 			continue
 		}
-		if !attached {
-			b, ok := f.Value.(interface{ IsBoolFlag() bool })
-			if ok && b.IsBoolFlag() {
-				value = "true"
-			} else if i+1 < len(args) {
-				i++
-				value = args[i]
-			} else {
+		b, ok := f.Value.(interface{ IsBoolFlag() bool })
+		if ok && b.IsBoolFlag() {
+			if attached {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("--%s doesn't take a value", key)
+				}
+				continue
+			}
+			value = "true"
+		} else if !attached {
+			if i+1 == len(args) {
 				if firstErr == nil {
 					firstErr = fmt.Errorf("flag needs an argument: %s", word)
 				}
 				break
 			}
+			i++
+			value = args[i]
 		}
 		if firstErr == nil || key == "json" || key == "stream-events" {
-			if err := cli.Set(key, value); err != nil && firstErr == nil {
+			var err error
+			value, err = askFlagValue(key, value)
+			if err == nil {
+				err = cli.Set(key, value)
+			}
+			if err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
@@ -332,6 +348,26 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string) error {
 		return o.inputFailure(2, "InvalidAskArgs", firstErr.Error())
 	}
 	return cli.Parse(append([]string{"--"}, prompt...))
+}
+
+func askFlagValue(key, raw string) (string, error) {
+	switch key {
+	case "provider":
+		if profile.ValidProviderName(raw) {
+			return raw, nil
+		}
+	case "mode", "permission-mode":
+		if mode := profile.CanonicalPermissionMode(raw); mode != "" {
+			return mode, nil
+		}
+	case "model":
+		if model := strings.Trim(raw, " \t\r\n"); model != "" {
+			return model, nil
+		}
+	default:
+		return raw, nil
+	}
+	return "", fmt.Errorf("invalid value for --%s: %s", key, printableSetting(raw))
 }
 
 type askCall struct {
@@ -502,7 +538,7 @@ func (o askOptions) writeResult(result askResult) error {
 func (o askOptions) inputFailure(code int, label, message string) error {
 	if !o.json {
 		fmt.Fprintln(os.Stderr, "gx ask:", message)
-		if code == 2 {
+		if code == 2 && label != "UnknownConfiguredProvider" {
 			fmt.Fprintln(os.Stderr, "usage: gx ask [options] [--] <prompt>")
 		}
 	}
@@ -576,6 +612,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return o.inputFailure(1, load.Error(), load.Diagnostic())
 		}
 		return fail(1, err.Error(), err)
+	}
+	if !slices.Contains(names, client.Protocol) {
+		return o.inputFailure(2, "UnknownConfiguredProvider", fmt.Sprintf("unknown provider %s; expected chat, gateway, google, codex, grok, or a name under \"providers\" in $GX_HOME/settings.json", printableSetting(client.Protocol)))
 	}
 	cwd, err := canonicalLaunchDirectory()
 	if err != nil {

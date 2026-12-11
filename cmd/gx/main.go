@@ -706,7 +706,7 @@ func run() error {
 	if *protocol == "" {
 		*protocol = defaultProvider(*base)
 	}
-	if !slices.Contains(names, *protocol) {
+	if !isAsk && !slices.Contains(names, *protocol) {
 		return fmt.Errorf("unknown provider %q", *protocol)
 	}
 
