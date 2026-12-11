@@ -96,7 +96,7 @@ func (s *server) replay(saved *session.Session) error {
 	tool := func(c model.Call) error {
 		update := func(status, result string) error {
 			card := toolUpdate(c, status, result)
-			nameOutputSource(card, earlier)
+			nameOutputSource(card, earlier, s.workspaceRoot)
 			if name, started := card["name"].(string); started {
 				if op := ops[c.ID]; op.Call.MCPTool != "" && op.Call.MCPServer != "" {
 					setMCPCardIdentity(card, op.Call.MCPServer, op.Call.MCPTool, op.Call.MCPTitle)

@@ -226,7 +226,7 @@ func TestReadFirstCommandsOutputAfterSecondCommandAndReload(t *testing.T) {
 	read := model.Call{ID: "read-first", Name: "read_tool_result", Arguments: string(args)}
 	want := `Searching go test ./... output for "failed"`
 	card := toolUpdate(read, "started", "")
-	nameOutputSource(card, saved.Operations())
+	nameOutputSource(card, saved.Operations(), repo)
 	if card["title"] != want {
 		t.Fatal(card)
 	}

@@ -28,3 +28,20 @@ func TestToolCardActions(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedOutputCommandLabels(t *testing.T) {
+	for _, tc := range []struct{ tool, args, want string }{
+		{"shell", `{"action":"run","command":"cd . &&  go test /work/repo/pkg"}`, "go test ./pkg"},
+		{"monitor", `{"action":"start","command":"cat '/work/repo/a'\r\n  /work/repo2/a"}`, "cat './a' /work/repo2/a"},
+		{"shell", `{"action":"stop","command":"ignored"}`, ""},
+		{"shell", `{"command":"ignored"}`, ""},
+		{"toolbox", `{"run":"shell","arguments":{"action":"run","command":"ls"}}`, ""},
+		{"extra_tool", "{}", "extra_tool"},
+		{"exa_search", "{}", ""},
+	} {
+		got := outputSourceLabel(model.Call{Name: tc.tool, Arguments: tc.args}, "/work/repo/")
+		if got != tc.want {
+			t.Errorf("%s %s: got %q, want %q", tc.tool, tc.args, got, tc.want)
+		}
+	}
+}

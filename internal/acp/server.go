@@ -1299,7 +1299,7 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
 		card := toolUpdate(c, status, result)
 		if card["name"] == "read_tool_result" {
-			nameOutputSource(card, a.Session.Operations())
+			nameOutputSource(card, a.Session.Operations(), a.Workspace.Root)
 		}
 		if c.Name == "shell" && status != "started" {
 			if command := a.Session.CommandResult(c.ID); command != nil {
