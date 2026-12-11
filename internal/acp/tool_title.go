@@ -2,8 +2,13 @@ package acp
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/rivo/uniseg"
 
 	"gx/internal/model"
 )
@@ -227,4 +232,57 @@ func savedOutputTitle(args map[string]any) string {
 		return "Reading more command output"
 	}
 	return "Reading more output"
+}
+
+func searchAliasTitle(args map[string]any) string {
+	query, ok := args["query"].(string)
+	if !ok {
+		query = "web"
+	}
+	title := "Searching " + clippedSearchLabel(query, 120, 160)
+	for _, scope := range []string{"allowed", "blocked"} {
+		domains, _ := args[scope+"_domains"].([]any)
+		if len(domains) == 0 {
+			continue
+		}
+		var shown []string
+		for _, domain := range domains[:min(3, len(domains))] {
+			name, ok := domain.(string)
+			if !ok {
+				name = "?"
+			}
+			shown = append(shown, clippedSearchLabel(name, 48, 64))
+		}
+		title += " | " + scope + ": " + strings.Join(shown, ", ")
+		if len(domains) > 3 {
+			title += " +" + strconv.Itoa(len(domains)-3)
+		}
+	}
+	return title
+}
+
+// fx clips by display width into a fixed byte buffer before escaping terminal
+// controls. A multibyte character can straddle the end of that buffer.
+func clippedSearchLabel(text string, width, capacity int) string {
+	if uniseg.StringWidth(text) > width {
+		g := uniseg.NewGraphemes(text)
+		used, end := 0, 0
+		for g.Next() {
+			used += g.Width()
+			if used > width-3 {
+				break
+			}
+			_, end = g.Positions()
+		}
+		text = text[:min(end, capacity)]
+		if len(text)+3 <= capacity {
+			text += "..."
+		}
+	}
+	var suffix string
+	for !utf8.ValidString(text) && len(text) > 0 {
+		suffix = fmt.Sprintf("\\x%02x", text[len(text)-1]) + suffix
+		text = text[:len(text)-1]
+	}
+	return model.SafeCallText(text, math.MaxInt) + suffix
 }

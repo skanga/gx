@@ -36,13 +36,21 @@ func toolUpdate(c model.Call, status, result string) object {
 	case "started":
 		data["sessionUpdate"] = "tool_call"
 		data["status"] = "pending"
+		alias := model.IsProviderSearchAlias(c.Name)
+		if alias {
+			c.Name = "web_search"
+		}
 		data["name"] = c.Name
 		if hasInput && maskInput(&input, c.Name, 0) {
 			data["rawInput"] = input
 		}
 		if !hostedSearch {
 			args, _ := input.(map[string]any)
-			data["title"] = toolActionTitle(c.Name, args)
+			if alias {
+				data["title"] = searchAliasTitle(args)
+			} else {
+				data["title"] = toolActionTitle(c.Name, args)
+			}
 		}
 		meta := object{"internal": c.Name == "toolbox" || c.Name == "read_tool_result"}
 		data["_meta"] = object{"fx": object{"toolCall": meta}}
