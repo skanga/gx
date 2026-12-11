@@ -1,5 +1,5 @@
 import { modelChoice } from './model-choice.mjs';
-import { durableEngine, durableSessionId } from './node-engine.mjs';
+import { durableEngine, durableSessionId } from './shared-engine.mjs';
 import { hostTools } from './host-tools.mjs';
 import { promptBlocks } from './prompt-input.mjs';
 

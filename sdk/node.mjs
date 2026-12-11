@@ -1,6 +1,6 @@
 import { customProviderDefinition } from './custom-provider.mjs';
 import { normalizeObserve } from './observation.mjs';
-import { modelChoice } from './model-choice.mjs';
+import { modelChoice, normalizeInstructions } from './model-choice.mjs';
 import { createDurableAgentFactory, checkHandOffBound } from './durable.mjs';
 import { gxHarness } from './gx-harness.mjs';
 import { connectEngine } from './node-engine.mjs';
@@ -91,15 +91,6 @@ async function serveImageReads(input, output, readImage) {
     output.write(header);
     if (bytes?.byteLength) output.write(bytes);
   }
-}
-
-function normalizeInstructions(value = '') {
-  if (Array.isArray(value) && value.every(entry => typeof entry === 'string')) {
-    value = value.filter(Boolean).join('\n\n');
-  }
-  if (typeof value !== 'string') throw new TypeError('instructions must be a string or an array of strings');
-  if (Buffer.byteLength(value) > 64 * 1024) throw new RangeError('instructions exceed the 65536 byte limit');
-  return value;
 }
 
 /** Start or reopen a local gx session and stream its prompt events. */

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { base64, fromBase64, byteLength, utf8 } from './bytes.mjs';
 
 import { journalBytes as bytes, FxJournalVersionError } from './memory-persistence.mjs';
 export { createMemoryPersistence, FxFencedError, FxJournalVersionError } from './memory-persistence.mjs';
@@ -28,7 +28,7 @@ export async function encodeRestoreRecords(source, snapshot) {
   let covered = 0;
   if (snapshot !== undefined) {
     const header = bytes(snapshot);
-    if (header.length < 13 || Buffer.from(header.subarray(0, 4)).toString() !== 'FXSN') throw invalid();
+    if (header.length < 13 || String.fromCharCode(...header.subarray(0, 4)) !== 'FXSN') throw invalid();
     covered = Number(new DataView(header.buffer, header.byteOffset, header.byteLength).getBigUint64(5, true));
   }
   const events = [];
@@ -62,14 +62,14 @@ export async function encodeRestoreRecords(source, snapshot) {
       // Even dropping every payload cannot shrink the event envelopes.
       if (!e || typeof e !== 'object' || Array.isArray(e)) throw invalid();
       const {data, ...envelope} = e;
-      envelopeBytes += Buffer.byteLength(JSON.stringify(envelope)) + 1;
+      envelopeBytes += byteLength(JSON.stringify(envelope)) + 1;
       if (envelopeBytes > 4 * 1024 * 1024) throw tooLarge();
     }
   }
   if (!events.length) return [];
-  const record = Buffer.from(JSON.stringify({ format, events }));
+  const record = utf8(JSON.stringify({ format, events }));
   if (record.length > 4 * 1024 * 1024) throw tooLarge();
-  return [record.toString('base64')];
+  return [base64(record)];
 }
 
 function tooLarge() {
@@ -105,19 +105,19 @@ function eventVersion(type, data) {
 // timestamps may be regenerated while rebuilding the same tool step.
 const progressLists = ['tool_steps', 'files', 'steering'];
 
-function fingerprint(value) {
-  return createHash('sha256').update(JSON.stringify(value)).digest('base64');
+async function fingerprint(value) {
+  return base64(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(JSON.stringify(value)))));
 }
 
-function progressBase(progress) {
+async function progressBase(progress) {
   if (progress.user == null || !progressLists.every(key => Array.isArray(progress.execution?.[key]))) return;
   return {
-    user: fingerprint(progress.user),
-    tool_steps: progress.execution.tool_steps.map(step => fingerprint({
+    user: await fingerprint(progress.user),
+    tool_steps: await Promise.all(progress.execution.tool_steps.map(step => fingerprint({
       ...step, tool_results: step.tool_results?.map(result => ({...result, created_at_ms: 0})),
-    })),
-    files: progress.execution.files.map(fingerprint),
-    steering: progress.execution.steering.map(fingerprint),
+    }))),
+    files: await Promise.all(progress.execution.files.map(fingerprint)),
+    steering: await Promise.all(progress.execution.steering.map(fingerprint)),
   };
 }
 
@@ -174,18 +174,18 @@ export async function openJournal(store, onAppend, onCommit) {
   let turn = view ? Number(view.getBigUint64(13, true)) : 1;
   let eventCount = 0;
   for (const encoded of records) {
-    for (const event of decodeRecord(Buffer.from(encoded, 'base64'))) {
+    for (const event of decodeRecord(fromBase64(encoded))) {
       eventCount++;
       seq = event.seq;
       turn = event.turn + Number(event.type === 'turn_committed');
     }
   }
-  const writer = randomUUID();
+  const writer = crypto.randomUUID();
   const wantsMarks = store.marks === true || store[Symbol.for('libfx.journalMarks')] === true;
   let chain = Promise.resolve();
   let boundary, lastClosedId, journalModel, previousProgress;
   let pending = [], failure;
-  function prepare({type, data, extra, turnId}) {
+  async function prepare({type, data, extra, turnId}) {
     // The old open turn and the new summary cover some of the same tool
     // calls. Replace both in one host write so every durable cursor is resumable.
     const events = [];
@@ -198,7 +198,7 @@ export async function openJournal(store, onAppend, onCommit) {
     if (data != null) event.data = data;
     let current;
     if (type === 'turn_progress') {
-      current = progressBase(data);
+      current = await progressBase(data);
       const delta = events.length === 0 && incrementalProgress(data, current, previousProgress);
       if (delta) {
         event.data = delta;
@@ -231,7 +231,8 @@ export async function openJournal(store, onAppend, onCommit) {
   }
 
   async function storeRecord(encoded, marks, firstSeq, count, barrier) {
-    const payload = Buffer.from(recordPrefix + encoded.join(',') + ']}');
+    const text = recordPrefix + encoded.join(',') + ']}';
+    const payload = globalThis.Buffer ? Buffer.from(text) : utf8(text);
     onAppend?.({events:count, barrier});
     const result = await store.append({expected:head, idempotencyKey:writer + ':' + firstSeq, data:payload, barrier, ...(wantsMarks && {marks})});
     if (!validCursor(result?.cursor)) throw new TypeError('invalid persistence append cursor');
@@ -243,13 +244,13 @@ export async function openJournal(store, onAppend, onCommit) {
   // While a store write is outstanding, collect later events in order.
   // Keep an active compaction's two events together across size splits.
   const recordPrefix = '{"format":"' + format + '","events":[';
-  const overhead = Buffer.byteLength(recordPrefix) + 2;
+  const overhead = byteLength(recordPrefix) + 2;
   async function flush(batch) {
     let encoded = [], marks = [], size = overhead, count = 0, barrier = false, firstSeq;
     for (const entry of batch) {
-      const part = prepare(entry);
+      const part = await prepare(entry);
       const json = part.events.map(event => JSON.stringify(event)).join(',');
-      const bytes = Buffer.byteLength(json);
+      const bytes = byteLength(json);
       if (overhead + bytes > 4 * 1024 * 1024) throw tooLarge();
       if (encoded.length && size + 1 + bytes > 4 * 1024 * 1024) {
         await storeRecord(encoded, marks, firstSeq, count, barrier);

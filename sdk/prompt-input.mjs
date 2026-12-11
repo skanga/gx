@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { base64, fromBase64, byteLength, hex } from './bytes.mjs';
 
 // Account for base64 expansion and the reserved ACP envelope before encoding pixels.
 const frameLimit = 8 * 1024 * 1024;
@@ -18,7 +18,7 @@ function imageSize(data, index) {
       throw new TypeError(`image prompt block ${index} requires canonical base64 data`);
     }
     const tail = data.slice(-4);
-    if (Buffer.from(tail, 'base64').toString('base64') !== tail) throw new TypeError(`image prompt block ${index} requires canonical base64 data`);
+    if (base64(fromBase64(tail)) !== tail) throw new TypeError(`image prompt block ${index} requires canonical base64 data`);
     return data.length / 4 * 3 - (data.endsWith('==') ? 2 : Number(data.endsWith('=')));
   }
   if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) return data.byteLength;
@@ -34,7 +34,7 @@ function imageBlock({ data, mimeType, sourceRef }, index, resize) {
     if (typeof sourceRef !== 'string' || !sourceRef.length || /[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(sourceRef)) {
       throw new TypeError('invalid image sourceRef');
     }
-    if (Buffer.byteLength(sourceRef) > 512) throw new RangeError('image sourceRef exceeds 512 bytes');
+    if (byteLength(sourceRef) > 512) throw new RangeError('image sourceRef exceeds 512 bytes');
   }
   if (typeof mimeType !== 'string' || !mimeType.length || mimeType.length > 128) {
     throw new TypeError(`image prompt block ${index} requires a mimeType`);
@@ -77,8 +77,8 @@ export function promptBlocks(input, resize = false, toolResult = false) {
     }
   });
   if (!images.length && !prompt.some(b => b.type === 'text' && b.text.length)) throw new TypeError('prompt is empty');
-  const frameBase = toolResult ? 0 : Buffer.byteLength(JSON.stringify({ sessionId: '', prompt })) + 128;
-  const attachmentOverhead = Buffer.byteLength(',"_meta":{"fx":{"attachment":4294967295}}');
+  const frameBase = toolResult ? 0 : byteLength(JSON.stringify({ sessionId: '', prompt })) + 128;
+  const attachmentOverhead = byteLength(',"_meta":{"fx":{"attachment":4294967295}}');
   function frameSize() {
     let total = frameBase;
     for (const image of images) {
@@ -112,14 +112,13 @@ export function promptBlocks(input, resize = false, toolResult = false) {
       block.data = data;
       continue;
     }
-    const bytes = typeof data === 'string' ? Buffer.from(data.slice(0, 16), 'base64') :
-      ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data);
-    const header = bytes.subarray(0, 12).toString('hex');
+    const bytes = typeof data === 'string' ? fromBase64(data.slice(0, 16)) : byteView(data);
+    const header = hex(bytes.subarray(0, 12));
     const actual = Object.keys(signatures).find(type => signatures[type].some(sig => header.startsWith(sig)) &&
       (type !== 'image/webp' || header.slice(16) === '57454250'));
     if (!actual) throw new TypeError(`image prompt block ${index} is not a PNG, JPEG, GIF or WebP image`);
     if (actual !== block.mimeType) throw new TypeError(`image prompt block ${index} holds ${actual} data, not ${block.mimeType}`);
-    block.data = typeof data === 'string' ? data : bytes.toString('base64');
+    block.data = typeof data === 'string' ? data : base64(bytes);
   }
   return prompt;
 }
@@ -153,7 +152,7 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
         bytes = byteView(buffer);
         if (!bytes) throw new TypeError('invalid Blob image bytes');
       } else {
-        bytes = typeof data === 'string' ? byteView(Buffer.from(data, 'base64')) : byteView(data);
+        bytes = typeof data === 'string' ? fromBase64(data) : byteView(data);
       }
       if (resizeImage) {
         const output = await Promise.race([resizeImage({ bytes, mimeType: image.mimeType }), stopped]);
@@ -191,8 +190,8 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
         if (block.type !== 'image' || block.data === undefined) continue;
         if (signal.aborted) return null;
         if (storedToolImages?.has(block.data)) continue;
-        const bytes = Buffer.from(block.data, 'base64');
-        const digest = createHash('sha256').update(bytes).digest('hex');
+        const bytes = fromBase64(block.data);
+        const digest = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
         try {
           await Promise.race([writeCheckpointImage(digest, byteView(bytes)), stopped]);
         } catch (error) {

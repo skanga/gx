@@ -9,6 +9,7 @@ import (
 	"os"
 	"syscall/js"
 
+	"gx/internal/attachment"
 	"gx/sdk"
 )
 
@@ -55,6 +56,19 @@ func (t transport) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (t transport) readImage(name string) ([]byte, error) {
+	data, err := await(t.host.Call("readImage", name))
+	if err != nil || data.IsNull() {
+		return nil, err
+	}
+	if data.Length() > attachment.MaxImageBytes {
+		return nil, errors.New("host image exceeds size limit")
+	}
+	pixels := make([]byte, data.Length())
+	js.CopyBytesToGo(pixels, data)
+	return pixels, nil
+}
+
 func main() {
 	if len(os.Args) != 2 {
 		return
@@ -68,6 +82,9 @@ func main() {
 	if err == nil {
 		opts.InMemory = true
 		stream := transport{host}
+		if host.Get("readImage").Type() == js.TypeFunction {
+			opts.ReadCheckpointImage = stream.readImage
+		}
 		err = sdk.ServeACP(context.Background(), stream, stream, opts)
 	}
 	if err != nil {

@@ -1,4 +1,4 @@
-import {createWorkspaceFS, serveACP} from '../browser.mjs';
+import {createWorkspaceFS, createGxEngine, createGxAgent} from '../browser.mjs';
 
 export async function checkBrowserTurn(wasm) {
   const root = '/project';
@@ -13,51 +13,42 @@ export async function checkBrowserTurn(wasm) {
     const result = body.messages.find(m => m.role === 'tool' && m.tool_call_id === 'read');
     requests++;
     if (requests === 2 && !JSON.stringify(result)?.includes(secret)) throw new Error('missing file contents in model request');
-    if (requests > 2) throw new Error('unexpected extra model request');
+    if (requests === 3 && !JSON.stringify(result)?.includes(secret)) throw new Error('restored checkpoint lost the tool output');
     const delta = requests === 1 ? {tool_calls:[{index:0, id:'read', type:'function',
       function:{name:'read_file', arguments:'{"path":"note.txt"}'}}]} : {content:'Checked.'};
     const frame = {choices:[{delta, finish_reason:requests === 1 ? 'tool_calls' : 'stop'}]};
     return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n', {headers:{'content-type':'text/event-stream'}});
   };
-  const wire = new TransformStream();
-  const input = wire.writable.getWriter();
-  let buffered = '', text = '', pending;
-  const output = new WritableStream({write(bytes) {
-    buffered += new TextDecoder().decode(bytes);
-    while (buffered.includes('\n')) {
-      const end = buffered.indexOf('\n');
-      const frame = JSON.parse(buffered.slice(0, end));
-      buffered = buffered.slice(end + 1);
-      if (frame.method === 'session/update') {
-        const update = frame.params.update;
-        if (update.sessionUpdate === 'agent_message_chunk') text += update.content.text;
-      }
-      if (frame.id === pending?.id && pending) {
-        if (frame.error) pending.reject(new Error(frame.error.message));
-        else pending.resolve(frame.result);
-      }
-    }
-  }});
-  const abort = new AbortController();
-  const running = serveACP({wasm, workspace:root, stateDir:'/profile', model:'fixture', apiKey:'fixture',
-    permissionMode:'full-access', baseURL:'https://fixture.invalid/v1', signal:abort.signal}, wire.readable, output);
-  async function request(id, method, params) {
-    const reply = new Promise((resolve, reject) => { pending = {id, resolve, reject}; });
-    await input.write(new TextEncoder().encode(JSON.stringify({jsonrpc:'2.0', id, method, params}) + '\n'));
-    return reply;
-  }
+  const options = {wasm, workspace:root, stateDir:'/profile', model:'fixture', apiKey:'fixture',
+    permissionMode:'full-access', baseURL:'https://fixture.invalid/v1'};
+  let engine;
   try {
-    await Promise.race([running.then(() => { throw new Error('core exited early'); }), (async () => {
-      await request(1, 'initialize', {protocolVersion:1, clientCapabilities:{}, _meta:{fx:{terminal:false}}});
-      const {sessionId} = await request(2, 'session/new', {cwd:root, mcpServers:[]});
-      const turn = await request(3, 'session/prompt', {sessionId, prompt:[{type:'text', text:'Read note.txt.'}]});
-      if (turn.stopReason !== 'end_turn' || requests !== 2 || !text.endsWith('Checked.')) throw new Error('incomplete tool turn: ' + JSON.stringify({turn, requests, text}));
-    })()]);
-    await input.close();
-    await running;
+    engine = await createGxEngine(options);
+    const events = [];
+    const turn = engine.prompt('Read note.txt.');
+    for await (const event of turn) events.push(event);
+    if ((await turn.result).stopReason !== 'end_turn' || requests !== 2 ||
+        events.filter(e => e.type === 'text_delta').map(e => e.delta).join('') !== 'Checked.' ||
+        !events.some(e => e.type === 'tool_end' && e.name === 'read_file' && !e.isError)) {
+      throw new Error('incomplete browser turn: ' + JSON.stringify(events));
+    }
+    const checkpoint = await engine.checkpoint();
+    await engine.close();
+    engine = await createGxEngine({...options, checkpoint});
+    if ((await engine.prompt('Recall the file.').result).stopReason !== 'end_turn' || requests !== 3) {
+      throw new Error('browser checkpoint restore did not continue the conversation');
+    }
+    await engine.close();
+    const agent = createGxAgent(options);
+    try {
+      const session = agent.session('browser');
+      const prompt = () => session.prompt('Hello', {messageId:'first'}).result;
+      if ((await prompt()).stopReason !== 'end_turn' || !(await prompt()).repeated || requests !== 4) {
+        throw new Error('durable browser agent repeated a delivered prompt');
+      }
+    } finally { await agent.close(); }
   } finally {
-    abort.abort();
-    await running.catch(() => {});
+    await engine?.close();
     globalThis.fetch = originalFetch;
   }
 }

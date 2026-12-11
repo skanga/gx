@@ -4,3 +4,4 @@ export { createMemoryPersistence, FxFencedError, FxJournalVersionError } from '.
 export { encodeXtermKeyEvent, xtermAdapter } from './xterm.mjs';
 export { serveACP } from './wasm.mjs';
 export { createWorkspaceFS } from './browser-workspace.mjs';
+export { createGxEngine, createGxAgent } from './browser-engine.mjs';

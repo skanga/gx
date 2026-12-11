@@ -1,3 +1,4 @@
+import { byteLength, utf8 } from './bytes.mjs';
 import { preparePromptImages, promptBlocks } from './prompt-input.mjs';
 
 export function hostTools(value) {
@@ -33,13 +34,13 @@ export function hostTools(value) {
       throw new TypeError(`tool ${name} inputSchema must be JSON-serializable`);
     }
     if (!inputSchema || typeof inputSchema !== 'object' || Array.isArray(inputSchema)) throw new TypeError(`tool ${name} requires an object inputSchema`);
-    if (Buffer.byteLength(description) > 65536 || Buffer.byteLength(JSON.stringify(inputSchema)) > 65536) throw new RangeError(`tool ${name} description or schema exceeds 64 KiB`);
+    if (byteLength(description) > 65536 || byteLength(JSON.stringify(inputSchema)) > 65536) throw new RangeError(`tool ${name} description or schema exceeds 64 KiB`);
     descriptors.push({ name, description, inputSchema, ...(writes !== undefined && { writes }), ...(idempotent && { idempotent }) });
     executors.set(name, execute);
   }
   const sorted = [...descriptors].sort((a, b) => a.name < b.name ? -1 : 1);
   let digest = 0x811c9dc5;
-  for (const byte of Buffer.from(JSON.stringify(sorted))) digest = Math.imul(digest ^ byte, 0x01000193);
+  for (const byte of utf8(JSON.stringify(sorted))) digest = Math.imul(digest ^ byte, 0x01000193);
   return { descriptors, executors, hash: (digest >>> 0).toString(16).padStart(8, '0') };
 }
 
@@ -52,9 +53,9 @@ function omitReferencedPixels(images) {
 }
 
 function boundedRichImages(text, images) {
-  if (Buffer.byteLength(JSON.stringify({text, images})) <= resultLimit) return images;
+  if (byteLength(JSON.stringify({text, images})) <= resultLimit) return images;
   const reduced = omitReferencedPixels(images);
-  if (Buffer.byteLength(JSON.stringify({text, images: reduced})) > resultLimit) {
+  if (byteLength(JSON.stringify({text, images: reduced})) > resultLimit) {
     throw new RangeError('typed tool result exceeds the result limit');
   }
   return reduced;
@@ -89,7 +90,7 @@ export function hostReply(id, result) {
       ? { content: JSON.stringify({text: result.text, images}), contentType: 'rich', isError: !!result.isError }
       : { content: result.text, isError: !!result.isError };
   }
-  const fits = value => Buffer.byteLength(JSON.stringify({jsonrpc: '2.0', id, result: value})) + 1 <= resultLimit;
+  const fits = value => byteLength(JSON.stringify({jsonrpc: '2.0', id, result: value})) + 1 <= resultLimit;
   const full = reply(result.images);
   if (fits(full)) return full;
   if (result.images?.some(image => image.data !== undefined && image.sourceRef !== undefined)) {

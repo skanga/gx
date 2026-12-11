@@ -1,7 +1,7 @@
 // Run one Go instance per ACP connection. Each instance receives only its own
 // stream endpoints, even when several hosts share the same JavaScript realm.
 export async function serveACP({wasm, workspace, stateDir, model, provider, baseURL, apiKey,
-  instructions, permissionMode, signal}, input, output) {
+  instructions, effort, fast, ultrafast, permissionMode, signal, readCheckpointImage}, input, output) {
   if (typeof globalThis.Go !== 'function') throw new Error('load the matching Go wasm_exec.js before serveACP');
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
   signal?.throwIfAborted();
@@ -10,7 +10,7 @@ export async function serveACP({wasm, workspace, stateDir, model, provider, base
   signal?.throwIfAborted();
   const key = 'gx-acp-' + crypto.randomUUID();
   const config = JSON.stringify({workspace, stateDir, model, provider, baseURL, apiKey,
-    hostInstructions: instructions, permissionMode});
+    hostInstructions: instructions, effort, fast, ultrafast, permissionMode});
   const reader = input.getReader();
   let writer;
   try { writer = output.getWriter(); } catch (error) { reader.releaseLock(); throw error; }
@@ -29,6 +29,13 @@ export async function serveACP({wasm, workspace, stateDir, model, provider, base
   }
   globalThis[key] = {
     config,
+    ...(readCheckpointImage && {async readImage(digest) {
+      const value = await interruptible(Promise.resolve().then(() => readCheckpointImage(digest)));
+      if (value == null) return null;
+      if (value instanceof ArrayBuffer) return new Uint8Array(value);
+      if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      throw new TypeError('checkpoint image reader must return bytes');
+    }}),
     async read(size) {
       while (!remaining?.length) {
         const {value, done} = await interruptible(reader.read());
@@ -60,6 +67,12 @@ export async function serveACP({wasm, workspace, stateDir, model, provider, base
     writer.abort(error).catch(() => {});
     throw error;
   } finally {
+    // wasm_exec.js can leave Go scheduler alarms pending after main returns.
+    // Each alarm belongs to this instance and would resume an exited program.
+    if (go.exited && go._scheduledTimeouts instanceof Map) {
+      for (const timer of go._scheduledTimeouts.values()) clearTimeout(timer);
+      go._scheduledTimeouts.clear();
+    }
     delete globalThis[key];
     signal?.removeEventListener('abort', abort);
     reader.releaseLock();
