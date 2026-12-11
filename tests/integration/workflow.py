@@ -3005,6 +3005,8 @@ class Terminal:
         env = dict(os.environ, GX_HOME=str(repo.parent / "state"), GX_MODEL=model,
                    GX_PROVIDER=protocol, GX_MODE="auto", GX_API_KEY="fixture", GX_SYNC_UPDATES="1",
                    GX_BASE_URL=f"http://127.0.0.1:{port}/v1", GX_FIXTURE_READ=str(reply_read), GX_FIXTURE_WRITE=str(request_write))
+        env.pop("TMUX", None)
+        env.pop("TMUX_PANE", None)
         extra_pipe = None
         if second_http and not server:
             extra_read, extra_write = os.pipe()
@@ -4379,7 +4381,7 @@ try:
     os.write(t.fd, b"draft before suspend")
     t.expect(b"draft before suspend")
     os.write(t.fd, b"\x1a")
-    t.expect(b"\x1b[?5522l\x1b[?2004l")
+    t.expect(b"\x1b[?2004l\x1b[?5522l\x1b[<u\x1b[>4;0m")
     t.expect(b"gx-job-shell> ")
     t.send(b'test "$(stty -g)" = "$saved" && echo tty-restored')
     t.expect(b"\r\ntty-restored\r\n")
@@ -8465,7 +8467,7 @@ def check_terminal_tapes():
         assert (3, struct.pack("<HH", 85, 29)) in frames
         shown = b"".join(data for kind, data in frames if kind == 1)
         typed = b"".join(data for kind, data in frames if kind == 2)
-        assert b"gx> tape draft" in shown and shown.endswith(b"\x1b[?2004l")
+        assert b"gx> tape draft" in shown and shown.endswith(b"\x1b[?2004l\x1b[?5522l\x1b[<u\x1b[>4;0m")
         golden = tmp / "replayed.grid"
         summary = json.loads(subprocess.check_output([binary, "replay", path, "--json", "--golden", golden]))
         assert summary["frame_count"] == len(frames) and summary["stdout_bytes"] == len(shown)
@@ -8576,10 +8578,49 @@ def check_terminal_tapes():
         t.close()
         update, = [data for kind, data in read_terminal_tape(Path(env["GX_RECORD"])) if kind == 1 and reset in data]
         if tmux:
+            assert b"\x1b[>4;2m\x1b[?2004h" in t.output and b"\x1b[?2004l\x1b[>4;0m" in t.output
+            assert all(seq not in t.output for seq in (b"\x1b[>1u", b"\x1b[<u", b"\x1b[?5522h", b"\x1b[?5522l"))
             assert b"\x1bc" not in update
         else:
-            assert update.startswith(b"\x1bc\x1b[?2004h\x1b[?5522h")
+            assert update.startswith(b"\x1bc\x1b[>4;2m\x1b[>1u\x1b[?2004h\x1b[?5522h")
             assert update.index(b"\x1b[?5522h") < update.index(b"\x1b[?2026h")
+
+    tmux_bin = tmp / "tmux-bin"
+    tmux_bin.mkdir()
+    helper = tmux_bin / "tmux"
+    helper.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+calls = Path(os.environ["GX_TEST_TMUX_CALLS"])
+first = not calls.exists()
+with calls.open("a") as log:
+    print(json.dumps(sys.argv[1:]), file=log)
+if sys.argv[1] == "capture-pane" and first:
+    print("private stale pane text")
+sys.exit(1 if os.environ.get("GX_TEST_TMUX_FAIL") else 0)
+""")
+    helper.chmod(0o755)
+    for fail in (False, True):
+        log = tmp / f"tmux-calls-{fail}"
+        trace = tmp / f"tmux-resize-{fail}.log"
+        t = Terminal(extra_env={"PATH": str(tmux_bin) + os.pathsep + os.environ["PATH"],
+                                "TMUX": "fixture,1,0", "TMUX_PANE": "%42", "GX_TEST_TMUX_CALLS": str(log),
+                                "GX_TEST_TMUX_FAIL": "1" if fail else "", "GX_TRACE_LOG": str(trace),
+                                "GX_TRACE_SCOPES": "resize"})
+        os.write(t.fd, b"keep my draft")
+        t.expect(b"gx> keep my draft")
+        fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 26, 77, 0, 0))
+        t.expect(reset)  # Preliminary clear consumed by the multiplexer.
+        t.expect(reset)  # History and composer written after tmux returns.
+        t.expect(b"gx> keep my draft")
+        os.write(t.fd, b"\x15")
+        t.close()
+        capture = ["capture-pane", "-p", "-t", "%42"]
+        clear = ["run-shell", "-C", "-t", "%42", "#{?pane_in_mode,,clear-history -t #{pane_id}}"]
+        assert [json.loads(line) for line in log.read_text().splitlines()] == [capture] * (1 if fail else 2) + [clear]
+        diagnostic = trace.read_text()
+        assert ("tmux_clear_history_failed" if fail else "tmux_clear_history_complete") in diagnostic
+        assert "private stale pane text" not in diagnostic and "keep my draft" not in diagnostic
 
     trace_path = tmp / "resize-frame.log"
     resize_tape = tmp / "resize-frame.fxtape"
@@ -8620,6 +8661,65 @@ def check_terminal_tapes():
 
 
 check_terminal_tapes()
+
+def check_tmux_copy_mode_resize():
+    if not shutil.which("tmux"):
+        return
+    # A fresh server isolates this pane and its key bindings from the user's server.
+    with tempfile.TemporaryDirectory() as work:
+        sock = str(Path(work) / "tmux")
+        trace = tmp / "tmux-copy-mode.log"
+        env = dict(os.environ, GX_HOME=str(tmp / "tmux-copy-profile"), GX_PROVIDER="chat",
+                   GX_MODEL="fixture", GX_API_KEY="fixture", GX_TRACE_LOG=str(trace), GX_TRACE_SCOPES="resize")
+        env.pop("TMUX", None)
+        env.pop("TMUX_PANE", None)
+
+        def tmux(*args, check=True):
+            return subprocess.run(["tmux", "-f", "/dev/null", "-S", sock, *args], env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10, check=check)
+
+        launch = tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "gx", "-x", "110", "-y", "32",
+                      "-c", str(repo), "sh", "-c", 'printf "pre-gx-marker\\n"; exec "$1" --ask', "sh", str(binary), check=False)
+        if launch.returncode and any(error in launch.stderr.lower() for error in ("operation not permitted", "permission denied")):
+            return
+        launch.check_returncode()
+        pane = launch.stdout.strip()
+
+        def wait_for(predicate):
+            deadline = time.monotonic() + 10
+            while not predicate():
+                if time.monotonic() >= deadline:
+                    raise AssertionError(tmux("capture-pane", "-p", "-t", pane).stdout)
+                time.sleep(.04)
+
+        def screen():
+            return tmux("capture-pane", "-p", "-S", "-", "-t", pane).stdout
+
+        def resets():
+            return trace.read_text().count("settled_reset_committed") if trace.exists() else 0
+
+        try:
+            if not re.search(r"\[-[a-zA-Z]*C", tmux("list-commands", "run-shell").stdout):
+                return
+            wait_for(lambda: "gx>" in screen())
+            assert "pre-gx-marker" in screen()
+            tmux("send-keys", "-t", pane, "-l", "tmux draft")
+            wait_for(lambda: "gx> tmux draft" in screen())
+            tmux("resize-window", "-t", pane, "-x", "90", "-y", "29")
+            wait_for(lambda: resets() == 1)
+            assert "pre-gx-marker" not in screen()
+            tmux("copy-mode", "-t", pane)
+            tmux("resize-window", "-t", pane, "-x", "85", "-y", "28")
+            wait_for(lambda: resets() == 2)
+            assert tmux("display-message", "-p", "-t", pane, "#{pane_mode}").stdout.strip() == "copy-mode"
+            assert trace.read_text().count("tmux_clear_history_complete") == 2
+            tmux("send-keys", "-t", pane, "-X", "cancel")
+            wait_for(lambda: "gx> tmux draft" in screen())
+        finally:
+            tmux("kill-server", check=False)
+
+
+check_tmux_copy_mode_resize()
 
 # Inline slash suggestions are literal prompt text. Enter sends only what was accepted.
 t = Terminal(extra_env={"GX_THEME":"dark","TERM":"xterm-256color","NO_COLOR":""})

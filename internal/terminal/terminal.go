@@ -262,16 +262,36 @@ func syncUpdatesEnabled() bool {
 	return os.Getenv("TERM") != "dumb"
 }
 
+func inTmux() bool {
+	_, ok := os.LookupEnv("TMUX")
+	return ok
+}
+
+func enableInputModes(pasteEvents bool) string {
+	if inTmux() {
+		return "\x1b[>4;2m\x1b[?2004h"
+	}
+	modes := "\x1b[>4;2m\x1b[>1u\x1b[?2004h"
+	if pasteEvents {
+		modes += "\x1b[?5522h"
+	}
+	return modes
+}
+
+func disableInputModes() string {
+	if inTmux() {
+		return "\x1b[?2004l\x1b[>4;0m"
+	}
+	return "\x1b[?2004l\x1b[?5522l\x1b[<u\x1b[>4;0m"
+}
+
 // Apple Terminal uses RIS to clear its own scrollback. A multiplexer
 // owns the outer terminal modes and handles the standard history clear.
 func resizeResetPrefix(pasteEvents, themeReports bool) string {
-	if _, tmux := os.LookupEnv("TMUX"); tmux || os.Getenv("TERM_PROGRAM") != "Apple_Terminal" {
+	if inTmux() || os.Getenv("TERM_PROGRAM") != "Apple_Terminal" {
 		return ""
 	}
-	prefix := "\x1bc\x1b[?2004h"
-	if pasteEvents {
-		prefix += "\x1b[?5522h"
-	}
+	prefix := "\x1bc" + enableInputModes(pasteEvents)
 	if themeReports {
 		prefix += enableThemeReports
 	}
@@ -417,7 +437,7 @@ func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteE
 			return err
 		}
 	}
-	fmt.Fprint(t.Out, clear, "\x1b[?5522l\x1b[?2004l")
+	fmt.Fprint(t.Out, clear, disableInputModes())
 	if err := term.Restore(fd, *cooked); err != nil {
 		return err
 	}
@@ -429,10 +449,7 @@ func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteE
 		return err
 	}
 	*cooked = state
-	fmt.Fprint(t.Out, "\x1b[?2004h")
-	if pasteEvents {
-		fmt.Fprint(t.Out, "\x1b[?5522h")
-	}
+	fmt.Fprint(t.Out, enableInputModes(pasteEvents))
 	t.refreshBackgroundLocked(events, pending)
 	// The shell may have printed or resized the screen while gx was stopped.
 	// Paint from the saved transcript rather than moving over the shell's rows.
@@ -1831,8 +1848,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	if t.Host != nil {
 		t.raw = true
 		t.display.width, t.display.height = t.Host.Size()
-		fmt.Fprint(t.Out, "\x1b[?2004h\x1b[?5522h")
-		defer fmt.Fprint(t.Out, "\x1b[?5522l\x1b[?2004l")
+		fmt.Fprint(t.Out, enableInputModes(true))
+		defer fmt.Fprint(t.Out, disableInputModes())
 	} else if t.instance != nil && t.instance.host.raw {
 		cooked = t.instance.host.cooked
 		t.raw, t.fd = true, outputFile.Fd()
@@ -1845,9 +1862,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		cooked = state
 		t.raw, t.fd = true, outputFile.Fd()
 		t.display.width, t.display.height, _ = t.size()
-		fmt.Fprint(t.Out, "\x1b[?2004h\x1b[?5522h")
+		fmt.Fprint(t.Out, enableInputModes(true))
 		defer func() {
-			fmt.Fprint(t.Out, "\x1b[?5522l\x1b[?2004l")
+			fmt.Fprint(t.Out, disableInputModes())
 			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), cooked))
 		}()
 	}
@@ -2806,7 +2823,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	var checkedSession *session.Session
-	pasteEvents, terminalClipboardProven := t.raw, false
+	pasteEvents, terminalClipboardProven := t.raw && !inTmux(), false
 	var pastePicker *sessionPicker
 	httpChanged := make(chan struct{}, 1)
 	var authMenu *mcpMenu

@@ -160,7 +160,7 @@ func (t *Terminal) settleResize(width, height int, resetPrefix string) (bool, er
 		n, err = io.WriteString(t.Out, frame.String())
 	} else {
 		var shown bool
-		n, shown, err = t.instance.writeForeground([]byte(frame.String()))
+		n, shown, err = t.instance.writeForeground([]byte(frame.String()), t.clearTmuxHistory)
 		if !shown {
 			return false, nil
 		}

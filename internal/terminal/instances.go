@@ -117,7 +117,7 @@ type instanceExit struct {
 }
 
 func (i *terminalInstance) Write(p []byte) (int, error) {
-	n, shown, err := i.writeForeground(p)
+	n, shown, err := i.writeForeground(p, nil)
 	if !shown {
 		return len(p), nil
 	}
@@ -126,12 +126,15 @@ func (i *terminalInstance) Write(p []byte) (int, error) {
 
 // A pending main-screen reset must survive a write suppressed by the picker
 // or a foreground change. Ordinary background output remains in its transcript.
-func (i *terminalInstance) writeForeground(p []byte) (int, bool, error) {
+func (i *terminalInstance) writeForeground(p []byte, beforeWrite func(*os.File)) (int, bool, error) {
 	h := i.host
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.active != i || h.menu {
 		return 0, false, nil
+	}
+	if beforeWrite != nil && h.file != nil {
+		beforeWrite(h.file)
 	}
 	n, err := (renderWriter{h.out, i.rendered}).Write(p)
 	return n, true, err
@@ -223,9 +226,9 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 			return err
 		}
 		h.cooked = state
-		fmt.Fprint(h.out, "\x1b[?2004h\x1b[?5522h")
+		fmt.Fprint(h.out, enableInputModes(true))
 		defer func() {
-			fmt.Fprint(h.out, "\x1b[?5522l\x1b[?2004l")
+			fmt.Fprint(h.out, disableInputModes())
 			runErr = errors.Join(runErr, term.Restore(in.Fd(), h.cooked))
 		}()
 	}
