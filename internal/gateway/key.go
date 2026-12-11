@@ -38,7 +38,8 @@ func ProfileKeyPath(filename string) (string, error) {
 	return filepath.Abs(filepath.Join(root, filename))
 }
 
-func storedDisabled() bool {
+// KeychainDisabled reports the profile key storage override from the environment.
+func KeychainDisabled() bool {
 	v := os.Getenv("GX_DISABLE_KEYCHAIN")
 	return v == "1" || strings.EqualFold(v, "true")
 }
@@ -185,7 +186,7 @@ func storedKey(ctx context.Context) (key, source string, err error) {
 }
 
 func readProfileKey(ctx context.Context, filename string) (key, source string, err error) {
-	if filename == KeyFile && storedDisabled() {
+	if filename == KeyFile && KeychainDisabled() {
 		return "", "missing", nil
 	}
 	path, err := ProfileKeyPath(filename)
@@ -235,7 +236,7 @@ func keyProvider(filename string) string {
 	return "Gateway"
 }
 func useKeychain(filename string) bool {
-	return runtime.GOOS == "darwin" && !(filename == GeminiKeyFile && storedDisabled())
+	return runtime.GOOS == "darwin" && !(filename == GeminiKeyFile && KeychainDisabled())
 }
 func keyService(path string) string {
 	return fmt.Sprintf("gx.%s.%x", strings.ToLower(keyProvider(filepath.Base(path))), sha256.Sum256([]byte(path)))
@@ -258,7 +259,7 @@ func GatewayKeyOptions(ctx context.Context) (options []string, active string, er
 		options = append(options, "env")
 	}
 	status := "missing"
-	if !storedDisabled() {
+	if !KeychainDisabled() {
 		status, err = storedKeyStatus(ctx, KeyFile)
 		if status == "stored API key" {
 			options = append(options, "saved")
@@ -432,7 +433,7 @@ func SaveGeminiKey(ctx context.Context, key []byte) error {
 
 // SaveGatewayKey checks the new credential before replacing a previously saved key.
 func SaveGatewayKey(ctx context.Context, key []byte) error {
-	if storedDisabled() {
+	if KeychainDisabled() {
 		return errors.New("stored API keys are disabled by GX_DISABLE_KEYCHAIN")
 	}
 	if !validKey(key) {
@@ -503,7 +504,7 @@ function run(args) {
 }
 
 func storeProfileKey(filename string, prompt func() ([]byte, error)) (string, error) {
-	if filename == KeyFile && storedDisabled() {
+	if filename == KeyFile && KeychainDisabled() {
 		return "", errors.New("stored API keys are disabled by GX_DISABLE_KEYCHAIN")
 	}
 	path, err := ProfileKeyPath(filename)

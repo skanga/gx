@@ -1709,6 +1709,40 @@ if os.environ.get("GX_FIXTURE_RACE") == "1":
 subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/gx"], check=True, cwd=root)
 
 
+def check_key_prompt_hangup():
+    state = tmp / "key-hangup"
+    for provider, key_file in (("vercel", "api-key"), ("google", "gemini-api-key")):
+        master, slave = pty.openpty()
+        err_master, err_slave = pty.openpty()
+        env = dict(os.environ, GX_HOME=str(state), GX_DISABLE_KEYCHAIN="")
+        try:
+            with subprocess.Popen([binary, "login", provider, "--api-key"], env=env,
+                                  stdin=slave, stdout=slave, stderr=err_slave, start_new_session=True) as proc:
+                try:
+                    prompt = b""
+                    while not prompt.endswith(b"(input hidden): "):
+                        assert select.select([err_master], [], [], 5)[0], prompt
+                        prompt += os.read(err_master, 4096)
+                    os.write(master, b"unfinished-fixture-key")
+                    os.close(master)
+                    master = None
+                    assert proc.wait(timeout=5) == 129
+                    assert not select.select([err_master], [], [], 0)[0], "extra output after hangup"
+                    assert not (state / key_file).exists()
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+        finally:
+            if master is not None:
+                os.close(master)
+            for fd in (slave, err_master, err_slave):
+                os.close(fd)
+
+
+if sys.platform.startswith("linux"):
+    check_key_prompt_hangup()
+
+
 def editor_lifecycle():
     workspace = tmp / "editor-workspace"
     workspace.mkdir()
@@ -13052,7 +13086,7 @@ if sys.platform.startswith("linux"):
         assert logout.stdout.strip() == expected and not gemini_key.exists()
     gateway_env.update(AI_GATEWAY_API_KEY="", GX_DISABLE_KEYCHAIN="")
     login = Terminal(extra_env=gateway_env, flags=("login", "vercel", "--api-key"),
-                     first_output=b"Gateway API key (hidden): ")
+                     first_output=b"Paste AI Gateway API key (input hidden): ")
     login.send(b"native-fixture")
     login.expect(b"Saved API key to profile file.")
     login.close(finished=True)
@@ -13157,7 +13191,9 @@ if sys.platform.startswith("linux"):
     assert os.waitstatus_to_exitcode(os.waitpid(refused.pid, 0)[1]) == 1
     os.close(refused.fd)
     assert (settings.read_bytes() if settings.exists() else None) == previous
-    device = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="public-picker-fixture"), flags=("login", "vercel"), first_output=b"verify code ABCD-EFGH.")
+    device = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="public-picker-fixture"), flags=("login",), first_output=b"Provider [1]: vercel")
+    os.write(device.fd, b"1")
+    device.expect(b"verify code ABCD-EFGH.")
     device.expect(b"Team [3]: denied")
     os.write(device.fd, b"\x1b[A")
     device.expect(b"Team [2]: second")

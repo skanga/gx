@@ -23,7 +23,11 @@ func pickLoginTeam(ctx context.Context, teams []gateway.LoginTeam, selected int)
 		fmt.Printf("  %d. %s\n", i+1, label)
 	}
 	if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
-		return pickTeamKeys(ctx, teams, selected)
+		names := make([]string, len(teams))
+		for i := range teams {
+			names[i] = teams[i].Slug
+		}
+		return pickLoginKeys(ctx, "Team", names, selected)
 	}
 	lines := bufio.NewScanner(os.Stdin)
 	type answer struct {
@@ -59,7 +63,7 @@ func pickLoginTeam(ctx context.Context, teams []gateway.LoginTeam, selected int)
 }
 
 // Only the sign-in command owns stdin while the picker is open.
-func pickTeamKeys(ctx context.Context, teams []gateway.LoginTeam, selected int) (int, error) {
+func pickLoginKeys(ctx context.Context, label string, names []string, selected int) (int, error) {
 	fd := os.Stdin.Fd()
 	old, err := term.MakeRaw(fd)
 	if err != nil {
@@ -69,10 +73,16 @@ func pickTeamKeys(ctx context.Context, teams []gateway.LoginTeam, selected int) 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	keys := make(chan byte)
+	readNext := make(chan struct{}, 1)
 	go func() {
 		defer close(keys)
 		var b [1]byte
 		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-readNext:
+			}
 			n, err := os.Stdin.Read(b[:])
 			if err != nil || n == 0 {
 				return
@@ -85,20 +95,21 @@ func pickTeamKeys(ctx context.Context, teams []gateway.LoginTeam, selected int) 
 		}
 	}()
 	draw := func() {
-		fmt.Printf("\r\x1b[2KTeam [%d]: %s (↑/↓, Enter or number)", selected+1, teams[selected].Slug)
+		fmt.Printf("\r\x1b[2K%s [%d]: %s (↑/↓, Enter or number)", label, selected+1, names[selected])
 	}
 	draw()
 	var escape <-chan time.Time
 	var sequence bool
 	for {
+		readNext <- struct{}{}
 		select {
 		case <-ctx.Done():
 			return 0, ctx.Err()
 		case <-escape:
-			return 0, errors.New("team selection cancelled")
+			return 0, fmt.Errorf("%s selection cancelled", strings.ToLower(label))
 		case key, ok := <-keys:
 			if !ok || key == 3 || key == 4 {
-				return 0, errors.New("team selection cancelled")
+				return 0, fmt.Errorf("%s selection cancelled", strings.ToLower(label))
 			}
 			if escape != nil {
 				if !sequence && (key == '[' || key == 'O') {
@@ -108,9 +119,9 @@ func pickTeamKeys(ctx context.Context, teams []gateway.LoginTeam, selected int) 
 				if sequence {
 					switch key {
 					case 'A':
-						selected = (selected + len(teams) - 1) % len(teams)
+						selected = (selected + len(names) - 1) % len(names)
 					case 'B':
-						selected = (selected + 1) % len(teams)
+						selected = (selected + 1) % len(names)
 					}
 					draw()
 				}
@@ -124,7 +135,7 @@ func pickTeamKeys(ctx context.Context, teams []gateway.LoginTeam, selected int) 
 			case '\r', '\n':
 				return selected, nil
 			default:
-				if key >= '1' && key <= '9' && int(key-'1') < len(teams) {
+				if key >= '1' && key <= '9' && int(key-'1') < len(names) {
 					return int(key - '1'), nil
 				}
 			}

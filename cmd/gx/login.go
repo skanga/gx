@@ -50,7 +50,7 @@ func loginGoogle(ctx context.Context, activate func(context.Context, string) err
 // Login and logout use the Gateway account when no provider is named.
 func gatewayLogin(command []string, activate func(context.Context, string) error) (bool, error) {
 	verb, args := command[0], command[1:]
-	usage := "gx login [codex | grok | vercel [--api-key] | google [--api-key]]"
+	usage := "gx login [vercel|google|codex|grok] [--api-key]"
 	if verb == "logout" {
 		usage = "gx logout [codex | vercel | grok | google [--disconnect]]"
 	}
@@ -58,7 +58,47 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 		fmt.Println(usage)
 		return true, nil
 	}
-	if len(args) == 0 {
+	if verb == "login" {
+		options, err := parseCommandArgs(args, []string{"--api-key"})
+		if err != nil {
+			return true, &usageError{err.Error() + "\nusage: " + usage}
+		}
+		name := "vercel"
+		if len(options.words) > 1 {
+			return true, &usageError{"usage: " + usage}
+		}
+		if len(options.words) == 1 {
+			name = strings.ToLower(options.words[0])
+			switch name {
+			case "gateway", "ai-gateway":
+				name = "vercel"
+			case "vercel", "google", "codex", "grok":
+			default:
+				return true, &usageError{"usage: " + usage}
+			}
+		}
+		if _, key := options.values["--api-key"]; key {
+			if name != "vercel" && name != "google" {
+				return true, &usageError{"--api-key works only with vercel or google"}
+			}
+			return true, pasteLoginKey(name)
+		}
+		if len(options.words) == 0 && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
+			ctx, stop := askContext()
+			defer stop()
+			names := []string{"vercel", "google", "codex", "grok"}
+			fmt.Println("Select a provider to sign in to:")
+			for i, provider := range names {
+				fmt.Printf("  %d. %s\n", i+1, provider)
+			}
+			i, err := pickLoginKeys(ctx, "Provider", names, 0)
+			if err != nil {
+				return true, err
+			}
+			name = names[i]
+		}
+		args = []string{name}
+	} else if len(args) == 0 {
 		args = []string{"vercel"}
 	}
 	if len(args) == 1 && args[0] == "codex" {
@@ -147,15 +187,6 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 				fmt.Println(message)
 			}
 			return true, err
-		case verb == "login" && len(args) == 2 && slices.Contains(args, "--api-key"):
-			if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stderr.Fd()) {
-				return true, errors.New("an interactive terminal is required to paste an API key")
-			}
-			dest, err := gateway.StoreGeminiKey(func() ([]byte, error) { return promptKey("Paste Gemini API key (input hidden): ") })
-			if err == nil {
-				fmt.Printf("Saved Gemini API key to %s.\n", dest)
-			}
-			return true, err
 		default:
 			return true, fmt.Errorf("usage: %s", usage)
 		}
@@ -175,44 +206,47 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 	if verb != "login" {
 		return true, fmt.Errorf("usage: %s", usage)
 	}
-	apiKey, vercel := false, false
-	for _, arg := range args {
-		switch {
-		case arg == "--api-key" && !apiKey:
-			apiKey = true
-		case arg == "vercel" && !vercel:
-			vercel = true
-		default:
-			return true, fmt.Errorf("usage: %s", usage)
-		}
-	}
-	if !apiKey {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
-		defer stop()
-		err := gateway.DeviceLogin(ctx, func(page, code string) { fmt.Printf("Open %s and verify code %s.\n", page, code) }, pickLoginTeam)
-		if err == nil {
-			err = activate(ctx, "gateway")
-		}
-		if err == nil {
-			fmt.Println("Signed in to Vercel.")
-			result, retryErr := gateway.RetryVercelSignOuts(ctx)
-			if msg := result.Warning(); msg != "" {
-				fmt.Fprintln(os.Stderr, msg)
-			}
-			if retryErr != nil {
-				fmt.Fprintln(os.Stderr, "Could not retry earlier Vercel sign-outs.")
-			}
-		}
-		return true, err
-	}
-	if !term.IsTerminal(os.Stdin.Fd()) {
-		return true, errors.New("saving a Gateway API key requires an interactive terminal")
-	}
-	dest, err := gateway.StoreKey(func() ([]byte, error) { return promptKey("Gateway API key (hidden): ") })
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
+	defer stop()
+	err := gateway.DeviceLogin(ctx, func(page, code string) { fmt.Printf("Open %s and verify code %s.\n", page, code) }, pickLoginTeam)
 	if err == nil {
-		fmt.Printf("Saved API key to %s.\n", dest)
+		err = activate(ctx, "gateway")
+	}
+	if err == nil {
+		fmt.Println("Signed in to Vercel.")
+		result, retryErr := gateway.RetryVercelSignOuts(ctx)
+		if msg := result.Warning(); msg != "" {
+			fmt.Fprintln(os.Stderr, msg)
+		}
+		if retryErr != nil {
+			fmt.Fprintln(os.Stderr, "Could not retry earlier Vercel sign-outs.")
+		}
 	}
 	return true, err
+}
+
+func pasteLoginKey(name string) error {
+	store, prompt := gateway.StoreKey, "Paste AI Gateway API key (input hidden): "
+	if name == "google" {
+		store, prompt = gateway.StoreGeminiKey, "Paste Gemini API key (input hidden): "
+	}
+	if name == "google" || !gateway.KeychainDisabled() {
+		if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stderr.Fd()) {
+			return errors.New("an interactive terminal is required to paste an API key")
+		}
+	}
+	dest, err := store(func() ([]byte, error) { return promptKey(prompt) })
+	if loginTerminalGone() {
+		return errLoginHangup
+	}
+	if err == nil {
+		if name == "google" {
+			fmt.Printf("Saved Gemini API key to %s.\n", dest)
+		} else {
+			fmt.Printf("Saved API key to %s.\n", dest)
+		}
+	}
+	return err
 }
 
 func promptKey(prompt string) ([]byte, error) {
@@ -223,7 +257,12 @@ func promptKey(prompt string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { term.Restore(fd, old); fmt.Fprintln(os.Stderr) }()
+	defer func() {
+		term.Restore(fd, old)
+		if !loginTerminalGone() {
+			fmt.Fprintln(os.Stderr)
+		}
+	}()
 	fmt.Fprint(os.Stderr, prompt)
 	// This reader belongs to the login command, which exits on cancellation.
 	type result struct {

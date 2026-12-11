@@ -43,7 +43,7 @@ To investigate a prompt redraw, set `GX_TRACE_LOG=/path/to/trace.log` and `GX_TR
 
 Set `GX_DEBUG_REVIEW_RECORD=1` to save permission reviewer requests and answers under `$GX_HOME/review-records/`. Each JSONL entry includes the exact request body and may contain private workspace content. Recording is off by default. To diagnose missing records, set `GX_TRACE_STDERR=1` and `GX_TRACE_SCOPES=review_record`. If a record cannot be saved, gx reports the call ID, attempt, and filesystem error and continues the review.
 
-A fresh profile uses Vercel AI Gateway. Run `gx login` or set `AI_GATEWAY_API_KEY` to use it. If no provider is selected, supplying an OpenAI-compatible base URL, `GX_API_KEY`, or `OPENAI_API_KEY` selects the chat connection for that launch.
+A fresh profile uses Vercel AI Gateway. Run `gx login` and choose Vercel, or set `AI_GATEWAY_API_KEY` to use it. Without a terminal, bare `gx login` selects Vercel directly. If no provider is selected, supplying an OpenAI-compatible base URL, `GX_API_KEY`, or `OPENAI_API_KEY` selects the chat connection for that launch.
 
 For a local OpenAI-compatible server, supply its API base URL and the name of a model it serves. For example, with a tool-capable model installed in Ollama:
 
