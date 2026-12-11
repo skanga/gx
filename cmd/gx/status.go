@@ -92,14 +92,7 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	case model != "":
 		origin = "settings"
 	}
-	if model == "" && client.Connection == nil {
-		switch client.Protocol {
-		case "gateway":
-			model = provider.GatewayDefaultModel
-		case "google":
-			model = provider.GoogleDefaultModel
-		}
-	}
+	model = diagnosticModel(client, model)
 	field("model", model)
 	field("model_origin", origin)
 	if effort == "" {
@@ -190,4 +183,16 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	}
 	_, err = io.WriteString(out, text.String())
 	return err
+}
+
+func diagnosticModel(client *provider.Client, model string) string {
+	if model == "" && client.Connection == nil {
+		switch client.Protocol {
+		case "gateway":
+			model = provider.GatewayDefaultModel
+		case "google":
+			model = provider.GoogleDefaultModel
+		}
+	}
+	return model
 }

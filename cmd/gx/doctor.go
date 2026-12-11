@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -80,6 +81,84 @@ func (d *diagnosis) skillCheck(issue workspace.SkillDiagnostic) {
 	d.add("Config", "skills", "warn", place+" "+detail, fix)
 }
 
+func (d *diagnosis) checkProvider(storage string, c *provider.Client) {
+	d.Model = diagnosticModel(c, d.Model)
+	if err := c.MissingModel(storage, d.Model); err != nil {
+		fix := "gx provider " + c.Protocol
+		if c.Connection != nil {
+			fix = `save a model under "models" in ` + configSettingsPath(storage)
+		}
+		d.add("Config", "startup", "fail", err.Error(), fix)
+	} else if d.Model == "" {
+		d.add("Config", "startup", "warn", "no model selected", "set GX_MODEL or select a model with /model")
+	} else {
+		d.add("Config", "startup", "ok", fmt.Sprintf("resolved model=%s, permission_mode=%s, agent_step_limit=%d", d.Model, d.Mode, d.Limit), "")
+	}
+
+	auth := c.Status(nil).Auth
+	d.Auth, d.Refreshable = auth.Source, auth.Refreshable
+	status, detail, fix := "ok", auth.Source+" is configured", ""
+	login := "gx login " + c.Protocol
+	switch {
+	case c.Connection != nil:
+		detail = "connection " + c.Protocol + " uses auth type "
+		switch {
+		case auth.Help != "":
+			status, detail, fix = "fail", auth.Help, "check the connection's auth in "+configSettingsPath(storage)
+		case len(c.Connection.Command) > 0:
+			program := c.Connection.Command[0]
+			resolved, err := exec.LookPath(program)
+			detail += "command (" + statusText(program)
+			switch {
+			case err != nil || !filepath.IsAbs(resolved):
+				status, fix = "fail", "check providers."+c.Protocol+".auth.command in "+configSettingsPath(storage)+" or PATH"
+				detail += ", not found or not executable)"
+			case filepath.IsAbs(program):
+				detail += ", executable)"
+			default:
+				detail += ", resolved to " + statusText(resolved) + ")"
+			}
+		default:
+			detail += "none"
+			for _, send := range c.Connection.Sends {
+				if strings.EqualFold(send.Header, "Authorization") {
+					detail = "connection " + c.Protocol + " uses auth type bearer (" + send.Env + ")"
+					break
+				}
+			}
+		}
+	case c.Protocol == "chat":
+		detail = "configured endpoint uses " + auth.Source
+		if c.BaseURL == "" && c.APIKey == "" {
+			status, detail, fix = "fail", "OpenAI credentials are missing", "set OPENAI_API_KEY or choose a configured provider"
+		}
+	default:
+		switch c.Protocol {
+		case "google":
+			login = "set GEMINI_API_KEY"
+		case "gateway":
+			login = "gx login"
+		}
+		if auth.Source == "missing" || auth.Source == "unavailable" {
+			detail = c.MissingCredentialHelp(storage)
+			if detail == "" {
+				detail = auth.Help
+			}
+			if detail == "" {
+				detail = auth.Source + " credentials for " + c.Protocol
+			}
+			status, fix = "fail", login
+		} else {
+			if auth.Expired {
+				status, fix = "warn", login
+				detail += "; session expired"
+			}
+			detail += fmt.Sprintf("; refreshable=%t", auth.Refreshable)
+		}
+	}
+	d.add("Auth and model", "auth", status, detail, fix)
+}
+
 func doctor(parent context.Context, storage, mode string, c *provider.Client, configErr error, args []string, out io.Writer) error {
 	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
@@ -143,13 +222,7 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	for _, issue := range unknown {
 		d.add("Config", "config", "warn", issue.String(), "check the setting name")
 	}
-	if d.Model == "" {
-		d.add("Config", "startup", "warn", "no model selected", "set GX_MODEL or select a model with /model")
-	} else {
-		d.add("Config", "startup", "ok", fmt.Sprintf("resolved model=%s, permission_mode=%s, agent_step_limit=%d", d.Model, d.Mode, d.Limit), "")
-	}
-	auth := c.LocalAuth()
-	d.Auth, d.Refreshable = auth.Source, auth.Refreshable
+	d.checkProvider(storage, c)
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	type mcpResult struct {
@@ -160,41 +233,6 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	go func() { h, p := mcp.CheckHealth(ctx, storage, cwd); result <- mcpResult{h, p} }()
 	toolsDone := make(chan diagnosis, 1)
 	go func() { var local diagnosis; local.tools(ctx, cwd); toolsDone <- local }()
-	switch {
-	case c.Protocol == "gateway":
-		if auth.Source == "missing" {
-			d.add("Auth and model", "auth", "fail", "Gateway credentials are missing", auth.Help)
-		} else {
-			d.add("Auth and model", "auth", "ok", "Gateway uses "+auth.Source, "")
-		}
-	case c.Protocol == "google" && c.Connection == nil:
-		if auth.Help != "" {
-			d.add("Auth and model", "auth", "fail", "Google credentials are "+auth.Source, auth.Help)
-		} else {
-			d.add("Auth and model", "auth", "ok", "Google credential source: "+auth.Source, "")
-		}
-	case c.Protocol == "chat" && c.BaseURL == "" && c.APIKey == "":
-		d.add("Auth and model", "auth", "fail", "OpenAI credentials are missing", "set OPENAI_API_KEY or choose a configured provider")
-	case c.Protocol == "chat":
-		d.add("Auth and model", "auth", "ok", "configured endpoint uses "+auth.Source, "")
-	case auth.Source == "missing" || auth.Source == "unavailable":
-		d.add("Auth and model", "auth", "fail", "Codex credentials are "+auth.Source, "gx login codex")
-	default:
-		models, err := c.Models(ctx)
-		if err != nil {
-			d.add("Auth and model", "provider", "fail", "Codex model catalog: "+err.Error(), "check the connection and run gx models")
-		} else {
-			d.add("Auth and model", "provider", "ok", "Codex returned its model catalog", "")
-			if d.Model != "" {
-				found := slices.ContainsFunc(models, func(m provider.CatalogModel) bool { return m.ID == d.Model })
-				if found {
-					d.add("Auth and model", "model", "ok", "model is listed", "")
-				} else {
-					d.add("Auth and model", "model", "fail", "Codex does not list "+d.Model, "gx models")
-				}
-			}
-		}
-	}
 	deep := slices.Contains(args, "--deep")
 	scanCtx := ctx
 	if deep {
@@ -343,7 +381,7 @@ func (d diagnosis) text(out io.Writer) error {
 		limit = fmt.Sprint(d.Limit)
 	}
 	fmt.Fprintf(&b, "  Step limit   %s\n  MCP          %d servers\n", limit, len(d.MCP.Servers))
-	for _, group := range []string{"Install", "Config", "Auth and model", "Sessions", "Tools"} {
+	for _, group := range []string{"Install", "Config", "Themes", "Auth and model", "Sessions", "Tools"} {
 		fmt.Fprintf(&b, "\n%s\n", group)
 		for _, c := range d.Checks {
 			if c.Group != group {
