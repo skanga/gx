@@ -33,10 +33,10 @@ func TestModConnectionRequest(t *testing.T) {
 	if _, err := profile.InstallMod(ctx, storage, src, func(profile.ModShow) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	defs, notes, release := profile.ProviderConnections(storage)
+	defs, notes, release, settingsErr := profile.ProviderConnections(storage)
 	defer release()
-	if len(notes) != 0 || len(defs) != 1 {
-		t.Fatal(notes, defs)
+	if settingsErr != nil || len(notes) != 0 || len(defs) != 1 {
+		t.Fatal(settingsErr, notes, defs)
 	}
 	t.Setenv("FIXTURE_KEY", "configured-token")
 	t.Setenv("FIXTURE_ORG", "configured-org")
@@ -144,10 +144,10 @@ func TestConfiguredModelRequestFields(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(settings, "settings.json"), []byte(data), 0600); err != nil {
 				t.Fatal(err)
 			}
-			defs, notes, release := profile.ProviderConnections(settings)
+			defs, notes, release, settingsErr := profile.ProviderConnections(settings)
 			defer release()
-			if len(defs) != 1 || len(notes) != 0 {
-				t.Fatal(notes)
+			if settingsErr != nil || len(defs) != 1 || len(notes) != 0 {
+				t.Fatal(settingsErr, notes)
 			}
 			c := Client{Protocol: "custom", Connection: &defs[0], Model: "example", ReasoningEffort: func() string { return "deep" }}
 			c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -495,13 +495,18 @@ func modServers(raw json.RawMessage) []ModServer {
 }
 
 // ProviderConnections snapshots profile and enabled mod definitions at launch.
-func ProviderConnections(storage string) ([]ModProvider, []string, func()) {
+func ProviderConnections(storage string) ([]ModProvider, []string, func(), error) {
 	var settings struct{ Providers json.RawMessage }
-	data, _ := SettingsJSON(storage)
-	_ = json.Unmarshal(data, &settings)
+	data, settingsErr := SettingsJSON(storage)
+	if settingsErr != nil {
+		settingsErr = errors.New("could not load settings")
+	} else if len(data) > 0 {
+		settingsErr = json.Unmarshal(data, &settings)
+	}
 	connections, problem := modProviders(settings.Providers, "")
 	var notes []string
 	if problem != nil {
+		settingsErr = fmt.Errorf("%s: %s", filepath.Join(storage, SettingsFile), *problem)
 		notes = append(notes, *problem)
 	}
 	fromSettings := make(map[string]bool)
@@ -542,7 +547,7 @@ func ProviderConnections(storage string) ([]ModProvider, []string, func()) {
 			connections = append(connections, item.connection)
 		}
 	}
-	return connections, notes, release
+	return connections, notes, release, settingsErr
 }
 
 // ParseSDKProvider reads the settings-style definition produced by the host SDK.

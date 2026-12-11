@@ -68,6 +68,44 @@ func TestProviderSelectionCLI(t *testing.T) {
 	}
 }
 
+func TestProviderRejectsBrokenSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GX_HOME", home)
+	t.Setenv("GX_ASK_CHILD", "1")
+	path := filepath.Join(home, "settings.json")
+	for _, tc := range []struct {
+		settings string
+		message  string
+	}{
+		{"{", "could not load settings"},
+		{`{"providers":[]}`, "providers: this must be a JSON object"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.settings), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, check := range []struct {
+			args   []string
+			status int
+			want   string
+		}{
+			{[]string{"missing"}, 1, tc.message},
+			{[]string{"gateway"}, 1, tc.message},
+			{nil, 2, "usage: gx provider <name>"},
+			{[]string{"bad/name"}, 2, "or a configured name"},
+			{[]string{"--bad", "--help"}, 0, "Choose the model provider used by gx"},
+		} {
+			cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "provider"}, check.args...)...)
+			output, _ := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != check.status || !strings.Contains(string(output), check.want) || (check.status != 0 && strings.Count(string(output), "\n") != 1) {
+				t.Fatalf("provider %v with %q: %s (%v)", check.args, tc.settings, output, cmd.ProcessState)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != tc.settings {
+				t.Fatalf("settings changed after provider %v: %q (%v)", check.args, data, err)
+			}
+		}
+	}
+}
+
 func TestSelectConfiguredProviderWithWorkspaceModel(t *testing.T) {
 	home, repo := t.TempDir(), t.TempDir()
 	p := filepath.Join(home, "settings.json")

@@ -470,9 +470,19 @@ func run() error {
 			return err
 		}
 	}
-	if (verb == "provider" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h")) || (verb == "help" && subcommand == "provider") {
-		fmt.Println("gx provider <name>\nChoose the default provider and its model for future launches.")
+	if (verb == "provider" && (slices.Contains(command, "--help") || slices.Contains(command, "-h"))) || (verb == "help" && subcommand == "provider") {
+		fmt.Println("gx provider\n\nChoose the model provider used by gx\n\nUsage:\n  gx provider <name>")
 		return nil
+	}
+	if verb == "provider" {
+		if len(command) != 2 {
+			fmt.Fprintln(os.Stderr, "usage: gx provider <name>")
+			return errors.Join(errReported, &usageError{"invalid arguments"})
+		}
+		if !profile.ValidProviderName(subcommand) {
+			fmt.Fprintln(os.Stderr, "gx provider: expected gateway, google, codex, grok, chat, or a configured name")
+			return errors.Join(errReported, &usageError{"invalid provider name"})
+		}
 	}
 	if verb == "help" && (subcommand == "upgrade" || subcommand == "update") || (verb == "upgrade" || verb == "update") && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
 		fmt.Println(upgradeHelp)
@@ -667,8 +677,13 @@ func run() error {
 	if storage != "" {
 		var notes []string
 		var release func()
-		connections, notes, release = profile.ProviderConnections(storage)
+		var settingsErr error
+		connections, notes, release, settingsErr = profile.ProviderConnections(storage)
 		defer release()
+		if verb == "provider" && settingsErr != nil {
+			fmt.Fprintln(os.Stderr, "gx provider:", tableText(settingsErr.Error()))
+			return errReported
+		}
 		for _, note := range notes {
 			fmt.Fprintln(os.Stderr, "gx:", tableText(note))
 		}
@@ -700,15 +715,9 @@ func run() error {
 	*protocol = resolveName(*protocol)
 	explicitProvider := *protocol
 	if verb == "provider" {
-		if len(command) != 2 {
-			return &usageError{"usage: gx provider <" + strings.Join(names, "|") + ">"}
-		}
 		*protocol = resolveName(subcommand)
 		if !slices.Contains(names, *protocol) {
 			const expected = "expected gateway, google, codex, grok, chat, or a configured name"
-			if !profile.ValidProviderName(subcommand) {
-				return &usageError{expected}
-			}
 			return &usageError{fmt.Sprintf("unknown provider %s; %s under \"providers\" in %s", subcommand, expected, gateway.SafeLine(filepath.Join(storage, "settings.json")))}
 		}
 	} else if *protocol == "" && storage != "" {
