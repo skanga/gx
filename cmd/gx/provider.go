@@ -28,18 +28,44 @@ func selectProvider(ctx context.Context, storage string, client *provider.Client
 		fmt.Printf("Provider set to %s.\n", client.Protocol)
 		return nil
 	}
-	model, already, err := client.PrepareSelection(ctx, storage, true, func(message string) { fmt.Println(message) })
+	signedIn := false
+	signIn := func(ctx context.Context) error {
+		var err error
+		switch client.Protocol {
+		case "grok":
+			err = watchLoginTerminal(ctx, loginGrok)
+		case "codex":
+			err = watchLoginTerminal(ctx, func(ctx context.Context) error {
+				return client.Login(ctx, func(message string) { fmt.Println(message) })
+			})
+		default:
+			return fmt.Errorf("sign-in is unavailable for %s", client.Protocol)
+		}
+		signedIn = err == nil
+		return err
+	}
+	model, already, err := client.PrepareSelection(ctx, storage, defaultProvider(client.BaseURL), signIn)
 	if err != nil {
 		return err
 	}
 	if already {
-		fmt.Printf("Provider %s is already selected.\n", client.Protocol)
+		fmt.Printf("%s is already selected.\n", providerCommandName(client.Protocol))
 		return nil
 	}
 	if err = profile.SelectProvider(storage, client.Protocol, client.ConnectionID(), model); err != nil {
 		return err
 	}
-	fmt.Printf("Provider set to %s. Model: %s.\n", client.Protocol, model)
+	if signedIn {
+		fmt.Printf("Signed in with %s.\n", providerCommandName(client.Protocol))
+		if client.Protocol == "grok" {
+			_ = gateway.RetryGrokSignOuts(ctx)
+		}
+	}
+	if client.Protocol == "chat" {
+		fmt.Printf("Provider set to chat. Model: %s.\n", model)
+	} else {
+		fmt.Printf("Provider set to %s.\n", providerCommandName(client.Protocol))
+	}
 	return nil
 }
 
@@ -61,7 +87,7 @@ func activateLogin(ctx context.Context, storage, fallback string, client *provid
 			notice = strings.TrimSpace("AI Gateway access may still require billing or API setup for the selected account.\n" + notice)
 		}
 	} else {
-		model, _, err = client.PrepareSelection(ctx, storage, false, nil)
+		model, _, err = client.PrepareSelection(ctx, storage, "", nil)
 		if err == nil && client.Protocol == "google" && client.Connection == nil {
 			err = profile.SelectGoogleSource(storage, client.ConnectionID(), model, profile.GoogleSubscription)
 		} else if err == nil {
@@ -74,10 +100,28 @@ func activateLogin(ctx context.Context, storage, fallback string, client *provid
 	return strings.TrimSpace(notice + "\n" + providerSwitchNotice(previous, client.Protocol, model)), nil
 }
 
+func providerCommandName(protocol string) string {
+	switch protocol {
+	case "gateway":
+		return "Gateway"
+	case "codex":
+		return "Codex"
+	case "google":
+		return "Google"
+	case "grok":
+		return "Grok"
+	default:
+		return protocol
+	}
+}
+
 func providerSwitchNotice(previous, target, model string) string {
 	if previous == target {
 		return ""
 	}
-	names := map[string]string{"codex": "Codex", "grok": "Grok", "google": "Google", "gateway": "Vercel AI Gateway"}
-	return fmt.Sprintf("New chats now use %s with %s. To go back, run gx provider %s.", names[target], gateway.SafeLine(model), gateway.SafeLine(previous))
+	name := providerCommandName(target)
+	if target == "gateway" {
+		name = "Vercel AI Gateway"
+	}
+	return fmt.Sprintf("New chats now use %s with %s. To go back, run gx provider %s.", name, gateway.SafeLine(model), gateway.SafeLine(previous))
 }

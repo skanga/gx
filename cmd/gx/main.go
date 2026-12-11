@@ -659,12 +659,30 @@ func run() error {
 			names = append(names, builtin)
 		}
 	}
+	resolveName := func(name string) string {
+		if slices.Contains(names, name) {
+			return name
+		}
+		lower := strings.ToLower(name)
+		if configured[lower] == nil && slices.Contains(names, lower) {
+			return lower
+		}
+		return name
+	}
+	*protocol = resolveName(*protocol)
 	explicitProvider := *protocol
 	if verb == "provider" {
-		if len(command) != 2 || !slices.Contains(names, subcommand) {
+		if len(command) != 2 {
 			return &usageError{"usage: gx provider <" + strings.Join(names, "|") + ">"}
 		}
-		*protocol = subcommand
+		*protocol = resolveName(subcommand)
+		if !slices.Contains(names, *protocol) {
+			const expected = "expected gateway, google, codex, grok, chat, or a configured name"
+			if !profile.ValidProviderName(subcommand) {
+				return &usageError{expected}
+			}
+			return &usageError{fmt.Sprintf("unknown provider %s; %s under \"providers\" in %s", subcommand, expected, gateway.SafeLine(filepath.Join(storage, "settings.json")))}
+		}
 	} else if *protocol == "" && storage != "" {
 		var saved string
 		var err error
@@ -766,9 +784,14 @@ func run() error {
 		return showStatus(storage, *mode, effort, ultra, client, newClient, modelFlag, slices.Contains(command, "--json"), os.Stdout)
 	}
 	if verb == "provider" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		ctx, stop := askContext()
 		defer stop()
-		return selectProvider(ctx, storage, client)
+		err := selectProvider(ctx, storage, client)
+		var interrupted terminal.ExitSignal
+		if errors.As(context.Cause(ctx), &interrupted) {
+			return interrupted
+		}
+		return err
 	}
 	if verb == "models" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

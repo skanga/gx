@@ -188,26 +188,37 @@ func (client *Client) PrepareGatewaySource(ctx context.Context, storage, source 
 	return gateway.ModelForSource(ctx, source, saved)
 }
 
-// PrepareSelection authenticates and resolves a usable model before changing any preferences.
-func (client *Client) PrepareSelection(ctx context.Context, storage string, reuse bool, present func(string)) (string, bool, error) {
+// PrepareSelection authenticates and resolves a usable model before changing preferences.
+// Supplying the launch default permits reusing a saved model on the active provider.
+func (client *Client) PrepareSelection(ctx context.Context, storage, defaultProvider string, login func(context.Context) error) (string, bool, error) {
 	client.TrackGatewayProfile(storage)
 	connection := client.ConnectionID()
 	saved, err := profile.Model(storage, connection)
 	if err != nil {
 		return "", false, err
 	}
-	active, err := profile.SelectedProvider(storage)
-	if err != nil {
-		return "", false, err
+	already := false
+	if defaultProvider != "" && saved != "" {
+		active, err := profile.SelectedProvider(storage)
+		if err != nil {
+			return "", false, err
+		}
+		if active == "" {
+			active = defaultProvider
+		}
+		already = active == client.Protocol
 	}
 	err = client.CheckSelectionAuth(ctx)
-	if errors.Is(err, ErrLoginRequired) && present != nil {
-		err = client.Login(ctx, present)
+	if login != nil && (errors.Is(err, ErrLoginRequired) || errors.Is(err, gateway.ErrGrokLoginRequired)) {
+		if err = login(ctx); err == nil {
+			err = client.CheckSelectionAuth(ctx)
+		}
+		already = false
 	}
 	if err != nil {
 		return "", false, err
 	}
-	if reuse && active == client.Protocol && saved != "" {
+	if already {
 		return saved, true, nil
 	}
 	catalog, err := client.Models(ctx)

@@ -2653,7 +2653,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				googleLoginNotice = googleauth.ConnectedNotice(email)
 				_ = googleauth.RetryDisconnect(ctx)
 			}
-			id, _, err := target.PrepareSelection(ctx, t.Storage, false, func(s string) { t.print(s + "\n") })
+			var signIn func(context.Context) error
+			if protocol == "codex" && target.Connection == nil {
+				signIn = func(ctx context.Context) error { return target.Login(ctx, func(s string) { t.print(s + "\n") }) }
+			}
+			id, _, err := target.PrepareSelection(ctx, t.Storage, "", signIn)
 			target.SelectModel(id)
 			result <- err
 		}(done)

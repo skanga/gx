@@ -16,6 +16,18 @@ import (
 	"gx/internal/terminal"
 )
 
+func loginGrok(ctx context.Context) error {
+	return gateway.GrokLogin(ctx, func(link string) {
+		fmt.Fprintln(os.Stdout, "Open this URL to sign in with Grok:")
+		fmt.Fprintln(os.Stdout, link)
+		fmt.Fprintln(os.Stdout, "\nWaiting for browser authorization...")
+		fmt.Fprintln(os.Stdout, "Paste the code shown by xAI and press enter if the browser doesn't return.")
+		if os.Getenv("GX_NO_OPEN_BROWSER") == "" {
+			mcp.OpenBrowser(ctx, link)
+		}
+	}, terminal.NewLimitedPromptReader(os.Stdin, 4096))
+}
+
 func loginGoogle(ctx context.Context, activate func(context.Context, string) error) error {
 	ui := googleauth.LoginUI{
 		Present: func(link string) {
@@ -120,15 +132,7 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 		ctx, stop := askContext()
 		defer stop()
 		err := watchLoginTerminal(ctx, func(ctx context.Context) error {
-			err := gateway.GrokLogin(ctx, func(link string) {
-				fmt.Fprintln(os.Stdout, "Open this URL to sign in with Grok:")
-				fmt.Fprintln(os.Stdout, link)
-				fmt.Fprintln(os.Stdout, "\nWaiting for browser authorization...")
-				fmt.Fprintln(os.Stdout, "Paste the code shown by xAI and press enter if the browser doesn't return.")
-				if os.Getenv("GX_NO_OPEN_BROWSER") == "" {
-					mcp.OpenBrowser(ctx, link)
-				}
-			}, terminal.NewLimitedPromptReader(os.Stdin, 4096))
+			err := loginGrok(ctx)
 			if err == nil {
 				err = activate(ctx, "grok")
 			}

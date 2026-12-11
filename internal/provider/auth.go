@@ -113,7 +113,11 @@ func (c *Client) CheckSelectionAuth(ctx context.Context) error {
 		}
 		return nil
 	}
-	if c.Protocol == "gateway" || c.google() || c.grok() {
+	if c.grok() {
+		_, err := gateway.GrokCredential(ctx, "", "")
+		return err
+	}
+	if c.Protocol == "gateway" || c.google() {
 		if status := c.LocalAuth(); status.Help != "" {
 			return errors.New(status.Help)
 		}

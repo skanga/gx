@@ -30,10 +30,17 @@ func TestProviderSelectionCLI(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	const endpoint = "http://fixture/v1"
+	if got := invoke(2, "", endpoint, "provider", "missing-name"); !strings.Contains(got, "unknown provider missing-name") || !strings.Contains(got, filepath.Join(root, "settings.json")) {
+		t.Fatal(got)
+	}
+	if got := invoke(2, "", endpoint, "provider", "invalid/name"); !strings.Contains(got, "or a configured name") {
+		t.Fatal(got)
+	}
+
 	if got := invoke(0, "", endpoint, "config", "get", "provider"); got != "chat" {
 		t.Fatal(got)
 	}
-	invoke(0, "chat", endpoint, "provider", "codex")
+	invoke(0, "chat", endpoint, "provider", "CoDeX")
 	if got := invoke(0, "", endpoint, "ask", "--no-save", "--json", "hello"); !strings.Contains(got, `"model":"test-model"`) {
 		t.Fatal(got)
 	}
@@ -117,7 +124,10 @@ func TestSubscriptionLoginActivatesOnlyVerifiedModel(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})}}
-	if err := os.WriteFile(client.AuthPath, []byte(`{"access_token":"fixture","refresh_token":"refresh","account_id":"account","expires_at":"2099-01-01T00:00:00Z"}`), 0600); err != nil {
+	signIn := func(context.Context) error {
+		return os.WriteFile(client.AuthPath, []byte(`{"access_token":"fixture","refresh_token":"refresh","account_id":"account","expires_at":"2099-01-01T00:00:00Z"}`), 0600)
+	}
+	if err := signIn(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if err := profile.SelectProvider(root, "chat", "chat:test", "before"); err != nil {
@@ -148,5 +158,31 @@ func TestSubscriptionLoginActivatesOnlyVerifiedModel(t *testing.T) {
 		if got, err := profile.Model(root, client.ConnectionID()); err != nil || got != id {
 			t.Fatalf("model = %q, want %q, error %v", got, id, err)
 		}
+	}
+	if err := os.Remove(client.AuthPath); err != nil {
+		t.Fatal(err)
+	}
+	body = `{"models":[{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}]}`
+	id, reused, err := client.PrepareSelection(context.Background(), root, "gateway", signIn)
+	if err != nil || reused || id != "gpt-5.6-luna" {
+		t.Fatalf("selection after reauthentication = %q, reused %t, error %v", id, reused, err)
+	}
+}
+
+func TestProviderReusesDefaultGatewayModel(t *testing.T) {
+	root := t.TempDir()
+	settings := []byte(`{"models":{"gateway":"saved/model"}}`)
+	path := filepath.Join(root, "settings.json")
+	if err := os.WriteFile(path, settings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "provider", "gateway")
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+root, "GX_BASE_URL=", "OPENAI_API_KEY=", "GX_API_KEY=", "VERCEL_OIDC_TOKEN=", "AI_GATEWAY_API_KEY=unavailable", "GX_MODELS_FIXTURE=1", "GX_GATEWAY_BASE_URL=http://localhost:9876")
+	out, err := cmd.CombinedOutput()
+	if err != nil || string(out) != "Gateway is already selected.\n" {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(settings) {
+		t.Fatalf("selection rewrote preferences: %s (%v)", after, err)
 	}
 }
