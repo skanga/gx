@@ -156,7 +156,7 @@ func (fields ModelSettings) modelID(name string) string {
 	return fields.Value(legacyModelKey(name))
 }
 
-func modelWorkspace() (string, error) {
+func currentWorkspace() (string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", err
@@ -165,7 +165,7 @@ func modelWorkspace() (string, error) {
 }
 
 func Model(root, connection string) (string, error) {
-	cwd, err := modelWorkspace()
+	cwd, err := currentWorkspace()
 	if err != nil {
 		return "", err
 	}
@@ -227,7 +227,7 @@ func SelectGatewaySource(root, connection, id, source string) error {
 }
 
 func SelectedProvider(root string) (string, error) {
-	cwd, err := modelWorkspace()
+	cwd, err := currentWorkspace()
 	if err != nil {
 		return "", err
 	}
@@ -245,6 +245,11 @@ func WorkspaceProvider(root, workspace string) (string, error) {
 	if name := fields.Value("provider"); name != "" {
 		return canonicalProvider(name), nil
 	}
+	return LegacyProvider(root)
+}
+
+// LegacyProvider reads the profile-wide choice made before providers moved to settings.json.
+func LegacyProvider(root string) (string, error) {
 	ids, err := modelPreferences(root)
 	return ids["provider"], err
 }

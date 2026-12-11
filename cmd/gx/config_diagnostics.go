@@ -59,7 +59,7 @@ func projectSettingFix(key, file string) string {
 	case "additional_directories":
 		return "use gx workspace add to manage additional workspace directories"
 	case profile.CredentialSource:
-		return "use /provider to select a Google credential"
+		return "use gx login to select a credential"
 	case "permission_mode":
 		return "use /permissions to select the profile default"
 	case "permission":

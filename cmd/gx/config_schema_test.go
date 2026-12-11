@@ -12,6 +12,7 @@ import (
 )
 
 func TestConfigSchemasAndEffort(t *testing.T) {
+	t.Setenv("GX_THEME", "")
 	repo, home := t.TempDir(), filepath.Join(t.TempDir(), "profile")
 	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
 		t.Fatal(err)
@@ -111,6 +112,43 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 		run(1, "config", "get", "session_titles", "--workspace", "--json")
 		run(0, "config", "unset", "session_titles")
 	}
+	{
+		settings := filepath.Join(home, "settings.json")
+		original, err := os.ReadFile(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := fmt.Sprintf(`{"provider":3,"models":{"codex":null},"credential_source":"unknown","theme":"dark","update_channel":42,"workspaces":{%q:{"theme":"light","update_channel":"dev"}}}`, repo)
+		if err := os.WriteFile(settings, []byte(doc), 0600); err != nil {
+			t.Fatal(err)
+		}
+		list := run(0, "config", "list", "--json")
+		for _, value := range []string{`"key":"provider","value":3`, `"key":"models.codex","value":null`, `"key":"credential_source","value":"unknown"`} {
+			if !strings.Contains(list, value) {
+				t.Fatal(list)
+			}
+		}
+		if got := run(0, "config", "get", "theme"); strings.TrimSpace(got) != "light" {
+			t.Fatal(got)
+		}
+		if got := run(0, "config", "get", "update_channel", "--global"); strings.TrimSpace(got) != "42" {
+			t.Fatal(got)
+		}
+		if got := run(0, "config", "get", "update_channel"); strings.TrimSpace(got) != buildChannel {
+			t.Fatal(got)
+		}
+		run(0, "config", "set", "update_channel", "dev")
+		backup, err := os.ReadFile(filepath.Join(home, "backups", "settings.json.preference-migration.update_channel.json"))
+		if err != nil || string(backup) != doc {
+			t.Fatal(string(backup), err)
+		}
+		run(1, "config", "get", "update_channel", "--workspace")
+		run(0, "config", "set", "theme", "dark")
+		run(1, "config", "get", "theme", "--workspace")
+		if err := os.WriteFile(settings, original, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, key := range []string{"max_agent_steps", "max_tool_result_bytes"} {
 		run(0, "config", "set", key, "4_294_967_295")
 		if got := run(2, "config", "set", key, "4294967296", "--json"); !strings.Contains(got, "InvalidConfigValue") {
@@ -140,8 +178,7 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 		run(0, "config", "unset", key)
 		run(1, "config", "get", key)
 	}
-	t.Setenv("GX_THEME", "")
-	if got := run(1, "config", "get", "theme"); strings.TrimSpace(got) != "" {
+	if got := run(0, "config", "get", "theme"); strings.TrimSpace(got) != "light" {
 		t.Fatal(got)
 	}
 	if got := run(0, "config", "set", "theme", "OFF"); !strings.Contains(got, "off") {

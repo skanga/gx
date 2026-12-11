@@ -36,6 +36,7 @@ var inspectedSettings = map[string]string{
 	"providers":                  "",
 	"workspaces":                 "use gx workspace",
 	profile.FirstCallToolChoice:  "",
+	profile.CredentialSource:     "use gx login",
 	"permission_mode":            "use /permissions in a session, or --permission-mode for one run",
 	"permission":                 "use /permissions in a session",
 	"additional_directories":     "use gx workspace",
@@ -118,6 +119,11 @@ func storedConfigEntries(root, key string, global, workspace, effective bool) ([
 				continue
 			}
 			if slices.Contains(refusedKeys, name) {
+				add(name, value)
+				continue
+			}
+			switch name {
+			case "theme", profile.UpdateChannel, "provider", "models", "model", "codex_model", "grok_model":
 				add(name, value)
 				continue
 			}
@@ -474,7 +480,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	if head == "$schema" && key != head {
 		inspected = false
 	}
-	if len(words) > 1 && key != "prompt_history" && !inspected && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.ReviewModelSetting && words[1] != profile.CredentialSource && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && !experimentalKey && words[1] != profile.CacheWarming && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
+	if len(words) > 1 && key != "prompt_history" && !inspected && !sandboxKey(words[1]) && !modelKey && !routingKey && !limitKey && !shortcutKey && !statusKey && !soundKey && !placementKey && words[1] != "skill_symlink_authorities" && words[1] != "provider" && words[1] != profile.ReviewModelSetting && words[1] != profile.UpdateChannel && words[1] != "theme" && words[1] != "effort" && !experimentalKey && words[1] != profile.CacheWarming && words[1] != profile.AutoUpgrade && words[1] != profile.RexResumeRule && words[1] != profile.RexSessionRename && words[1] != profile.SessionTitles && words[1] != profile.MessageBackground && words[1] != profile.SlashMenuCategories && words[1] != profile.CollapseToolCalls && words[1] != profile.UltrafastSetting && settingFile(words[1]) == "" {
 		msg := "unknown setting"
 		if !asJSON {
 			known := configKeys(false)
@@ -511,7 +517,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
-		if key == "" || global || workspace || inspected || placementKey || statusKey || key == "prompt_history" || key == historyKey || profile.WorkspaceBoolPreference(key) {
+		if key == "" || global || workspace || inspected || modelKey || key == "provider" || key == "theme" || key == profile.UpdateChannel || placementKey || statusKey || key == "prompt_history" || key == historyKey || profile.WorkspaceBoolPreference(key) {
 			rawEntries, err := storedConfigEntries(root, key, global, workspace, op == "get" && !global && !workspace)
 			if err != nil {
 				return err
@@ -632,35 +638,34 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		if !workspace && (key == "" || key == profile.CredentialSource) {
-			saved, err := profile.SavedCredentialSource(root)
-			if err != nil {
-				return err
-			}
-			if saved != "" {
-				entries = append(entries, configEntry{Key: profile.CredentialSource, Value: saved, Origin: "global", File: filepath.Join(root, profile.SettingsFile)})
+		if op == "get" && !global && !workspace {
+			switch key {
+			case "theme":
+				entries = slices.DeleteFunc(entries, func(e configEntry) bool {
+					name, ok := e.Value.(string)
+					return e.Key != key || !ok || name == ""
+				})
+			case profile.UpdateChannel:
+				stored := entries
+				entries = nil
+				for _, entry := range stored {
+					if entry.Origin != "global" || entry.Key != key {
+						continue
+					}
+					raw, _ := entry.Value.(string)
+					channel, err := profile.ParseUpdateChannel(raw)
+					if err != nil {
+						continue
+					}
+					if raw != channel {
+						entry = configEntry{Key: key, Value: channel, Origin: "default"}
+					}
+					entries = append(entries, entry)
+				}
 			}
 		}
-		if !workspace && (key == "" || key == profile.UpdateChannel) {
-			saved, err := profile.SavedUpdateChannel(root)
-			if err != nil {
-				return err
-			}
-			if saved != "" {
-				entries = append(entries, configEntry{Key: profile.UpdateChannel, Value: saved, Origin: "global", File: filepath.Join(root, profile.SettingsFile)})
-			}
-		}
-		if !workspace && (key == "" || key == "theme") {
-			saved, err := profile.SavedTheme(root)
-			if err != nil {
-				return err
-			}
-			if saved != "" {
-				entries = append(entries, configEntry{Key: "theme", Value: saved, Origin: "global", File: filepath.Join(root, profile.SettingsFile)})
-			}
-			if env := os.Getenv("GX_THEME"); !global && env != "" {
-				entries = append(entries, configEntry{Key: "theme", Value: env, Origin: "env", Variable: "GX_THEME"})
-			}
+		if env := os.Getenv("GX_THEME"); !global && !workspace && (key == "" || key == "theme") && env != "" {
+			entries = append(entries, configEntry{Key: "theme", Value: env, Origin: "env", Variable: "GX_THEME"})
 		}
 		if !workspace && (key == "" || shortcutKey) {
 			rows, err := shortcutConfigEntries(root, chord, field, op == "get" && !global)
@@ -718,40 +723,18 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				entries = append([]configEntry{entry}, entries...)
 			}
 		}
-		if key == "" || modelKey || key == "provider" {
-			dir, err := canonicalLaunchDirectory()
-			if err != nil {
-				return err
-			}
-			if global {
-				dir = ""
-			}
-			fields, local, err := profile.ReadModelLayers(root, dir)
-			if err != nil {
-				return err
-			}
-			if !workspace && fields.Value("provider") == "" && (key == "" || key == "provider") {
-				selected, err := profile.WorkspaceProvider(root, "")
+		if !workspace && (key == "" || key == "provider") {
+			hasProvider := func(e configEntry) bool { return e.Key == "provider" || strings.HasPrefix(e.Key, "provider.") }
+			if !slices.ContainsFunc(entries, func(e configEntry) bool { return e.Origin == "global" && hasProvider(e) }) {
+				selected, err := profile.LegacyProvider(root)
 				if err != nil {
 					return err
 				}
 				if selected != "" {
-					entries = append(entries, configEntry{"provider", selected, "global", filepath.Join(root, profile.ModelsFile), "", ""})
-				} else if key == "provider" && !global && local.Value("provider") == "" {
+					entry := configEntry{"provider", selected, "global", filepath.Join(root, profile.ModelsFile), "", ""}
+					entries = append([]configEntry{entry}, entries...)
+				} else if key == "provider" && !global && !slices.ContainsFunc(entries, hasProvider) {
 					entries = append(entries, configEntry{"provider", "chat", "default", "", "", ""})
-				}
-			}
-			for _, layer := range []struct {
-				fields       profile.ModelSettings
-				origin, path string
-			}{{fields, "global", ""}, {local, "workspace", dir}} {
-				if workspace && layer.origin == "global" || global && layer.origin == "workspace" {
-					continue
-				}
-				for _, field := range layer.fields {
-					if key == "" || key == field.Key || key == "models" && strings.HasPrefix(field.Key, "models.") {
-						entries = append(entries, configEntry{Key: field.Key, Value: field.Value, Origin: layer.origin, Workspace: layer.path, File: configSettingsPath(root)})
-					}
 				}
 			}
 		}
@@ -918,7 +901,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		agentSetting := key == "context" || key == "fast_mode" || profile.NumericSetting(key)
 		if op == "get" {
 			if len(entries) == 0 || agentSetting && !global && !workspace && !slices.ContainsFunc(entries, func(e configEntry) bool { return e.Key == key }) {
-				if key == "theme" || inspected || savedExperiment(key) || workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == profile.CredentialSource || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+				if key == "theme" || inspected || savedExperiment(key) || workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
 				var v any = key != "provider_strict" && key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
@@ -937,7 +920,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				entries = append(entries, configEntry{key, v, "default", "", "", ""})
 			}
-			if inspected && head != "providers" || agentSetting {
+			if inspected && head != "providers" || agentSetting || key == "provider" {
 				positions := make(map[string]int)
 				unique := entries[:0]
 				for _, e := range entries {
@@ -949,7 +932,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					}
 				}
 				entries = unique
-			} else if head == "providers" || shortcutKey || key == "prompt_history" || experimentalKey || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey {
+			} else if head == "providers" || shortcutKey || key == "prompt_history" || experimentalKey || modelKey || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -993,7 +976,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || agentSetting && (len(entries) > 1 || e.Key != key) || shortcutKey && len(entries) > 1 || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey && (len(entries) > 1 || e.Key != key) {
+			if op == "list" || agentSetting && (len(entries) > 1 || e.Key != key) || shortcutKey && len(entries) > 1 || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || modelKey || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey && (len(entries) > 1 || e.Key != key) {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)
@@ -1115,8 +1098,6 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			value = saved
 		}
 		file = filepath.Join(root, profile.SettingsFile)
-	} else if key == profile.CredentialSource {
-		return fail("RefusedConfigSetting", "use /provider to select a Google credential or gx login google to connect a plan")
 	} else if key == profile.UpdateChannel {
 		raw := ""
 		if op == "set" {

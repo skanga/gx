@@ -214,12 +214,13 @@ func SetTheme(storage, name string) (string, bool, error) {
 func (theme ThemeSelection) Save(storage string) (bool, error) {
 	name := theme.Name
 	return editSettings(storage, nil, name != "", func(settings map[string]any) (bool, error) {
+		cleared := removeWorkspaceOverrides("theme", settings)
 		old, exists := settings["theme"]
 		if name == "" {
 			delete(settings, "theme")
-			return exists, nil
+			return exists || cleared, nil
 		}
 		settings["theme"] = name
-		return old != name, nil
+		return old != name || cleared, nil
 	})
 }

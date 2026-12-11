@@ -59,13 +59,19 @@ func SetUpdateChannel(root, value string) (bool, error) {
 		value = parsed
 	}
 	return editSettings(root, nil, value != "", func(doc map[string]any) (bool, error) {
+		cleared := removeWorkspaceOverrides(UpdateChannel, doc)
+		if cleared && value != "" {
+			if err := backupMigratedPreference(root, UpdateChannel); err != nil {
+				return false, err
+			}
+		}
 		old, exists := doc[UpdateChannel]
 		if value == "" {
 			delete(doc, UpdateChannel)
-			return exists, nil
+			return exists || cleared, nil
 		}
-		if previous, ok := old.(string); ok && strings.EqualFold(previous, value) {
-			return false, nil
+		if previous, ok := old.(string); ok && previous == value {
+			return cleared, nil
 		}
 		doc[UpdateChannel] = value
 		return true, nil

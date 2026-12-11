@@ -21,10 +21,25 @@ func SavedTheme(storage string) (string, error) {
 		return "", err
 	}
 	var settings struct {
-		Theme string `json:"theme"`
+		Theme      json.RawMessage
+		Workspaces map[string]json.RawMessage
 	}
-	err = json.Unmarshal(data, &settings)
-	return settings.Theme, err
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return "", err
+	}
+	var name string
+	_ = json.Unmarshal(settings.Theme, &name)
+	if len(settings.Workspaces) > 0 {
+		repo, err := currentWorkspace()
+		if err != nil {
+			return "", err
+		}
+		var local struct{ Theme string }
+		if raw := settings.Workspaces[WorkspaceKey(settings.Workspaces, repo)]; raw != nil && json.Unmarshal(raw, &local) == nil && local.Theme != "" {
+			name = local.Theme
+		}
+	}
+	return name, nil
 }
 
 func ValidThemeName(name string) bool {

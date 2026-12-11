@@ -223,3 +223,25 @@ func TestModThemeResolution(t *testing.T) {
 		t.Fatal("accepted linked mod theme")
 	}
 }
+
+func TestWorkspaceThemeAtLaunch(t *testing.T) {
+	t.Setenv("GX_THEME", "")
+	root := t.TempDir()
+	repo, err := currentWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Sprintf(`{"theme":"geist","workspaces":{%q:{"theme":"dark"}}}`, repo)
+	if err := os.WriteFile(filepath.Join(root, SettingsFile), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ConfiguredTheme(root); got != "dark" {
+		t.Fatal(got)
+	}
+	if name, _, err := SetTheme(root, "geist"); name != "geist" || err != nil {
+		t.Fatal(name, err)
+	}
+	if got := ConfiguredTheme(root); got != "geist" {
+		t.Fatal(got)
+	}
+}
