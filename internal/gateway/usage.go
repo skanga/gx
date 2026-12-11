@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/localtime"
 )
 
 type UsageTotals struct {
@@ -529,7 +530,7 @@ func (r UsageReport) Text() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Usage (%s, UTC) from AI Gateway", r.Period)
 	if r.Fetched != nil {
-		fmt.Fprintf(&b, ", updated %s", time.UnixMilli(*r.Fetched).Local().Format("15:04 MST"))
+		fmt.Fprintf(&b, ", updated %s", localtime.Format(*r.Fetched, "15:04 MST"))
 	}
 	b.WriteByte('\n')
 	if r.Reason != nil {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/localtime"
 )
 
 type GrokProduct struct {
@@ -239,7 +240,7 @@ func (r UsageReport) grokText() string {
 	var b strings.Builder
 	b.WriteString("Grok usage from xAI")
 	if r.Fetched != nil {
-		fmt.Fprintf(&b, ", updated %s", time.UnixMilli(*r.Fetched).Local().Format("15:04 MST"))
+		fmt.Fprintf(&b, ", updated %s", localtime.Format(*r.Fetched, "15:04 MST"))
 	}
 	b.WriteByte('\n')
 	if r.Reason != nil {
@@ -269,7 +270,7 @@ func (r UsageReport) grokText() string {
 		}
 		fmt.Fprintf(&b, "Used          %.0f%% of the %s allowance", math.Floor(*u.Used), period)
 		if u.Reset != nil {
-			fmt.Fprintf(&b, ", resets %s", time.UnixMilli(*u.Reset).Local().Format("Jan 2 15:04 MST"))
+			fmt.Fprintf(&b, ", resets %s", localtime.Format(*u.Reset, "Jan 2, 2006 15:04 MST"))
 		}
 		b.WriteByte('\n')
 	}

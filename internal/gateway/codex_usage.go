@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/localtime"
 )
 
 type CodexUsage struct {
@@ -223,7 +224,7 @@ func (r UsageReport) codexText() string {
 		fmt.Fprintf(&b, " for %s", SafeLine(*r.Codex.Profile.Name))
 	}
 	if r.Fetched != nil {
-		fmt.Fprintf(&b, ", updated %s", time.UnixMilli(*r.Fetched).Local().Format("15:04 MST"))
+		fmt.Fprintf(&b, ", updated %s", localtime.Format(*r.Fetched, "15:04 MST"))
 	}
 	b.WriteByte('\n')
 	if r.Reason != nil {
@@ -280,7 +281,7 @@ func (r UsageReport) codexText() string {
 			}
 			fmt.Fprintf(&b, "- %s (%dh window): %.0f%% used", SafeLine(l.Name), w.Seconds/3600, w.Used)
 			if w.Reset != nil {
-				fmt.Fprintf(&b, ", resets %s", time.UnixMilli(*w.Reset).Local().Format("15:04 MST"))
+				fmt.Fprintf(&b, ", resets %s", localtime.Format(*w.Reset, "15:04 MST"))
 			}
 			b.WriteByte('\n')
 		}

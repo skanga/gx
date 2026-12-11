@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
+	"gx/internal/localtime"
 	"gx/internal/model"
 	"gx/internal/monitor"
 	"gx/internal/session"
@@ -33,14 +33,10 @@ func tokenCount(n int64) string {
 	return digits
 }
 
-const lastTimestamp = 253402300799999 // End of year 9999 UTC.
-
 func transcriptClock(atMS, previousMS int64) string {
-	if atMS > 0 && atMS <= lastTimestamp {
-		at := time.UnixMilli(atMS).Local()
+	if at, ok := localtime.Read(atMS); ok && atMS > 0 {
 		layout := "15:04:05"
-		if previousMS > 0 && previousMS <= lastTimestamp {
-			before := time.UnixMilli(previousMS).Local()
+		if before, ok := localtime.Read(previousMS); ok && previousMS > 0 {
 			if before.Year() != at.Year() || before.YearDay() != at.YearDay() {
 				layout = "Jan 2 15:04:05"
 			}
@@ -407,10 +403,12 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		for _, im := range m.Images {
 			add("[image] " + im.Name)
 		}
-		if (m.Role == "user" || m.Role == "steering") && m.SentAtMS > 0 && m.SentAtMS <= lastTimestamp {
-			stamp := time.UnixMilli(m.SentAtMS).Local().Format("Jan 2 15:04:05")
-			entries = append(entries, transcriptEntry{text: stamp, metadata: true})
-			previousMS = m.SentAtMS
+		if (m.Role == "user" || m.Role == "steering") && m.SentAtMS > 0 {
+			if at, ok := localtime.Read(m.SentAtMS); ok {
+				stamp := at.Format("Jan 2 15:04:05")
+				entries = append(entries, transcriptEntry{text: stamp, metadata: true})
+				previousMS = m.SentAtMS
+			}
 		}
 		if m.InterruptedReply != "" {
 			flush(m.InterruptedReply, false)

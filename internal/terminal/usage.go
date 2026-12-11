@@ -10,6 +10,7 @@ import (
 
 	"github.com/rivo/uniseg"
 	"gx/internal/gateway"
+	"gx/internal/localtime"
 	"gx/internal/provider"
 )
 
@@ -180,7 +181,7 @@ func (p *usagePanel) lines(width, height int) []string {
 		if age >= 0 && age < time.Minute {
 			label += " · updated just now"
 		} else {
-			label += " · updated " + time.UnixMilli(*r.Fetched).Local().Format("15:04 MST")
+			label += " · updated " + localtime.Format(*r.Fetched, "15:04 MST")
 		}
 	}
 	lines := []string{fmt.Sprintf("Usage %d  %s     %s", len(rows), strings.Join(tabs[:], "  "), label)}

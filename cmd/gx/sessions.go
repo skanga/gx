@@ -18,6 +18,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"gx/internal/gateway"
+	"gx/internal/localtime"
 	"gx/internal/session"
 )
 
@@ -266,7 +267,7 @@ func sessionAge(updated time.Time) string {
 	case age < 7*24*time.Hour:
 		return fmt.Sprintf("%dd ago", age/(24*time.Hour))
 	default:
-		return updated.Local().Format("2006-01-02")
+		return localtime.Format(updated.UnixMilli(), time.DateOnly)
 	}
 }
 

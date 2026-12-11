@@ -7,10 +7,10 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"time"
 
 	"gx/internal/gateway"
 	"gx/internal/hooks"
+	"gx/internal/localtime"
 )
 
 func hookLogCommand(storage string, args []string, jsonMode bool, out io.Writer, usage func(string, string) error) error {
@@ -66,11 +66,7 @@ func writeHookLog(out io.Writer, report hooks.LogSnapshot) error {
 			return gateway.SafeLine(*v)
 		}
 		for _, e := range report.Entries {
-			t := time.UnixMilli(e.TimeMS)
-			stamp := "unknown"
-			if t.Year() >= 0 && t.Year() <= 9999 {
-				stamp = t.Format("2006-01-02 15:04:05")
-			}
+			stamp := localtime.Format(e.TimeMS, "2006-01-02 15:04:05")
 			rows = append(rows, [6]string{stamp, gateway.SafeLine(e.Event), optional(e.Match), strconv.Itoa(e.Ran), gateway.SafeLine(e.Decision), optional(e.DecidedBy)})
 		}
 		var widths [6]int

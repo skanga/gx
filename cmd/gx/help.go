@@ -68,7 +68,7 @@ Use gx sessions --live to find open sessions and their agents. Read a child's
 transcript with gx session <id>/<agent>, or add /<agent> to read its child's
 transcript. You can inspect a session while another gx process has it open.`
 
-const sessionsUsage = "gx sessions [ls] [--all] [--limit <1-100>] [--cursor <cursor>] [--json] | sessions [ls] --live [--all] [--json] | gx sessions convert [--json]"
+const sessionsUsage = "gx sessions [ls] [--all] [--limit <1-100>] [--cursor <cursor>] [--json] | sessions [ls] --live [--all] [--json] | sessions convert [--json]"
 
 const sessionsGuide = `gx sessions
 
@@ -78,17 +78,17 @@ Usage:
   ` + sessionsUsage + `
 
 Commands:
-  ls                 List saved sessions (default)
-  convert            Import legacy sessions from every workspace
+  ls       List saved sessions (default)
+  convert  Convert every session saved in the previous format
 
 Options:
-  --all              Include every workspace in this profile
-  --limit <1-100>    Set the maximum number of saved sessions per page
-  --cursor <cursor>  Continue from the cursor on the previous page
-  --live             List open sessions, their states, models, and subagents
-  --json             Emit machine-readable JSON
+  --live             List only the sessions a gx process has open now, with their subagents
+  --all              List saved sessions across every workspace in this profile
+  --limit <1-100>    Set the maximum sessions returned per page
+  --cursor <cursor>  Continue from a prior sessions result
+  --json             Emit machine-readable JSON instead of text
 
-Use gx session <id>/<agent> to inspect a listed subagent's transcript.`
+--live shows each session's state (working, idle, or unknown) and the model saved with it, with its subagents in a tree below it; gx session <id>/<agent> reads one.`
 
 const rootExamples = `Examples:
   gx "Fix the failing test"

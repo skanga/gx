@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gx/internal/model"
 	"gx/internal/session"
@@ -240,5 +241,51 @@ func TestConvertLocatesRetainedFiles(t *testing.T) {
 	}
 	if got := conversionLine("bad\xff\r\n\x1b[31m\t👩‍💻"); got != `bad\xff\x0d\x0a\x1b[31m\x09👩‍💻` {
 		t.Fatalf("reported name %q", got)
+	}
+}
+
+func TestSessionListingDaylightSaving(t *testing.T) {
+	root, workspace := t.TempDir(), testutil.Workspace(t)
+	for id, ms := range map[string]int64{"summer": 1688963400000, "winter": 1700022600000, "epoch": 0} {
+		dir := filepath.Join(root, "sessions", id)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		header, err := json.Marshal(map[string]any{
+			"schema_version": 4, "id": id, "workspace_root": workspace, "origin_workspace_root": workspace,
+			"created_at_ms": ms, "updated_at_ms": ms, "title": id, "provider": "gateway", "model": "test",
+			"effort": "auto", "conversation_language": "en", "subagent_child": false, "fast_mode": false,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for file, data := range map[string][]byte{"session.json": header, "events.jsonl": nil, "session.lock": nil} {
+			if err := os.WriteFile(filepath.Join(dir, file), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stamp := time.UnixMilli(ms)
+		if err := os.Chtimes(filepath.Join(dir, "events.jsonl"), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ zone, summer, winter string }{
+		{"EST5EDT,M3.2.0,M11.1.0", "2023-07-10", "2023-11-14"},
+		{"<WEST>5:30", "2023-07-09", "2023-11-14"},
+		{"UTC", "2023-07-10", "2023-11-15"},
+	} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "sessions", "--all")
+		cmd.Dir = workspace
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+root, "TZ="+tc.zone)
+		raw, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, raw)
+		}
+		fields := strings.Join(strings.Fields(string(raw)), " ")
+		for id, date := range map[string]string{"summer": tc.summer, "winter": tc.winter, "epoch": "1970-01-01"} {
+			if !strings.Contains(fields, id+" 0 "+date+" "+id) {
+				t.Fatalf("TZ=%s: %s", tc.zone, raw)
+			}
+		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/localtime"
 	"gx/internal/safepath"
 )
 
@@ -182,7 +183,14 @@ func render(action string, r *installation, out io.Writer, asJSON bool) error {
 		return err
 	}
 	if r.Expires != nil {
-		_, err = fmt.Fprintf(out, "Access expires on %s.\nRun gx slack refresh to renew locally.\n", time.UnixMilli(*r.Expires).Format("Jan 2, 2006 at 15:04 MST"))
+		if at, ok := localtime.Read(*r.Expires); ok {
+			_, err = fmt.Fprintf(out, "Access expires on %s.\n", at.Format("Jan 2, 2006 at 15:04 MST"))
+		} else {
+			_, err = fmt.Fprintln(out, "Access expiration time is unavailable.")
+		}
+		if err == nil {
+			_, err = fmt.Fprintln(out, "Run gx slack refresh to renew locally.")
+		}
 	}
 	return err
 }
