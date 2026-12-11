@@ -23,7 +23,20 @@ export async function checkBrowserTurn(wasm) {
     permissionMode:'full-access', baseURL:'https://fixture.invalid/v1'};
   let engine;
   try {
-    engine = await createGxEngine(options);
+    // One cancelled session must release its caller while another can still use the asset.
+    let releaseAsset;
+    const asset = new Promise(resolve => { releaseAsset = resolve; });
+    const stop = new AbortController();
+    const opening = createGxEngine({...options, wasm:asset, signal:stop.signal});
+    stop.abort(new Error('cancelled asset wait'));
+    try {
+      await opening;
+      throw new Error('cancelled engine unexpectedly opened');
+    } catch (error) {
+      if (error !== stop.signal.reason) throw error;
+    }
+    releaseAsset(wasm);
+    engine = await createGxEngine({...options, wasm:asset});
     const events = [];
     const turn = engine.prompt('Read note.txt.');
     for await (const event of turn) events.push(event);

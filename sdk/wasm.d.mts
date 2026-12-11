@@ -1,5 +1,14 @@
+export { createGxEngine, createGxTerminal } from './browser.mjs';
+export { gxSdkApiVersion, supportsJspi } from './api-version.mjs';
+export { createMemoryPersistence, FxFencedError, FxJournalVersionError } from './memory-persistence.mjs';
+export { listModels } from './models.mjs';
+export { encodeXtermKeyEvent, xtermAdapter } from './xterm.mjs';
+
+export type GxWasmSource = string | URL | BufferSource | Response | WebAssembly.Module |
+  Promise<BufferSource | Response | WebAssembly.Module>;
+
 export interface GxWasmOptions {
-  wasm: BufferSource | WebAssembly.Module;
+  wasm: GxWasmSource;
   workspace: string;
   stateDir: string;
   model?: string;

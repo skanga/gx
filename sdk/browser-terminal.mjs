@@ -1,5 +1,5 @@
 import { modelChoice, normalizeInstructions } from './model-choice.mjs';
-import { runWasm } from './wasm.mjs';
+import { runWasm } from './wasm-runtime.mjs';
 
 export async function createGxTerminal(options = {}) {
   const { terminal, onEvent } = options;

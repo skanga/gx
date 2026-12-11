@@ -3,8 +3,12 @@
 <title>gx browser SDK test</title>
 <body>
 <script type="module">
-import { listModels, createMemoryPersistence, FxFencedError, memory, encodeXtermKeyEvent } from '../browser.mjs';
+import { libgxApiVersion, gxSdkApiVersion, supportsJspi, listModels, createMemoryPersistence, FxFencedError, memory, encodeXtermKeyEvent } from '../browser.mjs';
 
+if (libgxApiVersion !== 3 || gxSdkApiVersion !== 2 ||
+    supportsJspi() !== (typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function')) {
+  throw new Error('unexpected SDK version or JSPI capability');
+}
 const ids = await listModels({apiKey: 'fixture', fetch(url, init) {
   if (new Headers(init.headers).get('authorization') !== 'Bearer fixture') throw new Error('missing authorization');
   return Response.json({data: [{id: 'z'}, {id: 'a'}, {id: 'a'}, {id: 'skip', type: 'image'}]});

@@ -1,3 +1,4 @@
+export { libgxApiVersion, gxSdkApiVersion, supportsJspi } from './api-version.mjs';
 import { coreProviderOptions } from './custom-provider.mjs';
 import { normalizeObserve } from './observation.mjs';
 import { modelChoice, normalizeInstructions } from './model-choice.mjs';

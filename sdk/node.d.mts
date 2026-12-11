@@ -1,3 +1,4 @@
+export { libgxApiVersion, gxSdkApiVersion, supportsJspi } from './api-version.mjs';
 export type { GxObserve, GxToolObservation, GxHookEvent } from './observation.mjs';
 export { memory, wakeHandler } from './durable.mjs';
 export type { Durability } from './durable.mjs';

@@ -1,4 +1,5 @@
-import {createWorkspaceFS, createGxTerminal} from '../browser.mjs';
+import {createWorkspaceFS} from '../browser.mjs';
+import {createGxTerminal} from '../wasm.mjs';
 
 export async function checkBrowserTerminal(wasm) {
   globalThis.fs = createWorkspaceFS({'/project/answer.txt':'before\n'}, {writable:true});
