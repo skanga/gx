@@ -62,6 +62,7 @@ export async function checkBrowserTurn(wasm) {
     } finally { await agent.close(); }
     await checkToolHandoff(options);
     await checkWorkspaceEdit(options);
+    await checkImagePrompts(options);
     await checkConcurrentFetch(options);
     await checkPendingFetchCancellation(options);
   } finally {
@@ -209,4 +210,52 @@ async function checkPendingFetchCancellation(options) {
     await engine.close();
   }
   await discarded;
+}
+
+async function checkImagePrompts(options) {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=';
+  const gray = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNkAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
+  const bytes = Uint8Array.from(atob(png), ch => ch.charCodeAt(0));
+  const resized = Uint8Array.from(atob(gray), ch => ch.charCodeAt(0));
+  // Browser clients can receive a genuine Blob from a different window.
+  const frame = globalThis.document?.createElement('iframe');
+  if (frame) document.body.append(frame);
+  const BlobClass = frame?.contentWindow.Blob ?? Blob;
+  const sourceRef = 'host:oversized-original';
+  let content;
+  async function fetch(url, init) {
+    if (url.endsWith('/models')) return Response.json({data:[{id:'fixture'}]});
+    const body = JSON.parse(await new Response(init.body).text());
+    content = body.messages.filter(message => message.role === 'user').at(-1)?.content;
+    const event = {choices:[{delta:{content:'Seen.'}, finish_reason:'stop'}]};
+    return new Response('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n', {headers:{'content-type':'text/event-stream'}});
+  }
+  try {
+    for (const resizing of [false, true]) {
+      const source = bytes.slice();
+      let conversions = 0;
+      const resizeImage = ({bytes: input, mimeType}) => {
+        conversions++;
+        if (mimeType !== 'image/png' || input[0] !== bytes[0]) throw new Error('resize hook received altered pixels');
+        return {bytes:resized, mimeType};
+      };
+      const provider = {name:'imageFixture', baseUrl:options.baseURL, models:{fixture:{supportsVision:true}}};
+      const engine = await createGxEngine({...options, baseURL:undefined, provider, fetch, ...(resizing && {resizeImage})});
+      try {
+        content = undefined;
+        const blocks = [{type:'image', data:new BlobClass([bytes], {type:'image/png'})},
+          {type:'image', data:source, mimeType:'image/png'}];
+        if (!resizing) blocks.push({type:'image', data:new Uint8Array(4 * 1024 * 1024), mimeType:'image/png', sourceRef});
+        const turn = engine.prompt(blocks);
+        source.fill(0);
+        const result = await turn.result;
+        const images = Array.isArray(content) ? content.filter(p => p.type === 'image_url') : [];
+        if (result.stopReason !== 'end_turn' || images.length !== 2 ||
+            images.some(p => p.image_url.url !== 'data:image/png;base64,' + (resizing ? gray : png)) ||
+            conversions !== (resizing ? 2 : 0) || (!resizing && !JSON.stringify(content).includes(sourceRef))) {
+          throw new Error('unexpected browser image prompt: ' + JSON.stringify(content)?.slice(0, 2000));
+        }
+      } finally { await engine.close(); }
+    }
+  } finally { frame?.remove(); }
 }

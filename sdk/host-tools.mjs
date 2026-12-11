@@ -76,7 +76,7 @@ export async function hostResult(value, signal, writeImage) {
   // Check the complete content before storing pixels. Store metadata or loaded
   // Blob bytes can change its size, so check again after preparing them.
   images = boundedRichImages(value.text, images);
-  if (images.some(image => image.data instanceof Blob || (writeImage && image.data !== undefined))) {
+  if (images.some(image => image.data !== undefined && (writeImage || typeof image.data !== 'string'))) {
     images = await preparePromptImages(images, signal, undefined, writeImage, {toolResult: true});
     if (!images) return null;
     images = boundedRichImages(value.text, images);

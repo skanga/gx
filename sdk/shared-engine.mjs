@@ -570,7 +570,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         });
       }
       let reply;
-      if (blocks.some(b => b.type === 'image' && b.data !== undefined && (resizeImage || writeCheckpointImage || b.data instanceof Blob))) {
+      if (blocks.some(b => b.type === 'image' && b.data !== undefined && (resizeImage || writeCheckpointImage || typeof b.data !== 'string'))) {
         let markReady;
         promptReady = new Promise(resolve => { markReady = resolve; });
         reply = Promise.resolve().then(() => preparePromptImages(blocks, controller.signal, resizeImage, writeCheckpointImage)).then(prepared => {
