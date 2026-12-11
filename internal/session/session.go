@@ -170,6 +170,7 @@ func NewMemorySession(repo string) (*Session, error) {
 }
 
 type Session struct {
+	titleGeneration    TitleGeneration     // Last attempt during this open session.
 	memoryChildren     map[string]*Session // Child histories that have no disk snapshot.
 	imageWindow        ImageWindow
 	PromptCache        promptcache.Warmer

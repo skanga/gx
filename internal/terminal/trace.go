@@ -26,7 +26,7 @@ func (t *Terminal) saveTrace(ctx context.Context) {
 		if err == nil {
 			var path string
 			counts, recent, held := t.Agent.ReviewTraces()
-			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held, t.Agent.SessionGrants(), t.Agent.Session.ToolTraceHistory())
+			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held, t.Agent.SessionGrants(), t.Agent.Session.ToolTraceHistory(), t.Agent.Session.TitleReport(t.sessionTitles))
 			if err == nil {
 				t.print(traceNotice(ctx, runtime.GOOS, path) + "\n")
 				return
@@ -48,7 +48,7 @@ func traceNotice(ctx context.Context, platform, path string) string {
 	return "Clipboard copy failed. " + saved
 }
 
-func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace, grants []permissions.Grant, history session.TraceHistory) (string, error) {
+func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace, grants []permissions.Grant, history session.TraceHistory, title session.TitleReport) (string, error) {
 	now := time.Now().UTC()
 	events, dropped := mcp.SignInEvents()
 	latest := make(map[string]string)
@@ -60,6 +60,16 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 	network, problems := networkTraceRows()
 	toolCalls, toolProblems := toolTraceRows(history)
 	problems = append(problems, toolProblems...)
+	if g := title.Generation; g.Status == "failed" || g.Status == "dropped" {
+		p := map[string]string{"type": "problem", "kind": "session_title", "status": g.Status}
+		if g.Reason != "" {
+			p["reason"] = g.Reason
+		}
+		if g.Detail != "" {
+			p["detail"] = g.Detail
+		}
+		problems = append(problems, p)
+	}
 	var interruption map[string]any
 	if stopped := history.Interrupted; stopped != nil {
 		names := make([]string, len(stopped.Completed))
@@ -133,6 +143,11 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 			}{group.kind, review})
 		}
 	}
+	title.Title = maskedTraceSlice(title.Title, 0, len(title.Title), traceSecretSpans(title.Title))
+	rows = append(rows, struct {
+		Type string `json:"type"`
+		session.TitleReport
+	}{"session_title", title})
 	if interruption != nil {
 		rows = append(rows, interruption)
 	}

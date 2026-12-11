@@ -223,6 +223,7 @@ revoked_tokens = []
 gateway_attempts = []
 termination_requests = []
 other_requests, other_replies, other_choices = [], [], []
+title_trace_refused = threading.Event()
 credit_turns = []
 signin_refreshes = []
 signin_requests = []
@@ -948,6 +949,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         # Return an unusable title in workflows that assert the derived session title.
         if "Generate a short title for a conversation" in json.dumps(request) and not request.get("tools"):
             self.mcp_reply(403,b"")
+            if "Read the fixture for the title trace." in json.dumps(request):
+                title_trace_refused.set()
             return
         if self.path == "/v4/ai/language-model":
             if self.headers.get("Authorization") == "Bearer other-fixture":
@@ -10804,6 +10807,45 @@ os.close(t.fd)
 (repo / "gateway-fixture.txt").write_text("native file contents")
 gateway_env = {"GX_HOME": str(tmp / "gateway-turn-state"), "AI_GATEWAY_API_KEY": "native-fixture",
                "VERCEL_OIDC_TOKEN": "", "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{server.server_port if server else 80}"}
+def check_title_trace():
+    start=len(other_requests)
+    state=tmp/"title-trace-profile"
+    state.mkdir()
+    (state/"settings.json").write_text(json.dumps({"session_titles":True}))
+    env=dict(gateway_env,GX_HOME=str(state),TMPDIR=str(state),GX_PROVIDER="gateway",AI_GATEWAY_API_KEY="other-fixture")
+    t=Terminal(model="native-model",flags=("--ask",),extra_env=env,second_http=True)
+    def snapshot():
+        before=set(state.glob("gx-trace-*.jsonl"))
+        t.send(b"/trace")
+        t.expect(b"Review and redact it before sharing.")
+        report,=set(state.glob("gx-trace-*.jsonl"))-before
+        return [json.loads(line) for line in report.read_text().splitlines()]
+    rows=snapshot()
+    idle,=[r for r in rows if r["type"]=="session_title"]
+    assert idle["setting"] and idle["generation"]=={"status":"none"} and "title" not in idle
+    other_replies.extend([
+        [{"type":"tool-call","toolCallId":"fixture-read","toolName":"read_file","input":{"path":"gateway-fixture.txt"}},
+         {"type":"finish","finishReason":{"unified":"tool-calls"}}],
+        [{"type":"text-delta","delta":"Finished title fixture."},{"type":"finish","finishReason":{"unified":"stop"}}]])
+    t.send(b"Read the fixture for the title trace.")
+    t.expect(b"Allow? [y/N]")
+    assert title_trace_refused.wait(5)
+    t.send(b"n")
+    t.expect(b"Finished title fixture.")
+    t.send(b"/rename Debug titles PASSWORD=private-title-fixture")
+    t.expect(b"gx> ")
+    rows=snapshot()
+    record,=[r for r in rows if r["type"]=="session_title"]
+    failure,=[r for r in rows if r["type"]=="problem" and r["kind"]=="session_title"]
+    assert record["title"]=="Debug titles PASSWORD=[redacted]",record
+    generation=record["generation"]
+    assert generation["session"] and generation["model"] and generation["elapsed_ms"]>=0
+    assert (generation["status"],generation["reason"],generation["detail"])==("failed","provider_failure","forbidden"),generation
+    assert failure["reason"]==generation["reason"] and failure["detail"]=="forbidden"
+    t.close()
+    del other_requests[start:], other_choices[start:]
+
+check_title_trace()
 def check_gateway_termination():
     state = tmp / "termination-profile"
     env = dict(gateway_env, GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="termination-fixture",

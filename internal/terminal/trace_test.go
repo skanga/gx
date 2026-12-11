@@ -177,7 +177,7 @@ func TestSavedTraceAttributesCallsAcrossAgents(t *testing.T) {
 	}
 	check := func(s *session.Session) {
 		t.Helper()
-		path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, nil, nil, nil, s.ToolTraceHistory())
+		path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, nil, nil, nil, s.ToolTraceHistory(), s.TitleReport(true))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -316,7 +316,7 @@ func TestTraceGrantScopesAndSearchNames(t *testing.T) {
 	grants := []permissions.Grant{permissions.Offer(dir, &workspace.Action{Call: model.Call{Name: "exa_search"}, Target: "*"}), permissions.Offer(dir, action)}
 	review := agent.ReviewTrace{Tool: "parallel_search"}
 	history := session.TraceHistory{Operations: []session.TraceOperation{{Operation: session.Operation{Call: model.Call{Name: "perplexity_search"}, Status: "error"}}}}
-	path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, []agent.ReviewTrace{review}, nil, grants, history)
+	path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, []agent.ReviewTrace{review}, nil, grants, history, session.TitleReport{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func TestTraceInterruptedTurnAfterResume(t *testing.T) {
 	resumed, err := session.Open(root, repo, true)
 	require(err)
 	defer resumed.Close()
-	path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, nil, nil, nil, resumed.ToolTraceHistory())
+	path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, nil, nil, nil, resumed.ToolTraceHistory(), resumed.TitleReport(true))
 	require(err)
 	defer os.Remove(path)
 	data, err := os.ReadFile(path)

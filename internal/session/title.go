@@ -39,8 +39,72 @@ func (s *Session) CanGenerateTitle() bool {
 	return len(s.state.Messages) == 0 && s.state.Title == ""
 }
 
-// InstallGeneratedTitle preserves a title pinned while the request was running.
-func (s *Session) InstallGeneratedTitle(raw string) error {
+type TitleGeneration struct {
+	Status    string `json:"status"`
+	Session   string `json:"session,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	ElapsedMS *int64 `json:"elapsed_ms,omitempty"`
+	started   time.Time
+}
+
+type TitleReport struct {
+	Setting    bool            `json:"setting"`
+	Title      string          `json:"title,omitempty"`
+	Generation TitleGeneration `json:"generation"`
+}
+
+func (s *Session) TitleReport(enabled bool) TitleReport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := s.titleGeneration
+	switch g.Status {
+	case "":
+		g.Status = "none"
+	case "running":
+		ms := time.Since(g.started).Milliseconds()
+		g.ElapsedMS = &ms
+	}
+	return TitleReport{Setting: enabled, Title: s.state.Title, Generation: g}
+}
+
+func (s *Session) BeginTitleGeneration(model string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.titleGeneration = TitleGeneration{Status: "running", Session: s.id, Model: model, started: time.Now()}
+}
+
+// FinishTitleGeneration records only a classified failure. Provider response
+// bodies and transport error messages can contain private request details.
+func (s *Session) FinishTitleGeneration(raw, reason, detail string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := &s.titleGeneration
+	ms := time.Since(g.started).Milliseconds()
+	g.ElapsedMS = &ms
+	if reason != "" {
+		g.Status, g.Reason, g.Detail = "failed", reason, detail
+		return
+	}
+	title := sanitizeGeneratedTitle(raw)
+	switch {
+	case raw == "":
+		g.Status, g.Reason = "failed", "empty_content"
+	case title == "":
+		g.Status, g.Reason = "failed", "unsanitizable"
+	case s.state.Title != "":
+		g.Status, g.Reason = "dropped", "user_title_present"
+	default:
+		if err := s.saveTitle(title); err != nil {
+			g.Status, g.Reason = "dropped", "install_failed"
+		} else {
+			g.Status = "installed"
+		}
+	}
+}
+
+func sanitizeGeneratedTitle(raw string) string {
 	line, _, _ := strings.Cut(raw, "\n")
 	title := strings.Trim(line, " \t\r\"'`")
 	if len(title) > 60 {
@@ -50,21 +114,16 @@ func (s *Session) InstallGeneratedTitle(raw string) error {
 		}
 		title = title[:end]
 	}
+	if !utf8.ValidString(title) {
+		return ""
+	}
 	title = strings.Trim(strings.Map(func(r rune) rune {
 		if r < 32 || r == 127 {
 			return -1
 		}
 		return r
 	}, title), " \t\"'`")
-	if title == "" || !utf8.ValidString(line) {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.Title != "" {
-		return nil
-	}
-	return s.saveTitle(title)
+	return title
 }
 
 func (s *Session) saveTitle(title string) error {

@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -18,10 +20,13 @@ import (
 )
 
 func TestConfiguredSessionTitle(t *testing.T) {
-	for _, tc := range []string{"generate", "manual rename", "disabled", "override on", "override off", "workspace off", "workspace on", "slow"} {
+	for _, tc := range []string{"generate", "manual rename", "disabled", "override on", "override off", "workspace off", "workspace on", "slow", "unsanitizable", "refused", "editor grace", "editor timeout"} {
 		t.Run(tc, func(t *testing.T) {
 			a, store := newTestAgent(t, "auto")
 			a.Profile = store
+			if strings.HasPrefix(tc, "editor ") {
+				a.HookSurface = "acp"
+			}
 			disabled := tc == "disabled" || tc == "override off" || tc == "workspace off"
 			if tc == "workspace off" || tc == "workspace on" {
 				enabled := tc == "workspace on"
@@ -45,6 +50,8 @@ func TestConfiguredSessionTitle(t *testing.T) {
 			}
 			var calls atomic.Int32
 			started := make(chan struct{})
+			answerSent := make(chan struct{})
+			signalAnswer := sync.OnceFunc(func() { close(answerSent) })
 			c := &provider.Client{Model: "coding", Connection: &profile.ModProvider{Name: "local", Protocol: "openai-chat-completions", BaseURL: "http://localhost/v1", TitleModel: "short"}}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -65,7 +72,24 @@ func TestConfiguredSessionTitle(t *testing.T) {
 					if len(req.Messages) != 2 || req.Messages[0].Role != "system" || req.Messages[1].Role != "user" || len(req.Messages[1].Content) > 2048 || !utf8.ValidString(req.Messages[1].Content) || len(req.Tools) > 0 || req.Limit != 128 {
 						t.Errorf("invalid title request %+v", req)
 					}
+					if got := a.Session.TitleReport(true).Generation; got.Status != "running" || got.Model != "short" || got.ElapsedMS == nil {
+						t.Errorf("unexpected running title: %+v", got)
+					}
 					switch tc {
+					case "editor grace":
+						<-answerSent
+						select {
+						case <-time.After(80 * time.Millisecond):
+						case <-r.Context().Done():
+							return nil, r.Context().Err()
+						}
+					case "editor timeout":
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					case "unsanitizable":
+						return chatReply("  `  ", nil), nil
+					case "refused":
+						return nil, syscall.ECONNREFUSED
 					case "slow":
 						<-r.Context().Done()
 						return nil, r.Context().Err()
@@ -82,6 +106,15 @@ func TestConfiguredSessionTitle(t *testing.T) {
 					case <-ctx.Done():
 						return nil, ctx.Err()
 					}
+					if tc == "refused" || tc == "unsanitizable" {
+						for a.Session.TitleReport(true).Generation.Status == "running" {
+							select {
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							case <-time.After(time.Millisecond):
+							}
+						}
+					}
 					if tc == "generate" || tc == "manual rename" {
 						for a.Session.CurrentTitle() != "Fix renderer crash" && a.Session.CurrentTitle() != "My title" {
 							select {
@@ -92,6 +125,7 @@ func TestConfiguredSessionTitle(t *testing.T) {
 						}
 					}
 				}
+				signalAnswer()
 				return chatReply("answer", nil), nil
 			})}
 			a.Provider = c
@@ -103,11 +137,28 @@ func TestConfiguredSessionTitle(t *testing.T) {
 			switch tc {
 			case "manual rename":
 				want = "My title"
-			case "slow", "disabled", "override off", "workspace off":
+			case "editor timeout", "refused", "unsanitizable", "slow", "disabled", "override off", "workspace off":
 				want = a.Session.CurrentTitle()
 				if !strings.HasPrefix(want, "Fix the renderer ") {
 					t.Fatal(want)
 				}
+			}
+			generation := a.Session.TitleReport(!disabled).Generation
+			wantStatus, wantReason := "installed", ""
+			switch {
+			case disabled:
+				wantStatus = "none"
+			case tc == "slow" || tc == "editor timeout":
+				wantStatus, wantReason = "failed", "cancelled"
+			case tc == "manual rename":
+				wantStatus, wantReason = "dropped", "user_title_present"
+			case tc == "unsanitizable":
+				wantStatus, wantReason = "failed", "unsanitizable"
+			case tc == "refused":
+				wantStatus, wantReason = "failed", "transport_error"
+			}
+			if generation.Status != wantStatus || generation.Reason != wantReason || tc == "refused" && generation.Detail != "ConnectionRefused" || !disabled && (generation.Session != a.Session.ID() || generation.ElapsedMS == nil) {
+				t.Fatalf("title generation %+v", generation)
 			}
 			if err := a.Run(ctx, "second prompt"); err != nil {
 				t.Fatal(err)
