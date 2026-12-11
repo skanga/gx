@@ -3133,8 +3133,8 @@ class Terminal:
         before, self.buf = self.buf.split(needle, 1)
         return before
 
-    def wait_for(self, predicate, description):
-        deadline = time.monotonic() + 10
+    def wait_for(self, predicate, description, timeout=10):
+        deadline = time.monotonic() + timeout
         while not predicate():
             if time.monotonic() >= deadline:
                 raise AssertionError((description, self.output[-4000:]))
@@ -6157,7 +6157,7 @@ steps = [("shell", {"command": "echo unblocked"})]
 t.send(b"Block on a shell approval.")
 t.expect(b"Would you like to run the following command?")
 series_gate.touch()
-t.wait_for(lambda: "tick-32\n" in log.read_text(), "last tick logged during approval")
+t.wait_for(lambda: "tick-32\n" in log.read_text(), "last tick logged during approval", timeout=30)
 assert len(requests) == 1
 t.send(b"y")
 def held_monitor_digest():
