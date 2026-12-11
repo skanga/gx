@@ -46,6 +46,11 @@ func (s *Session) NoteImageFiles(ctx context.Context, history []model.Message) e
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			// Missing legacy snapshots keep their metadata in the transcript.
+			// The provider projects an unavailable image as a text notice.
+			if im.Base64 == "" {
+				continue
+			}
 			path, err := saveImageFile(dir, im)
 			if err != nil {
 				return fmt.Errorf("save image attachment: %w", err)
@@ -107,7 +112,15 @@ func saveImageFile(dir string, img model.Image) (string, error) {
 
 func saveImageBytes(dir string, data []byte) (string, error) {
 	hash := sha256.Sum256(data)
-	path := filepath.Join(dir, hex.EncodeToString(hash[:]))
+	return saveImageBytesAt(filepath.Join(dir, hex.EncodeToString(hash[:])), data, hash)
+}
+
+func saveImageBytesAt(path string, data []byte, hash [sha256.Size]byte) (string, error) {
+	return saveContentFileAt(path, data, hash, 0600)
+}
+
+func saveContentFileAt(path string, data []byte, hash [sha256.Size]byte, mode os.FileMode) (string, error) {
+	dir := filepath.Dir(path)
 	existing, err := openSnapshotFile(path)
 	if err == nil {
 		h := sha256.New()
@@ -129,6 +142,9 @@ func saveImageBytes(dir string, data []byte) (string, error) {
 	}
 	defer os.Remove(tmp.Name())
 	if _, err = tmp.Write(data); err == nil {
+		err = tmp.Chmod(mode)
+	}
+	if err == nil {
 		err = tmp.Sync()
 	}
 	if err = errors.Join(err, tmp.Close()); err != nil {
@@ -140,9 +156,9 @@ func saveImageBytes(dir string, data []byte) (string, error) {
 	return path, filelock.SyncDir(dir)
 }
 
-// attachmentCatalog also assigns IDs to snapshots written before gx stored
+// AttachmentCatalogFor also assigns IDs to snapshots written before gx stored
 // session-wide IDs. History order makes those assignments stable on resume.
-func attachmentCatalog(messages []model.Message) []model.Image {
+func AttachmentCatalogFor(messages []model.Message) []model.Image {
 	var images []model.Image
 	used := map[int]bool{}
 	next := 1
@@ -167,7 +183,7 @@ func attachmentCatalog(messages []model.Message) []model.Image {
 func (s *Session) AttachmentCatalog() []model.Image {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return attachmentCatalog(s.state.Messages)
+	return AttachmentCatalogFor(s.state.Messages)
 }
 
 func (s *Session) NumberAttachments(images []model.Image) []model.Image {
@@ -182,6 +198,7 @@ func (s *Session) numberAttachments(images []model.Image) []model.Image {
 		return nil
 	}
 	messages := append(slices.Clip(s.state.Messages), s.state.PendingSteering...)
-	all := attachmentCatalog(append(messages, model.Message{Role: "user", Images: images}))
+	messages = append(messages, s.state.PendingPrompts...)
+	all := AttachmentCatalogFor(append(messages, model.Message{Role: "user", Images: images}))
 	return all[len(all)-len(images):]
 }

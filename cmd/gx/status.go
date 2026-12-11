@@ -6,11 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime/debug"
-	"slices"
 	"strings"
 	"unicode"
 
+	"gx/internal/acp"
 	"gx/internal/mcp"
 	"gx/internal/profile"
 	"gx/internal/provider"
@@ -19,30 +18,42 @@ import (
 
 const statusUsage = "gx status [--json]"
 
+const creditsUsage = "gx credits [--json]"
+
+const creditsHelp = `gx credits
+
+Show the AI Gateway credit balance
+
+Usage:
+  ` + creditsUsage + `
+
+Options:
+  --json  Emit machine-readable JSON instead of text`
+
 func validateDiagnosticArgs(verb string, args []string) error {
 	usage := statusUsage
-	if verb == "doctor" {
+	flags := []string{"--json"}
+	switch verb {
+	case "models":
+		usage = modelsUsage
+		if len(args) > 0 && args[0] == "ls" {
+			args = args[1:]
+		}
+	case "credits":
+		usage = creditsUsage
+	case "doctor":
 		usage = doctorUsage
+		flags = append(flags, "--fix", "--deep")
+	case "permissions":
+		usage = permissionsUsage
 	}
-	for _, arg := range args {
-		if arg == "--json" || verb == "doctor" && (arg == "--deep" || arg == "--fix") {
-			continue
-		}
-		reason := errors.New("invalid arguments")
-		if strings.HasPrefix(arg, "-") {
-			reason = unknownFlag(arg, strings.Fields(completionFlags[verb]))
-		}
-		if slices.Contains(args, "--json") {
-			return sessionUsageFailure(os.Stdout, true, verb, "InvalidLocalSurfaceArgs", usage, reason)
-		}
-		message := "usage: " + usage
-		if strings.HasPrefix(arg, "-") {
-			message = "gx " + verb + ": " + reason.Error() + "\n" + message
-		}
-		if _, err := fmt.Fprintln(os.Stderr, message); err != nil {
-			return err
-		}
-		return errors.Join(errReported, &usageError{message})
+	options, err := parseCommandArgs(args, flags)
+	if err == nil && len(options.words) != 0 {
+		err = errors.New("invalid arguments")
+	}
+	if err != nil {
+		_, asJSON := options.values["--json"]
+		return sessionUsageFailure(os.Stdout, asJSON, verb, "InvalidLocalSurfaceArgs", usage, err)
 	}
 	return nil
 }
@@ -62,8 +73,8 @@ func statusText(value string) string {
 	return b.String()
 }
 
-func showStatus(storage, mode, effort string, client *provider.Client, newClient func(string) *provider.Client, modelFlag, asJSON bool, out io.Writer) error {
-	cwd, err := os.Getwd()
+func showStatus(storage, mode, effort string, ultra *bool, client *provider.Client, newClient func(string) *provider.Client, modelFlag, asJSON bool, out io.Writer) error {
+	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}
@@ -71,7 +82,7 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 	if err != nil {
 		return err
 	}
-	warnProjectSettings("gx:")
+	warnSettings("gx:", storage)
 	for _, warning := range w.SettingsWarnings {
 		fmt.Fprintln(os.Stderr, "gx:", warning)
 	}
@@ -82,13 +93,15 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 			return err
 		}
 	}
+	if err := client.MissingModel(storage, model); err != nil {
+		return err
+	}
 	data := map[string]any{"kind": "status"}
 	var text strings.Builder
 	field := func(key string, value any) {
 		data[key] = value
 		fmt.Fprintf(&text, "[status] %s=%s\n", key, statusText(fmt.Sprint(value)))
 	}
-	field("model", model)
 	origin := "default"
 	switch {
 	case modelFlag && client.Model != "":
@@ -98,6 +111,8 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 	case model != "":
 		origin = "settings"
 	}
+	model = diagnosticModel(client, model)
+	field("model", model)
 	field("model_origin", origin)
 	if effort == "" {
 		effort = w.DefaultEffort
@@ -106,37 +121,30 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 		effort = "auto"
 	}
 	field("effort", effort)
-	field("model_source", client.Protocol)
-	if endpoint := client.EndpointOrigin(); endpoint != "" {
-		field("provider_endpoint", endpoint)
+	connection := client.Status(newClient)
+	if connection.Name != "" {
+		field("model_source", connection.Name)
 	}
-	revision := ""
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, setting := range info.Settings {
-			if setting.Key == "vcs.revision" {
-				revision = setting.Value[:min(12, len(setting.Value))]
-			}
-		}
+	if connection.Endpoint != "" {
+		field("provider_endpoint", connection.Endpoint)
 	}
-	field("build_revision", revision)
-	auth := client.LocalAuth()
+	build := currentBuild()
+	channel, err := profile.SavedUpdateChannel(storage)
+	if err != nil {
+		return err
+	}
+	if channel == "" {
+		channel = buildChannel
+	}
+	field("update_channel", channel)
+	field("build_channel", buildChannel)
+	field("build_revision", build.Revision[:min(12, len(build.Revision))])
+	auth := connection.Auth
 	field("auth", auth.Source)
-	var connected []string
-	for _, protocol := range []string{"chat", "codex", "gateway"} {
-		state := auth
-		if protocol != client.Protocol {
-			state = newClient(protocol).LocalAuth()
-		}
-		if state.Source == "API key" || state.Source == "Vercel OIDC" || state.Refreshable {
-			connected = append(connected, protocol)
-		}
+	if connection.Name != "" {
+		field("connected_providers", connection.ConnectedLabel)
+		data["connected_providers"] = connection.Connected
 	}
-	display := strings.Join(connected, ", ")
-	if display == "" {
-		display = "none"
-	}
-	field("connected_providers", display)
-	data["connected_providers"] = append([]string{}, connected...)
 	field("auth_refreshable", auth.Refreshable)
 	if auth.Expired {
 		field("auth_expired", true)
@@ -145,11 +153,34 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 		field("auth_help", auth.Help)
 	}
 	field("permission_mode", mode)
-	field("workspace", w.Root)
+	data["mode"] = mode
+	data["modes"] = profile.ModeChoices()
+	data["commands"] = acp.AvailableCommands()
+	field("workspace", w.LaunchDirectory)
+	if inventory, err := profile.LoadHooks(storage, w.LaunchDirectory); err == nil {
+		summary := summarizeHooks(inventory)
+		data["hooks"] = summary
+		fmt.Fprintf(&text, "[status] hooks=%s\n", summary.statusText())
+	} else {
+		data["hooks"] = nil
+		text.WriteString("[status] hooks=unavailable\n")
+	}
 	field("gx_home", storage)
 	field("history_turns", 0)
 	field("session_permission_grants", 0)
 	field("agent_step_limit", w.MaxAgentSteps)
+	requested, err := profile.UltrafastDefault(storage, w.LaunchDirectory)
+	if err != nil {
+		return err
+	}
+	override, err := launchUltrafast(ultra)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "gx: config user: invalid_ultrafast_mode_override;", err)
+	}
+	if override != nil {
+		requested = *override
+	}
+	field("ultrafast_requested", requested)
 	health := mcp.LocalHealth(storage, cwd)
 	data["mcp"] = health
 	if asJSON {
@@ -171,4 +202,16 @@ func showStatus(storage, mode, effort string, client *provider.Client, newClient
 	}
 	_, err = io.WriteString(out, text.String())
 	return err
+}
+
+func diagnosticModel(client *provider.Client, model string) string {
+	if model == "" && client.Connection == nil {
+		switch client.Protocol {
+		case "gateway":
+			model = provider.GatewayDefaultModel
+		case "google":
+			model = provider.GoogleDefaultModel
+		}
+	}
+	return model
 }

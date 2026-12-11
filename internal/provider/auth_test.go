@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gx/internal/gateway"
+	"gx/internal/testutil"
 	"io"
 	"net"
 	"net/http"
@@ -58,7 +60,7 @@ func TestSubscriptionLifecycle(t *testing.T) {
 			}
 			io.WriteString(w, events(`{"type":"response.output_text.delta","delta":"ok"}`, responseEnd))
 		case "/oauth/revoke":
-			if r.FormValue("token") != "refresh3" || r.FormValue("token_type_hint") != "refresh_token" {
+			if (r.FormValue("token") != "refresh3" && r.FormValue("token") != "previous-refresh") || r.FormValue("token_type_hint") != "refresh_token" {
 				t.Error("incorrect revocation")
 			}
 			revocations.Add(1)
@@ -67,9 +69,15 @@ func TestSubscriptionLifecycle(t *testing.T) {
 			w.WriteHeader(404)
 		}
 	}))
-	callback := newPipeListener()
+	callback := testutil.NewPipeListener()
 	browser := pipeClient(t, callback)
 	c := Client{Protocol: "codex", Model: "fixture", issuer: "http://issuer", BaseURL: "http://server", HTTP: client, AuthPath: filepath.Join(t.TempDir(), "gx", "auth.json"), listen: func(string, string) (net.Listener, error) { return callback, nil }}
+	queue := filepath.Join(filepath.Dir(c.AuthPath), "chatgpt-revocations.json")
+	for _, token := range []string{"previous-refresh", "refresh1"} {
+		if _, err := gateway.KeepPendingToken(queue, token); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err := c.Login(ctx, func(raw string) {
@@ -117,19 +125,63 @@ func TestSubscriptionLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn()
-	if err = c.Logout(); err != nil {
+	if _, err = c.Logout(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = os.Stat(c.AuthPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("credentials remain")
 	}
-	if exchanges.Load() != 3 || requests.Load() != 3 || revocations.Load() != 1 {
+	if exchanges.Load() != 3 || requests.Load() != 3 || revocations.Load() != 2 {
 		t.Fatal("unexpected endpoint call count")
 	}
 }
 
+func TestCodexWaitAfterRefreshedLoginRejected(t *testing.T) {
+	var refreshes, requests atomic.Int32
+	client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			refreshes.Add(1)
+			json.NewEncoder(w).Encode(object{"access_token": syntheticToken(2), "expires_in": 3600})
+		case "/responses":
+			n := requests.Add(1)
+			if r.Header.Get("Authorization") != "Bearer "+syntheticToken(n) {
+				t.Error("unexpected token")
+			}
+			if n <= 2 {
+				w.WriteHeader(401)
+				return
+			}
+			io.WriteString(w, events(`{"type":"response.output_text.delta","delta":"resumed"}`, responseEnd))
+		default:
+			t.Errorf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	c := Client{Protocol: "codex", Model: "fixture", issuer: "http://issuer", BaseURL: "http://server", HTTP: client, AuthPath: filepath.Join(t.TempDir(), "auth.json")}
+	cred := credentials{AccessToken: syntheticToken(1), RefreshToken: "r1", AccountID: "fixture-account", ExpiresAt: time.Now().Add(time.Hour)}
+	if err := c.save(cred); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Turn(context.Background(), nil, nil, nil)
+	var wait *SignInExpired
+	if !errors.As(err, &wait) || wait.Provider != "codex" || wait.Fingerprint == "" || c.StoredSubscriptionLoginChanged(wait.Fingerprint, wait.Account) {
+		t.Fatalf("expected wait on refreshed credentials: %v", err)
+	}
+	cred.AccessToken = syntheticToken(3)
+	if err := c.save(cred); err != nil {
+		t.Fatal(err)
+	}
+	if !c.StoredSubscriptionLoginChanged(wait.Fingerprint, wait.Account) {
+		t.Fatal("replacement login did not wake request")
+	}
+	reply, err := c.Turn(context.Background(), nil, nil, nil)
+	if err != nil || reply.Content != "resumed" || refreshes.Load() != 1 || requests.Load() != 3 {
+		t.Fatalf("resume failed: %v, refreshes %d, requests %d", err, refreshes.Load(), requests.Load())
+	}
+}
+
 func TestCancelLogin(t *testing.T) {
-	l := newPipeListener()
+	l := testutil.NewPipeListener()
 	c := Client{AuthPath: filepath.Join(t.TempDir(), "auth.json"), issuer: "http://issuer", listen: func(string, string) (net.Listener, error) { return l, nil }}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -158,6 +210,10 @@ func TestRefreshFailure(t *testing.T) {
 			_, err := c.Turn(context.Background(), nil, nil, nil)
 			if err == nil || strings.Contains(err.Error(), "secret") {
 				t.Fatalf("unexpected error %v", err)
+			}
+			var expired *SignInExpired
+			if errors.As(err, &expired) != (status == 400) || (expired != nil && expired.Account != "account") {
+				t.Fatalf("unexpected recovery for HTTP %d: %v", status, err)
 			}
 			_, err = os.Stat(c.AuthPath)
 			if (status == 400) != errors.Is(err, os.ErrNotExist) {
@@ -210,5 +266,69 @@ func TestConcurrentRejectedToken(t *testing.T) {
 	}
 	if exchanges.Load() != 1 {
 		t.Errorf("rotated %d times", exchanges.Load())
+	}
+}
+
+func TestCodexSessionFileLinks(t *testing.T) {
+	dir := t.TempDir()
+	c := Client{AuthPath: filepath.Join(dir, "auth.json")}
+	if err := c.save(credentials{AccessToken: "fixture", RefreshToken: "refresh", AccountID: "account"}); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "linked")
+	if err := os.Link(c.AuthPath, alias); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	if _, err := c.load(); err == nil {
+		t.Fatal("accepted hard-linked Codex credentials")
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(c.AuthPath, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	c.AuthPath = alias
+	if _, err := c.load(); err == nil {
+		t.Fatal("followed Codex credential symlink")
+	}
+}
+
+func TestCodexLogoutRetriesRevocation(t *testing.T) {
+	var calls atomic.Int32
+	httpClient := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oauth/revoke" || r.FormValue("token") != "old-refresh" || r.FormValue("client_id") != clientID {
+			t.Error("unexpected revocation request")
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	dir := t.TempDir()
+	c := Client{AuthPath: filepath.Join(dir, "codex-auth.json"), HTTP: httpClient, issuer: "http://issuer"}
+	if err := c.save(credentials{AccountID: "fixture", AccessToken: "old-access", RefreshToken: "old-refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := c.Logout()
+	if err != nil || !first.Deleted || !first.Unconfirmed || !first.RetryKept {
+		t.Fatalf("failed revocation: %+v, %v", first, err)
+	}
+	queue := filepath.Join(dir, "chatgpt-revocations.json")
+	info, err := os.Stat(queue)
+	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("private queue: %v, %v", info, err)
+	}
+	if _, err := os.Stat(c.AuthPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("login still present", err)
+	}
+	second, err := c.Logout()
+	if err != nil || second.Deleted || second.Unconfirmed || calls.Load() != 2 {
+		t.Fatalf("retried revocation: %+v, %v", second, err)
+	}
+	if _, err := os.Stat(queue); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("queue still present", err)
 	}
 }

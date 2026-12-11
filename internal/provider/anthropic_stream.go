@@ -14,6 +14,7 @@ import (
 
 type anthropicBlock struct {
 	kind, id, name, initial string
+	initialSize             int
 	closed                  bool
 	data, signature         strings.Builder
 }
@@ -42,6 +43,7 @@ type anthropicEvent struct {
 }
 
 type anthropicReader struct {
+	capture                                     *visionCapture
 	progress                                    streamProgress
 	generationID, requestedModel, responseModel string
 	format                                      *ResponseFormat
@@ -55,13 +57,12 @@ type anthropicReader struct {
 }
 
 func readAnthropic(body io.Reader, emit func(string), allowTools bool) (model.Message, error) {
-	return readAnthropicReply(body, emit, allowTools, nil, "", nil)
+	return readAnthropicReply(body, emit, allowTools, nil, "", nil, nil, nil)
 }
 
-func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string, report model.StreamProgress) (model.Message, error) {
-	reader := newEventReader(body)
-	reader.eventLimit, reader.streamLimit = 1<<20, 32<<20
-	state := anthropicReader{progress: streamProgress{report: report}, requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
+func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string, report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
+	reader := newEventReader(body, "anthropic")
+	state := anthropicReader{capture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
 	for count := 0; count < 100000; count++ {
 		data, err := reader.next()
 		if err == io.EOF {
@@ -81,10 +82,10 @@ func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, form
 			return model.Message{}, err
 		}
 		if event.Type == "message_stop" {
-			return state.finish()
+			return state.finish(prior)
 		}
 	}
-	return model.Message{}, errors.New("too many Anthropic stream events")
+	return model.Message{}, StreamDecodeError("TooManyEvents")
 }
 
 func (s *anthropicReader) accept(e anthropicEvent) error {
@@ -170,10 +171,10 @@ func (s *anthropicReader) accept(e anthropicEvent) error {
 		if s.format != nil {
 			limit = 8 << 20
 		}
-		if b.kind != "tool_use" || d.Partial == nil || b.data.Len()+len(*d.Partial) > limit {
+		if b.kind != "tool_use" || d.Partial == nil || (s.capture == nil && b.data.Len()+len(*d.Partial) > limit) {
 			return errInvalid
 		}
-		b.data.WriteString(*d.Partial)
+		b.data.WriteString(s.capture.prefix(*d.Partial))
 		s.progress.add(&s.progress.arguments, *d.Partial)
 	case "thinking_delta", "signature_delta":
 		if b.kind != "thinking" {
@@ -201,6 +202,7 @@ func (s *anthropicReader) startBlock(e anthropicEvent) error {
 	case "text":
 		return s.appendText(v.Text)
 	case "tool_use":
+		s.progress.started()
 		if s.format != nil {
 			if v.Name != s.format.Name || s.calls != 0 {
 				return errInvalid
@@ -209,10 +211,19 @@ func (s *anthropicReader) startBlock(e anthropicEvent) error {
 			return errInvalid
 		}
 		s.calls++
+		if s.capture != nil {
+			// Structured tool input supersedes any text preface.
+			s.capture.observed = 0
+			s.text.Reset()
+		}
 		b.id, b.name = v.ID, v.Name
 		if len(v.Input) > 0 {
 			if v.Input[0] != '{' {
 				return errInvalid
+			}
+			b.initialSize = len(v.Input)
+			if s.capture != nil {
+				v.Input = v.Input[:min(len(v.Input), s.capture.capacity)]
 			}
 			b.initial = string(v.Input)
 		}
@@ -231,10 +242,13 @@ func (s *anthropicReader) startBlock(e anthropicEvent) error {
 }
 
 func (s *anthropicReader) appendText(text string) error {
-	if len(text)+s.text.Len() > 8<<20 {
+	if s.capture != nil && s.calls != 0 {
+		return nil
+	}
+	if s.capture == nil && len(text)+s.text.Len() > 8<<20 {
 		return errInvalid
 	}
-	s.text.WriteString(text)
+	s.text.WriteString(s.capture.prefix(text))
 	if text != "" && s.emit != nil && s.format == nil {
 		s.emit(text)
 	}
@@ -275,7 +289,7 @@ func (s *anthropicReader) updateUsage(fields map[string]json.RawMessage) error {
 	return nil
 }
 
-func (s *anthropicReader) finish() (model.Message, error) {
+func (s *anthropicReader) finish(prior *gatewayCallIDs) (model.Message, error) {
 	switch s.stop {
 	case "tool_use", "end_turn", "stop_sequence":
 		if s.stop == "tool_use" && s.calls == 0 || s.format == nil && s.stop != "tool_use" && s.calls > 0 {
@@ -311,6 +325,12 @@ func (s *anthropicReader) finish() (model.Message, error) {
 				args = "{}"
 			}
 			if s.format != nil {
+				if b.data.Len() == 0 {
+					args = s.capture.prefix(args)
+					if s.capture != nil && b.initialSize > len(args) {
+						s.capture.observed = b.initialSize
+					}
+				}
 				m.Content = args
 				continue
 			}
@@ -329,7 +349,7 @@ func (s *anthropicReader) finish() (model.Message, error) {
 			m.Anthropic.Blocks = append(m.Anthropic.Blocks, model.ThinkingBlock{Redacted: b.kind == "redacted_thinking", Text: b.data.String(), Signature: b.signature.String()})
 		}
 	}
-	assignReplyCallIDs(m.Calls)
+	assignReplyCallIDs(m.Calls, prior)
 	u := s.usage
 	if u.Input != nil || u.CacheRead != nil || u.CacheWrite != nil {
 		total := int64(0)

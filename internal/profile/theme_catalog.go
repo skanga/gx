@@ -3,6 +3,7 @@ package profile
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"gx/internal/safepath"
+	"gx/internal/syntax"
 )
 
 type ThemeOption struct {
@@ -29,13 +31,22 @@ var standardThemes = []ThemeOption{
 	{Name: "beige", Description: "cream, brown, and olive, like a beige PC"},
 }
 
+// BuiltinThemeNames lists choices that do not require reading a profile.
+func BuiltinThemeNames() []string {
+	names := make([]string, 0, len(standardThemes))
+	for _, theme := range standardThemes {
+		names = append(names, theme.Name)
+	}
+	return names
+}
+
 func themeFileName(file string) (string, bool) {
 	name, ok := strings.CutSuffix(file, ".json")
 	if !ok || !themeName.MatchString(name) || !filepath.IsLocal(name) || name == "." {
 		return "", false
 	}
 	switch strings.ToLower(name) {
-	case "off", "fx", "light", "dark", "fx-light", "fx-dark":
+	case "off", "fx", "light", "dark":
 		return "", false
 	}
 	return name, true
@@ -158,35 +169,58 @@ func ThemeChoices(options []ThemeOption) string {
 	return strings.Join(names[:len(names)-1], ", ") + ", or " + names[len(names)-1]
 }
 
+// ThemeSelection holds the exact palette validated for the caller's background.
+type ThemeSelection struct {
+	Name      string
+	Palette   syntax.Palette
+	Files     ThemeFiles
+	OtherMode bool
+}
+
+func SelectTheme(storage, name string, background *bool) (ThemeSelection, error) {
+	switch strings.ToLower(name) {
+	case "off", "fx", "light", "dark":
+		name = strings.ToLower(name)
+	case "":
+		return ThemeSelection{}, fs.ErrNotExist
+	}
+	selected := ThemeSelection{Name: name}
+	palette, err := resolvePalette(storage, name, true, background, &selected.Files)
+	selected.Palette = palette
+	selected.OtherMode = errors.Is(err, errThemeOtherMode)
+	if selected.OtherMode {
+		err = nil
+	}
+	return selected, err
+}
+
 func SetTheme(storage, name string) (string, bool, error) {
+	var selected ThemeSelection
 	if name != "" {
-		switch strings.ToLower(name) {
-		case "off", "fx", "light", "dark":
-			name = strings.ToLower(name)
+		dark := false
+		var err error
+		selected, err = SelectTheme(storage, name, &dark)
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, fmt.Errorf("invalid value for theme: %s (use %s)", name, ThemeChoices(ThemeCatalog(storage)))
 		}
-		options := ThemeCatalog(storage)
-		found := false
-		for _, item := range options {
-			if item.Name == name {
-				if item.Invalid {
-					return "", false, fmt.Errorf("theme %s: %s", name, item.Description)
-				}
-				found = true
-				break
-			}
-		}
-		if !found {
-			return "", false, fmt.Errorf("no theme named %q; choose %s", name, ThemeChoices(options))
+		if err != nil {
+			return "", false, fmt.Errorf("invalid value for theme: %s (%w; fix the file, or use another theme)", name, err)
 		}
 	}
-	changed, err := editSettings(storage, nil, name != "", func(settings map[string]any) (bool, error) {
+	changed, err := selected.Save(storage)
+	return selected.Name, changed, err
+}
+
+func (theme ThemeSelection) Save(storage string) (bool, error) {
+	name := theme.Name
+	return editSettings(storage, nil, name != "", func(settings map[string]any) (bool, error) {
+		cleared := removeWorkspaceOverrides("theme", settings)
 		old, exists := settings["theme"]
 		if name == "" {
 			delete(settings, "theme")
-			return exists, nil
+			return exists || cleared, nil
 		}
 		settings["theme"] = name
-		return old != name, nil
+		return old != name || cleared, nil
 	})
-	return name, changed, err
 }

@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !js
 
 package terminal
 
@@ -25,7 +25,7 @@ func splitThemeReplies(data []byte) (light *bool, fenced bool, pending []byte) {
 		} else {
 			body := bytes.TrimSuffix(bytes.TrimSuffix(reply[2:], []byte("\x07")), []byte("\x1b\\"))
 			if value, ok := backgroundReply(string(body)); ok {
-				light = &value
+				light = &value.light
 			}
 		}
 		return nil
@@ -80,7 +80,7 @@ func ProbePromptBackground(ctx context.Context, in *os.File, out io.Writer) (lig
 			break
 		}
 	}
-	next := terminalPromptReader(in, pending)
+	next := terminalPromptReader(in, pending, 0)
 	if fenced {
 		return light, next, nil
 	}

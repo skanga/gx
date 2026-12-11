@@ -9,13 +9,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"gx/internal/filelock"
 	"gx/internal/mcpbridge"
+	"gx/internal/model"
 )
 
 var mcpCallSlots = make(chan struct{}, 16)
@@ -43,9 +46,18 @@ func reserveMCPCall(ctx context.Context) error {
 	}
 }
 
+// ShellOutputObserver receives raw writes from jobs launched during a turn.
+// Jobs may outlive the turn. Close detaches their editor output.
+type ShellOutputObserver interface {
+	WriteOutput(callID string, stderr bool, data []byte)
+	FinishOutput(callID string)
+	Close()
+}
+
 // ShellSteering belongs to a single turn. Only newly started jobs that yield
 // for steering follow that turn's cancellation.
 type ShellSteering struct {
+	Output   ShellOutputObserver
 	review   sync.Mutex // Serializes approval prompts and MCP catalog access.
 	Call     func(context.Context, string, string) mcpbridge.Reply
 	Lookup   func(string, string) (string, error)
@@ -82,14 +94,29 @@ func (s *ShellSteering) StopDetached() {
 
 // Jobs belong to the active conversation. Closing it reaps all captured commands.
 type shellJobs struct {
+	closing  chan struct{}
 	mu       sync.Mutex
 	entries  map[string]*shellJob
 	finished []*shellJob
 }
+
+type shellInput interface {
+	io.Writer
+	SetWriteDeadline(time.Time) error
+}
+
 type shellJob struct {
+	monitoring                bool
+	endNotice                 string
+	timeoutBudget             time.Duration
+	stopGrace                 time.Duration
+	observer                  ShellOutputObserver
+	callID                    string
+	stdoutBytes, stderrBytes  int64
 	ctx                       context.Context
 	bridge                    *mcpbridge.Bridge
 	id, target, launchCommand string
+	owner                     string
 	reviewTail                []byte
 	reviewOutputOmitted       bool
 	cancel                    context.CancelFunc
@@ -97,9 +124,10 @@ type shellJob struct {
 	started                   chan struct{}
 	process                   *os.Process
 	stopped                   bool
+	forceStopped              bool
 	yielded                   bool
 	tty                       bool
-	input                     *os.File
+	input                     shellInput
 	writeMu                   sync.Mutex
 	mu                        sync.Mutex
 	output                    shellOutput
@@ -118,9 +146,23 @@ type shellJob struct {
 	err                       error
 }
 
-func (j *shellJob) Write(p []byte) (int, error) {
+func (j *shellJob) Write(p []byte) (int, error) { return j.writeOutput(p, false) }
+
+type shellStderr struct{ job *shellJob }
+
+func (w shellStderr) Write(p []byte) (int, error) { return w.job.writeOutput(p, true) }
+
+func (j *shellJob) writeOutput(p []byte, stderr bool) (int, error) {
+	if j.observer != nil && len(p) > 0 {
+		j.observer.WriteOutput(j.callID, stderr, p)
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if stderr {
+		j.stderrBytes += int64(len(p))
+	} else {
+		j.stdoutBytes += int64(len(p))
+	}
 	if len(p) > 0 {
 		if j.tty {
 			const limit = 2048
@@ -215,15 +257,23 @@ func (a *Action) ReviewReceiver() *ShellReceiver {
 }
 
 func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
+	j, err := s.launch(ctx, a, false)
+	if err != nil {
+		return "", err
+	}
+	return s.collect(ctx, a, j, nil, true)
+}
+
+func (s *shellJobs) launch(ctx context.Context, a *Action, monitoring bool) (*shellJob, error) {
 	var key [16]byte
 	if _, err := rand.Read(key[:]); err != nil {
-		return "", err
+		return nil, err
 	}
 	// The command outlives the individual tool call once it yields. Preserve
 	// any configured outer deadline for the lifetime of the child.
 	parent := context.WithoutCancel(ctx)
 	deadline, hasDeadline := ctx.Deadline()
-	if timeout := a.shell.Timeout; timeout > 0 {
+	if timeout := a.shell.Timeout; timeout > 0 || (!monitoring && !a.shell.TTY && a.workspace.DefaultShellTimeout != nil) {
 		if d := time.Now().Add(timeout); !hasDeadline || d.Before(deadline) {
 			deadline, hasDeadline = d, true
 		}
@@ -235,22 +285,38 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 	} else {
 		child, cancel = context.WithCancel(parent)
 	}
-	j := &shellJob{ctx: child, id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, launchCommand: a.shell.Command, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
-	if a.workspace.ShellSteering != nil && a.workspace.ShellSteering.Lookup != nil && len(a.direct) == 0 {
+	j := &shellJob{ctx: child, owner: a.workspace.ShellOwner, id: "shell-" + base64.RawURLEncoding.EncodeToString(key[:]), launched: time.Now(), target: a.Target, launchCommand: a.shell.Command, newReplay: a.workspace.NewShellReplay, tty: a.shell.TTY, cancel: cancel, done: make(chan struct{}), started: make(chan struct{})}
+	if monitoring {
+		j.monitoring = true
+		j.output.limit = 1 << 20
+		j.newReplay = nil
+	}
+	if a.providerLaunch != nil {
+		j.stopGrace = time.Duration(a.workspace.sandbox.GraceMS) * time.Millisecond
+		j.timeoutBudget = a.shell.Timeout
+	}
+	if steering := a.workspace.ShellSteering; steering != nil {
+		j.observer, j.callID = steering.Output, a.Call.ID
+	}
+	if !monitoring && a.workspace.ShellSteering != nil && a.workspace.ShellSteering.Lookup != nil && a.providerLaunch == nil && len(a.direct) == 0 {
 		var err error
 		j.bridge, err = mcpbridge.New()
 		if err != nil {
 			cancel()
-			return "", err
+			return nil, err
 		}
 	}
 	j.quietLimit = quietLimit()
 	s.mu.Lock()
-	if len(s.entries) >= 64 {
+	if s.closing != nil || len(s.entries) >= 64 {
+		closing := s.closing != nil
 		s.mu.Unlock()
 		cancel()
 		j.bridge.Close()
-		return "", errors.New("shell session limit reached; collect or stop a previous command")
+		if closing {
+			return nil, errors.New("the shell session is closing")
+		}
+		return nil, errors.New("shell session limit reached; collect or stop a previous command")
 	}
 	if s.entries == nil {
 		s.entries = make(map[string]*shellJob)
@@ -265,6 +331,9 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		defer j.bridge.Close()
 		defer cancel()
 		j.code, j.err = a.runTo(child, j)
+		if j.observer != nil {
+			j.observer.FinishOutput(j.callID)
+		}
 		j.duration = time.Since(j.launched)
 		j.mu.Lock()
 		if j.baselineTimer != nil {
@@ -273,20 +342,7 @@ func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
 		}
 		j.mu.Unlock()
 	}()
-	result, err := s.collect(ctx, j, a.shell.Yield, nil, a.workspace.ShellSteering, true)
-	if ctx.Err() != nil {
-		cancel()
-		<-j.done
-		j.discardReplay()
-		s.remove(j.id)
-		return "", ctx.Err()
-	}
-	return result, err
-}
-func (s *shellJobs) remove(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.entries, id)
+	return j, nil
 }
 
 // Remember terminal outcomes for subsequent polls without consuming live job slots.
@@ -307,8 +363,44 @@ func (s *shellJobs) retire(j *shellJob) {
 	s.finished = append(s.finished, j)
 }
 
+// RunningShellJobs reports whether ending the host would stop a command.
+func (w *Workspace) RunningShellJobs() bool {
+	if w == nil || w.jobs == nil {
+		return false
+	}
+	w.jobs.mu.Lock()
+	defer w.jobs.mu.Unlock()
+	return len(w.jobs.entries) != 0
+}
+
+// ShellJobsBlockRestart allows an update to stop monitors. Their session
+// record lets the resumed agent decide which commands it still needs.
+func (w *Workspace) ShellJobsBlockRestart() bool {
+	if w == nil || w.jobs == nil {
+		return false
+	}
+	w.jobs.mu.Lock()
+	defer w.jobs.mu.Unlock()
+	for _, j := range w.jobs.entries {
+		if !j.monitoring {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *Workspace) HasShellJob(id string) bool {
 	return w != nil && w.jobs != nil && w.jobs.get(id) != nil
+}
+
+// ShellLaunchCommand returns the command that started a session owned by this agent.
+func (w *Workspace) ShellLaunchCommand(id, owner string) string {
+	if w.jobs != nil {
+		if j := w.jobs.get(id); j != nil && j.owner == owner {
+			return j.launchCommand
+		}
+	}
+	return ""
 }
 
 type UnknownShellSession struct{ ID string }
@@ -325,10 +417,19 @@ func (j *shellJob) stop(ctx context.Context, force bool) error {
 		default:
 		}
 		j.mu.Lock()
+		if force && !j.forceStopped && j.stopGrace > 0 {
+			j.forceStopped = true
+			j.endNotice = "gx: force stop: the remote command may still run in the sandbox"
+		}
 		j.stopped = true
+		process := j.process
 		j.mu.Unlock()
-		if !force && terminateShell(j.process) == nil {
-			timer := time.NewTimer(700 * time.Millisecond)
+		if !force && terminateShell(process) == nil {
+			grace := j.stopGrace
+			if grace == 0 {
+				grace = 700 * time.Millisecond
+			}
+			timer := time.NewTimer(grace)
 			select {
 			case <-j.done:
 			case <-timer.C:
@@ -344,10 +445,14 @@ func (j *shellJob) stop(ctx context.Context, force bool) error {
 	return nil
 }
 
-func (s *shellJobs) control(ctx context.Context, req ShellRun, steering *ShellSteering) (string, error) {
+func (s *shellJobs) control(ctx context.Context, a *Action) (string, error) {
+	req := a.shell
 	j := s.get(req.SessionID)
 	if j == nil {
 		return "", errors.New("shell session no longer exists")
+	}
+	if j.monitoring {
+		return "", fmt.Errorf("%s is a monitor. Its output arrives as messages. Read the output_file named in a message for the log. Use the monitor tool with action=stop and id=%s to end it.", j.id, j.id)
 	}
 	if req.Action == "stop" {
 		if err := j.stop(ctx, req.Force); err != nil {
@@ -377,9 +482,11 @@ func (s *shellJobs) control(ctx context.Context, req ShellRun, steering *ShellSt
 		}
 		accepted = &n
 	}
-	return s.collect(ctx, j, req.Yield, accepted, steering, false)
+	return s.collect(ctx, a, j, accepted, false)
 }
-func (s *shellJobs) collect(ctx context.Context, j *shellJob, wait time.Duration, accepted *int, steering *ShellSteering, started bool) (string, error) {
+func (s *shellJobs) collect(ctx context.Context, a *Action, j *shellJob, accepted *int, started bool) (string, error) {
+	wait, steering := a.shell.Yield, a.workspace.ShellSteering
+	a.CommandResult, a.CommandFailed = nil, false
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	var grace <-chan time.Time
@@ -451,11 +558,31 @@ waiting:
 		<-finished
 		pending--
 	}
-	if err := ctx.Err(); err != nil {
-		return "", err
+	cancelErr := ctx.Err()
+	if cancelErr != nil {
+		if !started {
+			return "", cancelErr
+		}
+		if cancelErr == context.Canceled && j.stopGrace > 0 {
+			// Give the provider time to stop its remote command after an interrupt.
+			_ = j.stop(context.WithoutCancel(ctx), false)
+		} else {
+			j.cancel()
+			<-j.done
+		}
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if cancelErr != nil {
+		if j.output.total == 0 {
+			s.retire(j)
+			j.finishReplay(false)
+			return "", cancelErr
+		}
+		if j.replay == nil && j.newReplay != nil && j.replayErr == nil {
+			j.beginReplay(j.output.text())
+		}
+	}
 	result := struct {
 		State           string  `json:"state"`
 		ID              *string `json:"session_id"`
@@ -477,6 +604,7 @@ waiting:
 		Quiet           *int64  `json:"quiet_ms,omitempty"`
 		SteeringNotice  string  `json:"steering_notice,omitempty"`
 		QuietNotice     string  `json:"quiet_notice,omitempty"`
+		Notice          string  `json:"notice,omitempty"`
 		Running         *int64  `json:"running_ms,omitempty"`
 	}{Backend: "captured", Persistence: "process", Accepted: accepted, Output: j.output.text(), Truncated: j.output.total > outputLimit}
 	if safe, escaped := shellDisplay(result.Output); escaped {
@@ -496,15 +624,33 @@ waiting:
 		result.State = "completed"
 		ms := j.duration.Milliseconds()
 		result.Duration = &ms
-		if j.code >= 0 {
-			result.Code = &j.code
+		if code := j.code; code >= 0 {
+			result.Code = &code
 		}
 		result.Signal = j.signal
+		meta := &model.CommandResult{Kind: "command", Command: j.launchCommand, Cwd: j.target, ExitCode: result.Code,
+			DurationMS: ms, StdoutBytes: j.stdoutBytes, StderrBytes: j.stderrBytes, Truncated: result.Truncated,
+			TimedOut: errors.Is(j.err, context.DeadlineExceeded), OutputIncomplete: errors.Is(j.err, exec.ErrWaitDelay)}
+		if signal := j.signal; signal != 0 {
+			meta.Signal = &signal
+		}
+		meta.Indeterminate = j.process != nil && j.code < 0 && j.signal == 0 && j.err != nil
+		if j.process != nil || j.code >= 0 {
+			a.CommandResult = meta
+			a.CommandFailed = meta.Indeterminate || a.shell.Action != "stop" &&
+				(meta.OutputIncomplete || meta.TimedOut || j.stopped || j.signal != 0 || j.code > 0)
+		}
 		switch {
+		case cancelErr != nil:
+			result.State, result.Error = "stopped", cancelErr.Error()
 		case j.stopped || errors.Is(j.err, context.Canceled):
 			result.State = "stopped"
-		case j.tty && errors.Is(j.err, context.DeadlineExceeded):
+		case (j.tty || j.stopGrace > 0) && errors.Is(j.err, context.DeadlineExceeded):
 			result.Error = "TimeoutExpired"
+			if j.timeoutBudget > 0 {
+				j.endNotice = fmt.Sprintf("gx: timed out after %d ms", j.timeoutBudget.Milliseconds())
+				j.timeoutBudget = 0
+			}
 		case j.err != nil:
 			j.finishReplay(false)
 			return result.Output, j.err
@@ -535,31 +681,101 @@ waiting:
 	}
 	handle, replayErr := j.finishReplay(true)
 	result.FullOutput = handle
+	if a.CommandResult != nil && handle != "" {
+		a.CommandResult.OutputFile = &handle
+	}
 	if replayErr != nil {
 		result.ReplayError = "Exact output could not be saved: " + replayErr.Error()
+	}
+	if started {
+		result.Notice = a.placementNotice
+		if a.providerLaunch == nil {
+			if startup := startupCache.takeResultNotice(); startup != "" {
+				if result.Notice != "" {
+					result.Notice += "\n"
+				}
+				result.Notice += startup
+			}
+		}
+	}
+	if j.endNotice != "" {
+		result.Notice = strings.TrimPrefix(result.Notice+"\n"+j.endNotice, "\n")
+		j.endNotice = ""
 	}
 	raw, err := json.Marshal(result)
 	j.delivered = j.delivered || j.output.total > 0
 	j.output = shellOutput{}
-	return string(raw), err
+	if err != nil {
+		return "", err
+	}
+	return string(raw), cancelErr
 }
-func (w *Workspace) CloseShellJobs() {
+
+// RebindShellReplays keeps live commands writing into the open session's replay store.
+func (w *Workspace) RebindShellReplays(create func() (*os.File, error)) {
+	if w == nil || w.jobs == nil {
+		return
+	}
+	w.jobs.mu.Lock()
+	jobs := make([]*shellJob, 0, len(w.jobs.entries))
+	for _, j := range w.jobs.entries {
+		if !j.monitoring {
+			jobs = append(jobs, j)
+		}
+	}
+	w.jobs.mu.Unlock()
+	for _, j := range jobs {
+		j.mu.Lock()
+		j.newReplay = create
+		j.mu.Unlock()
+	}
+}
+
+// CloseShellJobs gives each command a chance to stop before releasing its session.
+func (w *Workspace) CloseShellJobs() { w.closeShellJobs(false) }
+
+// TerminateShellJobs reaps commands immediately when the host process exits.
+func (w *Workspace) TerminateShellJobs() { w.closeShellJobs(true) }
+
+func (w *Workspace) closeShellJobs(force bool) {
 	if w == nil || w.jobs == nil {
 		return
 	}
 	s := w.jobs
 	s.mu.Lock()
+	if s.closing != nil {
+		done := s.closing
+		s.mu.Unlock()
+		<-done
+		return
+	}
+	s.closing = make(chan struct{})
+	defer close(s.closing)
 	jobs := s.entries
 	s.entries = nil
 	s.finished = nil
 	s.mu.Unlock()
+	var stopped sync.WaitGroup
 	for _, j := range jobs {
-		j.cancel()
+		stopped.Add(1)
+		go func() {
+			defer stopped.Done()
+			if !force {
+				select {
+				case <-j.started:
+					_ = j.stop(context.Background(), false)
+				default:
+					// Cancel startup work before it launches a process.
+					j.cancel()
+				}
+			} else {
+				j.cancel()
+			}
+			<-j.done
+			j.discardReplay()
+		}()
 	}
-	for _, j := range jobs {
-		<-j.done
-		j.discardReplay()
-	}
+	stopped.Wait()
 }
 
 func (j *shellJob) writeInput(ctx context.Context, chars string) (int, error) {
@@ -574,7 +790,7 @@ func (j *shellJob) writeInput(ctx context.Context, chars string) (int, error) {
 	}
 	interrupted := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { j.input.SetWriteDeadline(time.Now()); close(interrupted) })
-	n, err := j.input.WriteString(chars)
+	n, err := j.input.Write([]byte(chars))
 	if !stop() {
 		<-interrupted
 	}

@@ -11,13 +11,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"gx/internal/filelock"
 	"gx/internal/model"
 	"gx/internal/session"
 )
 
 var errReported = errors.New("command failed")
-
-const sessionUsage = "gx session <last|id>|--id <id> [--tail <1-1000>] [--json]\ngx session resume [last|id|folder]\ngx session fork <last|id>|--id <id> [--json]\ngx session recover <id>|--id <id> [--json]"
 
 type sessionTarget struct {
 	id               string
@@ -27,7 +26,7 @@ type sessionTarget struct {
 
 func sessionCommand(storage string, args []string, out io.Writer) error {
 	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
-		_, err := fmt.Fprintln(out, sessionUsage)
+		_, err := fmt.Fprintln(out, sessionGuide)
 		return err
 	}
 	forking := len(args) > 0 && args[0] == "fork"
@@ -48,11 +47,13 @@ func sessionCommand(storage string, args []string, out io.Writer) error {
 		}
 		return sessionUsageFailure(out, target.asJSON, "session", code, sessionUsage, err)
 	}
-	dir, err := os.Getwd()
+	if err := session.CheckStorage(storage); err != nil {
+		return sessionLookupError(out, target.asJSON, "session", err)
+	}
+	repo, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}
-	repo := repositoryRoot(dir)
 	if recovering {
 		return recoverSession(storage, repo, target, out)
 	}
@@ -65,10 +66,11 @@ func sessionCommand(storage string, args []string, out io.Writer) error {
 func sessionUsageFailure(out io.Writer, asJSON bool, kind, code, usage string, reason error) error {
 	problem := &usageError{reason.Error()}
 	if !asJSON {
-		if problem.Error() == "invalid arguments" {
-			return &usageError{"usage: " + usage}
+		if reason.Error() != "invalid arguments" {
+			fmt.Fprintf(os.Stderr, "gx %s: %s\n", kind, reason)
 		}
-		return problem
+		fmt.Fprintln(os.Stderr, "usage:", usage)
+		return errors.Join(errReported, problem)
 	}
 	if e := json.NewEncoder(out).Encode(map[string]string{"kind": kind, "error": reason.Error(), "code": code}); e != nil {
 		return e
@@ -80,15 +82,20 @@ type parsedSessionArgs struct {
 	values      map[string]string
 	words       []string
 	tail, limit int
+	pagingFlag  string
 }
 
 // Read through the argument list after a bad flag so a later --json still
 // selects the diagnostic stream. A flag value and words after -- are literal.
 func sessionArgs(args []string, command string) (parsedSessionArgs, error) {
+	return parseCommandArgs(args, strings.Fields(completionFlags[command]))
+}
+
+func parseCommandArgs(args, allowed []string) (parsedSessionArgs, error) {
 	options := parsedSessionArgs{values: make(map[string]string), limit: 100}
 
-	var issue error
-	allowed := strings.Fields(completionFlags[command])
+	var issue, valueError error
+	badCursor := false
 	for i := 0; i < len(args); i++ {
 		word := args[i]
 		if word == "--" {
@@ -107,7 +114,7 @@ func sessionArgs(args []string, command string) (parsedSessionArgs, error) {
 			continue
 		}
 		switch key {
-		case "--id", "--tail", "--limit", "--cursor":
+		case "--id", "--tail", "--limit", "--cursor", "--period":
 			if !attached {
 				i++
 				if i == len(args) {
@@ -127,22 +134,42 @@ func sessionArgs(args []string, command string) (parsedSessionArgs, error) {
 			}
 		}
 		options.values[key] = value
-		if issue == nil {
+		if options.pagingFlag == "" && (key == "--cursor" || key == "--limit") {
+			options.pagingFlag = key
+		}
+		if valueError == nil {
 			switch key {
+			case "--period":
+				if value != "today" && value != "7d" && value != "month" {
+					valueError = errors.New("invalid arguments")
+				}
 			case "--tail":
-				options.tail, issue = sessionCount(key, value, 1000)
+				options.tail, valueError = sessionCount(key, value, 1000)
 			case "--limit":
-				options.limit, issue = sessionCount(key, value, 100)
+				options.limit, valueError = sessionCount(key, value, 100)
+			case "--cursor":
+				if _, _, err := session.ParseCursor(value); err != nil {
+					badCursor = true
+				}
 			}
 		}
 	}
-	return options, issue
+	if issue != nil {
+		return options, issue
+	}
+	if valueError != nil {
+		return options, valueError
+	}
+	if badCursor {
+		return options, errors.New("invalid arguments")
+	}
+	return options, nil
 }
 
 func sessionCount(key, value string, max int) (int, error) {
 	n, err := strconv.ParseUint(strings.ReplaceAll(value, "_", ""), 10, 16)
 	if err != nil || n < 1 || n > uint64(max) || strings.HasPrefix(value, "_") || strings.HasSuffix(value, "_") {
-		return 0, fmt.Errorf("%s takes a whole number from 1 to %d, not %s", key, max, tableText(value))
+		return 0, fmt.Errorf("%s takes a whole number from 1 to %d, not %s", key, max, transcriptLabel(value))
 	}
 	return int(n), nil
 }
@@ -184,14 +211,15 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 		detail, err = session.Inspect(storage, repo, id, target.tail)
 	}
 	if err != nil {
-		return sessionLookupError(out, target.asJSON, err)
+		return sessionLookupError(out, target.asJSON, "session", err)
 	}
 	if target.asJSON {
 		if summaryOnly {
+			type summaryFields session.Summary
 			return json.NewEncoder(out).Encode(struct {
 				Kind string `json:"kind"`
-				session.Summary
-			}{"session_summary", summary})
+				summaryFields
+			}{"session_summary", summaryFields(summary)})
 		}
 		return json.NewEncoder(out).Encode(detail)
 	}
@@ -199,7 +227,11 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 		detail = session.Detail{ID: id, Created: summary.Created, Updated: summary.Updated, Language: summary.Language, Total: summary.Turns}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "[session] %s\ncreated_at_ms: %d\nupdated_at_ms: %d\nlanguage: %s\nhistory_len: %d\n", transcriptLabel(detail.ID), detail.Created, detail.Updated, transcriptLabel(detail.Language), detail.Total)
+	fmt.Fprintf(&b, "[session] %s\n", transcriptLabel(detail.ID))
+	if detail.Address != "" {
+		fmt.Fprintf(&b, "address: %s\n", transcriptLabel(detail.Address))
+	}
+	fmt.Fprintf(&b, "created_at_ms: %d\nupdated_at_ms: %d\nlanguage: %s\nhistory_len: %d\n", detail.Created, detail.Updated, transcriptLabel(detail.Language), detail.Total)
 	if detail.First > 0 {
 		fmt.Fprintf(&b, "first_turn: %d\n", detail.First)
 	}
@@ -207,7 +239,12 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 		b.WriteString("\n(no history yet)\n")
 	}
 	for i, t := range detail.History {
-		fmt.Fprintf(&b, "\n[turn %d]\n[user]\n%s\n", max(1, detail.First)+i, transcriptText(t.User.Text))
+		fmt.Fprintf(&b, "\n[turn %d]\n", max(1, detail.First)+i)
+		if t.CompactedSummary != nil {
+			fmt.Fprintf(&b, "[compacted] removed_turns=%d compactions=%d\n%s\n", t.Removed, t.Compactions, transcriptText(t.CompactedSummary.Text()))
+			continue
+		}
+		fmt.Fprintf(&b, "[user]\n%s\n", transcriptText(t.User.Text))
 		if len(t.User.Images) > 0 {
 			fmt.Fprintf(&b, "[images] %d\n", len(t.User.Images))
 		}
@@ -239,8 +276,8 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 				break
 			}
 			step := steps[boundary]
-			if step.Assistant != "" {
-				fmt.Fprintf(&b, "assistant:\n%s\n", transcriptText(step.Assistant))
+			if step.Assistant != nil && *step.Assistant != "" {
+				fmt.Fprintf(&b, "assistant:\n%s\n", transcriptText(*step.Assistant))
 			}
 			for _, c := range step.Calls {
 				fmt.Fprintf(&b, "tool_call: %s %s\narguments:\n%s\n", transcriptLabel(c.ID), transcriptLabel(c.Name), transcriptText(c.Arguments))
@@ -251,7 +288,7 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 		}
 		if t.Execution != nil {
 			for _, file := range t.Execution.Files {
-				fmt.Fprintf(&b, "file: %s %s %s\n", file.Action, file.Status, transcriptLabel(file.Path))
+				fmt.Fprintf(&b, "file: %s %s %s\n", transcriptLabel(file.Action), transcriptLabel(file.Status), transcriptLabel(file.Path))
 			}
 		}
 		if t.Assistant != nil {
@@ -284,7 +321,14 @@ func transcriptText(s string) string {
 }
 
 func escapeTranscript(s string, multiline bool) string {
+	return escapeDisplayText(s, multiline, 0)
+}
+
+// A positive limit reserves space for an ellipsis when clipping. Keep UTF-8
+// characters and terminal escape labels whole at the boundary.
+func escapeDisplayText(s string, multiline bool, limit int) string {
 	var b strings.Builder
+	boundary := 0
 	for len(s) > 0 {
 		r, size := utf8.DecodeRuneInString(s)
 		switch {
@@ -300,13 +344,28 @@ func escapeTranscript(s string, multiline bool) string {
 		default:
 			b.WriteString(s[:size])
 		}
+		if limit > 0 {
+			if b.Len() > limit {
+				return b.String()[:boundary] + "..."[:min(3, limit)]
+			}
+			if b.Len() <= limit-3 {
+				boundary = b.Len()
+			}
+		}
 		s = s[size:]
 	}
 	return b.String()
 }
 
-func sessionLookupError(out io.Writer, asJSON bool, err error) error {
+func sessionLookupError(out io.Writer, asJSON bool, kind string, err error) error {
 	code := "InvalidSessionFormat"
+	var addressErr *session.AgentAddressError
+	if errors.As(err, &addressErr) {
+		code = addressErr.Code
+	}
+	if errors.Is(err, session.ErrInvalidSessionID) {
+		code = "InvalidSessionId"
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		code = "SessionNotFound"
 		err = errors.New("record not found")
@@ -314,16 +373,34 @@ func sessionLookupError(out io.Writer, asJSON bool, err error) error {
 	if errors.Is(err, session.ErrNoSavedSessions) {
 		code = "NoSavedSessions"
 	}
+	if errors.Is(err, session.ErrNoReadableSessions) {
+		code = "NoReadableSessions"
+	}
+	if errors.Is(err, session.ErrRecoveryNotNeeded) {
+		code = "SessionRecoveryNotNeeded"
+	}
+	if errors.Is(err, filelock.ErrBusy) {
+		code = "SessionBusy"
+		err = errors.New("session is busy or the filesystem cannot provide the required lock")
+	}
 	if errors.Is(err, session.ErrRecoveryBoundary) {
 		code = "SessionRecoveryBoundaryInvalid"
 	}
 	if errors.Is(err, session.ErrUnsafeRecoveryPath) {
 		code = "DurablePathUnsafe"
 	}
-	if !asJSON {
-		return err
+	var forkSource *session.CorruptForkSource
+	if errors.Is(err, session.ErrInvalidSessionFormat) && !errors.As(err, &forkSource) {
+		err = session.ErrInvalidSessionFormat
 	}
-	if err := json.NewEncoder(out).Encode(map[string]string{"kind": "session", "error": err.Error(), "code": code}); err != nil {
+	if errors.Is(err, session.ErrUnsupportedVersion) {
+		code = "UnsupportedSessionSchema"
+	}
+	if !asJSON {
+		fmt.Fprintln(os.Stderr, "gx session:", transcriptLabel(err.Error()))
+		return errReported
+	}
+	if err := json.NewEncoder(out).Encode(map[string]string{"kind": kind, "error": err.Error(), "code": code}); err != nil {
 		return err
 	}
 	return errReported
@@ -336,23 +413,43 @@ func forkSession(storage, repo string, target sessionTarget, out io.Writer) erro
 	}
 	result, err := fork(storage, repo, target.id)
 	if err != nil {
-		return sessionLookupError(out, target.asJSON, err)
+		return sessionLookupError(out, target.asJSON, "session", err)
 	}
 	if target.asJSON {
 		return json.NewEncoder(out).Encode(result)
 	}
-	_, err = fmt.Fprintf(out, "[session fork] copied %s to %s\nhistory_turns: %d\nresume: gx --resume %s\n", result.SourceID, result.ForkID, result.Turns, result.ForkID)
+	var b strings.Builder
+	fmt.Fprintf(&b, "[session fork] copied %s to %s\nhistory_turns: %d\n", result.SourceID, result.ForkID, result.Turns)
+	if result.CopiedAgents > 0 {
+		fmt.Fprintf(&b, "copied_agents: %d\n", result.CopiedAgents)
+	}
+	if !result.FilesComplete {
+		b.WriteString("warning: some side files could not be copied\n")
+	}
+	fmt.Fprintf(&b, "resume: gx --resume %s\n", result.ForkID)
+	_, err = io.WriteString(out, b.String())
 	return err
 }
 
 func recoverSession(storage, repo string, target sessionTarget, out io.Writer) error {
 	result, err := session.Recover(storage, repo, target.id)
 	if err != nil {
-		return sessionLookupError(out, target.asJSON, err)
+		return sessionLookupError(out, target.asJSON, "session", err)
 	}
+	partial := result.Status == session.RecoveryWithUnverifiedArtifacts
 	if target.asJSON {
-		return json.NewEncoder(out).Encode(result)
+		err = json.NewEncoder(out).Encode(result)
+	} else {
+		var b strings.Builder
+		fmt.Fprintf(&b, "[session recovery] copied %s to %s\nhistory_turns: %d\n", result.SourceID, result.RecoveredID, result.Turns)
+		if partial {
+			b.WriteString("warning: legacy command artifacts could not be authenticated\n")
+		}
+		fmt.Fprintf(&b, "resume: gx --resume %s\n", result.RecoveredID)
+		_, err = io.WriteString(out, b.String())
 	}
-	_, err = fmt.Fprintf(out, "[session recovery] copied %s to %s\nhistory_turns: %d\nresume: gx --resume %s\n", result.SourceID, result.RecoveredID, result.Turns, result.RecoveredID)
+	if err == nil && partial {
+		return errReported
+	}
 	return err
 }

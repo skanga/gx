@@ -6,22 +6,21 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 )
 
 var helpGroups = []struct {
 	label, commands string
 }{
-	{"General", "/help /clear /status /version /quit /exit"},
-	{"Session", "/new /resume /rename /fork /undo /copy /diff /compact"},
-	{"Account", "/login /logout /provider /usage /credits"},
+	{"General", "/help /clear /status /feedback /trace /version /quit"},
+	{"Session", "/new /reset /launch /agents /close /resume /rename /fork /undo /copy /diff /compact"},
+	{"Account", "/login /logout /provider /usage /credits /stats"},
 	{"Model", "/model /effort /fast /ultrafast"},
-	{"Appearance", "/settings /statusline /theme"},
+	{"Appearance", "/settings /statusline /theme /sound"},
 	{"Security", "/permissions /allowlist /mode"},
-	{"Workspace", "/workspace"},
+	{"Workspace", "/workspace /shell /sandbox"},
 	{"Media", "/image /images /paste"},
-	{"Extensions", "/mcp /mods /skills"},
+	{"Extensions", "/mcp /mods /skills /hook /trust"},
 }
 
 type helpEntry struct {
@@ -66,8 +65,9 @@ func (p *commandHelp) filter() {
 		if q != "" {
 			entry.rank = modelMatch(entry.name, q)
 			text := strings.ToLower(entry.usage + " " + entry.description + " " + helpGroups[entry.group-1].label)
-			if entry.name == "/credits" {
-				text += " /balance"
+			if alias := slashAliases[entry.name]; alias != "" {
+				entry.rank = max(entry.rank, modelMatch(alias, q))
+				text += " " + alias
 			}
 			if entry.rank == 0 {
 				match := true
@@ -99,14 +99,8 @@ func (p *commandHelp) edit(ev inputEvent) {
 			delta = -1
 		}
 		p.category = (p.category + delta + len(helpGroups) + 1) % (len(helpGroups) + 1)
-	case ev.key == up || ev.key == down:
-		if n > 0 {
-			delta := 1
-			if ev.key == up {
-				delta = -1
-			}
-			p.selected = (p.selected + delta + n) % n
-		}
+	case verticalDelta(ev.key, ev.pageRows) != 0:
+		p.selected = wrapSelection(p.selected, verticalDelta(ev.key, ev.pageRows), n)
 		return
 	default:
 		p.query.edit(ev.key)
@@ -118,7 +112,7 @@ func (p *commandHelp) edit(ev inputEvent) {
 func (p *commandHelp) selection() (name string, stage bool) {
 	query := string(p.query.text)
 	for _, cmd := range p.all {
-		if cmd.name == query || cmd.name == "/credits" && query == "/balance" {
+		if cmd.name == canonicalSlashName(query) {
 			return query, false
 		}
 	}
@@ -126,17 +120,21 @@ func (p *commandHelp) selection() (name string, stage bool) {
 		return "", false
 	}
 	entry := p.matches[p.selected]
+	return entry.name, entry.takesArguments()
+}
+
+func (entry slashCommand) takesArguments() bool {
 	switch entry.name {
 	case "/resume", "/fork":
-		return entry.name, false
-	case "/allowlist", "/mods", "/skills":
-		return entry.name, true
+		return false
+	case "/allowlist", "/mods", "/skills", "/settings":
+		return true
 	}
-	return entry.name, strings.Contains(entry.usage, " ")
+	return strings.Contains(entry.usage, " ")
 }
 
 func (t *Terminal) drawHelp(p *commandHelp) {
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
 	}

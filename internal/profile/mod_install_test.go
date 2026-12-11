@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gx/internal/testutil"
 )
 
 func TestInstallLocalMod(t *testing.T) {
-	home, src, repo := t.TempDir(), t.TempDir(), t.TempDir()
+	home, src, repo := testutil.Workspace(t), testutil.Workspace(t), t.TempDir()
 	write := func(path, data string, mode os.FileMode) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

@@ -16,6 +16,7 @@ import (
 const modernVersion = "2026-07-28"
 
 var errInvalidCursor = errors.New("the server answered the list with an error")
+var errListUnanswered = errors.New("the server did not answer the tool list")
 var errListUnreadable = errors.New("the answer is not a readable tool list")
 var errDuplicate = errors.New("a field is written twice")
 
@@ -23,6 +24,7 @@ type Tool struct {
 	projections     []projection
 	fullDescription string
 	title, alias    string
+	displayTitle    string
 	schema          json.RawMessage
 	Name            string `json:"name"`
 	Description     string `json:"description"`
@@ -33,13 +35,18 @@ type omissions struct {
 }
 
 type rpcClient struct {
+	progress                 sync.Map // wire request ID -> *progressWatch
 	instructions             *string
 	forms                    bool
+	editorInput              EditorInputMode
 	version                  string
 	direct                   directSlot
 	completions              urlCompletions
+	editorURLs               legacyEditorURLs
 	sharedPeer               bool
 	ownerURLCompletions      bool
+	ownerEditorURLs          bool
+	ownerRequiredURLs        bool
 	ownerRequestCancellation bool
 	dead                     atomic.Bool
 	changed                  func()
@@ -50,11 +57,12 @@ type rpcClient struct {
 	writeSlot                chan struct{}
 	writeDeadline            func(time.Time) error
 	pendingMu                sync.Mutex
-	pending                  map[string]chan wireReply
+	pending                  map[string]*pendingRequest
+	refusedGrace             time.Duration
 	readErr                  error
 	notices                  subscription
 	generation               atomic.Uint64
-	firstListFailed          bool
+	initialListError         error
 	listedGeneration         uint64
 	expires                  time.Time
 	modern                   bool
@@ -88,7 +96,7 @@ func (c *rpcClient) request(method string, params map[string]any) map[string]any
 		meta["io.modelcontextprotocol/protocolVersion"] = modernVersion
 		caps := map[string]any{}
 		if c.forms {
-			caps["elicitation"] = map[string]any{"form": struct{}{}, "url": struct{}{}}
+			caps["elicitation"] = c.editorInput.capabilities()
 		}
 		meta["io.modelcontextprotocol/clientCapabilities"] = caps
 		meta["io.modelcontextprotocol/clientInfo"] = clientInfo()
@@ -127,10 +135,10 @@ func (e *responseError) supportedVersions() []string {
 	return info.Supported
 }
 
-func (e *responseError) urlForms() []Form {
+func (e *responseError) urlForms() ([]Form, error) {
 	var info struct{ Elicitations json.RawMessage }
 	if json.Unmarshal(e.Data, &info) != nil {
-		return nil
+		return nil, malformedRound
 	}
 	return requiredURLForms(info.Elicitations)
 }
@@ -187,6 +195,7 @@ func (c *rpcClient) legacyExchange(req map[string]any, method string) (map[strin
 		}
 	}
 	w.stopLegacyListener()
+	c.editorURLs.reset()
 	w.sessionMu.Lock()
 	w.session, w.version = "", ""
 	w.sessionMu.Unlock()
@@ -288,11 +297,10 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 
 func (c *rpcClient) initializeLegacy(requested string) (map[string]json.RawMessage, error) {
 	caps := map[string]any{}
-	if c.forms && supportsDirect(requested) {
+	if c.forms && supportsDirect(requested) && (requested == "2025-11-25" || c.editorInput.allows(EditorForm)) {
 		modes := map[string]any{}
 		if requested == "2025-11-25" {
-			modes["form"] = struct{}{}
-			modes["url"] = struct{}{}
+			modes = c.editorInput.capabilities()
 		}
 		caps["elicitation"] = modes
 	}
@@ -319,7 +327,13 @@ func (c *rpcClient) list(s *Server) error {
 	err := c.listPages(s)
 	if err == errInvalidCursor {
 		// Discard the unfinished pages and ask for a new first page.
-		return c.listPages(s)
+		err = c.listPages(s)
+	}
+	if err == malformedRound {
+		err = errListUnreadable
+	}
+	if err == errInvalidCursor || err == errListUnreadable || err == errDuplicate {
+		return catalogRefusal{reason: err.Error()}
 	}
 	return err
 }
@@ -344,17 +358,14 @@ func (c *rpcClient) listPages(s *Server) error {
 				if rpc.Code == -32602 && cursor != nil {
 					return errInvalidCursor
 				}
-				return errors.New("the server answered the list with an error")
+				return catalogRefusal{reason: "the server answered the list with an error"}
 			}
-			if errors.Is(err, errDuplicate) || errors.Is(err, errInvalidCursor) {
-				return err
-			}
-			return errListUnreadable
+			return err
 		}
 		if raw := result["resultType"]; raw != nil {
 			var kind string
 			if json.Unmarshal(raw, &kind) != nil || kind != "complete" {
-				return errors.New("the server's answer was not a finished list")
+				return catalogRefusal{reason: "the server's answer was not a finished list"}
 			}
 		}
 		if c.modern {
@@ -365,9 +376,12 @@ func (c *rpcClient) listPages(s *Server) error {
 				expires = due
 			}
 		}
+		if result["tools"] == nil {
+			return errListUnreadable
+		}
 		var rows []json.RawMessage
 		if json.Unmarshal(result["tools"], &rows) != nil || rows == nil {
-			return errors.New(`"tools" is not a list`)
+			return catalogRefusal{reason: `"tools" is not a list`}
 		}
 		for _, raw := range rows {
 			t, reason := parseTool(raw, names)
@@ -404,7 +418,9 @@ func (c *rpcClient) listPages(s *Server) error {
 			return errListUnreadable
 		}
 		if cursor == nil || page == maxPages {
-			c.firstListFailed = false
+			c.initialListError = nil
+			s.ToolsError = nil
+			s.toolsUnavailable = 0
 			c.expires = expires
 			// A change received during discovery makes this snapshot stale
 			// on the next use, even if its TTL has not expired.
@@ -420,10 +436,11 @@ func (c *rpcClient) listPages(s *Server) error {
 }
 
 type connection struct {
-	borrowers int
-	retired   bool
-	attach    func() (string, bool, error)
-	catalog   Server
+	editorLifetime context.Context
+	borrowers      int
+	retired        bool
+	attach         func() (string, bool, error)
+	catalog        Server
 	*rpcClient
 	close     func()
 	interrupt func()
@@ -437,7 +454,7 @@ func startupTimeout(s *Server) time.Duration {
 	return timeout
 }
 
-func startServer(parent context.Context, storage, cwd string, s *Server, forms bool) (*connection, error) {
+func startServer(parent context.Context, storage, cwd string, s *Server, forms bool, modes EditorInputMode) (*connection, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
@@ -445,6 +462,7 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms b
 	var err error
 	if s.Transport == "http" {
 		c = openHTTP(context.WithoutCancel(parent), s)
+		c.http.storage, c.http.cwd = storage, cwd
 	} else {
 		if s.shared {
 			c, err = openShared(parent, storage, cwd, s)
@@ -457,7 +475,7 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms b
 	if err != nil {
 		return nil, err
 	}
-	c.forms = forms
+	c.forms, c.editorInput = forms, modes
 	err = c.withTimeout(parent, startupTimeout(s), func() error {
 		var version string
 		var hasTools bool
@@ -473,9 +491,8 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms b
 		c.version = version
 		if hasTools {
 			if err = c.list(s); err != nil {
-				c.firstListFailed = true
-				msg := err.Error()
-				s.ToolsError = &msg
+				c.initialListError = err
+				s.recordListRefusal(err)
 			}
 		}
 		return nil

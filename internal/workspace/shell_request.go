@@ -1,19 +1,27 @@
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"gx/internal/model"
 )
 
 // ShellRun contains the execution inputs shared by planning and retry matching.
 type ShellRun struct {
+	Runner                          string `json:",omitempty"`
 	Force, TTY                      bool
+	Reload                          bool `json:",omitempty"`
 	Chars                           string
+	Profile                         string `json:",omitempty"`
+	ShellPath                       string `json:",omitempty"`
 	Command, Cwd, Action, SessionID string
 	Yield                           time.Duration
 	Timeout                         time.Duration
@@ -29,28 +37,152 @@ func shellProblem(problem string, retry map[string]json.RawMessage) error {
 	return errors.New(string(raw))
 }
 
-func ParseShellRun(arguments string) (ShellRun, error) {
+type shellActionSpec struct {
+	required string
+	fields   []string
+}
+
+var shellActions = map[string]shellActionSpec{
+	"run":      {"command", []string{"runner", "command", "cwd", "profile", "shell", "tty", "yield_time_ms", "timeout_ms", "reload"}},
+	"interact": {"session_id", []string{"session_id", "chars", "yield_time_ms"}},
+	"stop":     {"session_id", []string{"session_id", "force"}},
+}
+
+func shellFields(arguments string) (map[string]json.RawMessage, string, error) {
 	var fields map[string]json.RawMessage
-	var run ShellRun
 	if json.Unmarshal([]byte(arguments), &fields) != nil || fields == nil {
-		return run, shellProblem("Shell arguments must be a JSON object.", nil)
+		return nil, "", shellProblem("Shell arguments must be a JSON object.", nil)
 	}
 	if nested, ok := fields["request"]; ok {
 		var inner map[string]json.RawMessage
-		if len(fields) != 1 || json.Unmarshal(nested, &inner) != nil || inner == nil {
-			return run, shellProblem("Put the action fields together in one object.", nil)
+		arguments = string(nested)
+		if nested[0] == '"' {
+			if err := json.Unmarshal(nested, &arguments); err != nil {
+				return nil, "", err
+			}
+		}
+		if len(fields) != 1 || json.Unmarshal([]byte(arguments), &inner) != nil || inner == nil {
+			return nil, "", shellProblem("Put the action fields together in one object.", nil)
 		}
 		fields = inner
 	}
-	run.Action = "run"
+	removeShellPlaceholders(fields)
+	return fields, arguments, nil
+}
+
+// NormalizeShellArguments projects an inferred action into the recorded call
+// so hooks, approval, execution and provider replay see the same request.
+func NormalizeShellArguments(arguments string) string {
+	fields, object, err := shellFields(arguments)
+	if err != nil {
+		return arguments
+	}
+	if fields["action"] == nil {
+		if action := inferShellAction(fields); action != "" {
+			return `{"action":"` + action + `",` + strings.TrimSpace(object)[1:]
+		}
+	}
+	return object
+}
+
+// NormalizeShellCall retains the submitted bytes used by exact terminal-control rules.
+func NormalizeShellCall(call model.Call) model.Call {
+	normalized := NormalizeShellArguments(call.Arguments)
+	if normalized != call.Arguments {
+		if run, err := ParseShellRun(normalized); err == nil && run.SessionID != "" {
+			call.OriginalControlArgs = call.Arguments
+		}
+		call.Arguments = normalized
+	}
+	return call
+}
+
+// PrepareShellPermission previews job controls independently of a live job.
+// Command runs still resolve their directory and execution environment.
+func (w *Workspace) PrepareShellPermission(ctx context.Context, call model.Call) (*Action, error) {
+	run, err := ParseShellRun(call.Arguments)
+	if err != nil {
+		return nil, err
+	}
+	if run.SessionID != "" {
+		return &Action{Call: call, workspace: w, Target: call.Name, shell: run}, nil
+	}
+	return w.Prepare(ctx, call)
+}
+
+func knownShellField(name string) bool {
+	for _, spec := range shellActions {
+		if slices.Contains(spec.fields, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func removeShellPlaceholders(fields map[string]json.RawMessage) {
+	for name, raw := range fields {
+		if !knownShellField(name) {
+			continue
+		}
+		var value string
+		if string(raw) == "null" || name != "runner" && raw[0] == '"' && json.Unmarshal(raw, &value) == nil &&
+			strings.EqualFold(strings.Trim(value, " \t\n\r\v\f"), "null") {
+			delete(fields, name)
+		}
+	}
+}
+
+func emptyShellField(name string, raw json.RawMessage) bool {
+	return name != "runner" && (string(raw) == `""` || string(raw) == "false") && knownShellField(name)
+}
+
+func (spec shellActionSpec) fits(fields map[string]json.RawMessage, allowEmpty bool) bool {
+	if fields[spec.required] == nil {
+		return false
+	}
+	for name, raw := range fields {
+		if !slices.Contains(spec.fields, name) && !(allowEmpty && emptyShellField(name, raw)) {
+			return false
+		}
+	}
+	return true
+}
+
+// Match the supplied fields first so that empty chars still select interact
+// and false force still selects stop. A bare session ID selects neither.
+func inferShellAction(fields map[string]json.RawMessage) string {
+	for _, allowEmpty := range []bool{false, true} {
+		match := ""
+		for action, spec := range shellActions {
+			if spec.fits(fields, allowEmpty) {
+				if match != "" {
+					return ""
+				}
+				match = action
+			}
+		}
+		if match != "" {
+			return match
+		}
+	}
+	return ""
+}
+
+func ParseShellRun(arguments string) (ShellRun, error) {
+	var run ShellRun
+	fields, _, err := shellFields(arguments)
+	if err != nil {
+		return run, err
+	}
 	if raw := fields["action"]; raw != nil {
 		if json.Unmarshal(raw, &run.Action) != nil {
 			return run, shellProblem("action must be text.", nil)
 		}
-	} else if fields["session_id"] != nil && fields["force"] != nil {
-		run.Action = "stop"
-	} else if fields["session_id"] != nil && (fields["yield_time_ms"] != nil || fields["chars"] != nil) {
-		run.Action = "interact"
+	} else {
+		run.Action = inferShellAction(fields)
+		if run.Action == "" {
+			return run, shellProblem("action is required.", nil)
+		}
 	}
 	switch run.Action {
 	case "run":
@@ -64,7 +196,7 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 		return run, shellProblem("Unknown shell action.", nil)
 	}
 	for name, raw := range fields {
-		if name == "action" {
+		if name == "action" || emptyShellField(name, raw) && !slices.Contains(shellActions[run.Action].fields, name) {
 			continue
 		}
 		if name == "yield_time_ms" && run.Action != "stop" {
@@ -89,12 +221,21 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 				run.Force = string(raw) == "true"
 				continue
 			}
-			if name == "session_id" || name == "command" && (string(raw) == "null" || string(raw) == `""` || string(raw) == `"null"`) {
+			if name == "session_id" {
 				continue
 			}
 			return run, shellProblem(fmt.Sprintf("Field %.64q is not accepted for %s.", name, run.Action), nil)
 		}
 		switch name {
+		case "runner":
+			if json.Unmarshal(raw, &run.Runner) != nil || run.Runner != "remote" && run.Runner != "local" {
+				return run, shellProblem(`runner must be "local" or "remote"`, nil)
+			}
+		case "profile":
+			if json.Unmarshal(raw, &run.Profile) != nil || run.Profile != "clean" && run.Profile != "user" {
+				return run, shellProblem("profile must be clean or user.", nil)
+			}
+		case "shell": // Checked after tty and profile have been decoded.
 		case "tty":
 			if string(raw) != "true" && string(raw) != "false" {
 				return run, shellProblem("tty must be a boolean.", nil)
@@ -108,9 +249,19 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 			if string(raw) == "null" || json.Unmarshal(raw, &run.Cwd) != nil {
 				return run, shellProblem("cwd must be text.", nil)
 			}
+		case "reload":
+			if string(raw) != "true" && string(raw) != "false" {
+				return run, shellProblem("reload must be a boolean.", nil)
+			}
+			run.Reload = string(raw) == "true"
 		case "timeout_ms":
 		default:
 			return run, shellProblem(fmt.Sprintf("Field %.64q is not accepted for run.", name), nil)
+		}
+	}
+	if raw := fields["shell"]; raw != nil && run.Action == "run" {
+		if err := run.selectExecutable(raw); err != nil {
+			return run, err
 		}
 	}
 	if run.Chars != "" {
@@ -143,4 +294,56 @@ func ParseShellRun(arguments string) (ShellRun, error) {
 	}
 	run.Timeout = time.Duration(ms) * time.Millisecond
 	return run, nil
+}
+
+// SandboxPlacement reports the effective provider target for an approval.
+func (a *Action) SandboxPlacement() string {
+	if a.providerLaunch != nil {
+		return a.providerLaunch.Placement
+	}
+	return ""
+}
+
+// ShellApprovalRevision binds a remembered command to the startup files it was approved with.
+func (a *Action) ShellApprovalRevision() (uint64, bool) {
+	return a.shellEpoch, !a.shell.Reload
+}
+
+// ShellStartup returns the prepared startup profile and executable.
+func (a *Action) ShellStartup() (string, string) {
+	return a.shell.Profile, a.shell.ShellPath
+}
+
+// LegacyShellAction reproduces the shell used by a saved rule from before
+// an omitted profile selected the user login shell.
+func (a *Action) LegacyShellAction() *Action {
+	if !a.implicitProfile {
+		return nil
+	}
+	previous := *a
+	previous.implicitProfile = false
+	previous.shell.Profile = ""
+	previous.shell.ShellPath = ""
+	return &previous
+}
+
+// PermissionCommand identifies a prepared local shell run for a saved fx rule.
+func (a *Action) PermissionCommand() (command, execution string, grantable bool) {
+	if a.Call.Name != "shell" || a.shell.Action != "run" {
+		return "", "", false
+	}
+	command = a.shell.Command
+	// Keep literal commands distinct from fx's encoded placement and environment identities.
+	grantable = !a.shell.Reload && a.install == nil && !strings.HasPrefix(command, "@fx-placement:") &&
+		!strings.HasPrefix(command, "@fx-terminal-env:") && !strings.HasPrefix(command, "@fx-shell-mode:tty:")
+	if a.shell.Profile != "" {
+		command = fmt.Sprintf("@fx-terminal-env:%s:%d:%s::%s", a.shell.Profile, len(a.shell.ShellPath), a.shell.ShellPath, command)
+	}
+	if a.shell.TTY {
+		return "@fx-shell-mode:tty:" + command, "tty", grantable
+	}
+	if a.providerLaunch != nil {
+		command = a.providerLaunch.PermissionPrefix + command
+	}
+	return command, "foreground", grantable
 }

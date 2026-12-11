@@ -1,13 +1,18 @@
 package profile
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"gx/internal/model"
 )
@@ -39,68 +44,195 @@ func ShortcutChord(raw string) (string, error) {
 		return "", invalid
 	}
 	name := strings.Join(append(order, k), "+")
-	switch name {
-	case "ctrl+c":
-		return "", errors.New("ctrl+c is reserved for gx: interrupts a running turn and exits")
-	case "ctrl+d", "ctrl+g", "ctrl+o", "ctrl+p", "ctrl+t", "ctrl+x", "ctrl+enter", "alt+enter":
-		return "", fmt.Errorf("%s is reserved for gx", name)
+	if reason := reservedShortcut[name]; reason != "" {
+		return "", fmt.Errorf("%s is reserved for gx: %s", name, reason)
 	}
 	return name, nil
 }
 
-func ValidateShortcut(value any) error {
-	switch v := value.(type) {
-	case string:
-		name, _, hasArgs := strings.Cut(v, " ")
-		if len(v) > 1024 || strings.HasSuffix(v, " ") || strings.IndexFunc(v, unicode.IsControl) >= 0 {
-			return errors.New("invalid shortcut command")
-		}
-		switch name {
-		case "/help", "/status", "/stats", "/usage", "/version", "/credits", "/balance":
-			if !hasArgs {
-				return nil
-			}
-		case "/model", "/fast", "/effort", "/statusline", "/sound", "/ultrafast":
-			return nil
-		}
-		return fmt.Errorf("%q is not available from shortcuts", v)
-	case map[string]any:
-		provider, _ := v["provider"].(string)
-		id, _ := v["model"].(string)
-		effort, _ := v["effort"].(string)
-		_, fast := v["fast_mode"].(bool)
-		if len(v) != 4 || !slices.Contains([]string{"chat", "responses", "gateway", "codex", "google", "grok"}, provider) || !fast || len(id) == 0 || len(id) > 1024 || strings.TrimSpace(id) != id || strings.IndexFunc(id, unicode.IsControl) >= 0 {
-			return errors.New("invalid shortcut model preset")
-		}
-		_, err := model.ParseEffort(effort)
-		return err
-	default:
-		return errors.New("expected a slash command or model preset")
-	}
+var reservedShortcut = map[string]string{
+	"ctrl+c":     "interrupts a running turn and exits",
+	"ctrl+d":     "exits gx",
+	"ctrl+g":     "restarts for an update, or cancels the waiting restart",
+	"ctrl+o":     "opens the full transcript",
+	"ctrl+p":     "opens the model catalog",
+	"ctrl+t":     "cycles the reasoning effort",
+	"ctrl+x":     "opens the agent list",
+	"ctrl+enter": "submits the prompt",
+	"alt+enter":  "inserts a newline",
 }
 
-func shortcutMap(obj map[string]any) (map[string]any, error) {
-	value, found := obj["shortcuts"]
-	if !found {
+type ShortcutRoute int
+
+const (
+	ShortcutRefused ShortcutRoute = iota
+	ShortcutRun
+	ShortcutCatalog
+	ShortcutPreview
+)
+
+// ShortcutCommandRoute is shared by profile validation and keyboard dispatch.
+func ShortcutCommandRoute(text string) ShortcutRoute {
+	head, rest, hasArgs := strings.Cut(text, " ")
+	switch head {
+	case "/help", "/status", "/stats", "/usage", "/version":
+		if !hasArgs {
+			return ShortcutRun
+		}
+	case "/credits", "/balance":
+		if !hasArgs {
+			return ShortcutPreview
+		}
+	case "/sound", "/statusline":
+		return ShortcutPreview
+	case "/fast":
+		return ShortcutRun
+	case "/effort":
+		if hasArgs {
+			return ShortcutRun
+		}
+		return ShortcutPreview
+	case "/model":
+		if hasArgs {
+			return ShortcutPreview
+		}
+		return ShortcutCatalog
+	case "/ultrafast":
+		switch strings.ToLower(strings.TrimSpace(rest)) {
+		case "", "on", "off", "status":
+			return ShortcutRun
+		default:
+			return ShortcutPreview
+		}
+	}
+	return ShortcutRefused
+}
+
+func shortcutTextSafe(text string) bool {
+	return utf8.ValidString(text) && strings.IndexFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) || r >= 0x200b && r <= 0x200f || r >= 0x2028 && r <= 0x202e || r >= 0x2060 && r <= 0x206f || r == 0xfeff
+	}) < 0
+}
+
+func validateShortcut(value any) (field, reason string, err error) {
+	switch v := value.(type) {
+	case string:
+		head, _, _ := strings.Cut(v, " ")
+		if len(v) > 1024 || len(head) < 2 || head[0] != '/' || head[1] < 'a' || head[1] > 'z' ||
+			strings.Trim(head[1:], "abcdefghijklmnopqrstuvwxyz0123456789-") != "" || strings.HasSuffix(v, " ") || !shortcutTextSafe(v) {
+			return "", "", errors.New("invalid shortcut command")
+		}
+		if ShortcutCommandRoute(v) == ShortcutRefused {
+			reason := v + " is not available from shortcuts"
+			if len(reason) > 256 {
+				reason = "this command is not available from shortcuts"
+			}
+			return "", reason, errors.New(reason)
+		}
+	case map[string]any:
+		required := []string{"provider", "model", "effort", "fast_mode"}
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			if !slices.Contains(required, key) {
+				return key, "", errors.New("unknown shortcut model preset field")
+			}
+		}
+		provider, _ := v["provider"].(string)
+		if !slices.Contains([]string{"chat", "responses", "gateway", "codex", "google", "grok"}, provider) {
+			return "provider", "", errors.New("invalid shortcut provider")
+		}
+		id, _ := v["model"].(string)
+		if !model.ValidModelID(id) || !shortcutTextSafe(id) {
+			return "model", "", errors.New("invalid shortcut model")
+		}
+		effort, _ := v["effort"].(string)
+		if _, err := model.ParseEffort(effort); err != nil {
+			return "effort", "", err
+		}
+		if _, ok := v["fast_mode"].(bool); !ok {
+			return "fast_mode", "", errors.New("invalid shortcut fast mode")
+		}
+	default:
+		return "", "", errors.New("expected a slash command or model preset")
+	}
+	return "", "", nil
+}
+
+func ValidateShortcut(value any) error {
+	_, _, err := validateShortcut(value)
+	return err
+}
+
+type ShortcutProblem struct{ key, reason, chord string }
+
+func (p *ShortcutProblem) Error() string {
+	key := p.key
+	if !shortcutTextSafe(key) {
+		key = strconv.QuoteToASCII(key)
+	}
+	msg := "invalid_shortcuts; key=" + key
+	if p.reason != "" {
+		msg += "; " + p.reason
+	}
+	return msg + "; the shortcuts map is ignored; other settings still load; bind each key to a command or a model preset (see gx config schema); at most 32 shortcuts"
+}
+
+// shortcutMap reads keys in file order so diagnostics point to the first
+// rejected binding, including when two spellings normalize to one chord.
+func shortcutMap(raw json.RawMessage) (map[string]any, error) {
+	if raw == nil {
 		return nil, nil
 	}
-	m, ok := value.(map[string]any)
-	if !ok || len(m) > 32 {
-		return nil, errors.New("shortcuts must be an object of at most 32 bindings")
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if tok, _ := d.Token(); tok != json.Delim('{') {
+		return nil, &ShortcutProblem{key: "shortcuts"}
 	}
-	out := make(map[string]any, len(m))
-	for _, raw := range slices.Sorted(maps.Keys(m)) {
-		name, err := ShortcutChord(raw)
-		if err == nil {
-			err = ValidateShortcut(m[raw])
+	type binding struct {
+		chord  string
+		action any
+	}
+	var bindings []binding
+	for d.More() {
+		if len(bindings) == 32 {
+			return nil, &ShortcutProblem{key: "shortcuts"}
 		}
+		key, err := d.Token()
 		if err != nil {
-			return nil, fmt.Errorf("profile shortcut %q is invalid: %w", raw, err)
+			return nil, err
+		}
+		name, ok := key.(string)
+		if !ok {
+			return nil, &ShortcutProblem{key: "shortcuts"}
+		}
+		var value any
+		if err := d.Decode(&value); err != nil {
+			return nil, err
+		}
+		bindings = append(bindings, binding{name, value})
+	}
+	out := make(map[string]any, len(bindings))
+	for _, entry := range bindings {
+		raw := entry.chord
+		key := "shortcuts." + raw
+		name, err := ShortcutChord(raw)
+		if err != nil {
+			reason := ""
+			if strings.Contains(err.Error(), " is reserved for gx:") {
+				reason = err.Error()
+			}
+			return nil, &ShortcutProblem{key: key, reason: reason, chord: raw}
 		}
 		if _, ok := out[name]; ok {
-			return nil, fmt.Errorf("duplicate shortcut %q", name)
+			return nil, &ShortcutProblem{key: key, chord: raw}
 		}
-		out[name] = m[raw]
+		field, reason, err := validateShortcut(entry.action)
+		if err != nil {
+			if field != "" {
+				key += "." + field
+			}
+			return nil, &ShortcutProblem{key: key, reason: reason, chord: raw}
+		}
+		out[name] = entry.action
 	}
 	return out, nil
 }
@@ -110,11 +242,85 @@ func Shortcuts(root string) (map[string]any, error) {
 	if err != nil || raw == nil {
 		return nil, err
 	}
-	var obj map[string]any
-	if err = json.Unmarshal(raw, &obj); err != nil {
+	return documentShortcuts(raw)
+}
+
+func documentShortcuts(raw json.RawMessage) (map[string]any, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
-	return shortcutMap(obj)
+	if obj == nil {
+		return nil, errors.New("expected a profile settings object")
+	}
+	return shortcutMap(obj["shortcuts"])
+}
+
+// ShortcutBindings holds the last usable map across profile edits.
+type ShortcutBindings struct {
+	Keys       map[string]any
+	info       os.FileInfo
+	changeTime int64
+}
+
+// Reload reads changed settings once. Temporary I/O failures leave the stamp
+// alone so the next turn can retry.
+func (b *ShortcutBindings) Reload(root string, startup bool) string {
+	path := filepath.Join(root, SettingsFile)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		*b = ShortcutBindings{}
+		return ""
+	}
+	if err != nil {
+		return ""
+	}
+	changeTime := shortcutChangeTime(info)
+	if b.info != nil && os.SameFile(b.info, info) && b.info.Size() == info.Size() && b.info.ModTime().Equal(info.ModTime()) && b.info.Mode() == info.Mode() && changeTime == b.changeTime {
+		return ""
+	}
+	raw, err := readSettingsDocument(path)
+	if err != nil {
+		var readErr *SettingsReadError
+		if !errors.As(err, &readErr) || !slices.Contains([]string{"StreamTooLong", "SyntaxError", "UnexpectedEndOfInput", "DuplicateField"}, readErr.Code) {
+			return ""
+		}
+	}
+	b.info, b.changeTime = info, changeTime
+	if startup {
+		raw = effectiveSettingsDocument(raw)
+	}
+	if err == nil {
+		var keys map[string]any
+		keys, err = documentShortcuts(raw)
+		if err == nil {
+			b.Keys = keys
+			return ""
+		}
+	}
+	outcome := "; no shortcuts are active"
+	if len(b.Keys) > 0 {
+		outcome = "; your previous shortcuts stay active"
+	}
+	var problem *ShortcutProblem
+	if errors.As(err, &problem) && problem.chord != "" {
+		notice := `profile shortcut "` + printableShortcutText(problem.chord, 64) + `" is invalid`
+		if problem.reason != "" {
+			notice += "; " + printableShortcutText(problem.reason, 256)
+		}
+		return notice + outcome
+	}
+	return "profile shortcuts could not be read" + outcome
+}
+
+func printableShortcutText(value string, limit int) string {
+	b := []byte(value[:min(len(value), limit)])
+	for i, c := range b {
+		if c < 0x20 || c > 0x7e {
+			b[i] = '?'
+		}
+	}
+	return string(b)
 }
 
 func SetShortcut(root, chord string, value any) (bool, error) {
@@ -152,7 +358,11 @@ func SetShortcut(root, chord string, value any) (bool, error) {
 		if len(m) == 0 {
 			delete(obj, "shortcuts")
 		}
-		_, err := shortcutMap(obj)
+		raw, err := json.Marshal(m)
+		if err != nil {
+			return false, err
+		}
+		_, err = shortcutMap(raw)
 		return err == nil, err
 	})
 }

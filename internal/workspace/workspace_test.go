@@ -3,9 +3,12 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"gx/internal/filelock"
 	"gx/internal/model"
+	"gx/internal/profile"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -59,6 +62,38 @@ func TestExactEdit(t *testing.T) {
 		t.Fatal(string(p))
 	}
 }
+func TestToolsUseNestedLaunchDirectory(t *testing.T) {
+	repo, storage := t.TempDir(), t.TempDir()
+	nested := filepath.Join(repo, "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	w, err := OpenConfigured(repo, filepath.Join(storage, "auth.json"), storage, nested, profile.DirectoryLaunch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{repo, nested} {
+		if err := os.WriteFile(filepath.Join(dir, "example"), []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit := prep(t, w, "edit_file", map[string]string{"path": "example", "old_string": "original", "new_string": "updated"})
+	if _, err := edit.Execute(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]string{repo: "original", nested: "updated"} {
+		got, err := os.ReadFile(filepath.Join(dir, "example"))
+		if err != nil || string(got) != want {
+			t.Fatalf("file in %s: %q, %v", dir, got, err)
+		}
+	}
+	shell := prep(t, w, "shell", map[string]string{"command": "pwd"})
+	want, err := filepath.EvalSymlinks(nested)
+	if err != nil || shell.Target != want {
+		t.Fatalf("shell cwd = %q, want %q (%v)", shell.Target, want, err)
+	}
+}
+
 func TestNestedInstructions(t *testing.T) {
 	w := testWorkspace(t)
 	put(t, w, "AGENTS.md", "root rule")
@@ -78,6 +113,29 @@ func TestNestedInstructions(t *testing.T) {
 		t.Fatal("repeated creation succeeded")
 	}
 }
+func TestInstructionsStayInPrimaryWorkspace(t *testing.T) {
+	w, extra := testWorkspace(t), testWorkspace(t)
+	w.AdditionalDirectories = []string{extra.Root}
+	put(t, w, "src/AGENTS.md", "primary rules")
+	put(t, extra, "src/AGENTS.md", "additional rules")
+
+	external := filepath.Join(extra.Root, "src", "example.go")
+	got, err := w.Instructions(external)
+	if err != nil || got != "" {
+		t.Fatalf("additional file rules = %q, %v", got, err)
+	}
+	var uris []string
+	for _, root := range []string{w.Root, extra.Root} {
+		path := filepath.ToSlash(filepath.Join(root, "src", "example.go"))
+		uri := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(path, "/")}
+		uris = append(uris, uri.String())
+	}
+	got, err = w.ResourceInstructions(uris)
+	if err != nil || !strings.Contains(got, "primary rules") || strings.Contains(got, "additional rules") {
+		t.Fatalf("editor attachment rules = %q, %v", got, err)
+	}
+}
+
 func TestRoutine(t *testing.T) {
 	w := testWorkspace(t)
 	for _, tc := range []struct {
@@ -175,8 +233,8 @@ func TestSymlinkChangedAfterApproval(t *testing.T) {
 	if _, err := a.Execute(context.Background()); err == nil {
 		t.Fatal("approved retargeted symlink")
 	}
-	if current := prep(t, w, "write_file", map[string]string{"path": "alias/a", "content": "replacement"}); current.Routine || current.Target != filepath.Join(outside.Root, "a") {
-		t.Fatal(current)
+	if _, err := w.Prepare(context.Background(), model.Call{Name: "write_file", Arguments: `{"path":"alias/a","content":"replacement"}`}); err == nil {
+		t.Fatal("relative alias escaped the workspace")
 	}
 	data, err := os.ReadFile(filepath.Join(outside.Root, "a"))
 	if err != nil || string(data) != "same" {
@@ -233,14 +291,14 @@ func TestExternalRulesAndAliases(t *testing.T) {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	a := prep(t, w, "write_file", map[string]string{"path": "alias/../existing", "content": "changed"})
-	if a.Routine || a.Instructions != "" || a.Target != filepath.Join(outside.Root, "existing") {
+	if !a.Routine || a.Target != filepath.Join(w.Root, "existing") {
 		t.Fatal(a)
 	}
 	put(t, w, "nested/file", "")
 	if err := os.Symlink(filepath.Join(outside.Root, "AGENTS.md"), filepath.Join(w.Root, "nested", "AGENTS.md")); err != nil {
 		t.Fatal(err)
 	}
-	if ins, err := w.Instructions("nested/deep/new"); err == nil || strings.Contains(ins, "external instruction") {
+	if ins, err := w.Instructions("nested/deep/new"); err != nil || strings.Contains(ins, "external instruction") || !strings.Contains(ins, "symlinked rule file") {
 		t.Fatal(ins, err)
 	}
 }
@@ -311,11 +369,18 @@ func TestPrivateAuthFileExcluded(t *testing.T) {
 	}
 	put(t, w, "state/codex-auth.json", "private-token-fixture")
 	put(t, w, "examples/codex-auth.json", "ordinary-token-fixture")
+	put(t, w, "state/slack/installation.json", "private-token-fixture")
+	put(t, w, "state/google-revocations.json", "private-token-fixture")
+	put(t, w, "state/google-auth.json", "private-token-fixture")
+	put(t, w, "state/gemini-api-key", "private-token-fixture")
 	for _, tc := range []struct {
 		name string
 		args map[string]string
 	}{
-		{"read_file", map[string]string{"path": auth}}, {"search", map[string]string{"path": auth, "query": "token"}}, {"write_file", map[string]string{"path": auth, "content": "overwrite"}}, {"edit_file", map[string]string{"path": auth, "old_string": "private", "new_string": "x"}}} {
+		{"read_file", map[string]string{"path": "state/google-revocations.json"}},
+		{"read_file", map[string]string{"path": "state/google-auth.json"}},
+		{"read_file", map[string]string{"path": "state/gemini-api-key"}},
+		{"read_file", map[string]string{"path": "state/slack/installation.json"}}, {"read_file", map[string]string{"path": auth}}, {"search", map[string]string{"path": auth, "query": "token"}}, {"write_file", map[string]string{"path": auth, "content": "overwrite"}}, {"edit_file", map[string]string{"path": auth, "old_string": "private", "new_string": "x"}}} {
 		raw, _ := json.Marshal(tc.args)
 		a, err := w.Prepare(context.Background(), model.Call{Name: tc.name, Arguments: string(raw)})
 		if err == nil || a != nil || strings.Contains(err.Error(), "private-token-fixture") {
@@ -560,5 +625,318 @@ func TestUndoMissingPathsAndChangedTargets(t *testing.T) {
 	}
 	if data, err := os.ReadFile(outside); err != nil || string(data) != "external" {
 		t.Fatal(string(data), err)
+	}
+}
+
+func TestFileToolsCannotChangeHookTrust(t *testing.T) {
+	root, storage := t.TempDir(), t.TempDir()
+	w, err := OpenConfigured(root, filepath.Join(t.TempDir(), "auth.json"), storage, root, profile.DirectoryLaunch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(storage, profile.HooksTrustFile)
+	if err = os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"write_file", "edit_file"} {
+		args := map[string]string{"path": path, "content": "new"}
+		if tool == "edit_file" {
+			args = map[string]string{"path": path, "old_string": "original", "new_string": "new"}
+		}
+		raw, _ := json.Marshal(args)
+		if _, err := w.Prepare(context.Background(), model.Call{Name: tool, Arguments: string(raw)}); err == nil || !strings.Contains(err.Error(), "gx hook trust") {
+			t.Fatal(tool, err)
+		}
+	}
+}
+
+func TestApprovedMutationChecksFileAndParentIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replace func(*testing.T, string)
+	}{
+		{"same content in new file", func(t *testing.T, dir string) {
+			if err := os.Rename(filepath.Join(dir, "file"), filepath.Join(dir, "previous")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "file"), []byte("same"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"same file in new directory", func(t *testing.T, dir string) {
+			if err := os.Rename(dir, dir+"-before"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(dir+"-before", "file"), filepath.Join(dir, "file")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := testWorkspace(t)
+			put(t, w, "dir/file", "same")
+			change := prep(t, w, "write_file", map[string]string{"path": "dir/file", "content": "edited"})
+			dir := filepath.Join(w.Root, "dir")
+			tc.replace(t, dir)
+			if _, err := change.Execute(context.Background()); !errors.Is(err, errMutationChanged) {
+				t.Fatalf("stale approval returned %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "file"))
+			if err != nil || string(data) != "same" {
+				t.Fatalf("file %q err %v", data, err)
+			}
+		})
+	}
+}
+
+func TestNoopWriteKeepsFileIdentity(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "same", "old")
+	path := filepath.Join(w.Root, "same")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := prep(t, w, "write_file", map[string]string{"path": "same", "content": "old"})
+	out, err := action.Execute(context.Background())
+	if err != nil || !strings.Contains(out, "already contains") {
+		t.Fatalf("%q %v", out, err)
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("no-op replaced the file: %v", err)
+	}
+}
+
+func TestInstructionContentBeyondPrefix(t *testing.T) {
+	w := testWorkspace(t)
+	if err := w.ContextLimits.Set("project_instruction_file_bytes=4"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(w.Root, "src", "draft.png")
+	for _, tc := range []struct {
+		name, body, content string
+		loaded, truncated   bool
+	}{
+		{"blank", " \t\r\n   ", "", false, false},
+		{"late", "        LATE", "", true, true},
+		{"nonbreaking space", "\u00a0", "\u00a0", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			put(t, w, "src/AGENTS.md", tc.body)
+			loads := 0
+			w.AllowInstruction = func(string, os.FileInfo) (bool, error) { loads++; return true, nil }
+			rules, markers, err := w.AttachmentRules(nil, []string{path})
+			wantLoads := 0
+			if tc.loaded {
+				wantLoads = 1
+			}
+			if err != nil || len(rules) != wantLoads || loads != wantLoads || strings.Contains(markers, "truncated") != tc.truncated {
+				t.Fatalf("rules=%v loads=%d markers=%q err=%v", rules, loads, markers, err)
+			}
+			if tc.loaded && (rules[0].Content != tc.content || rules[0].Source.Stamp == 0) {
+				t.Fatalf("rule=%+v", rules[0])
+			}
+		})
+	}
+}
+
+func TestAttachedRuleLinkUsesOwningFolder(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "docs/shared/rules.md", "shared documentation rule")
+	put(t, w, "sibling/rules.md", "sibling rule")
+	source := filepath.Join(w.Root, "docs", "AGENTS.md")
+	target := filepath.Join(w.Root, "docs", "shared", "rules.md")
+	if err := os.Symlink(target, source); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	attached := []string{filepath.Join(w.Root, "docs", "draft.png")}
+	rules, notices, err := w.AttachmentRules(nil, attached)
+	if err != nil || notices != "" || len(rules) != 1 || rules[0].Content != "shared documentation rule" || rules[0].Source.Path != source {
+		t.Fatalf("contained link: %v %q %v", rules, notices, err)
+	}
+	for _, dest := range []string{filepath.Join(w.Root, "sibling", "rules.md"), filepath.Join(w.Root, "docs", "absent")} {
+		if err := os.Remove(source); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dest, source); err != nil {
+			t.Fatal(err)
+		}
+		rules, notices, err = w.AttachmentRules(nil, attached)
+		if err != nil || len(rules) != 0 || !strings.Contains(notices, "symlinked rule file") {
+			t.Fatalf("unavailable link: %v %q %v", rules, notices, err)
+		}
+	}
+}
+
+func TestEditMatchFailureReportsBoundedContext(t *testing.T) {
+	w := testWorkspace(t)
+	for _, tc := range []struct{ file, old, lines string }{
+		{"a = 1; a = 1\nb = 2\na = 1\n", "a = 1", "found 3 occurrences, on lines 1, 3), provide more context\nLine 1 reads:\na = 1; a = 1\nLines 2-3 read:\nb = 2\na = 1"},
+		{"x\nx\nx\nx\nx\nx\nx\n", "x", "found 7 occurrences, on lines 1, 2, 3, 4, 5, ...), provide more context\nLine 1 reads:\nx\nLine 2 reads:\nx\nLine 3 reads:\nx"},
+		{"a\nb\n", "\n", "found 2 occurrences, on lines 1, 2), provide more context\nLine 1 reads:\na\nLine 2 reads:\nb"},
+		{"a = 1\r\nb = 2\r\na = 1\r\n", "a = 1", "found 2 occurrences, on lines 1, 3), provide more context\nLine 1 reads:\na = 1\nLines 2-3 read:\nb = 2\r\na = 1"},
+		{strings.Repeat("a", 2049), "a", "found 2049 occurrences, on line 1), provide more context"},
+	} {
+		put(t, w, "sample", tc.file)
+		args, _ := json.Marshal(map[string]string{"path": "sample", "old_string": tc.old, "new_string": "updated"})
+		action, err := w.Prepare(context.Background(), model.Call{Name: "edit_file", Arguments: string(args)})
+		var ambiguous *EditMatchFailure
+		if action != nil || !errors.As(err, &ambiguous) || strings.Contains(err.Error(), " reads:") {
+			t.Fatalf("unexpected preparation result %v, %v", action, err)
+		}
+		if got := ambiguous.WithLines(); got != "edit_file failed: old_string is not unique ("+tc.lines {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestClosestEditLines(t *testing.T) {
+	const file = "import os\n\ndef load(path):\n    with open(path) as f:\n        data = f.read()\n    return data.strip()\n\nTIMEOUT = 30 # secs\n"
+	for _, tc := range []struct{ content, old, want string }{
+		{file, "def load(path):\n  with open(path) as f:\n    text = f.read()\n  return data.strip()\n", "lines 3-6.\nThey currently read:\ndef load(path):\n    with open(path) as f:\n        data = f.read()\n    return data.strip()"},
+		{file, "TIMEOUT = 60", "line 8.\nIt currently reads:\nTIMEOUT = 30 # secs"},
+		{"[server]\r\nport = 8080\r\nhost = \"localhost\"\r\n", "port = 8080\nhost = \"localhost\"\n", "lines 2-3.\nThey currently read:\nport = 8080\r\nhost = \"localhost\""},
+		{strings.Repeat("a", 4097), strings.Repeat("a", 4096) + "b", ""},
+		{strings.Repeat("same\n", 100001), "same\ndifferent", ""},
+		{file, "unrelated", ""},
+	} {
+		want := editNotFound
+		if tc.want != "" {
+			want = "edit_file failed: old_string not found in file; the closest match is " + tc.want + "\nIf the change is already applied, do not retry this edit."
+		}
+		if got := closestEditHint(tc.content, tc.old); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestIdenticalAndEmptyEdit(t *testing.T) {
+	w := testWorkspace(t)
+	put(t, w, "empty", "")
+	for _, tc := range []struct{ old, replacement, want string }{
+		{"same", "same", "edit_file failed: old_string and new_string are identical"},
+		{"", "", "edit_file failed: old_string and new_string are identical"},
+		{"", "insert", editNotFound},
+	} {
+		args, _ := json.Marshal(map[string]string{"path": "empty", "old_string": tc.old, "new_string": tc.replacement})
+		act, err := w.Prepare(context.Background(), model.Call{Name: "edit_file", Arguments: string(args)})
+		if act != nil || err == nil || err.Error() != tc.want {
+			t.Fatalf("got %v, %v", act, err)
+		}
+	}
+}
+
+func TestFileMutationPreparationLimits(t *testing.T) {
+	w := testWorkspace(t)
+	atLimit := strings.Repeat("é", maxFileBytes/2)
+	overLimit := atLimit + "!"
+	for _, tc := range []struct {
+		tool   string
+		fields []string
+	}{
+		{"write_file", []string{"path", "content"}},
+		{"edit_file", []string{"path", "old_string", "new_string"}},
+	} {
+		tool := tc.tool
+		for _, field := range tc.fields {
+			t.Run(tool+"/"+field, func(t *testing.T) {
+				args := map[string]string{"path": "missing/destination"}
+				if tool == "write_file" {
+					args["content"] = ""
+				} else {
+					args["old_string"], args["new_string"] = "old", "new"
+				}
+				args[field] = overLimit
+				want := tool + " failed: " + field + " exceeds the 4 MiB preparation limit"
+				if field == "path" {
+					args[field] = strings.Repeat("p", maxToolPathBytes()+1)
+					want = "file mutation preparation failed: path exceeds the preparation limit"
+				}
+				raw, err := json.Marshal(args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				action, err := w.Prepare(context.Background(), model.Call{Name: tool, Arguments: string(raw)})
+				if action != nil || err == nil || err.Error() != want {
+					t.Fatalf("got %v, %v", action, err)
+				}
+			})
+		}
+	}
+	created := prep(t, w, "write_file", map[string]string{"path": "limit.txt", "content": atLimit})
+	if _, err := created.Execute(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	edit := prep(t, w, "edit_file", map[string]string{"path": "limit.txt", "old_string": atLimit, "new_string": strings.Repeat("b", maxFileBytes)})
+	if _, err := edit.Execute(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFileMutationArgumentShapes(t *testing.T) {
+	w := testWorkspace(t)
+	for _, tc := range []struct{ tool, raw, want string }{
+		{"write_file", "{", "write_file arguments must be valid JSON"},
+		{"edit_file", "[]", "edit_file arguments must be an object"},
+		{"write_file", `{"content":"x"}`, `write_file requires string field "path"`},
+		{"write_file", `{"path":"note","content":null}`, `write_file field "content" must be a string`},
+		{"edit_file", `{"path":"note","old_string":"x"}`, `edit_file requires string field "new_string"`},
+		{"edit_file", `{"path":"note","old_string":2,"new_string":"x"}`, `edit_file field "old_string" must be a string`},
+		{"edit_file", `{"path":"note","path":"other","old_string":"a","new_string":"b"}`, "edit_file arguments must be valid JSON"},
+	} {
+		act, err := w.Prepare(context.Background(), model.Call{Name: tc.tool, Arguments: tc.raw})
+		if act != nil || err == nil || err.Error() != tc.want {
+			t.Fatalf("%s: %v, %v", tc.raw, act, err)
+		}
+	}
+	for _, call := range []model.Call{
+		{Name: "write_file", Arguments: `{"path":"note","content":"before","metadata":{"lines":[1,2]}}`},
+		{Name: "edit_file", Arguments: `{"path":"note","old_string":"before","new_string":"after","metadata":true}`},
+	} {
+		act, err := w.Prepare(context.Background(), call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = act.Execute(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(w.Root, "note"))
+	if err != nil || string(got) != "after" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestFileMutationPreimageAndResultLimits(t *testing.T) {
+	w := testWorkspace(t)
+	text := strings.Repeat("x", maxMutationFileBytes-1) + "1"
+	put(t, w, "large", text)
+	edit := prep(t, w, "edit_file", map[string]string{"path": "large", "old_string": "1", "new_string": "2"})
+	if _, err := edit.Execute(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"path":"large","old_string":"2","new_string":"23"}`
+	action, err := w.Prepare(context.Background(), model.Call{Name: "edit_file", Arguments: raw})
+	if action != nil || err == nil || !strings.Contains(err.Error(), "edit would make the file larger than the 16 MiB limit") {
+		t.Fatalf("oversized edit: %v, %v", action, err)
+	}
+	reset := prep(t, w, "write_file", map[string]string{"path": "large", "content": "reset"})
+	put(t, w, "large", text+"3")
+	if _, err = reset.Execute(context.Background()); err == nil {
+		t.Fatal("stale approved write replaced oversized file")
+	}
+	for _, call := range []model.Call{{Name: "edit_file", Arguments: raw}, {Name: "write_file", Arguments: `{"path":"large","content":"new"}`}} {
+		action, err = w.Prepare(context.Background(), call)
+		if action != nil || err == nil || !strings.Contains(err.Error(), "the file is larger than the 16 MiB limit for edit_file and write_file") {
+			t.Fatalf("oversized preimage: %v, %v", action, err)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(w.Root, "large"))
+	if err != nil || string(data) != text+"3" {
+		t.Fatal("rejected mutation changed the file", err)
 	}
 }

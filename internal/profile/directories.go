@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"unicode/utf8"
 )
@@ -27,7 +28,7 @@ func directoryPaths(raw json.RawMessage) ([]string, error) {
 		return nil, ErrInvalidDirectories
 	}
 	for i, path := range paths {
-		if !ValidAuthority(path) || filepath.Clean(path) != path || slices.Contains(paths[:i], path) {
+		if !validDirectoryPath(path) || !filepath.IsAbs(path) || slices.Contains(paths[:i], path) {
 			return nil, ErrInvalidDirectories
 		}
 	}
@@ -38,7 +39,13 @@ func SavedDirectories(storage, primary string) ([]string, error) {
 	if err != nil || len(layers) == 0 {
 		return nil, err
 	}
-	return directoryPaths(layers[1].Directories)
+	paths, err := directoryPaths(layers[1].Directories)
+	for _, source := range paths {
+		if _, e := resolveSavedDirectory(primary, source); e != nil {
+			return nil, ErrInvalidDirectories
+		}
+	}
+	return paths, err
 }
 
 // A saved canonical path can disappear. A link subsequently installed there
@@ -52,18 +59,66 @@ func DirectoryAvailable(path string) bool {
 	return err == nil && info.IsDir()
 }
 
+type directoryIdentity struct {
+	path   string
+	pinned bool
+}
+
+func validDirectoryPath(path string) bool {
+	return len(path) > 0 && len(path) <= 4096 && utf8.ValidString(path) && !strings.ContainsRune(path, 0)
+}
+
+func resolveSavedDirectory(primary, source string) (directoryIdentity, error) {
+	if !validDirectoryPath(source) || !filepath.IsAbs(source) {
+		return directoryIdentity{}, &DirectoryError{"InvalidPath", "path is invalid"}
+	}
+	current := source
+	for {
+		real, err := filepath.EvalSymlinks(current)
+		if err == nil {
+			info, err := os.Stat(real)
+			if err != nil || (current != source && !info.IsDir()) {
+				break
+			}
+			if current == source {
+				if real == primary {
+					return directoryIdentity{}, &DirectoryError{"PrimaryDirectory", "the primary workspace cannot be added or removed"}
+				}
+				return directoryIdentity{real, info.IsDir()}, nil
+			}
+			suffix, err := filepath.Rel(current, filepath.Clean(source))
+			if err != nil {
+				break
+			}
+			return directoryIdentity{filepath.Join(real, suffix), false}, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		current = parent
+	}
+	return directoryIdentity{}, &DirectoryError{"InvalidPath", "path is invalid"}
+}
+
 // DirectoryLaunch holds workspace options for one process. Saved entries still
 // count toward the limit when suppressed or temporarily unavailable.
 type DirectoryLaunch struct {
 	Added         []string
 	SuppressSaved bool
+	primary       string
+	observed      map[string]directoryIdentity
+	sources       []string
 }
 
 // Canonical resolves launch operands once so a changed symlink cannot redirect access.
 func (opts DirectoryLaunch) Canonical(primary string) (DirectoryLaunch, error) {
 	var paths []string
 	for _, operand := range opts.Added {
-		path, err := directoryPath(primary, operand, false)
+		path, err := directoryPath(primary, operand)
 		if err != nil {
 			return DirectoryLaunch{}, err
 		}
@@ -71,6 +126,7 @@ func (opts DirectoryLaunch) Canonical(primary string) (DirectoryLaunch, error) {
 			paths = append(paths, path)
 		}
 	}
+	opts.primary = primary
 	opts.Added = paths
 	return opts, nil
 }
@@ -84,9 +140,24 @@ type DirectoryRow struct {
 }
 
 // Rows combines canonical launch operands with the saved settings in display order.
-func (opts DirectoryLaunch) Rows(saved []string) ([]DirectoryRow, error) {
-	rows := make([]DirectoryRow, 0, len(saved))
-	all := slices.Clone(saved)
+func (opts *DirectoryLaunch) Rows(saved []string) ([]DirectoryRow, error) {
+	observed := make(map[string]directoryIdentity, len(saved))
+	var identities []string
+	for _, source := range saved {
+		id := opts.observed[source]
+		if !id.pinned {
+			var err error
+			id, err = resolveSavedDirectory(opts.primary, source)
+			if err != nil {
+				return nil, err
+			}
+		}
+		observed[source] = id
+		if !slices.Contains(identities, id.path) {
+			identities = append(identities, id.path)
+		}
+	}
+	all := slices.Clone(identities)
 	for _, path := range opts.Added {
 		if !slices.Contains(all, path) {
 			all = append(all, path)
@@ -95,16 +166,19 @@ func (opts DirectoryLaunch) Rows(saved []string) ([]DirectoryRow, error) {
 	if len(all) > DirectoryLimit {
 		return nil, &DirectoryError{"TooManyDirectories", "additional directory limit reached"}
 	}
+	rows := make([]DirectoryRow, 0, len(all))
 	for _, path := range all {
 		supplied := slices.Contains(opts.Added, path)
 		available := DirectoryAvailable(path)
-		rows = append(rows, DirectoryRow{path, slices.Contains(saved, path), supplied, available, available && (supplied || !opts.SuppressSaved)})
+		rows = append(rows, DirectoryRow{path, slices.Contains(identities, path), supplied, available, available && (supplied || !opts.SuppressSaved)})
 	}
+	opts.sources = slices.Clone(saved)
+	opts.observed = observed
 	return rows, nil
 }
 
-func directoryPath(primary, operand string, removing bool) (string, error) {
-	if operand == "" || !utf8.ValidString(operand) {
+func directoryPath(primary, operand string) (string, error) {
+	if !validDirectoryPath(operand) {
 		return "", &DirectoryError{"InvalidPath", "path is invalid"}
 	}
 	path := operand
@@ -113,48 +187,82 @@ func directoryPath(primary, operand string, removing bool) (string, error) {
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		if removing && (errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)) {
-			return filepath.Clean(path), nil
-		}
 		if errors.Is(err, syscall.ENOTDIR) {
 			return "", &DirectoryError{"NotDirectory", "path is not a directory"}
 		}
 		return "", &DirectoryError{"PathNotFound", "directory does not exist"}
 	}
-	if !removing {
-		if real == primary {
-			return "", &DirectoryError{"PrimaryDirectory", "the primary workspace cannot be added or removed"}
-		}
-		info, err := os.Stat(real)
-		if err != nil {
-			return "", err
-		}
-		if !info.IsDir() {
-			return "", &DirectoryError{"NotDirectory", "path is not a directory"}
-		}
+	if real == primary {
+		return "", &DirectoryError{"PrimaryDirectory", "the primary workspace cannot be added or removed"}
+	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", &DirectoryError{"NotDirectory", "path is not a directory"}
 	}
 	return real, nil
 }
 
 func ChangeDirectories(storage, primary, action, operand string) (paths []string, changed bool, err error) {
-	return (&DirectoryLaunch{}).Change(storage, primary, action, operand)
+	launch := DirectoryLaunch{primary: primary}
+	saved, err := SavedDirectories(storage, primary)
+	if err != nil && !errors.Is(err, ErrInvalidDirectories) {
+		return nil, false, err
+	}
+	if _, err := launch.Rows(saved); err != nil {
+		return nil, false, err
+	}
+	return launch.Change(storage, primary, action, operand)
+}
+
+func (opts *DirectoryLaunch) removalPath(primary, operand string) (string, error) {
+	normalized := filepath.Clean(operand)
+	if !filepath.IsAbs(normalized) {
+		normalized = filepath.Join(primary, normalized)
+	}
+	for _, source := range opts.sources {
+		if filepath.Clean(source) == normalized {
+			return opts.observed[source].path, nil
+		}
+	}
+	id, err := resolveSavedDirectory(primary, operand)
+	if err != nil {
+		return "", err
+	}
+	for _, saved := range opts.observed {
+		if saved.path == id.path {
+			return id.path, nil
+		}
+	}
+	if slices.Contains(opts.Added, id.path) {
+		return id.path, nil
+	}
+	return "", &DirectoryError{"UnknownAdditionalDirectory", "directory is not configured as an additional workspace"}
 }
 
 func (opts *DirectoryLaunch) Change(storage, primary, action, operand string) (paths []string, changed bool, err error) {
 	var path string
-	if action != "clear" {
-		path, err = directoryPath(primary, operand, action == "remove")
+	next := *opts
+	next.primary = primary
+	if action == "add" {
+		path, err = directoryPath(primary, operand)
 		if err != nil {
 			return nil, false, err
 		}
 	}
-	next := *opts
+	if action == "remove" {
+		path, err = opts.removalPath(primary, operand)
+		if err != nil {
+			return nil, false, err
+		}
+		if i := slices.Index(next.Added, path); i >= 0 {
+			next.Added = slices.Delete(slices.Clone(next.Added), i, i+1)
+		}
+	}
 	if action == "clear" {
 		next.Added = nil
-	} else if action == "remove" {
-		if i := slices.Index(opts.Added, path); i >= 0 {
-			next.Added = slices.Delete(slices.Clone(opts.Added), i, i+1)
-		}
 	}
 	update := func(node map[string]any) (bool, error) {
 		if value, ok := node["additional_directories"]; ok {
@@ -178,28 +286,76 @@ func (opts *DirectoryLaunch) Change(storage, primary, action, operand string) (p
 				return false, e
 			}
 		}
-		i := slices.Index(paths, path)
+		original := paths
+		if action == "remove" {
+			saved := false
+			for _, id := range opts.observed {
+				if id.path == path {
+					saved = true
+					break
+				}
+			}
+			if !saved {
+				return false, nil
+			}
+		}
+		paths = nil
+		observed := make(map[string]directoryIdentity)
+		found := false
+		for _, source := range original {
+			id, known := next.observed[source]
+			dest := source
+			if known {
+				dest = id.path
+			}
+			if dest == path {
+				found = true
+				if action == "remove" {
+					continue
+				}
+			}
+			if known && dest != source && slices.Contains(original, dest) {
+				if _, seen := next.observed[dest]; !seen {
+					continue
+				}
+			}
+			if !slices.Contains(paths, dest) {
+				paths = append(paths, dest)
+			}
+			if known {
+				observed[dest] = id
+			}
+		}
 		switch action {
 		case "add":
-			if i >= 0 {
-				return false, nil
+			count := slices.Clone(paths)
+			for _, added := range next.Added {
+				if !slices.Contains(count, added) {
+					count = append(count, added)
+				}
 			}
-			paths = append(paths, path)
-		case "remove":
-			if i < 0 && slices.Contains(opts.Added, path) {
-				return false, nil
+			if !slices.Contains(count, path) {
+				count = append(count, path)
 			}
-			if i < 0 {
-				return false, &DirectoryError{"InvalidPath", "path is invalid"}
+			if len(count) > DirectoryLimit {
+				return false, &DirectoryError{"TooManyDirectories", "additional directory limit reached"}
 			}
-			paths = slices.Delete(paths, i, i+1)
+			if !found {
+				paths = append(paths, path)
+				observed[path] = directoryIdentity{path, true}
+			}
+		case "remove": // Matching sources were omitted above.
 		case "clear":
-			if _, ok := node["additional_directories"]; !ok {
-				return false, nil
-			}
 			paths = nil
 		default:
 			return false, errors.New("unknown workspace action")
+		}
+		next.observed = observed
+		if slices.Equal(paths, original) && action != "clear" {
+			return false, nil
+		}
+		if _, exists := node["additional_directories"]; !exists && len(paths) == 0 {
+			return false, nil
 		}
 		if len(paths) == 0 {
 			delete(node, "additional_directories")
@@ -208,6 +364,7 @@ func (opts *DirectoryLaunch) Change(storage, primary, action, operand string) (p
 		}
 		return true, nil
 	}
+	var reloadErr error
 	changed, err = editSettings(storage, []string{"workspaces", primary}, true, func(node map[string]any) (bool, error) {
 		dirty, err := update(node)
 		if err != nil {
@@ -215,10 +372,20 @@ func (opts *DirectoryLaunch) Change(storage, primary, action, operand string) (p
 		}
 		// Validate the combined limit under the settings lock, before either state changes.
 		if _, err = next.Rows(paths); err != nil {
+			var e *DirectoryError
+			if errors.As(err, &e) && e.Code != "TooManyDirectories" {
+				// fx commits the durable patch before reporting an invalid
+				// saved source discovered while reloading the workspace.
+				reloadErr = &DirectoryError{"InvalidSettingsFormat", "workspace update failed"}
+				return dirty, nil
+			}
 			return false, err
 		}
 		return dirty, nil
 	})
+	if err == nil {
+		err = reloadErr
+	}
 	if err == nil {
 		*opts = next
 	}

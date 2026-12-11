@@ -9,6 +9,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/charmbracelet/x/term"
+	"golang.org/x/sys/windows"
 )
 
 // Keep Windows console line editing and echo enabled. Ctrl-C can complete a
@@ -54,8 +55,20 @@ func readNativeConsole(in io.Reader, send func(inputEvent) bool) bool {
 	}
 }
 
-func terminalPromptReader(*os.File, []byte) func(context.Context) (string, error) { return nil }
+func terminalPromptReader(*os.File, []byte, int) func(context.Context) (string, error) { return nil }
 
 func ProbePromptBackground(_ context.Context, in *os.File, _ io.Writer) (*bool, func(context.Context) (string, error), error) {
 	return nil, NewPromptReader(in), nil
+}
+
+func hideInputEcho(file *os.File) (func(), error) {
+	fd := windows.Handle(file.Fd())
+	var mode uint32
+	if err := windows.GetConsoleMode(fd, &mode); err != nil {
+		return nil, err
+	}
+	if err := windows.SetConsoleMode(fd, mode&^windows.ENABLE_ECHO_INPUT); err != nil {
+		return nil, err
+	}
+	return func() { _ = windows.SetConsoleMode(fd, mode) }, nil
 }

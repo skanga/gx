@@ -6,10 +6,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -17,16 +19,31 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/x/term"
+
+	"gx/internal/acp"
 	"gx/internal/agent"
+	"gx/internal/filelock"
 	"gx/internal/gateway"
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
+	"gx/internal/replay"
+	"gx/internal/runner"
 	"gx/internal/session"
+	"gx/internal/slack"
 	"gx/internal/terminal"
+	"gx/internal/upgrade"
 	"gx/internal/workspace"
 )
+
+func defaultProvider(baseURL string) string {
+	if baseURL != "" || os.Getenv("GX_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
+		return "chat"
+	}
+	return "gateway"
+}
 
 func env(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
@@ -35,7 +52,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-// repositoryRoot groups sessions and instructions by worktree, including linked
+// repositoryRoot locates the Git worktree, including linked
 // worktrees whose .git entry is a file. Plain directories remain valid workspaces.
 func repositoryRoot(start string) string {
 	for dir := start; ; dir = filepath.Dir(dir) {
@@ -48,27 +65,115 @@ func repositoryRoot(start string) string {
 	}
 }
 
+func permissionModeEnvironment() (string, string) {
+	if v := os.Getenv("GX_MODE"); v != "" {
+		return v, "GX_MODE"
+	}
+	v := os.Getenv("GX_PERMISSION_MODE")
+	if parsed := profile.CanonicalPermissionMode(v); parsed != "" {
+		v = parsed
+	}
+	return v, "GX_PERMISSION_MODE"
+}
+
+// Release builders can set the channel with -ldflags "-X main.buildChannel=dev".
+var buildChannel = "stable"
+
 func buildVersion() string {
+	if releaseVersion != "" {
+		return releaseVersion
+	}
 	if build, ok := debug.ReadBuildInfo(); ok && build.Main.Version != "" {
 		return build.Main.Version
 	}
 	return "(devel)"
 }
 
+func launchUltrafast(override *bool) (*bool, error) {
+	raw, ok := os.LookupEnv("GX_ULTRAFAST")
+	if !ok {
+		return override, nil
+	}
+	var enabled bool
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "on", "yes", "true":
+		enabled = true
+	case "0", "off", "no", "false":
+	default:
+		return override, errors.New("GX_ULTRAFAST must be a boolean")
+	}
+	if override != nil {
+		return override, nil
+	}
+	return &enabled, nil
+}
+
+// Prepare the enclosing directory. Commands create the profile on first use.
+func prepareProfileHome(path string) error {
+	if path == "" {
+		return nil
+	}
+	if !filepath.IsAbs(path) {
+		return errors.New("GX_HOME must be an absolute path")
+	}
+	path = filepath.Clean(path)
+	if filepath.Dir(path) == path {
+		return errors.New("GX_HOME can't be the root folder")
+	}
+	if home, err := os.UserHomeDir(); err == nil && path == filepath.Clean(home) {
+		return errors.New("GX_HOME can't be your home folder; gx keeps its folder private")
+	}
+	for dir := path; ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		// Windows also uses ENOTDIR for a missing parent. Inspect its
+		// ancestors until the first existing entry identifies which case it is.
+		if err == nil && !info.IsDir() || errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, os.ErrNotExist) {
+			return errors.New("GX_HOME must name a folder, but it or a folder above it is a file")
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	// Like fx, leave other filesystem errors to the command that uses the profile.
+	_ = os.MkdirAll(filepath.Dir(path), 0700)
+	return nil
+}
+
 func run() error {
+	resumeToken := os.Getenv("OSC7577_TOKEN")
 	programResume := terminal.TakeProgramResume()
+	if programResume == nil {
+		resumeToken = ""
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--gx-internal-mcp-owner" {
 		return mcp.ServeOwner(os.Args[2])
 	}
-	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v") {
-		if len(os.Args) != 2 {
-			return &usageError{"usage: gx --version"}
-		}
-		_, err := fmt.Fprintln(os.Stdout, buildVersion())
+	storage := os.Getenv("GX_HOME")
+	if err := prepareProfileHome(storage); err != nil {
 		return err
 	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
-	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, or a configured connection name")
+	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, google, grok, or a configured connection name")
+	var route profile.GatewayRouting
+	cli.Func("provider-order", "preferred Gateway providers, comma-separated", func(raw string) error {
+		order, err := profile.ParseProviderOrder(raw)
+		if err == nil {
+			route.Order = order
+		}
+		return err
+	})
+	for _, flagName := range []string{"provider-strict", "no-provider-strict"} {
+		cli.BoolFunc(flagName, "restrict or relax Gateway routing for this launch", func(raw string) error {
+			value, err := strconv.ParseBool(raw)
+			if err == nil {
+				if flagName == "no-provider-strict" {
+					value = !value
+				}
+				route.Strict = &value
+			}
+			return err
+		})
+	}
 	base := cli.String("base-url", os.Getenv("GX_BASE_URL"), "provider API base URL")
 	modelName := cli.String("model", os.Getenv("GX_MODEL"), "model name")
 	var fast, ultra *bool
@@ -97,6 +202,18 @@ func run() error {
 			return nil
 		})
 	}
+	var instances int
+	var instanceError error
+	cli.Func("instances", "start this many independent interactive conversations", func(raw string) error {
+		count, err := strconv.ParseUint(raw, 10, strconv.IntSize-1)
+		if err != nil || count == 0 {
+			instanceError = &usageError{"--instances takes a whole number of at least 1"}
+			cli.SetOutput(io.Discard)
+			return instanceError
+		}
+		instances = int(count)
+		return nil
+	})
 	var agentName string
 	cli.Func("profile", "agent profile for an interactive session", func(name string) error {
 		if name == "" {
@@ -113,7 +230,8 @@ func run() error {
 		}
 		return err
 	})
-	mode := cli.String("mode", os.Getenv("GX_MODE"), "auto, ask or full-access")
+	envMode, _ := permissionModeEnvironment()
+	mode := cli.String("mode", envMode, "auto, ask or full-access")
 	cli.StringVar(mode, "permission-mode", *mode, "permission mode for this session")
 	for _, option := range []string{"ask", "auto", "full-access", "yolo"} {
 		value := option
@@ -133,11 +251,27 @@ func run() error {
 	var limits workspace.ContextLimits
 	cli.Func("context-limit", "override skill or project instruction limit name=bytes|off (repeatable)", limits.Set)
 	args := os.Args[1:]
+	relaunched := len(args) > 0 && args[0] == "--upgrade-relaunch"
+	var restored *terminal.RelaunchRequest
+	if relaunched {
+		args = args[1:]
+		if len(args) > 0 && strings.HasPrefix(args[0], "--upgrade-roots=") {
+			restored = new(terminal.RelaunchRequest)
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(args[0], "--upgrade-roots=")), restored); err != nil || len(restored.Members) == 0 || restored.Selected < 0 || restored.Selected >= len(restored.Members) {
+				return errors.New("invalid upgrade session group")
+			}
+			args = args[1:]
+		}
+	}
 	askIndex := askCommandIndex(cli, args)
 	isAsk := askIndex >= 0
 	var ask askOptions
 	if isAsk {
-		args = append(append([]string(nil), args[:askIndex]...), args[askIndex+1:]...)
+		defer catchAskSIGPIPE()()
+		if _, _, err := parseLaunch(cli, args[:askIndex]); err != nil {
+			return err
+		}
+		args = args[askIndex+1:]
 		ask.flags(cli)
 	} else {
 		cli.Bool("resume", false, "resume a saved session (last, session ID or absolute session folder)")
@@ -149,13 +283,19 @@ func run() error {
 	var parseErr error
 	var command []string
 	if isAsk {
-		parseErr = ask.parseFlags(cli, args, askIndex)
+		parseErr = ask.parseFlags(cli, args)
 	} else {
 		launch, command, parseErr = parseLaunch(cli, args)
 	}
+	if instanceError != nil && !isAsk {
+		return instanceError
+	}
 	if err := parseErr; err != nil {
 		if err == flag.ErrHelp {
-			return nil
+			if isAsk {
+				return writeCLIHelp(askOutput{file: os.Stdout}, cli, true)
+			}
+			return writeCLIHelp(os.Stdout, cli, false)
 		}
 		return err
 	}
@@ -170,52 +310,138 @@ func run() error {
 	if len(command) > 1 {
 		subcommand = command[1]
 	}
+	if instances != 0 && (isAsk || verb != "" && !(verb == "session" && subcommand == "resume")) {
+		return &usageError{"--instances applies to interactive sessions"}
+	}
+	resumeID := launch.resumeID
+	if verb == "session" && subcommand == "resume" {
+		args := command[2:]
+		if len(args) == 1 {
+			resumeID = args[0]
+		}
+		launch.resume = true
+	}
+	launch.resumeLast = resumeID == "last"
+	if filepath.IsAbs(resumeID) {
+		id, err := session.IDFromFolder(storage, resumeID)
+		if err != nil {
+			var folder *session.InvalidSessionFolder
+			if errors.As(err, &folder) {
+				return &usageError{folder.Error()}
+			}
+			return err
+		}
+		resumeID = id
+	}
+	workflow := verb == "pr" || verb == "issue"
+	var draftPrompt string
+	var createDraft bool
+	if workflow {
+		defer catchAskSIGPIPE()()
+		extra, create, err := workflowOptions(cli, verb, command[1:])
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		draftPrompt, err = workflowPrompt(ctx, verb, extra)
+		stop()
+		if err != nil {
+			return err
+		}
+		createDraft = create
+	}
+	if verb == "help" && subcommand == "acp" || verb == "acp" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(acpHelp)
+		return nil
+	}
+	editor := editorLaunch{limits: limits, placement: placement, directories: directories}
+	if verb == "acp" {
+		if err := parseACPFlags(cli, command[1:], &editor); err != nil {
+			if err.Error() != "" {
+				fmt.Fprintln(os.Stderr, "gx acp:", err)
+			}
+			fmt.Fprintln(os.Stderr, "usage:", acpUsage)
+			return errors.Join(errReported, err)
+		}
+	}
 	if agentName != "" && (isAsk || verb != "" && !(verb == "session" && subcommand == "resume")) {
 		return &usageError{"--profile applies to interactive sessions"}
 	}
-	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && !(verb == "session" && subcommand == "resume") {
-		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, and ask launches"}
+	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && verb != "acp" && !workflow && !(verb == "session" && subcommand == "resume") {
+		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, ask, ACP, PR, and issue launches"}
 	}
-	if verb == "teams" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") || verb == "help" && subcommand == "teams" {
-		fmt.Println("gx teams\nChoose a Vercel team for AI Gateway.")
+	if verb == "--version" || verb == "-v" {
+		if err := permissionLaunchFlags(cli, fast, ultra, route.Strict); err != nil {
+			return err
+		}
+		if len(command) != 1 {
+			fmt.Fprintln(os.Stderr, "usage: gx --version")
+			return errors.Join(errReported, &usageError{"usage: gx --version"})
+		}
+		_, err := fmt.Fprintln(os.Stdout, buildVersion())
+		return err
+	}
+	if verb == "teams" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) || verb == "help" && subcommand == "teams" {
+		fmt.Println("gx teams\n\nChoose the Vercel team used by AI Gateway\n\nUsage:\n  gx teams")
 		return nil
 	}
 	if verb == "teams" && len(command) != 1 {
-		return &usageError{"usage: gx teams"}
+		fmt.Fprintln(os.Stderr, "usage: gx teams")
+		return errors.Join(errReported, &usageError{"invalid arguments"})
 	}
-	if verb == "help" && subcommand == "usage" || verb == "usage" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") {
-		fmt.Println("gx usage [--period today|7d|month] [--json]\nShow account usage over UTC days. The default period is month.")
+	if verb == "help" && subcommand == "usage" || verb == "usage" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(usageHelp)
 		return nil
 	}
 	if verb == "balance" {
 		verb = "credits"
 	}
-	if verb == "help" && (subcommand == "credits" || subcommand == "balance") || verb == "credits" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") {
-		fmt.Println("gx credits [--json]\nShow Vercel AI Gateway credit and Token Pass balances.")
+	if verb == "help" && (subcommand == "credits" || subcommand == "balance") || verb == "credits" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(creditsHelp)
 		return nil
 	}
 	if verb == "credits" {
-		if len(command) > 2 || len(command) == 2 && subcommand != "--json" {
-			return &usageError{"usage: gx credits [--json]"}
+		if err := validateDiagnosticArgs(verb, command[1:]); err != nil {
+			return err
 		}
+		asJSON := slices.Contains(command, "--json")
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		c, err := gateway.FetchCredits(ctx)
 		if err != nil {
-			if subcommand == "--json" {
+			if asJSON {
 				if e := json.NewEncoder(os.Stdout).Encode(map[string]string{"kind": "credits", "error": err.Error()}); e != nil {
 					return e
 				}
 			} else {
-				fmt.Println("[credits] error: " + gateway.SafeLine(err.Error()))
+				fmt.Fprintln(os.Stderr, "[credits] error: "+gateway.SafeLine(err.Error()))
 			}
 			return errReported
 		}
-		if subcommand == "--json" {
+		if asJSON {
 			return json.NewEncoder(os.Stdout).Encode(c)
 		}
-		_, err = fmt.Fprintln(os.Stdout, c.Text("[credits] "))
+		if text := c.Text("[credits] "); text != "" {
+			_, err = fmt.Fprintln(os.Stdout, text)
+		}
 		return err
+	}
+	if verb == "help" && subcommand == "replay" || verb == "replay" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(replay.Help)
+		return nil
+	}
+	if verb == "replay" {
+		switch replay.Run(command[1:], os.Stdout, os.Stderr) {
+		case 0:
+			return nil
+		case 2:
+			return errors.Join(errReported, &usageError{"invalid replay arguments"})
+		default:
+			return errReported
+		}
 	}
 	if verb == "completion" {
 		return shellCompletion(cli, command[1:], os.Stdout)
@@ -231,32 +457,67 @@ func run() error {
 		fmt.Println(doctorUsage + "\nCheck local configuration, sessions, tools and MCP connections. Add --deep to verify saved transcripts and --fix to remove old orphaned session folders.")
 		return nil
 	}
-	if verb == "status" || verb == "doctor" {
+	if verb == "permissions" {
+		if err := permissionLaunchFlags(cli, fast, ultra, route.Strict); err != nil {
+			return err
+		}
+	}
+	if verb == "help" && subcommand == "permissions" || verb == "permissions" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(permissionsHelp)
+		return nil
+	}
+	if verb == "models" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(modelsHelp)
+		return nil
+	}
+	if verb == "status" || verb == "doctor" || verb == "permissions" || verb == "models" {
 		if err := validateDiagnosticArgs(verb, command[1:]); err != nil {
 			return err
 		}
 	}
-	if verb == "help" && subcommand == "permissions" || verb == "permissions" && len(command) == 2 && (subcommand == "-h" || subcommand == "--help") {
-		fmt.Fprintln(os.Stdout, "gx permissions [--json]\nShow the configured permission mode, rules and grants. Change the saved mode with /permissions in gx.")
+	if (verb == "login" || verb == "logout") && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		if verb == "login" {
+			fmt.Println(loginGuide)
+		} else {
+			fmt.Println(logoutGuide)
+		}
 		return nil
 	}
-	if (verb == "provider" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h")) || (verb == "help" && subcommand == "provider") {
-		fmt.Println("gx provider <name>\nChoose the default provider and its model for future launches.")
+	if (verb == "provider" && (slices.Contains(command, "--help") || slices.Contains(command, "-h"))) || (verb == "help" && subcommand == "provider") {
+		fmt.Println("gx provider\n\nChoose the model provider used by gx\n\nUsage:\n  gx provider <name>")
+		return nil
+	}
+	if verb == "provider" {
+		if len(command) != 2 {
+			fmt.Fprintln(os.Stderr, "usage: gx provider <name>")
+			return errors.Join(errReported, &usageError{"invalid arguments"})
+		}
+		if !profile.ValidProviderName(subcommand) {
+			fmt.Fprintln(os.Stderr, "gx provider: expected gateway, google, codex, grok, chat, or a configured name")
+			return errors.Join(errReported, &usageError{"invalid provider name"})
+		}
+	}
+	if verb == "help" && (subcommand == "upgrade" || subcommand == "update") || (verb == "upgrade" || verb == "update") && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(upgradeHelp)
+		return nil
+	}
+	if verb == "help" && subcommand == "slack" || verb == "slack" && (len(command) == 1 || slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(slackHelp)
 		return nil
 	}
 	if verb == "help" && (subcommand == "mod" || subcommand == "mods") {
 		fmt.Println(modUsage)
 		return nil
 	}
-	if verb == "help" && subcommand == "workspace" {
-		fmt.Println(workspaceUsage)
+	if verb == "help" && subcommand == "workspace" || verb == "workspace" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(workspaceHelp)
 		return nil
 	}
 	if verb == "help" && subcommand == "config" {
 		return configCommand("", []string{"--help"}, os.Stdout)
 	}
 	if verb == "help" && subcommand == "session" {
-		fmt.Println(sessionUsage)
+		fmt.Println(sessionGuide)
 		return nil
 	}
 	if verb == "help" && subcommand == "mcp" {
@@ -264,17 +525,42 @@ func run() error {
 		return nil
 	}
 	if verb == "help" {
-		fmt.Fprintln(os.Stdout, "gx [flags] [<prompt>] | gx ask [options] prompt | gx mcp | gx models | gx provider <name> | gx sessions | gx session <last|id> [--tail N] | gx session resume [last|id|folder] | gx mod | gx workspace | gx teams | gx config | gx usage [--period today|7d|month] [--json] | gx credits [--json] | gx doctor [--fix] [--deep] [--json] | gx status [--json] | gx permissions [--json] | gx login [codex|vercel [--api-key]] | gx logout [codex|vercel] | gx completion <bash|zsh|fish>")
-		cli.PrintDefaults()
-		return nil
+		return writeCLIHelp(os.Stdout, cli, false)
 	}
-	storage := os.Getenv("GX_HOME")
 	if storage == "" {
 		config, err := os.UserConfigDir()
-		if err != nil {
+		if err == nil {
+			storage = filepath.Join(config, "gx")
+		} else if verb != "acp" {
 			return err
 		}
-		storage = filepath.Join(config, "gx")
+	}
+	if verb == "upgrade" || verb == "update" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return upgradeCommand(ctx, storage, command[1:], os.Stdout, upgrade.Run)
+	}
+	if verb == "slack" {
+		options, err := parseCommandArgs(command[1:], []string{"--json"})
+		_, asJSON := options.values["--json"]
+		if err == nil && (len(options.words) != 1 || !slices.Contains([]string{"install", "status", "refresh"}, options.words[0])) {
+			err = errors.New("invalid arguments")
+		}
+		if err != nil {
+			return sessionUsageFailure(os.Stdout, asJSON, "slack", "InvalidSlackArguments", slackUsage, err)
+		}
+		subcommand = options.words[0]
+		if subcommand != "status" {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if subcommand == "install" {
+				return watchLoginTerminal(ctx, func(ctx context.Context) error {
+					return slack.Install(ctx, storage, os.Stdout, os.Stderr, asJSON, mcp.OpenBrowser)
+				})
+			}
+			return slack.Refresh(ctx, storage, os.Stdout, asJSON)
+		}
+		return slack.Status(storage, os.Stdout, asJSON)
 	}
 	if verb == "usage" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -285,13 +571,38 @@ func run() error {
 		if subcommand == "call" {
 			return mcpCallCommand(command[2:])
 		}
-		cwd, err := os.Getwd()
+		cwd, err := canonicalLaunchDirectory()
 		if err != nil {
 			return err
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		err = mcp.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)
+		if subcommand == "login" || subcommand == "add" {
+			r := mcp.Runtime{WatchLogin: watchLoginTerminal}
+			if subcommand == "login" {
+				r.LoginReadLine = terminal.NewPromptReader(os.Stdin)
+			}
+			defer r.Close()
+			err = r.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)
+		} else {
+			err = mcp.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)
+		}
+		if errors.Is(err, errTerminalHangup) || subcommand == "add" && errors.Is(err, syscall.EIO) && loginTerminalGone() {
+			return errTerminalHangup
+		}
+		if (subcommand == "logout" || subcommand == "login") && err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			var problem mcp.UsageError
+			if errors.As(err, &problem) {
+				if subcommand == "login" {
+					fmt.Fprintln(os.Stderr, mcp.LoginUsage)
+				} else {
+					fmt.Fprintln(os.Stderr, "usage: gx mcp logout NAME")
+				}
+				return errors.Join(errReported, &usageError{problem.Error()})
+			}
+			return errReported
+		}
 		if errors.Is(err, mcp.ErrReported) {
 			return errReported
 		}
@@ -319,6 +630,19 @@ func run() error {
 	if verb == "workspace" {
 		return workspaceCommand(storage, command[1:], os.Stdout)
 	}
+	if verb == "help" && (subcommand == "hook" || subcommand == "hooks") || (verb == "hook" || verb == "hooks") && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(hookHelp)
+		return nil
+	}
+	if verb == "hook" || verb == "hooks" {
+		signals := []os.Signal{syscall.SIGTERM}
+		if !signal.Ignored(os.Interrupt) {
+			signals = append(signals, os.Interrupt)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), signals...)
+		defer stop()
+		return hookCommand(ctx, storage, command[1:], os.Stdout)
+	}
 	if verb == "config" {
 		return configCommand(storage, command[1:], os.Stdout)
 	}
@@ -332,19 +656,23 @@ func run() error {
 	var modeFlag, modelFlag bool
 	cli.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "provider":
+			ask.providerFlag = true
 		case "model":
 			modelFlag = true
 		case "mode", "permission-mode", "auto", "ask", "full-access", "yolo":
 			modeFlag = true
 		}
 	})
-	if verb == "permissions" && modeFlag {
-		return fmt.Errorf("permission mode flags apply to an agent run; use gx permissions to inspect the configured mode")
-	}
+	modeOverride := *mode != ""
 	if *mode == "" && !modeFlag {
 		*mode = "auto"
-		if verb == "" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
-			saved, err := profile.PermissionMode(storage)
+		if workflow || verb == "" || verb == "acp" && storage != "" || verb == "doctor" || verb == "status" || verb == "permissions" || verb == "session" && subcommand == "resume" {
+			dir, err := canonicalLaunchDirectory()
+			if err != nil {
+				return err
+			}
+			saved, err := profile.WorkspacePermissionMode(storage, dir)
 			if err != nil && verb == "doctor" {
 				configErr = err
 				saved = "auto"
@@ -358,45 +686,14 @@ func run() error {
 		return fmt.Errorf("unknown permission mode %q", *mode)
 	}
 	if verb == "permissions" {
-		return showPermissions(command[1:], *mode, storage, os.Stdout)
+		return showPermissions(slices.Contains(command, "--json"), *mode, storage, os.Stdout)
 	}
-	connections, notes, release := profile.ProviderConnections(storage)
-	defer release()
-	for _, note := range notes {
-		fmt.Fprintln(os.Stderr, "gx:", tableText(note))
-	}
-	names := []string{"chat", "codex", "gateway"}
 	configured := make(map[string]*profile.ModProvider)
-	for i := range connections {
-		c := &connections[i]
-		if !slices.Contains(names, c.Name) {
-			names = append(names, c.Name)
-			configured[c.Name] = c
-		}
-	}
-	if verb == "provider" {
-		if len(command) != 2 || !slices.Contains(names, subcommand) {
-			return &usageError{"usage: gx provider <" + strings.Join(names, "|") + ">"}
-		}
-		*protocol = subcommand
-	} else if *protocol == "" {
-		saved, err := profile.SelectedProvider(storage)
-		if err != nil && verb == "doctor" {
-			configErr = errors.Join(configErr, err)
-		} else if err != nil {
-			return err
-		}
-		*protocol = saved
-		if *protocol == "" {
-			*protocol = "chat"
-		}
-	}
-	if !slices.Contains(names, *protocol) {
-		return fmt.Errorf("unknown provider %q", *protocol)
-	}
-
 	newClient := func(protocol string) *provider.Client {
-		client := &provider.Client{Protocol: protocol, Model: *modelName, BaseURL: *base, AuthPath: filepath.Join(storage, "codex-auth.json")}
+		client := &provider.Client{Routing: route, Protocol: protocol, Model: *modelName, BaseURL: *base}
+		if storage != "" {
+			client.AuthPath = filepath.Join(storage, "codex-auth.json")
+		}
 		if connection := configured[protocol]; connection != nil {
 			client.Connection = connection
 			client.BaseURL = connection.BaseURL
@@ -405,189 +702,395 @@ func run() error {
 		if protocol == "codex" && *base != "" {
 			client.APIKey = os.Getenv("GX_API_KEY")
 		}
+		if protocol == "google" {
+			client.APIKey = os.Getenv("GEMINI_API_KEY")
+			client.BaseURL = ""
+		}
 		if protocol == "chat" {
 			client.APIKey = env("GX_API_KEY", os.Getenv("OPENAI_API_KEY"))
 		}
 		return client
 	}
-	client := newClient(*protocol)
-	if verb == "teams" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
-		defer stop()
-		teams, err := gateway.LoadTeams(ctx)
-		if err != nil {
-			return err
-		}
-		idx := teams.Current
-		if len(teams.Teams) > 1 {
-			idx, err = pickLoginTeam(ctx, teams.Teams, idx)
-			if err != nil {
-				return err
-			}
-		}
-		target := newClient("gateway")
-		preferred, err := profile.Model(storage, target.ConnectionID())
-		if err != nil {
-			return err
-		}
-		current, err := profile.SelectedProvider(storage)
-		if err != nil {
-			return err
-		}
-		team, err := teams.Apply(ctx, teams.Teams[idx].ID, preferred, current == "gateway", nil)
-		if err != nil {
-			return err
-		}
-		if team.Warning != "" {
-			fmt.Fprintln(os.Stderr, team.Warning)
-		}
-		fmt.Printf("Selected Vercel team: %s (%s).\n", team.Name, team.Slug)
-		if err := profile.SelectProvider(storage, "gateway", target.ConnectionID(), team.Model); err != nil {
-			return err
-		}
-		fmt.Printf("Provider set to gateway. Model: %s.\n", team.Model)
-		return nil
+	if !isAsk && !launch.resume && (verb == "login" || verb == "logout") {
+		return loginCommand(command, storage, defaultProvider(*base), newClient)
 	}
+	if !isAsk && !launch.resume && verb == "teams" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err := watchLoginTerminal(ctx, func(ctx context.Context) error {
+			return teamCommand(ctx, storage, newClient("gateway").ConnectionID(), defaultProvider(*base))
+		})
+		if err != nil && !errors.Is(err, errTerminalHangup) {
+			fmt.Fprintln(os.Stderr, "gx teams:", err)
+			return errReported
+		}
+		return err
+	}
+	var connections []profile.ModProvider
+	if storage != "" {
+		var notes []string
+		var release func()
+		var settingsErr error
+		connections, notes, release, settingsErr = profile.ProviderConnections(storage)
+		defer release()
+		if verb == "provider" && settingsErr != nil {
+			fmt.Fprintln(os.Stderr, "gx provider:", tableText(settingsErr.Error()))
+			return errReported
+		}
+		for _, note := range notes {
+			fmt.Fprintln(os.Stderr, "gx:", tableText(note))
+		}
+	}
+	names := []string{"chat", "codex", "gateway"}
+	for i := range connections {
+		c := &connections[i]
+		if !slices.Contains(names, c.Name) {
+			names = append(names, c.Name)
+			configured[c.Name] = c
+		}
+	}
+	for _, builtin := range []string{"google", "grok"} {
+		if !slices.Contains(names, builtin) {
+			names = append(names, builtin)
+		}
+	}
+	resolveName := func(name string) string {
+		if slices.Contains(names, name) {
+			return name
+		}
+		lower := strings.ToLower(name)
+		if configured[lower] == nil && slices.Contains(names, lower) {
+			return lower
+		}
+		return name
+	}
+	*protocol = resolveName(*protocol)
+	explicitProvider := *protocol
+	if verb == "provider" {
+		current := explicitProvider
+		var err error
+		if current == "" {
+			current, err = profile.SelectedProvider(storage)
+		}
+		if err != nil || current != "" && !profile.ProviderAvailable(storage, names, current) {
+			fmt.Fprintln(os.Stderr, "gx provider: could not load settings")
+			return errReported
+		}
+		*protocol = resolveName(subcommand)
+		if !profile.ProviderAvailable(storage, names, *protocol) {
+			const expected = "expected gateway, google, codex, grok, chat, or a configured name"
+			return &usageError{fmt.Sprintf("unknown provider %s; %s under \"providers\" in %s", subcommand, expected, gateway.SafeLine(filepath.Join(storage, "settings.json")))}
+		}
+	} else if *protocol == "" && storage != "" {
+		var saved string
+		var err error
+		if verb == "acp" {
+			saved, err = profile.WorkspaceProvider(storage, "")
+		} else {
+			saved, err = profile.SelectedProvider(storage)
+		}
+		if err != nil && verb == "doctor" {
+			configErr = errors.Join(configErr, err)
+		} else if err != nil {
+			return err
+		}
+		*protocol = saved
+	}
+	if *protocol == "" {
+		*protocol = defaultProvider(*base)
+	}
+	if !isAsk && !workflow && verb != "acp" && !profile.ProviderAvailable(storage, names, *protocol) {
+		if verb != "doctor" {
+			return provider.ErrUnknownConfiguredProvider
+		}
+		configErr = errors.Join(configErr, provider.ErrUnknownConfiguredProvider)
+		*protocol = "gateway"
+	}
+
+	client := newClient(*protocol)
 	if verb == "doctor" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return doctor(ctx, storage, *mode, client, configErr, command[1:], os.Stdout)
 	}
 	if verb == "status" {
-		return showStatus(storage, *mode, effort, client, newClient, modelFlag, subcommand == "--json", os.Stdout)
+		return showStatus(storage, *mode, effort, ultra, client, newClient, modelFlag, slices.Contains(command, "--json"), os.Stdout)
 	}
 	if verb == "provider" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		ctx, stop := askContext()
 		defer stop()
-		return selectProvider(ctx, storage, client)
+		err := selectProvider(ctx, storage, client)
+		var interrupted terminal.ExitSignal
+		if errors.As(context.Cause(ctx), &interrupted) {
+			return interrupted
+		}
+		return err
 	}
 	if verb == "models" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		return listModels(ctx, client, connections, command[1:], os.Stdout)
+		return listModels(ctx, storage, client, connections, slices.Contains(command, "--json"), os.Stdout)
 	}
-	if raw, ok := os.LookupEnv("GX_ULTRAFAST"); ok {
-		var v bool
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "1", "on", "yes", "true":
-			v = true
-		case "0", "off", "no", "false":
-		default:
-			err := errors.New("GX_ULTRAFAST must be a boolean")
-			if isAsk {
-				return ask.inputFailure(1, "InvalidUltrafastMode", err.Error())
-			}
-			return err
+	ultra, err := launchUltrafast(ultra)
+	if err != nil {
+		if isAsk {
+			return ask.inputFailure(1, "InvalidUltrafastMode", err.Error())
 		}
-		if ultra == nil {
-			ultra = &v
-		}
+		return err
 	}
-	if isAsk {
+	if verb == "acp" {
+		opts := editorOptions(storage, *mode, modeOverride, effort, fast, ultra, *protocol, explicitProvider, names, newClient, editor)
+		return acp.Serve(context.Background(), os.Stdin, os.Stdout, opts)
+	}
+	if isAsk || workflow {
+		ask.explicitProvider = explicitProvider
 		ask.directories = directories
 		ask.placement = placement
 		ask.contextLimits = limits
-		return ask.run(cli.Args(), storage, client, *mode, effort, fast, ultra)
-	}
-	resumeID := launch.resumeID
-	if verb == "session" && subcommand == "resume" {
-		args := command[2:]
-		if len(args) == 1 {
-			resumeID = args[0]
+		args := cli.Args()
+		var final string
+		if workflow {
+			args = []string{draftPrompt}
+			if createDraft {
+				ask.quiet = true
+				ask.finalReply = &final
+			}
 		}
-		launch.resume = true
+		if err := ask.run(args, storage, client, names, newClient, *mode, effort, fast, ultra); err != nil {
+			return err
+		}
+		if createDraft {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return publishWorkflow(ctx, verb, final)
+		}
+		return nil
 	}
 	switch {
 	case launch.resume:
-	case verb == "login" || verb == "logout":
-		handled, err := gatewayLogin(command, func(ctx context.Context) error { return selectProvider(ctx, storage, newClient("gateway")) })
-		if handled || err != nil {
-			return err
-		}
-		client = newClient("codex")
-		if verb == "logout" {
-			return client.Logout()
-		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer stop()
-		return client.Login(ctx, func(s string) { fmt.Fprintln(os.Stdout, s) })
 	case verb == "":
 	default:
 		return fmt.Errorf("unknown command %q (use gx -h)", verb)
 	}
-	cwd, err := os.Getwd()
+	if os.Getenv("TERM") == "dumb" && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
+		return errors.New("TERM=dumb can't show the interactive session; use gx ask, or run gx in a terminal that supports cursor movement")
+	}
+	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}
 	repo := repositoryRoot(cwd)
-	w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, directories)
-	if err != nil {
-		return err
-	}
-	warnProjectSettings("gx:")
-	for _, warning := range w.SettingsWarnings {
-		fmt.Fprintln(os.Stderr, "gx:", warning)
-	}
-	maps.Copy(w.Placement, placement)
-	w.ContextLimits.Apply(limits)
-	if launch.remembered {
-		resumeID, err = session.RememberedSession(storage, w.Root)
+	launchDefaults := terminal.LaunchDefaults{Profile: agentName, Model: *modelName, ModelOverride: modelFlag || *modelName != "", Effort: effort, Connection: client.ConnectionID()}
+	if explicitProvider != "" && launchDefaults.Model == "" {
+		launchDefaults.Model, err = profile.Model(storage, launchDefaults.Connection)
 		if err != nil {
 			return err
 		}
-	}
-	var s *session.Session
-	if launch.remembered {
-		s, err = session.OpenWorkspaceID(storage, repo, resumeID)
-	} else if resumeID != "" && resumeID != "last" {
-		s, err = session.OpenID(storage, repo, resumeID)
-	} else {
-		s, err = session.Open(storage, repo, launch.resume && !launch.pick)
-	}
-	if err != nil {
-		var folder *session.InvalidSessionFolder
-		if errors.As(err, &folder) {
-			return &usageError{folder.Error()}
+		// Native chat endpoints can take their model from the named agent profile.
+		launchDefaults.ModelOverride = client.Protocol != "chat" || modelFlag || launchDefaults.Model != ""
+		if missing := client.MissingModel(storage, launchDefaults.Model); missing != nil {
+			return missing
 		}
-		return err
 	}
-	ap := s.AgentProfile()
-	if agentName != "" {
-		ap, err = profile.LoadAgent(storage, repo, agentName)
-		if err == nil {
-			err = s.SetAgentProfile(ap)
-		}
+	openInstance := func(launch launchOptions, agentName, resumeID string, programResume *terminal.ProgramResume) (*terminal.Terminal, error) {
+		client := newClient(*protocol)
+		client.Model = launchDefaults.Model
+		w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, directories)
 		if err != nil {
-			s.Close()
-			return err
+			return nil, err
 		}
-	}
-	if ap.Name != "main" {
-		if ap.Model != "" && !modelFlag {
-			id := s.SavedModel(client.ConnectionID())
-			if id == "" || agentName != "" {
-				id = ap.Model
+		warnings := append(settingsWarnings(storage), w.SettingsWarnings...)
+		if runtime.GOOS == "windows" || !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
+			for _, warning := range warnings {
+				fmt.Fprintln(os.Stderr, "gx:", warning)
 			}
-			client.Model = id
-			if err = s.SetModel(client.ConnectionID(), id); err != nil {
+			warnings = nil
+		}
+		maps.Copy(w.Placement, placement)
+		w.ContextLimits.Apply(limits)
+		if launch.remembered {
+			resumeID, err = session.RememberedSession(storage, cwd)
+			if err != nil {
+				return nil, err
+			}
+		}
+		var s *session.Session
+		if launch.remembered {
+			s, err = session.OpenWorkspaceID(storage, cwd, resumeID)
+		} else if resumeID != "" && !launch.resumeLast {
+			s, err = session.OpenStoredID(storage, cwd, resumeID)
+		} else if launch.resume && !launch.pick {
+			s, err = session.Open(storage, cwd, true)
+		} else {
+			var storeErr error
+			s, storeErr = session.OpenConversation(storage, cwd)
+			if storeErr != nil {
+				fmt.Fprintln(os.Stderr, "gx: this conversation will not be saved:", storeErr)
+			}
+		}
+		if err != nil {
+			if launch.resume || launch.remembered {
+				switch {
+				case errors.Is(err, session.ErrNoReadableSessions):
+					return nil, errors.New("no readable saved sessions for this workspace, and some saved sessions are unreadable; run `gx doctor` for recovery guidance.")
+				case errors.Is(err, session.ErrNoSavedSessions):
+					return nil, errors.New("no saved sessions for this workspace.")
+				case errors.Is(err, os.ErrNotExist):
+					return nil, errors.New("saved session not found.")
+				case errors.Is(err, session.ErrInvalidSessionID):
+					return nil, errors.New("invalid argument")
+				case errors.Is(err, filelock.ErrBusy):
+					return nil, errors.New("another gx process may be using this session (running or suspended); check other terminals or run jobs, then use fg or quit that process")
+				case errors.Is(err, session.ErrUnsupportedVersion):
+					return nil, errors.New("saved session uses an unsupported version and cannot be resumed by this gx build.")
+				case errors.Is(err, session.ErrInvalidSessionFormat):
+					return nil, errors.New("saved session is unreadable. Run `gx doctor`; if it is recoverable, use `gx session recover <id>`.")
+				}
+			}
+			return nil, err
+		}
+		if saved := s.SavedConnection(); provider.ShouldRestoreSessionConnection(saved, explicitProvider) {
+			client, err = provider.RestoreSessionClient(saved, client, names, newClient)
+			if err != nil {
 				s.Close()
+				return nil, err
+			}
+		}
+		client.Routing = w.Routing.With(client.Routing)
+		ap := s.AgentProfile()
+		// Restored siblings already carry their profile definition in the session.
+		storedGroupProfile := resumeID != "" && !launch.resume && ap.Name == agentName
+		loadProfile := agentName != "" && !storedGroupProfile
+		if loadProfile {
+			ap, err = profile.LoadAgent(storage, w.Root, agentName)
+			if err == nil {
+				err = s.SetAgentProfile(ap)
+			}
+			if err != nil {
+				s.Close()
+				return nil, err
+			}
+		}
+		if ap.Name != "main" {
+			if ap.Model != "" && !launchDefaults.ModelOverride {
+				id := client.SavedModel(s)
+				if id == "" || loadProfile {
+					id = ap.Model
+				}
+				client.Model = id
+				if err = s.SetModel(client.SessionConnectionID(), id); err != nil {
+					s.Close()
+					return nil, err
+				}
+			}
+			if ap.Effort != "" && (loadProfile || s.SavedEffort() == "") {
+				if err := s.SetEffort(ap.Effort); err != nil {
+					s.Close()
+					return nil, err
+				}
+			}
+		}
+		a := &agent.Agent{HookSurface: "interactive", RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
+		client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
+		a.ChildProvider = childProvider(newClient)
+		term := terminal.Terminal{HookCommand: hookCommand, ExplicitProvider: explicitProvider, Version: buildVersion(), Build: currentBuild(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, Agent: a, Model: client.Model, Storage: storage, Repo: w.RepositoryRoot, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
+		term.ConfigWarnings = warnings
+		term.LaunchDefaults = launchDefaults
+		if profile.ModsEnabled(storage) {
+			term.ModCommand = sessionMods
+		}
+		return &term, nil
+	}
+	firstProfile := agentName
+	if restored != nil {
+		firstProfile = restored.Members[0].Profile
+		if resumeID != "" {
+			firstProfile = ""
+		}
+	}
+	first, err := openInstance(launch, firstProfile, resumeID, programResume)
+	if err != nil {
+		return err
+	}
+	var restart terminal.RelaunchRequest
+	var restartExe string
+	if relaunched {
+		if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
+			// The old process leaves the conversation visible until this
+			// one is ready to redraw it from the restored session.
+			fmt.Fprint(os.Stdout, "\x1b[2J\x1b[3J\x1b[H")
+		}
+		fmt.Fprintf(os.Stdout, "gx has been updated to %s\n", buildVersion())
+	}
+	if !profile.AutoUpgradeDisabledByEnv() {
+		prefs, settingsErr := profile.ReadLaunchPreferences(storage, first.Agent.Workspace.LaunchDirectory)
+		if settingsErr != nil {
+			first.Agent.Session.Close()
+			return settingsErr
+		}
+		if prefs.Enabled(profile.AutoUpgrade) {
+			channel, err := profile.SavedUpdateChannel(storage)
+			if err != nil {
+				first.Agent.Session.Close()
 				return err
 			}
-		}
-		if effort == "" && ap.Effort != "" && (!launch.resume || agentName != "" || s.ReasoningEffort() == "auto") {
-			effort = ap.Effort
+			if channel == "" {
+				channel = buildChannel
+			}
+			// Linux may report the old image as deleted after an atomic upgrade.
+			path, pathErr := os.Executable()
+			if pathErr == nil {
+				restartExe, _ = filepath.EvalSymlinks(path)
+			}
+			updates, stop := upgrade.Background(currentBuild(), channel)
+			if updates != nil && restartExe != "" && runtime.GOOS != "windows" {
+				first.Relaunch = &restart
+			}
+			defer stop()
+			first.Updates = updates
 		}
 	}
-	a := &agent.Agent{RememberForContinue: true, Profile: storage, Session: s, Workspace: w, Provider: client, Mode: *mode}
-	client.ReasoningEffort = func() string { return a.Session.ReasoningEffort() }
-	term := terminal.Terminal{Version: buildVersion(), ProviderNames: names, ProgramResume: programResume, NewProvider: newClient, FastOverride: fast, UltrafastOverride: ultra, LaunchEffort: effort, Agent: a, Model: client.Model, Storage: storage, Repo: w.Root, Out: os.Stdout, PickSession: launch.pick, PickProfile: launch.pick && agentName != "", InitialPrompt: launch.prompt}
-	if profile.ModsEnabled(storage) {
-		term.ModCommand = sessionMods
+	err = terminal.RunInstances(os.Stdin, first, launch.resume && !launch.pick, max(1, instances), restored, func(name, id string) (*terminal.Terminal, error) {
+		if id == "" && name == "" {
+			name = agentName
+		}
+		return openInstance(launchOptions{}, name, id, nil)
+	})
+	if err != nil || len(restart.Members) == 0 {
+		return err
 	}
-	return term.Run(os.Stdin, launch.resume && !launch.pick)
+	return &upgradeRestart{exe: restartExe, flags: launch.restartFlags, roots: restart, token: resumeToken}
 }
+
+var errTerminalHangup = errors.New("terminal disconnected")
+
+const slackUsage = "gx slack <install|status|refresh> [--json]"
+const slackHelp = slackUsage + `
+
+Manage a Slack bot installation on this computer.
+
+  install  Open Slack authorization in the browser and save the bot credentials
+  status   Show the local installation
+  refresh  Renew the bot credentials
+
+Use --json for machine-readable installation metadata.`
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == runner.BuiltinSubcommand {
+		os.Exit(runner.RunBuiltin(os.Args[2:], os.Stderr))
+	}
 	if err := run(); err != nil {
+		var restart *upgradeRestart
+		if errors.As(err, &restart) {
+			err = restart.exec()
+			if err == nil {
+				return
+			}
+		}
+
+		if errors.Is(err, errTerminalHangup) {
+			os.Exit(129)
+		}
 		var stop terminal.ExitSignal
 		if errors.As(err, &stop) {
 			// run has flushed the terminal and released the session. Restore
@@ -611,5 +1114,34 @@ func main() {
 			os.Exit(failure.code)
 		}
 		os.Exit(1)
+	}
+}
+
+// Resolve a child against its immediate parent so a later switch at the root
+// cannot change the route used by a running child or its descendants.
+func childProvider(newClient func(string) *provider.Client) func(agent.Provider, profile.AgentProfile) (agent.Provider, string) {
+	return func(parent agent.Provider, p profile.AgentProfile) (agent.Provider, string) {
+		client := parent.(*provider.Client)
+		protocol := p.Provider
+		if protocol == "" {
+			protocol = client.Protocol
+		}
+		child := newClient(protocol)
+		if protocol == client.Protocol {
+			child.HTTP, child.BaseURL, child.APIKey, child.AuthPath, child.Connection = client.HTTP, client.BaseURL, client.APIKey, client.AuthPath, client.Connection
+			child.GoogleCredentialSource = client.GoogleCredentialSource
+		}
+		child.Model = client.TurnModel()
+		if p.Model != "" {
+			child.Model = p.Model
+		}
+		child.Routing = client.Routing
+		child.FastMode = func() bool { return p.Speed == "fast" }
+		child.UltrafastMode = func() bool { return p.Speed == "ultrafast" }
+		child.ReasoningEffort = client.ReasoningEffort
+		if p.Effort != "" {
+			child.ReasoningEffort = func() string { return p.Effort }
+		}
+		return child, child.Model
 	}
 }

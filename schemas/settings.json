@@ -4,11 +4,62 @@
   "title": "gx profile settings",
   "type": "object",
   "properties": {
+    "cache_warming": {"type":"boolean","default":true,"description":"Keep an idle Claude Gateway prompt cache warm for up to 30 minutes."},
+    "context": {"type":"boolean","description":"Load project instructions such as AGENTS.md."},
+    "fast_mode": {"type":"boolean","description":"Use faster inference when the model supports it."},
+    "auto_compact_percent": {"type":"integer","minimum":10,"maximum":80},
+    "max_agent_steps": {"type":"integer","minimum":0},
+    "max_tool_result_bytes": {"type":"integer","minimum":1024},
+    "prompt_history": {"type":"object","properties":{"enabled":{"type":"boolean"}},"additionalProperties":false},
+    "skill_match_fuzzy": {"description":"Remove this retired setting. Load skills explicitly or through toolbox open.","not":{}},
+    "input_appearance": {"description":"gx ignores this legacy setting.","deprecated":true},
+    "maxxing_mode": {"description":"gx ignores this legacy setting.","deprecated":true},
+    "sandbox": {"description":"gx ignores this legacy setting.","deprecated":true},
+    "startup_scrollback": {"description":"gx ignores this legacy setting.","deprecated":true},
+    "trusted": {"description":"gx ignores this legacy setting.","deprecated":true},
+    "web_fetch_worker_model": {"description":"gx ignores this legacy setting.","deprecated":true},
+    "permission": {"$ref":"#/$defs/permission_rules"},
+    "permission_mode": {"type":"string","enum":["ask","auto","full-access","yolo"],"description":"Default permission mode. Older profiles may use yolo for full-access."},
+    "first_call_tool_choice": {"type":"string","enum":["auto","none"],"description":"Tool choice on the first unrestricted request of each turn."},
+    "fast_mode_model_bound": {"type":"boolean","description":"Saved fast-mode model binding marker."},
+    "yolo_acknowledged": {"type":"boolean","description":"Saved full-access acknowledgement."},
+    "providers": {"type":"object","description":"Named custom model connections."},
+    "provider": {"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_-]{0,63}$","description":"Active provider for new sessions."},
+    "models": {"type":"object","propertyNames":{"pattern":"^[A-Za-z][A-Za-z0-9_-]{0,63}$"},"additionalProperties":{"$ref":"#/$defs/modelName"},"description":"Selected model by provider name."},
+    "model": {"$ref":"#/$defs/modelName","deprecated":true,"description":"Legacy gateway model preference."},
+    "codex_model": {"$ref":"#/$defs/modelName","deprecated":true},
+    "grok_model": {"$ref":"#/$defs/modelName","deprecated":true},
+    "review_model": {"$ref":"#/$defs/modelName","description":"Gateway model used for auto-mode permission reviews. GX_REVIEW_MODEL overrides the saved setting."},
+    "credential_source": {"type":"string","enum":["vercel_oidc_token","ai_gateway_api_key","fx_login","stored_key","chatgpt_subscription","grok_subscription","gemini_api_key","google_subscription"],"description":"Credential source saved by gx login."},
+    "auto_upgrade": {"type":"boolean","default":true,"description":"Check for and install updates during interactive sessions."},
+    "sandbox_team": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^(?:[.]*[A-Za-z0-9_-][A-Za-z0-9._-]*|[.]{3,})$", "description": "Vercel team slug for remote commands." },
+    "sandbox_project": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^(?:[.]*[A-Za-z0-9_-][A-Za-z0-9._-]*|[.]{3,})$", "description": "Vercel project name for remote commands." },
+    "update_channel": { "type": "string", "enum": ["stable", "dev"], "description": "Preferred release channel for gx updates." },
+    "provider_order": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,63}$" } },
+    "provider_strict": { "type": "boolean", "default": false },
     "$schema": {
       "type": "string",
       "description": "Schema used by editors to check this file."
     },
+    "experimental": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workspace_capture": {"type":"boolean","default":false,"description":"Capture Git worktree changes during agent turns."},
+        "monitor": {"type":"boolean","default":false,"description":"Experimental monitor preference."},
+        "sandbox_execution": {"type": "boolean", "default": false, "description": "Enable experimental sandbox execution settings."},
+        "hooks": {"type": "boolean", "default": false, "description": "Run approved command hooks during compaction."}
+      }
+    },
     "theme": { "type": "string", "description": "Syntax theme for terminal Markdown: light, dark, off, or a theme from the profile themes directory. GX_THEME overrides this setting." },
+    "sound": {
+      "type": "object",
+      "properties": {
+        "attention_required": {"type": "boolean"},
+        "turn_end": {"type": "boolean"},
+        "max": {"type": "boolean"}
+      }
+    },
     "status_line": {
       "type": "object",
       "properties": {
@@ -21,10 +72,10 @@
       "type": "object",
       "maxProperties": 32,
       "description": "Personal key chords that open a command or select a model preset.",
-      "propertyNames": {"type": "string", "maxLength": 64},
+      "propertyNames": {"type": "string", "minLength": 1, "maxLength": 64},
       "additionalProperties": {
         "oneOf": [
-          {"type": "string", "pattern": "^/", "maxLength": 1024},
+          {"type": "string", "pattern": "^/", "minLength": 2, "maxLength": 1024},
           {
             "type": "object",
             "required": ["provider", "model", "effort", "fast_mode"],
@@ -40,6 +91,8 @@
       }
     },
     "ultrafast_mode": { "type": "boolean", "default": false },
+    "message_background": { "type": "boolean", "default": false, "description": "Fill the background behind your sent messages." },
+    "slash_menu_categories": { "type": "boolean", "default": true, "description": "Show command categories and skill sources in slash-command results." },
     "collapse_tool_calls": { "type": "boolean", "default": false },
     "session_titles": { "type": "boolean", "default": true },
     "rex_session_rename": {
@@ -74,9 +127,62 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "permission_action": {"enum":["allow","ask","deny"]},
+    "permission_rules": {
+      "oneOf": [
+        {"$ref":"#/$defs/permission_action"},
+        {"type":"object","additionalProperties":{"oneOf":[
+          {"$ref":"#/$defs/permission_action"},
+          {"type":"object","additionalProperties":{"$ref":"#/$defs/permission_action"}}
+        ]}}
+      ]
+    },
+    "modelName": {"type":"string","minLength":1,"maxLength":1024},
     "workspace": {
       "type": "object",
       "properties": {
+        "skill_match_fuzzy": {"$ref":"#/properties/skill_match_fuzzy"},
+        "cache_warming": {"type":"boolean"},
+        "context": {"$ref":"#/properties/context"},
+        "fast_mode": {"$ref":"#/properties/fast_mode"},
+        "auto_compact_percent": {"$ref":"#/properties/auto_compact_percent"},
+        "max_agent_steps": {"$ref":"#/properties/max_agent_steps"},
+        "max_tool_result_bytes": {"$ref":"#/properties/max_tool_result_bytes"},
+        "prompt_history": {"$ref":"#/properties/prompt_history"},
+        "input_appearance": {"$ref":"#/properties/input_appearance"},
+        "maxxing_mode": {"$ref":"#/properties/maxxing_mode"},
+        "sandbox": {"$ref":"#/properties/sandbox"},
+        "startup_scrollback": {"$ref":"#/properties/startup_scrollback"},
+        "trusted": {"$ref":"#/properties/trusted"},
+        "web_fetch_worker_model": {"$ref":"#/properties/web_fetch_worker_model"},
+        "collapse_tool_calls": {"$ref":"#/properties/collapse_tool_calls"},
+        "slash_menu_categories": {"$ref":"#/properties/slash_menu_categories"},
+        "message_background": {"$ref":"#/properties/message_background"},
+        "rex_session_rename": {"$ref":"#/properties/rex_session_rename"},
+        "session_titles": {"$ref":"#/properties/session_titles"},
+        "auto_upgrade": {"$ref":"#/properties/auto_upgrade"},
+        "fast_mode_model_bound": {"$ref":"#/properties/fast_mode_model_bound"},
+        "rex_resume_rule": {"$ref":"#/properties/rex_resume_rule"},
+        "sandbox_project": {"$ref":"#/properties/sandbox_project"},
+        "sandbox_team": {"$ref":"#/properties/sandbox_team"},
+        "ultrafast_mode": {"$ref":"#/properties/ultrafast_mode"},
+        "yolo_acknowledged": {"$ref":"#/properties/yolo_acknowledged"},
+        "theme": {"$ref":"#/properties/theme"},
+        "update_channel": {"$ref":"#/properties/update_channel"},
+        "credential_source": {"$ref":"#/properties/credential_source"},
+        "provider": {"$ref":"#/properties/provider"},
+        "model": {"$ref":"#/properties/model"},
+        "models": {"$ref":"#/properties/models"},
+        "codex_model": {"$ref":"#/properties/codex_model"},
+        "grok_model": {"$ref":"#/properties/grok_model"},
+        "first_call_tool_choice": {"$ref":"#/properties/first_call_tool_choice"},
+        "permission_mode": {"$ref":"#/properties/permission_mode"},
+        "permission": {"$ref":"#/$defs/permission_rules"},
+        "review_model": {"$ref":"#/properties/review_model"},
+        "experimental": {"$ref":"#/properties/experimental"},
+        "provider_order": {"$ref": "#/properties/provider_order"},
+        "provider_strict": {"$ref": "#/properties/provider_strict"},
+        "sound": {"$ref": "#/properties/sound"},
         "status_line": {
           "type": "object",
           "description": "Legacy overrides for context and session visibility.",
@@ -184,17 +290,18 @@
       "description": "Choose how a built-in tool is presented to the model.",
       "propertyNames": {
         "enum": [
-          "list_files",
           "glob_files",
-          "search",
           "grep_files",
-          "install_skill",
           "read_file",
-          "edit_file",
           "write_file",
+          "edit_file",
+          "web_fetch",
+          "web_search",
           "shell",
+          "monitor",
+          "install_skill",
+          "subagent",
           "ask_user_question",
-          "vision",
           "read_tool_result"
         ]
       },

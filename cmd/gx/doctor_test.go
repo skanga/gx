@@ -3,12 +3,17 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"gx/internal/model"
+	"gx/internal/profile"
+	"gx/internal/provider"
 	"gx/internal/session"
+	"gx/internal/testutil"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -168,7 +173,262 @@ func TestDoctorCLI(t *testing.T) {
 	if report := run(1, "--deep", "--json"); !strings.Contains(report, "gx session recover "+sess.ID()) {
 		t.Fatal(report)
 	}
+	repo = filepath.Join(repo, "nested")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	d = check(1)
+	if d.Workspace != filepath.Join(absRepo, "nested") {
+		t.Fatal(d.Workspace)
+	}
 	if raw := run(2, "--jsno", "--json"); !strings.Contains(raw, "InvalidLocalSurfaceArgs") {
 		t.Fatal(raw)
+	}
+}
+
+func TestStatusAndDoctorReportWorkspaceHooks(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(exe, append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODEL=fixture", "GX_HOME="+home, "GX_PROVIDER=chat", "GX_API_KEY=fixture")
+		raw, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v: %s", args, err, raw)
+		}
+		return string(raw)
+	}
+	hooks := filepath.Join(repo, ".gx", "hooks.json")
+	if err := os.Mkdir(filepath.Dir(hooks), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const doc = `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"true","id":"guard"}]}]}}`
+	if err := os.WriteFile(hooks, []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(want hookSummary, text, severity string) {
+		t.Helper()
+		var status struct{ Hooks *hookSummary }
+
+		if err := json.Unmarshal([]byte(run("status", "--json")), &status); err != nil {
+			t.Fatal(err)
+		}
+		h := status.Hooks
+		if h == nil || *h != want {
+			t.Fatalf("hook status: %+v", h)
+		}
+		if got := run("status"); !strings.Contains(got, "[status] hooks="+text+"\n") {
+			t.Fatal(got)
+		}
+		var d diagnosis
+		if err := json.Unmarshal([]byte(run("doctor", "--json")), &d); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range d.Checks {
+			if c.Name == "hooks" {
+				if c.Status != severity {
+					t.Fatal(c)
+				}
+				return
+			}
+		}
+		t.Fatal("missing hooks check")
+	}
+	expect(hookSummary{Count: 1, Waiting: 1}, "off (experimental.hooks)", "ok")
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"experimental":{"hooks":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect(hookSummary{Enabled: true, Count: 1, Waiting: 1}, "1 (0 trusted, 1 waiting for trust)", "ok")
+	run("hook", "trust")
+	expect(hookSummary{Enabled: true, Count: 1, Trusted: 1}, "1 (1 trusted, 0 waiting for trust)", "ok")
+	if err := os.WriteFile(hooks, []byte(strings.Replace(doc, "true", "false", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect(hookSummary{Enabled: true, Count: 1, Changed: 1}, "1 (0 trusted, 0 waiting for trust, 1 changed)", "ok")
+	run("hook", "disable", "guard")
+	expect(hookSummary{Enabled: true, Count: 1, Disabled: 1}, "1 (0 trusted, 0 waiting for trust, 1 disabled)", "ok")
+	if err := os.WriteFile(hooks, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect(hookSummary{Enabled: true, Problems: 1}, "0 (0 trusted, 0 waiting for trust, 1 problem)", "warn")
+	if err := os.WriteFile(filepath.Join(home, "hooks-trust.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect(hookSummary{Enabled: true, Problems: 2, TrustRefused: true}, "0 (0 trusted, 0 waiting for trust, 2 problems; the trust file was refused)", "warn")
+}
+
+func TestDoctorListsEverySkippedSkill(t *testing.T) {
+	repo, home := testutil.Workspace(t), t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b", "c", "d", "e"} {
+		dir := filepath.Join(repo, ".agents", "skills", name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: a/../x\n---\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestAskProcess$", "--", "doctor", "--json")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_API_KEY=fixture", "GX_BASE_URL=http://127.0.0.1:1", "HOME="+home, "USERPROFILE="+home, "GX_HOME="+filepath.Join(home, "state"))
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, raw)
+	}
+	var report diagnosis
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	for _, check := range report.Checks {
+		if check.Name != "skills" {
+			continue
+		}
+		if check.Status != "warn" || !strings.Contains(check.Detail, filepath.Join(repo, ".agents", "skills")) || !strings.Contains(check.Detail, "SKILL.md frontmatter is invalid") || check.Fix != "use one safe name and a short description in its frontmatter" {
+			t.Fatalf("%+v", check)
+		}
+		count++
+	}
+	if count != 5 {
+		t.Fatalf("expected five skill rows, got %d", count)
+	}
+}
+
+func TestDoctorCountsSessionsOutsideLaunchWorkspace(t *testing.T) {
+	repo, other, storage := t.TempDir(), t.TempDir(), t.TempDir()
+	s, err := session.Open(storage, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(model.Message{Role: "user", Content: "saved in another checkout"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var d diagnosis
+	d.sessions(context.Background(), storage, other, true)
+	if d.Failures != 0 {
+		t.Fatal(d.Checks)
+	}
+	for _, check := range d.Checks {
+		if check.Detail == "1 saved session(s); latest="+s.ID() {
+			return
+		}
+	}
+	t.Fatal(d.Checks)
+}
+
+func TestDoctorProviderStartup(t *testing.T) {
+	storage := t.TempDir()
+	t.Setenv("GX_HOME", storage)
+	t.Setenv("GX_DOCTOR_TEST_TOKEN", "")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                              string
+		client                            *provider.Client
+		model, startup, auth, detail, fix string
+	}{
+		{"gateway", &provider.Client{Protocol: "gateway", APIKey: "fixture"}, provider.GatewayDefaultModel, "ok", "", "", ""},
+		{"google", &provider.Client{Protocol: "google", APIKey: "fixture"}, provider.GoogleDefaultModel, "ok", "ok", "API key", ""},
+		{"codex", &provider.Client{Protocol: "codex", AuthPath: filepath.Join(storage, "absent")}, "", "fail", "fail", "Codex subscription", "gx login codex"},
+		{"configured", &provider.Client{Protocol: "local", Connection: &profile.ModProvider{}}, "", "fail", "ok", "auth type none", ""},
+		{"bearer", &provider.Client{Protocol: "local", Connection: &profile.ModProvider{Sends: []profile.ModSend{{Header: "Authorization", Env: "GX_DOCTOR_TEST_TOKEN"}}}}, "", "fail", "fail", "configured provider credential", "check the connection's auth in $GX_HOME/settings.json"},
+		{"helper", &provider.Client{Protocol: "local", Connection: &profile.ModProvider{Command: []string{executable}}}, "", "fail", "ok", "executable)", ""},
+		{"missing helper", &provider.Client{Protocol: "local", Connection: &profile.ModProvider{Command: []string{filepath.Join(storage, "missing")}}}, "", "fail", "fail", "not found or not executable", "check providers.local.auth.command in $GX_HOME/settings.json or PATH"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var d diagnosis
+			d.checkProvider(storage, tc.client)
+			if d.Model != tc.model || len(d.Checks) != 2 || d.Checks[0].Name != "startup" || d.Checks[0].Status != tc.startup {
+				t.Fatalf("%+v", d)
+			}
+			if got := d.Checks[1]; tc.auth != "" && (got.Name != "auth" || got.Status != tc.auth || !strings.Contains(got.Detail, tc.detail) || got.Fix != tc.fix) {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
+func TestDoctorGitHubProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	if workflowGitExecutable() == "" {
+		t.Skip("system git unavailable")
+	}
+	root, bin := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	subdir := filepath.Join(root, "nested")
+	if err := os.Mkdir(subdir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ code, status, detail, fix string }{
+		{"missing", "warn", "GitHub CLI not found on PATH; gx pr --create and gx issue --create need it", "install gh from https://cli.github.com"},
+		{"0", "ok", "gh can use this repository", ""},
+		{"4", "warn", "gh is not signed in for this repository", "gh auth login"},
+		{"1", "warn", "gh could not use this repository", "run gh repo view to see why"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			if tc.code != "missing" {
+				script := `#!/bin/sh
+[ "$*" = "repo view --json url" ] && [ "$GH_PROMPT_DISABLED" = 1 ] && [ "$GH_NO_UPDATE_NOTIFIER" = 1 ] || exit 99
+echo private-fixture >&2
+exit ` + tc.code + "\n"
+				if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command(exe, "-test.run=^TestAskProcess$", "--", "doctor", "--json")
+			cmd.Dir = subdir
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "HOME="+t.TempDir(), "GX_HOME="+t.TempDir(), "GX_PROVIDER=chat", "GX_MODEL=test", "GX_BASE_URL=https://fixture.invalid", "PATH="+bin)
+			raw, err := cmd.CombinedOutput()
+			var d diagnosis
+			if err != nil || json.Unmarshal(raw, &d) != nil || strings.Contains(string(raw), "private-fixture") {
+				t.Fatalf("%s: %v", raw, err)
+			}
+			seen := 0
+			for _, c := range d.Checks {
+				switch c.Name {
+				case "git":
+					if c.Status != "ok" {
+						t.Fatal(c)
+					}
+					seen++
+				case "gh":
+					if c.Status != tc.status || c.Detail != tc.detail || c.Fix != tc.fix {
+						t.Fatal(c)
+					}
+					seen++
+				}
+			}
+			if seen != 2 {
+				t.Fatal(d.Checks)
+			}
+		})
 	}
 }

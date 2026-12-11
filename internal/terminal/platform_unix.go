@@ -1,10 +1,11 @@
-//go:build !windows
+//go:build !windows && !js
 
 package terminal
 
 import (
 	"io"
 	"os"
+	"os/signal"
 	"syscall"
 	"time"
 
@@ -12,6 +13,27 @@ import (
 )
 
 var watchedSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGWINCH}
+
+func stopForJobControl() error {
+	// A terminal hosting gx directly has no shell job to foreground.
+	pgid, err := unix.Getpgid(0)
+	if err != nil {
+		return err
+	}
+	if sid, err := unix.Getsid(0); err == nil && sid == pgid {
+		return nil
+	}
+	// A process-directed stop can land on a different Go thread after Kill
+	// returns. Keep the tty cooked until the foreground shell continues us.
+	continued := make(chan os.Signal, 1)
+	signal.Notify(continued, syscall.SIGCONT)
+	defer signal.Stop(continued)
+	if err := syscall.Kill(os.Getpid(), syscall.SIGSTOP); err != nil {
+		return err
+	}
+	<-continued
+	return nil
+}
 
 func resized(s os.Signal) bool { return s == syscall.SIGWINCH }
 
@@ -49,3 +71,5 @@ func waitTerminalInput(f *os.File) error {
 		return nil
 	}
 }
+
+func exitHangup() error { return ExitSignal(syscall.SIGHUP) }

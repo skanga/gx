@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/localtime"
 )
 
 type UsageTotals struct {
@@ -50,7 +51,7 @@ type UsageReport struct {
 	Totals  UsageTotals  `json:"totals"`
 	Models  []ModelUsage `json:"models"`
 	Codex   *CodexUsage  `json:"codex"`
-	Grok    any          `json:"grok"`
+	Grok    *GrokUsage   `json:"grok"`
 }
 
 type UsageBudget struct {
@@ -202,10 +203,10 @@ func sortUsage(rows []ModelUsage) {
 }
 
 func usageGet(ctx context.Context, endpoint string, auth RequestAuth) ([]byte, string) {
-	return accountUsageGet(ctx, endpoint, auth, "", 1<<20)
+	return accountUsageGet(ctx, endpoint, auth, "", "", 1<<20)
 }
 
-func accountUsageGet(ctx context.Context, endpoint string, auth RequestAuth, account string, limit int64) ([]byte, string) {
+func accountUsageGet(ctx context.Context, endpoint string, auth RequestAuth, accountHeader, account string, limit int64) ([]byte, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, "network"
@@ -216,7 +217,11 @@ func accountUsageGet(ctx context.Context, endpoint string, auth RequestAuth, acc
 		req.Header.Set("x-vercel-ai-gateway-team", auth.Team)
 	}
 	if account != "" {
-		req.Header.Set("ChatGPT-Account-ID", account)
+		req.Header.Set(accountHeader, account)
+		if accountHeader == "x-userid" {
+			req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
+			req.Header.Set("x-grok-client-identifier", "gx")
+		}
 	}
 	resp, err := gatewayHTTPClient().Do(req)
 	if err != nil {
@@ -326,7 +331,7 @@ func (publish UsageProgress) snapshot(r UsageReport) {
 
 func (r UsageReport) HasPeriod(period string) bool {
 	if r.days == nil {
-		return r.Codex != nil
+		return r.Codex != nil || r.Grok != nil
 	}
 	_, ok := r.days.Ranges[period]
 	return ok && !r.days.stale[period]
@@ -391,7 +396,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 	}
 	defer lock.Close()
 	var cache usageDays
-	if raw, err := readPrivateFile(path, 2<<20); err == nil {
+	if raw, err := ReadPrivateFile(path, 2<<20); err == nil {
 		if err := json.Unmarshal(raw, &cache); err != nil {
 			cache = usageDays{}
 		}
@@ -468,7 +473,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 	}
 	cache.Budget = r.Budget
 	raw, err := json.Marshal(cache)
-	if err != nil || writePrivateFile(path, raw) != nil {
+	if err != nil || WritePrivateFile(path, raw) != nil {
 		return r.problem("failed", "cache")
 	}
 	r.Status = "ready"
@@ -516,19 +521,22 @@ func fetchUsageBudget(ctx context.Context, origin string, auth RequestAuth, toda
 }
 
 func (r UsageReport) Text() string {
+	if r.Source == "grok" {
+		return r.grokText()
+	}
 	if r.Source == "chatgpt" {
 		return r.codexText()
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Usage (%s, UTC) from AI Gateway", r.Period)
 	if r.Fetched != nil {
-		fmt.Fprintf(&b, ", updated %s", time.UnixMilli(*r.Fetched).Local().Format("15:04 MST"))
+		fmt.Fprintf(&b, ", updated %s", localtime.Format(*r.Fetched, "15:04 MST"))
 	}
 	b.WriteByte('\n')
 	if r.Reason != nil {
 		msg := map[string]string{
 			"cache":                "Refresh failed: couldn't save the usage cache.",
-			"no_gateway_sign_in":   "Usage needs an AI Gateway sign-in: run gx login vercel or set an API key.",
+			"no_gateway_sign_in":   "Usage needs an AI Gateway sign-in: run gx login or set an API key.",
 			"no_team":              "Usage needs a team: run gx teams and pick one.",
 			"unsupported_provider": "Usage isn't shown for this provider yet; it reads AI Gateway.",
 			"refresh_needed":       "The sign-in needs a refresh: send a message in gx, then run gx usage again.",

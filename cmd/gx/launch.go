@@ -18,12 +18,14 @@ func resumeTarget(raw string) (string, error) {
 }
 
 type launchOptions struct {
-	helpText   string
-	prompt     string
-	resumeID   string
-	resume     bool
-	remembered bool
-	pick       bool
+	restartFlags []string
+	helpText     string
+	prompt       string
+	resumeID     string
+	resumeLast   bool
+	resume       bool
+	remembered   bool
+	pick         bool
 }
 
 func directoryFlagError(key, value string, assigned bool, rest []string) error {
@@ -34,6 +36,12 @@ func directoryFlagError(key, value string, assigned bool, rest []string) error {
 		return &usageError{"--add-dir requires a directory path"}
 	}
 	return nil
+}
+
+const globalLaunchUsage = "usage: gx [--context-limit <spec>] [--add-dir <path>] [--no-additional-dirs] [--tool-placement <spec>] [--provider <name>] [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--permission-mode <mode>] [--ask] [--auto] [--full-access] [--yolo] [--profile <name>] [--instances <n>] <command>"
+
+func launchOverrideError(message string) error {
+	return &usageError{message + "\n" + globalLaunchUsage}
 }
 
 // parseLaunch leaves command-specific arguments for the command, but accepts
@@ -50,11 +58,23 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 			continue
 		}
 		if !literal && strings.HasPrefix(word, "-") && word != "-" {
-			if (word == "--help" || word == "-h") && (launch.resume || len(command) > 0) {
+			if word == "--version" || word == "-v" {
+				if launch.resume || launch.prompt != "" || len(command) != 0 {
+					return launch, nil, unknownFlag(word, nil)
+				}
+				command = args[i:]
+				break
+			}
+			if word == "--help" || word == "-h" || word == "-help" {
 				if len(command) > 0 {
-					launch.helpText = sessionUsage
-				} else {
+					launch.helpText = sessionGuide
+				} else if launch.resume {
 					launch.helpText = resumeHelp
+				} else {
+					if err := cli.Parse(flags); err != nil {
+						return launch, nil, err
+					}
+					return launch, nil, flag.ErrHelp
 				}
 				break
 			}
@@ -69,6 +89,24 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 				return launch, nil, err
 			}
 			switch key {
+			case "context-limit", "tool-placement":
+				start := i
+				if !assigned {
+					if i+1 == len(args) {
+						return launch, nil, launchOverrideError("--" + key + " needs a value")
+					}
+					i++
+					value = args[i]
+				}
+				if err := cli.Set(key, value); err != nil {
+					message := err.Error()
+					if key == "context-limit" {
+						message = "invalid global launch option: " + message
+					}
+					return launch, nil, launchOverrideError(message)
+				}
+				launch.restartFlags = append(launch.restartFlags, args[start:i+1]...)
+				continue
 			case "r", "resume", "c", "continue":
 				if launch.resume || len(command) > 0 {
 					return launch, nil, unknownFlag(word, nil)
@@ -100,6 +138,7 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 			if cli.Lookup(key) == nil && key != "help" && key != "h" {
 				return launch, nil, unknownFlag(word, append(registeredFlags(cli), "--version", "-v"))
 			}
+			start := len(flags)
 			flags = append(flags, word)
 			if f := cli.Lookup(key); f != nil && !assigned {
 				b, ok := f.Value.(interface{ IsBoolFlag() bool })
@@ -110,6 +149,9 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 					i++
 					flags = append(flags, args[i])
 				}
+			}
+			if key != "instances" {
+				launch.restartFlags = append(launch.restartFlags, flags[start:]...)
 			}
 			continue
 		}
@@ -145,10 +187,8 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 				return launch, nil, &usageError{"gx resume was removed; use gx --resume [last|<id>] or gx session resume [last|<id>]"}
 			case "setup":
 				return launch, nil, &usageError{"gx setup was removed; use gx login vercel --api-key"}
-			case "mod", "mods", "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status", "doctor", "workspace", "credits", "balance", "teams", "usage":
+			case "replay", "pr", "issue", "hook", "hooks", "acp", "mod", "mods", "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status", "doctor", "workspace", "credits", "balance", "teams", "usage", "slack", "upgrade", "update":
 				command = args[i:]
-			case "pr", "issue", "hook", "slack", "upgrade", "update", "acp":
-				return launch, nil, fmt.Errorf("gx command %q is not implemented", word)
 			}
 			if command != nil {
 				break

@@ -1,12 +1,14 @@
 package terminal
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"gx/internal/googleauth"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"gx/internal/gateway"
@@ -18,57 +20,138 @@ import (
 )
 
 type pickerItem struct {
-	text, id, search string
-	skill            *workspace.Skill
+	text, id, search, modelName string
+	facts                       modelFactCells
+	skill                       *workspace.Skill
+	savedSession                *session.Summary
 }
 type sessionPicker struct {
-	localRows, globalRows []pickerItem
-	allWorkspaces         bool
-	loading               bool
-	login                 bool
-	label                 string
-	items                 []pickerItem
-	all                   []pickerItem // resume candidates, in last-active order
-	query                 string
-	selected              int
-	previous              *sessionPicker
-	candidate             provider.CatalogModel
-	effort                string
+	modelClient                          *provider.Client
+	modelCurrent                         string
+	modelEntries                         []provider.CatalogModel
+	retryCatalogAt                       time.Time
+	skillSource                          int
+	modelTabs                            []string
+	modelTab, modelFirst, modelPassCount int
+	modelWidths                          map[string]modelColumns
+	catalogNotice                        string
+	skillLayout                          skillMenuLayout
+	forkQuestion                         int
+	localRows, globalRows                []pickerItem
+	queryEditor                          *composer
+	resumeSource                         resumeSource
+	resumeLoader                         *resumeCatalogLoader
+	resumeLoaded                         time.Time
+	resumeLoadError                      error
+	allWorkspaces                        bool
+	resumeFailure                        string
+	resumeFirst, resumePageSize          int
+	resumeMatches                        []pickerItem
+	loading                              bool
+	login                                bool
+	label                                string
+	items                                []pickerItem
+	all                                  []pickerItem // resume candidates, in last-active order
+	query                                string
+	selected                             int
+	previous                             *sessionPicker
+	candidate                            provider.CatalogModel
+	effort                               string
+	childSpeed                           string
 }
 
-func (t *Terminal) openResumePicker() *sessionPicker {
-	p := &sessionPicker{label: "Resume", localRows: []pickerItem{}}
-	rows, err := session.AllSummaries(t.Storage, t.Repo)
-	if err != nil {
-		t.print(err.Error() + "\n")
-		return nil
+func (t *Terminal) openResumePicker(allWorkspaces bool, loader *resumeCatalogLoader) *sessionPicker {
+	p := &sessionPicker{label: "Resume", allWorkspaces: allWorkspaces, localRows: []pickerItem{}, globalRows: []pickerItem{}, resumeSource: resumeSource{t.Storage, t.launchDirectory(), t.Agent.Session.ID()}, resumeLoader: loader}
+	height := 0
+	if t.raw {
+		_, height, _ = t.size()
 	}
-	for _, s := range rows {
-		if s.ID == t.Agent.Session.ID() {
-			continue
-		}
-		item := pickerItem{text: s.Title, id: s.ID, search: strings.ToLower(s.Title + " " + s.ID)}
-		if s.Preview != nil {
-			item.search += " " + strings.ToLower(*s.Preview)
-		}
-		if s.Workspace == t.Repo {
-			p.localRows = append(p.localRows, item)
-		}
-		item.text += "  [" + filepath.Base(s.Workspace) + "]"
-		item.search += " " + strings.ToLower(s.Workspace)
-		p.globalRows = append(p.globalRows, item)
+	p.resumePageSize = resumePageLimit(height)
+	p.selectResumeScope()
+	p.filter("")
+	scope := "Current workspace. Tab for all workspaces"
+	if allWorkspaces {
+		scope = "All workspaces. Tab for current workspace"
 	}
-	p.all = p.localRows
-	if len(p.globalRows) == 0 {
-		t.print("No earlier session in this repository.\n")
-		return nil
-	}
-	p.items = p.all
-	t.print("Resume a session. Current workspace. Tab for all workspaces, type to filter, Enter to resume, Esc or Ctrl-C to cancel.\n")
+	t.print("Resume a session. " + scope + ", type to filter, Enter to resume, Esc or Ctrl-C to cancel.\n")
 	p.showRows(t)
 	return p
 }
+func resumeWorkspace(s *session.Summary) string {
+	if s.Workspace != "" {
+		return s.Workspace
+	}
+	if s.Origin != "" {
+		return s.Origin
+	}
+	return "(unknown workspace)"
+}
+
+// Keep catalog order. A literal match anywhere in the current scope suppresses
+// word and subsequence matches, even when the latter are more recent.
+func (p *sessionPicker) filterResume(query string) {
+	if strings.Trim(query, " \t\r\n") == "" {
+		p.resumeMatches = p.all
+		p.loadResumePage()
+		return
+	}
+	var direct, fallback []pickerItem
+	for _, item := range p.all {
+		s := item.savedSession
+		preview := ""
+		if s.Preview != nil {
+			preview = *s.Preview
+		}
+		score := menuMatch(query, 1, s.Title, resumeWorkspace(s), preview)
+		// With three fields the first two tiers occupy scores 1 through 6.
+		if score > 6 {
+			direct = append(direct, item)
+		} else if score > 0 && len(direct) == 0 {
+			fallback = append(fallback, item)
+		}
+	}
+	p.resumeMatches = direct
+	if len(direct) == 0 {
+		p.resumeMatches = fallback
+	}
+	p.loadResumePage()
+}
+
+func resumePageLimit(height int) int { return max(10, height-7) }
+
+func (p *sessionPicker) hasMoreSessions() bool {
+	return len(p.resumeMatches) > len(p.items)
+}
+
+func (p *sessionPicker) loadResumePage() {
+	count := min(len(p.items)+max(10, p.resumePageSize), len(p.resumeMatches))
+	p.items = p.resumeMatches[:count]
+}
+
 func (p *sessionPicker) showRows(t *Terminal) {
+	if (p.label == "Skills" || p.label == "Model" || p.label == "Resume") && t.raw {
+		return
+	}
+	if p.label == "Resume" && p.resumeLoadError != nil {
+		t.print("Unable to list saved sessions: " + gateway.SafeLine(p.resumeLoadError.Error()) + "\n")
+	}
+	if p.label == "Fork" {
+		render := func(width int) string { return forkPickerRows(p.items, width) }
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.printWithLayoutLocked(render(t.display.width), render)
+		return
+	}
+	if p.label == "Model" {
+		if p.catalogNotice != "" {
+			t.print(p.catalogNotice + "\n")
+		}
+		cols := p.modelColumns(70, false)
+		for i, item := range p.items {
+			t.print(fmt.Sprintf("  %d  %s\n", i+1, cols.row(item)))
+		}
+		return
+	}
 	for i, item := range p.items {
 		c := composer{}
 		c.set(item.text)
@@ -76,20 +159,59 @@ func (p *sessionPicker) showRows(t *Terminal) {
 		label, _ := c.viewport(70)
 		t.print(fmt.Sprintf("  %d  %s\n", i+1, label))
 	}
+	if p.hasMoreSessions() {
+		t.print(fmt.Sprintf("  %d  ↓ Load more\n", len(p.items)+1))
+	}
 }
 func (p *sessionPicker) filter(query string) {
 	p.query = query
 	p.selected = 0
 	p.items = nil
-	if p.label == "Model" {
-		var buckets [11][]pickerItem
+	if p.queryEditor != nil && string(p.queryEditor.text) != query {
+		p.queryEditor.setDraft(query)
+	}
+	if p.label == "Resume" {
+		p.resumeFailure = ""
+		p.resumeFirst = 0
+		p.filterResume(query)
+		if p.resumeLoader != nil {
+			p.resumeLoader.request(p)
+		}
+		return
+	}
+	if p.label == "Model" || p.label == "Skills" {
+		var buckets [21][]pickerItem
 		for _, item := range p.all {
-			if score := modelMatch(item.id, query); score > 0 {
+			var score int
+			if p.label == "Skills" {
+				if p.skillSource != 0 && skillSource(*item.skill) != skillSources[p.skillSource] {
+					continue
+				}
+				score = skillScore(*item.skill, query)
+			} else {
+				if p.modelTab != 0 && modelProviderTab(item.id) != p.modelTabs[p.modelTab] {
+					continue
+				}
+				base := item.id[strings.LastIndexByte(item.id, '/')+1:]
+				if item.modelName != "" && item.modelName != item.id {
+					score = menuMatch(query, 3, item.modelName, item.id, base)
+				} else {
+					score = menuMatch(query, 3, item.id, base, "")
+				}
+			}
+			if score > 0 {
 				buckets[score] = append(buckets[score], item)
 			}
 		}
 		for i := len(buckets) - 1; i > 0; i-- {
 			p.items = append(p.items, buckets[i]...)
+		}
+		if p.label == "Skills" {
+			p.skillLayout.reset()
+			p.skillLayout.first = 0
+			for _, item := range p.items {
+				p.skillLayout.add(*item.skill)
+			}
 		}
 		return
 	}
@@ -101,31 +223,121 @@ func (p *sessionPicker) filter(query string) {
 	}
 }
 func (p *sessionPicker) prefix() string {
+	if p.label == welcomeLabel {
+		return welcomeLabel
+	}
+	if p.forkQuestion > 0 {
+		label := "subagents"
+		if p.forkQuestion == 1 {
+			label = "subagent"
+		}
+		return fmt.Sprintf("Bring %d %s into the fork? [Y/n] ", p.forkQuestion, label)
+	}
+	if p.label == "Resume" && len(p.items) == 0 && p.resumeLoaded.IsZero() && p.resumeLoader != nil && p.resumeLoader.result != nil {
+		return "Resume> "
+	}
 	index := 0
 	if len(p.items) > 0 {
 		index = p.selected + 1
 	}
-	return fmt.Sprintf("%s [%d/%d]> ", p.label, index, len(p.items))
+	label := p.label
+	if p.modelTab != 0 {
+		label += " · " + p.modelTabs[p.modelTab]
+	}
+	if label == "Skills" && p.skillSource != 0 {
+		label += " · " + skillSources[p.skillSource]
+	}
+	return fmt.Sprintf("%s [%d/%d]> ", label, index, len(p.items))
 }
 func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	var selected composer
-	if t.raw {
+	if p.label == welcomeLabel {
+		t.drawComposer(prefix, &selected, p)
+		return
+	}
+	if (p.label == "Skills" || p.label == "Model") && t.raw {
+		t.drawComposer(prefix, p.searchEditor(), p)
+		return
+	}
+	if t.raw && p.forkQuestion == 0 {
 		text := "No matches"
-		if p.loading {
+		if p.label == "Resume" && len(p.items) == 0 {
+			text = p.resumeStateText()
+		} else if p.loading {
 			text = "Loading models…"
 		}
 		if len(p.items) > 0 {
 			text = p.items[p.selected].text
+			if p.label == "Fork" {
+				width := t.display.width
+				if width < 1 {
+					width = 80
+				}
+				text, _, _ = strings.Cut(forkPromptPreview(text, width), "\n")
+			}
 		}
 		if p.query != "" {
 			text = p.query + " → " + text
 		}
+		if p.childSpeed != "" {
+			text += " · " + p.candidate.ID
+			if p.childSpeed != "normal" {
+				text += " · ⚡︎ " + p.childSpeed
+			}
+		}
 		selected.set(text)
 		selected.cursor = 0
+		if p.label == "Resume" {
+			editor := p.searchEditor()
+			selected.cursor = editor.cursor
+			selected.anchor = editor.anchor
+			selected.selecting = editor.selecting
+		}
+	}
+	if t.raw && p.label == "Resume" {
+		t.drawComposer(prefix, &selected, p)
+		return
 	}
 	t.draw(prefix, &selected)
 }
+
+func (p *sessionPicker) editsQuery() bool {
+	return p.label == "Resume" || p.label == "Model" || p.label == "Skills"
+}
+
+func (p *sessionPicker) searchEditor() *composer {
+	if p.queryEditor == nil {
+		p.queryEditor = &composer{}
+		p.queryEditor.setDraft(p.query)
+	}
+	return p.queryEditor
+}
+
+// Horizontal movement edits the search. Vertical movement stays with the
+// results, even while a portion of the search text is selected.
+func (p *sessionPicker) editQuery(ev inputEvent) bool {
+	if !ev.pasted {
+		switch ev.key {
+		case up, down, selectUp, selectDown, pageUp, pageDown, selectPageUp, selectPageDown, '\t', backTab, '\n', '\r':
+			return false
+		}
+	}
+	editor := p.searchEditor()
+	if ev.pasted {
+		editor.insertAtSelection([]rune(ev.line), nil)
+	} else {
+		editor.edit(ev.key)
+	}
+	if q := string(editor.text); q != p.query {
+		p.filter(q)
+	}
+	return true
+}
+
 func (p *sessionPicker) input(ev inputEvent) (bool, error) {
+	if p.editsQuery() && !ev.submit && p.editQuery(ev) {
+		return false, nil
+	}
 	if ev.pasted {
 		if p.all != nil {
 			p.filter(p.query + ev.line)
@@ -139,30 +351,61 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 				p.filter(s)
 				return false, nil
 			}
+			if err == nil && p.hasMoreSessions() && n == len(p.items)+1 {
+				p.selected = len(p.items)
+				p.resumeFailure = ""
+				p.loadResumePage()
+				return false, nil
+			}
 			if err != nil || n < 1 || n > len(p.items) {
 				return false, fmt.Errorf("choose a number from 1 to %d", len(p.items))
 			}
 			p.selected = n - 1
 		}
 	} else {
+		previous := p.selected
 		switch ev.key {
-		case '\t':
-			if p.label == "Resume" {
+		case backTab, '\t':
+			direction := 1
+			if ev.key == backTab {
+				direction = -1
+			}
+			switch p.label {
+			case "Model":
+				p.cycleModelProvider(direction)
+			case "Skills":
+				p.cycleSkillSource(direction)
+			case "Resume":
 				p.allWorkspaces = !p.allWorkspaces
-				p.all = p.localRows
-				if p.allWorkspaces {
-					p.all = p.globalRows
-				}
+				p.selectResumeScope()
 				p.filter(p.query)
 			}
-		case up:
-			p.selected = max(0, p.selected-1)
-		case down:
-			p.selected = max(0, min(len(p.items)-1, p.selected+1))
+		case up, down, selectUp, selectDown, pageUp, pageDown, selectPageUp, selectPageDown:
+			if ev.key == selectUp || ev.key == selectDown {
+				if !p.editsQuery() {
+					return false, nil
+				}
+				ev.key = selectionMotion[ev.key]
+			}
+			p.resumeFailure = ""
+			step := verticalDelta(ev.key, ev.pageRows)
+			if p.label == "Model" {
+				p.selected = wrapSelection(p.selected, step, len(p.items))
+			} else if step > 0 && p.hasMoreSessions() && p.selected+step >= len(p.items)-1 {
+				p.selected = min(len(p.items), p.selected+step)
+				p.loadResumePage()
+			} else {
+				p.selected = max(0, min(len(p.items)-1, p.selected+step))
+			}
 		case home:
 			p.selected = 0
 		case end:
-			p.selected = max(0, len(p.items)-1)
+			if p.hasMoreSessions() {
+				p.selected = len(p.items)
+				p.loadResumePage()
+			} else {
+				p.selected = max(0, len(p.items)-1)
+			}
 		case 8, 127:
 			q := []rune(p.query)
 			if len(q) > 0 {
@@ -174,48 +417,98 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 				p.filter(p.query + string(rune(ev.key)))
 			}
 		}
+		if previous != p.selected {
+			p.resumeFailure = ""
+		}
 		if ev.key != '\n' && ev.key != '\r' {
 			return false, nil
 		}
 	}
-	if p.loading {
+	if p.loading || len(p.all) == 0 && !p.retryCatalogAt.IsZero() {
 		return false, nil
 	}
 	if len(p.items) == 0 {
+		if p.label == "Resume" || p.label == "Skills" && !ev.submit {
+			return false, nil
+		}
 		return false, errors.New("no matching entries")
 	}
 	return true, nil
 }
 
 func (t *Terminal) modelPicker(models []provider.CatalogModel) *sessionPicker {
-	p := &sessionPicker{label: "Model"}
-	for i, m := range models {
-		item := pickerItem{text: m.ID, id: m.ID, search: strings.ToLower(m.ID)}
-		if m.ID == t.Model {
-			item.text += " (current)"
-			p.selected = i
-		}
-		var facts []string
-		if strings.HasSuffix(m.ID, "-fast") {
-			facts = append(facts, "Fast")
-		}
-		if m.Capabilities != nil && m.TokenPass {
-			facts = append(facts, "Token Pass")
-		} else if m.Capabilities != nil && m.Fast {
-			facts = append(facts, "Fast mode")
-		}
-		if len(facts) > 0 {
-			item.text += " · " + strings.Join(facts, ", ")
-		}
-		p.all = append(p.all, item)
-	}
-	if len(p.all) == 0 {
+	client, _ := t.Agent.Provider.(*provider.Client)
+	p := liveModelChoices(models, t.Model, client)
+	if len(p.items) == 0 && p.retryCatalogAt.IsZero() && !t.raw {
 		t.print("Provider returned no models.\n")
 		return nil
 	}
-	p.items = p.all
-	t.print("Choose a model. Type to filter, Enter to select, Ctrl-C to cancel.\n")
+	instructions := "Choose a model. Type to filter, Enter to select, Ctrl-C to cancel."
+	if len(p.modelTabs) > 1 {
+		instructions += " Tab or Shift+Tab changes the provider filter."
+	}
+	t.print(instructions + "\n")
 	p.showRows(t)
+	return p
+}
+
+func liveModelChoices(models []provider.CatalogModel, current string, client *provider.Client) *sessionPicker {
+	p := modelChoices(models, current)
+	p.modelClient, p.modelCurrent, p.modelEntries = client, current, models
+	if client != nil {
+		p.retryCatalogAt, p.catalogNotice = client.PickerRetry()
+		if p.catalogNotice == "" {
+			p.catalogNotice = client.CatalogNotice()
+		}
+	}
+	return p
+}
+
+func modelChoices(models []provider.CatalogModel, current string) *sessionPicker {
+	p := &sessionPicker{label: "Model", modelTabs: []string{"All"}, all: []pickerItem{}}
+	available := make(map[string]bool)
+	fastModels := make(map[string]bool)
+	for _, m := range models {
+		if m.Capabilities != nil && m.Fast {
+			fastModels[m.ID] = true
+		}
+	}
+	var others []pickerItem
+	for _, m := range models {
+		if m.FastVariantOf != "" && fastModels[m.FastVariantOf] {
+			continue
+		}
+		available[modelProviderTab(m.ID)] = true
+		item := pickerItem{text: m.ID, id: m.ID, search: strings.ToLower(m.ID)}
+		if m.DisplayName != "" {
+			item.modelName = m.DisplayName
+			item.text = m.DisplayName
+		}
+		if m.ID == current {
+			item.text += " (current)"
+		}
+		item.text = gateway.SafeLine(item.text)
+		item.facts = modelFacts(m)
+		if item.facts[0] != "" {
+			p.all = append(p.all, item)
+		} else {
+			others = append(others, item)
+		}
+	}
+	p.modelPassCount = len(p.all)
+	p.all = append(p.all, others...)
+	for i, item := range p.all {
+		if item.id == current {
+			p.selected = i
+			break
+		}
+	}
+	for _, tab := range modelProviderTabs {
+		if len(available) > 1 && available[tab] {
+			p.modelTabs = append(p.modelTabs, tab)
+		}
+	}
+	p.items = p.all
 	return p
 }
 
@@ -236,6 +529,42 @@ func (t *Terminal) effortLevels(catalog []provider.CatalogModel) []string {
 		break
 	}
 	return levels
+}
+
+// effortCompletions preserves the model's declared order and prefers direct
+// matches. Tab on the bare command anchors an empty query to the active level.
+func effortCompletions(levels []string, current, query string, anchor bool) ([]slashCommand, int) {
+	if len(levels) < 2 {
+		return nil, 0
+	}
+	current = model.EffectiveEffort(levels, current)
+	query = strings.TrimSpace(query)
+	if level, err := model.ParseEffort(query); err == nil && level == "auto" {
+		query = "default"
+	}
+	var rows []slashCommand
+	for _, level := range levels {
+		label := level
+		if level == "auto" {
+			label = "default"
+		}
+		if rank := menuMatch(query, 1, label); rank > 0 {
+			row := slashCommand{name: label, rank: rank}
+			if level == current {
+				row.description = "current"
+			}
+			rows = append(rows, row)
+		}
+	}
+	if slices.ContainsFunc(rows, func(row slashCommand) bool { return row.rank >= 3 }) {
+		rows = slices.DeleteFunc(rows, func(row slashCommand) bool { return row.rank < 3 })
+	}
+	for i, row := range rows {
+		if strings.EqualFold(query, row.name) || query == "" && anchor && row.description == "current" {
+			return rows, i
+		}
+	}
+	return rows, 0
 }
 
 // effortPicker handles direct choices and builds the menu from the same list.
@@ -279,11 +608,24 @@ func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, 
 }
 
 // advanceModelPicker keeps the draft local until the last applicable stage.
-func (t *Terminal) advanceModelPicker(p *sessionPicker, catalog []provider.CatalogModel, client *provider.Client) *sessionPicker {
+func (t *Terminal) advanceModelPicker(p *sessionPicker, client *provider.Client) *sessionPicker {
+	current := model.TurnSelection{Effort: t.Agent.Session.ReasoningEffort(), Fast: t.Agent.Session.FastMode(t.FastOverride, t.fastDefault), Ultrafast: t.ultrafastMode()}
+	next, picked := t.nextModelStage(p, current)
+	if next == nil {
+		var fast *bool
+		if p.label == "Speed" {
+			fast = &picked.Fast
+		}
+		t.applyModelSpeed(client, picked.Model, picked.Effort, fast, picked.Ultrafast)
+	}
+	return next
+}
+
+func (t *Terminal) nextModelStage(p *sessionPicker, current model.TurnSelection) (*sessionPicker, model.TurnSelection) {
 	choice := p.items[p.selected].id
 	candidate, effort := p.candidate, p.effort
 	if p.label == "Model" {
-		for _, entry := range catalog {
+		for _, entry := range p.modelEntries {
 			if entry.ID == choice {
 				candidate = entry
 				break
@@ -296,42 +638,86 @@ func (t *Terminal) advanceModelPicker(p *sessionPicker, catalog []provider.Catal
 					levels = append(levels, level)
 				}
 			}
-			return t.modelStage(p, candidate, "Reasoning", levels, model.EffectiveEffort(levels, t.Agent.Session.ReasoningEffort()), "")
+			return t.modelStage(p, candidate, "Reasoning", levels, model.EffectiveEffort(levels, current.Effort), ""), model.TurnSelection{}
 		}
 	} else if p.label == "Reasoning" {
-		effort = choice
+		effort = pickedModelEffort(&candidate, current.Effort, choice, strings.TrimSpace(p.query) == "")
 	}
-	var fast *bool
 	if candidate.Capabilities != nil && (candidate.Fast && !candidate.TokenPass || candidate.Ultrafast) {
 		if p.label != "Speed" {
-			current := "normal"
-			if t.Agent.Session.FastMode(t.FastOverride, t.fastDefault) {
-				current = "fast"
-			}
+			speed := current.Speed()
 			choices := []string{"normal"}
 			if candidate.Fast && !candidate.TokenPass {
 				choices = append(choices, "fast")
 			}
 			if candidate.Ultrafast {
 				choices = append(choices, "ultrafast")
-				if t.ultrafastMode() {
-					current = "ultrafast"
-				}
 			}
-			return t.modelStage(p, candidate, "Speed", choices, current, effort)
+			return t.modelStage(p, candidate, "Speed", choices, speed, effort), model.TurnSelection{}
 		}
-		enabled := choice == "fast"
-		fast = &enabled
 	}
-	t.applyModelSpeed(client, candidate.ID, effort, fast, choice == "ultrafast")
-	return nil
+	return nil, model.TurnSelection{Model: candidate.ID, Effort: effort, Fast: p.label == "Speed" && choice == "fast", Ultrafast: p.label == "Speed" && choice == "ultrafast"}
 }
 
 func (t *Terminal) applyModel(client *provider.Client, id, effort string, fast *bool) {
 	t.applyModelSpeed(client, id, effort, fast, false)
 }
 
+func speedChange(before, after model.TurnSelection) (key string, enabled bool) {
+	if before.Speed() == after.Speed() {
+		return "", false
+	}
+	switch {
+	case after.Ultrafast:
+		return "ultrafast_mode", true
+	case after.Fast:
+		return "fast_mode", true
+	case before.Ultrafast:
+		return "ultrafast_mode", false
+	default:
+		return "fast_mode", false
+	}
+}
+
 func (t *Terminal) applyModelSpeed(client *provider.Client, id, effort string, fast *bool, ultra bool) {
+	oldModel := t.Model
+	switchModel := func() error {
+		return t.checkModelSwitch("PreModelSwitch", oldModel, id, func() error {
+			if t.Model != oldModel || t.Agent.Provider != client {
+				return errors.New("The active model changed. Select the model again.")
+			}
+			if err := t.commitModel(client, id, effort, fast, ultra); err != nil {
+				return err
+			}
+			return t.checkModelSwitch("PostModelSwitch", oldModel, id, func() error { return nil })
+		})
+	}
+	checkSpeed := func() error {
+		if fast != nil || ultra {
+			before := model.TurnSelection{Ultrafast: t.ultrafastMode(), Fast: t.Agent.Session.FastMode(t.FastOverride, t.fastDefault)}
+			after := model.TurnSelection{Ultrafast: ultra, Fast: fast != nil && *fast}
+			if key, enabled := speedChange(before, after); key != "" {
+				return t.changeSpeed(key, !enabled, enabled, switchModel)
+			}
+		}
+		return switchModel()
+	}
+	var err error
+	if effort == "" {
+		err = checkSpeed()
+	} else {
+		oldEffort := t.Agent.Session.ReasoningEffort()
+		if oldEffort == "" {
+			oldEffort = "auto"
+		}
+		err = t.changeSetting("effort", "effort", oldEffort, effort, "setting", checkSpeed)
+	}
+	if err != nil {
+		t.print(err.Error() + "\n")
+	}
+}
+
+func (t *Terminal) commitModel(client *provider.Client, id, effort string, fast *bool, ultra bool) error {
 	wasUltra := t.ultrafastMode()
 	oldModel := t.Model
 	binding := profile.FastBinding(client.ConnectionID(), id)
@@ -339,19 +725,27 @@ func (t *Terminal) applyModelSpeed(client *provider.Client, id, effort string, f
 	if ultra || wasUltra && (oldModel != id || fast != nil) {
 		selectedUltra = &ultra
 	}
-	if err := t.Agent.Session.SetModelSpeed(client.ConnectionID(), id, effort, fast, selectedUltra, binding); err != nil {
-		t.print(err.Error() + "\n")
-		return
+	if err := t.Agent.Session.SetModelSpeed(client.SessionConnectionID(), id, effort, fast, selectedUltra, binding); err != nil {
+		return err
 	}
-	client.Model, t.Model = id, id
+	client.SelectModel(id)
+	t.Model = id
 	if oldModel != id || fast != nil {
 		t.UltrafastOverride = nil
+		t.publishSpeedDefaults()
 	}
 	t.refreshContextLabel()
-	if err := profile.SaveModel(t.Storage, client.ConnectionID(), id); err != nil {
+	savedFast := fast
+	if id == t.launchModel {
+		savedFast = nil
+	}
+	if err := profile.SaveModelSelection(t.Storage, client.ConnectionID(), id, effort, savedFast); err != nil {
 		t.print("Could not save the default model: " + err.Error() + "\n")
 	} else {
 		t.profileModel = id
+		if savedFast != nil {
+			t.applySavedFast(*savedFast)
+		}
 	}
 	if selectedUltra != nil {
 		if err := t.saveUltrafastDefault(ultra, false); err != nil {
@@ -359,12 +753,15 @@ func (t *Terminal) applyModelSpeed(client *provider.Client, id, effort string, f
 		}
 	}
 	if fast != nil {
-		t.saveFastDefault(*fast, false)
+		t.FastOverride = nil
+		t.publishSpeedDefaults()
 	}
 	if err := t.Agent.Session.TrackLive(id); err != nil {
 		t.print(err.Error() + "\n")
 	}
 	t.print("Model: " + id + "\n")
+	t.playSound("click")
+	return nil
 }
 
 func (t *Terminal) modelStage(parent *sessionPicker, candidate provider.CatalogModel, label string, choices []string, current, effort string) *sessionPicker {
@@ -389,12 +786,35 @@ func (t *Terminal) modelStage(parent *sessionPicker, candidate provider.CatalogM
 	return p
 }
 
-func (t *Terminal) typedModel(client *provider.Client, catalog []provider.CatalogModel, args []string) {
-	const usage = "usage: /model <id> <effort> [normal|fast|ultrafast]\n"
+// Accepting the suggested level keeps a portable preference such as max.
+// Typing the level explicitly saves it even if it matches the suggestion.
+func pickedModelEffort(entry *provider.CatalogModel, wish, level string, untouched bool) string {
+	if untouched && entry != nil && entry.Capabilities != nil && model.EffectiveEffort(entry.Efforts, wish) == level {
+		return wish
+	}
+	return level
+}
+
+func (t *Terminal) typedModel(client *provider.Client, catalog []provider.CatalogModel, query string, keepEffort bool) {
+	id, effort, fast, ultra, err := typedModelChoice(client, catalog, modelCommandArgs(catalog, query))
+	if err != nil {
+		t.print(err.Error() + "\n")
+		return
+	}
+	if keepEffort {
+		effort = pickedModelEffort(inlineModel(catalog, id), t.Agent.Session.ReasoningEffort(), effort, true)
+	}
+	t.applyModelSpeed(client, id, effort, fast, ultra)
+}
+
+func typedModelChoice(client *provider.Client, catalog []provider.CatalogModel, args []string) (string, string, *bool, bool, error) {
+	const usage = "usage: /model <id> <effort> [normal|fast|ultrafast]"
+	if len(args) == 0 {
+		return "", "", nil, false, errors.New(usage)
+	}
 	id := args[0]
 	if len(id) > 1024 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
-		t.print("Invalid model ID.\n")
-		return
+		return "", "", nil, false, errors.New("Invalid model ID.")
 	}
 	if len(args) == 1 {
 		best := 0
@@ -404,8 +824,7 @@ func (t *Terminal) typedModel(client *provider.Client, catalog []provider.Catalo
 				id = entry.ID
 			}
 		}
-		t.applyModel(client, id, "", nil)
-		return
+		return id, "", nil, false, nil
 	}
 	var caps provider.Capabilities
 	if client.Connection != nil {
@@ -419,15 +838,13 @@ func (t *Terminal) typedModel(client *provider.Client, catalog []provider.Catalo
 	}
 	effort, err := model.ParseEffort(args[1])
 	if err != nil || (effort != "auto" && !slices.Contains(caps.Efforts, effort)) || len(args) > 3 {
-		t.print(usage)
-		return
+		return "", "", nil, false, errors.New(usage)
 	}
 	var enabled, ultra bool
 	if len(args) == 3 {
 		speed := strings.ToLower(args[2])
 		if !(speed == "ultrafast" && caps.Ultrafast || speed == "fast" && caps.Fast || speed == "normal" && (caps.Fast || caps.Ultrafast)) {
-			t.print(usage)
-			return
+			return "", "", nil, false, errors.New(usage)
 		}
 		enabled = speed == "fast"
 		ultra = speed == "ultrafast"
@@ -436,28 +853,72 @@ func (t *Terminal) typedModel(client *provider.Client, catalog []provider.Catalo
 	if caps.Fast || caps.Ultrafast {
 		fast = &enabled
 	}
-	t.applyModelSpeed(client, id, effort, fast, ultra)
+	return id, effort, fast, ultra, nil
 }
 
 func (t *Terminal) providerNames() []string {
 	if len(t.ProviderNames) == 0 {
-		return []string{"chat", "codex", "gateway"}
+		return []string{"chat", "codex", "gateway", "google", "grok"}
 	}
 	return t.ProviderNames
 }
 
-func (t *Terminal) providerPicker(current string) *sessionPicker {
+func (t *Terminal) providerPicker(names []string, current string, sources map[string]string) *sessionPicker {
 	p := &sessionPicker{label: "Provider"}
-	for i, id := range t.providerNames() {
+	for i, id := range names {
 		text := id
+		if id == "gateway" {
+			text = "vercel"
+		}
+		search := text + " " + id
+		if source := sources[id]; source != "" {
+			text += " · " + source
+		}
 		if id == current {
 			text += " (current)"
 			p.selected = i
 		}
-		p.all = append(p.all, pickerItem{id: id, text: text, search: id})
+		p.all = append(p.all, pickerItem{id: id, text: text, search: search})
 	}
 	p.items = p.all
 	t.print("Choose a provider for this conversation.\n")
+	p.showRows(t)
+	return p
+}
+
+func (t *Terminal) googleCredentialPicker(target, active *provider.Client) *sessionPicker {
+	email, _ := googleauth.ConnectedEmail()
+	key := target.APIKey != ""
+	if !key {
+		status, err := gateway.GeminiKeyStatus(context.Background())
+		key = err == nil && status != "missing"
+	}
+	p := &sessionPicker{label: "Google credential"}
+	if email != "" {
+		label := "Google AI Ultra plan · " + email
+		p.all = append(p.all, pickerItem{id: profile.GoogleSubscription, text: label, search: strings.ToLower(label)})
+	}
+	if key {
+		p.all = append(p.all, pickerItem{id: profile.GeminiAPIKey, text: "Gemini API key", search: "gemini api key"})
+	}
+	current := active != nil && active.Protocol == "google" && active.Connection == nil
+	if current {
+		target = active
+	}
+	status := target.LocalAuth()
+	if status.Help == "" && len(p.all) > 0 {
+		if key && status.Source != "Google AI Ultra plan" {
+			p.selected = len(p.all) - 1
+		}
+		if current {
+			p.all[p.selected].text += " · current"
+		}
+	}
+	p.all = append(p.all,
+		pickerItem{id: "google_login", text: "Sign in with Google (AI Ultra)", search: "sign in with google plan"},
+		pickerItem{id: "gemini_setup", text: "Paste Gemini API key", search: "paste gemini api key"},
+	)
+	p.items = p.all
 	p.showRows(t)
 	return p
 }

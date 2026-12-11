@@ -1,6 +1,7 @@
 package session
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -36,6 +37,10 @@ func TestResumedCheckpointIgnoresEarlierRequestMeasurements(t *testing.T) {
 	}
 	defer s.Close()
 	h := s.ContextMessages()
+	_, _, prefix := s.ProviderCompactionWindow(1)
+	if len(prefix) != 3 || !reflect.DeepEqual(h[:len(prefix)], prefix) {
+		t.Fatalf("provider compaction and conversation disagree on their shared prefix: %+v", prefix)
+	}
 	if len(h) < 4 || h[len(h)-3].Content != "done" || h[len(h)-3].RequestEstimate != nil || h[len(h)-1].RequestEstimate == nil {
 		t.Fatalf("unexpected estimates after checkpoint: %+v", h)
 	}
@@ -67,7 +72,7 @@ func TestBoundReasoningCutKeepsOpenPromptAndSteering(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := s.ContextMessages()
-	if len(h) != 3 || h[0].Content != "inspect" || h[1].Role != "assistant" || !strings.Contains(h[2].Content, "also explain the file") || s.NeedsReasoningRefold() {
+	if len(h) != 3 || h[1].Content != "inspect" || !h[0].CompactionHandoff || !strings.Contains(h[2].Content, "also explain the file") || s.NeedsReasoningRefold() {
 		t.Fatal(h)
 	}
 }
@@ -81,6 +86,10 @@ func TestLegacyReplayWithCurrentUsageRecord(t *testing.T) {
 	s.state.Messages[1].RequestEstimate = nil
 	if !s.NeedsReasoningRefold() {
 		t.Fatal("legacy replay of unknown age needs a new summary")
+	}
+	s.state.Messages[1].Codex = &model.CodexReplay{Model: "gpt-6", Parts: `[{"type":"reasoning","encrypted_content":"imported"}]`}
+	if !s.NeedsReasoningRefold() {
+		t.Fatal("imported Responses replay kept against a replaced prefix")
 	}
 }
 

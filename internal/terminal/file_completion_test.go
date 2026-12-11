@@ -13,6 +13,60 @@ import (
 	"gx/internal/workspace"
 )
 
+func TestFileCompletionReplacementBounds(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		before, after, path, replaced string
+		active                        bool
+	}{
+		{`read @"./a\"b`, `.png" suffix`, `./a"b`, `@"./a\"b.png"`, true},
+		{`read @"./a`, "\nnext line\"", "./a", `@"./a`, true},
+		{`read @"./a`, "\\\nnext line\"", "./a", `@"./a`, true},
+		{`@"photo`, `.png"other.png`, "", "", false},
+		{`@"`, `"`, "", "", false},
+		{`@"dé`, `jà", next`, "dé", `@"déjà"`, true},
+		{"read @file\u00a0name", "", "file\u00a0name", "@file\u00a0name", true},
+		{`@"first"bad @later`, "", "later", "@later", true},
+		{`before @`, `"late"`, "", "", false},
+	} {
+		draft := []rune(tc.before + tc.after)
+		q, ok := composerFileQuery(draft, len([]rune(tc.before)), root)
+		if ok != tc.active || ok && (q.prefix+q.name != tc.path || string(draft[q.start:q.end]) != tc.replaced) {
+			t.Errorf("%q|%q: active=%v, query=%+v", tc.before, tc.after, ok, q)
+		}
+	}
+}
+
+func TestCommandFilePickerOwnership(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		draft string
+		want  bool
+	}{
+		{"/review @src/main.go", true},
+		{"/mcpx @src/main.go", true},
+		{"explain /mcp @src/main.go", true},
+		{"/MODEL @src/main.go", true},
+		{" \t/mcp\tadd memory npx @scope/pkg", false},
+		{"\n/mcp add memory npx @scope/pkg", false},
+		{"/hooks test @scope/pkg", false},
+		{"/hook test @scope/pkg", false},
+		{"/copy @file", false},
+		{"/effort @file", false},
+		{"/model @provider", false},
+		{"/login @provider", false},
+		{"/provider @vercel", false},
+	} {
+		draft := []rune(tc.draft)
+		for _, cursor := range []int{len(draft), len(draft) - 1} {
+			_, got := composerFileQuery(draft, cursor, root)
+			if got != tc.want {
+				t.Errorf("file picker for %q at %d = %v, want %v", tc.draft, cursor, got, tc.want)
+			}
+		}
+	}
+}
+
 func TestExplicitPathSelectionRechecksKind(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "example.txt")

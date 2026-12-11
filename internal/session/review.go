@@ -37,7 +37,11 @@ func FormatEditWithSummary(e model.Edit) (string, EditSummary) {
 // Diff combines consecutive versions of each file. If another writer changed a
 // file between gx edits, retain both patches against their own original inputs.
 func (s *Session) Diff() string {
-	var edits []model.Edit
+	type change struct {
+		edit   model.Edit
+		review string
+	}
+	var edits []change
 	var shell []string
 	latest := map[string]int{}
 	for _, op := range s.Operations() {
@@ -45,19 +49,27 @@ func (s *Session) Diff() string {
 			shell = append(shell, fmt.Sprintf("  %s (%s) %s", op.Call.ID, op.Status, op.Call.Arguments))
 		}
 		if op.Edit == nil {
+			if path, review := op.ImportedFileReview(); review != "" {
+				edits = append(edits, change{review: review})
+				delete(latest, path)
+			}
 			continue
 		}
 		edit := *op.Edit
-		if i, ok := latest[edit.Path]; ok && !edit.Created && edits[i].After == edit.Before {
-			edits[i].After = edit.After
+		if i, ok := latest[edit.Path]; ok && !edit.Created && edits[i].edit.After == edit.Before {
+			edits[i].edit.After = edit.After
 			continue
 		}
 		latest[edit.Path] = len(edits)
-		edits = append(edits, edit)
+		edits = append(edits, change{edit: edit})
 	}
 	var out strings.Builder
 	for _, e := range edits {
-		out.WriteString(FormatEdit(e))
+		if e.review != "" {
+			out.WriteString(e.review)
+		} else {
+			out.WriteString(FormatEdit(e.edit))
+		}
 	}
 	if out.Len() == 0 {
 		out.WriteString("No recorded file edits.\n")
@@ -91,7 +103,7 @@ func (s *Session) CopyReplies() []string {
 	var replies []string
 	for i := len(s.state.Messages) - 1; i >= 0 && len(replies) < 3; i-- {
 		m := s.state.Messages[i]
-		if m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil && m.Content != "" {
+		if m.EndsTurn() && m.Content != "" {
 			replies = append(replies, model.JoinedReply(s.state.Messages, i))
 		}
 	}

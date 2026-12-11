@@ -74,7 +74,10 @@ func launchSuggestion(word string) string {
 }
 
 func unknownFlag(word string, flags []string) error {
-	name, _, _ := strings.Cut(word, "=")
+	name := word
+	if strings.HasPrefix(word, "--") {
+		name, _, _ = strings.Cut(word, "=")
+	}
 	return unknownName("flag", name, nearestName(name, flags, 2))
 }
 

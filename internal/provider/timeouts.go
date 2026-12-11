@@ -157,6 +157,9 @@ func (c *Client) send(req *http.Request) (*http.Response, error) {
 // Finish the timing window before local accounting and preserve its cause even
 // when the stream decoder translates a transport error into a protocol error.
 func finishResponse(body io.ReadCloser) error {
+	if traced, ok := body.(*tracedBody); ok {
+		body = traced.ReadCloser
+	}
 	if b, ok := body.(*watchedBody); ok {
 		return b.watch.finish()
 	}

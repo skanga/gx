@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"gx/internal/filelock"
+	"gx/internal/testutil"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,10 +35,20 @@ func requireOK(t *testing.T, err error) {
 
 // Port of the latest-session discovery and surviving transcript behavior in
 // fx/tests/e2e/session-recovery.test.ts. gx uses atomic snapshot replacement.
+func TestNewSessionID(t *testing.T) {
+	for i := 0; i < 4096; i++ {
+		id, err := newSessionID()
+		if err != nil || len(id) != 12 || id[0] == '-' || !validID(id) {
+			t.Fatalf("generated session ID %q: %v", id, err)
+		}
+	}
+}
+
 func TestLatestByRepository(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
 	first := newSession(t, root, repo)
 	requireOK(t, first.Append(model.Message{Role: "user", Content: "previous conversation"}))
+	requireOK(t, first.saveAt(first.state, 1_000_000))
 	second := newSession(t, root, repo)
 	newSession(t, root, t.TempDir())
 	requireOK(t, second.Append(model.Message{Role: "user", Content: "日本語"}))
@@ -61,6 +72,27 @@ func TestLatestByRepository(t *testing.T) {
 	}
 	if _, err = OpenID(root, repo, "../../escape"); err == nil {
 		t.Fatal("accepted path as id")
+	}
+}
+
+func TestResumeLastSkipsUnreadableSession(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.Append(model.Message{Role: "user", Content: "resume me"}))
+	requireOK(t, s.Close())
+	bad := filepath.Join(filepath.Dir(s.path), strings.Repeat("f", 32)+".json")
+	requireOK(t, os.WriteFile(bad, []byte("{"), 0600))
+	resumed, err := Open(root, repo, true)
+	requireOK(t, err)
+	if resumed.ID() != s.ID() {
+		t.Fatalf("resumed %s, want %s", resumed.ID(), s.ID())
+	}
+	requireOK(t, resumed.Close())
+	requireOK(t, os.Remove(s.path))
+	for _, workspace := range []string{repo, t.TempDir()} {
+		if _, err := Open(root, workspace, true); !errors.Is(err, ErrNoReadableSessions) {
+			t.Fatalf("resume with unreadable history returned %v", err)
+		}
 	}
 }
 
@@ -112,6 +144,9 @@ func TestFinishAndSkipAreDurable(t *testing.T) {
 	ops := s.Operations()
 	if len(ops) != 2 || ops[0].Result != "yes" || ops[1].Approval != "declined" || ops[1].Status != "denied" {
 		t.Fatal(ops)
+	}
+	if ops[0].StartedAtMS <= 0 || ops[0].FinishedAtMS < ops[0].StartedAtMS || ops[1].StartedAtMS <= 0 || ops[1].StartedAtMS != ops[1].FinishedAtMS {
+		t.Fatalf("missing or invalid tool timestamps: %+v", ops)
 	}
 	if got := s.Messages(); len(got) != 3 || got[2].ToolCallID != held.ID {
 		t.Fatal(got)
@@ -287,8 +322,83 @@ func TestRecoverPendingInProcess(t *testing.T) {
 	}
 }
 
+func TestReopenedTurnIdentifiesOnlyAmbiguousCalls(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "check files"}, "system", false))
+	done := model.Call{ID: "done", Name: "read_file", Arguments: `{"path":"first"}`}
+	running := model.Call{ID: "running", Name: "read_file", Arguments: `{"path":"second"}`}
+	queued := model.Call{ID: "queued", Name: "read_file", Arguments: `{"path":"third"}`}
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: []model.Call{done, running, queued}}))
+	requireOK(t, s.Start(done, "allowed"))
+	requireOK(t, s.Finish(done.ID, "completed", "first file", nil))
+	requireOK(t, s.Start(running, "allowed"))
+	requireOK(t, s.Close())
+	reopened, err := OpenID(root, repo, s.ID())
+	requireOK(t, err)
+	defer reopened.Close()
+	if got := reopened.AmbiguousCalls(); len(got) != 1 || got[0].Call != running || got[0].Result != unfinishedToolResult {
+		t.Fatalf("ambiguous calls after reopen: %+v", got)
+	}
+	requireOK(t, reopened.Append(model.Message{Role: "assistant", Content: "checked"}))
+	if got := reopened.AmbiguousCalls(); len(got) != 0 {
+		t.Fatalf("already answered batch offered again: %+v", got)
+	}
+}
+
+func TestRecoveryDecisionsSurviveAnotherInterruptedExecution(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	calls := []model.Call{{ID: "retry", Name: "read_file"}, {ID: "keep", Name: "read_file"}}
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "check files"}, "system", false))
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: calls}))
+	for _, call := range calls {
+		requireOK(t, s.Start(call, "allowed"))
+	}
+	requireOK(t, s.RecoverPending())
+	for _, ids := range [][]string{{"unknown"}, {"retry", "retry"}} {
+		if err := s.ReplayAmbiguous(ids, func([]model.Call) error {
+			t.Fatal("invalid recovery selection executed")
+			return nil
+		}); err == nil {
+			t.Fatal("accepted invalid selection", ids)
+		}
+	}
+	answered, err := s.AnswerAmbiguous([]string{"retry"})
+	requireOK(t, err)
+	if len(answered) != 1 || answered[0].Call.ID != "keep" {
+		t.Fatal(answered)
+	}
+	requireOK(t, s.ReplayAmbiguous([]string{"retry"}, func(batch []model.Call) error {
+		return s.Start(batch[0], "confirmed again")
+	}))
+	requireOK(t, s.Close())
+	reopened, err := OpenID(root, repo, s.ID())
+	requireOK(t, err)
+	defer reopened.Close()
+	if got := reopened.AmbiguousCalls(); len(got) != 1 || got[0].Call.ID != "retry" {
+		t.Fatalf("after second interruption: %+v", got)
+	}
+	requireOK(t, reopened.ReplayAmbiguous([]string{"retry"}, func(batch []model.Call) error {
+		return reopened.Skip(batch[0], "denied", "host denied")
+	}))
+	ops := reopened.Operations()
+	if len(ops) != 2 || ops[0].Status != "denied" || ops[1].Status != "uncertain" {
+		t.Fatal(ops)
+	}
+	var receipts []string
+	for _, m := range reopened.Messages() {
+		if m.Role == "tool" {
+			receipts = append(receipts, m.Content)
+		}
+	}
+	if !reflect.DeepEqual(receipts, []string{"host denied", unfinishedToolResult}) {
+		t.Fatal(receipts)
+	}
+}
+
 func TestResumeFromAnotherWorkspace(t *testing.T) {
-	root, origin, destination := t.TempDir(), t.TempDir(), t.TempDir()
+	root, origin, destination := t.TempDir(), testutil.Workspace(t), testutil.Workspace(t)
 	s := newSession(t, root, origin)
 	requireOK(t, s.Append(model.Message{Role: "user", Content: "first question"}))
 	requireOK(t, s.Append(model.Message{Role: "assistant", Content: "first answer"}))
@@ -349,7 +459,13 @@ func TestInteractiveContinuationFollowsWorkAcrossWorkspaces(t *testing.T) {
 	expect(destination, destinationLatest)
 	requireOK(t, moved.BeginTurn(model.Message{Role: "user", Content: "follow up"}, "instructions", true))
 	expect(destination, latest)
+	if HasInterruptedTurn(root, destination) {
+		t.Fatal("a live owner should suppress the startup hint")
+	}
 	requireOK(t, moved.Close())
+	if !HasInterruptedTurn(root, destination) || HasInterruptedTurn(root, origin) {
+		t.Fatal("the startup hint should follow the moved session")
+	}
 	back, err := OpenID(root, origin, latest)
 	requireOK(t, err)
 	defer back.Close()
@@ -358,8 +474,13 @@ func TestInteractiveContinuationFollowsWorkAcrossWorkspaces(t *testing.T) {
 }
 
 func TestLegacyContinuationFollowsSessionWhenRebound(t *testing.T) {
-	root, origin, destination := t.TempDir(), t.TempDir(), t.TempDir()
-	s := newSession(t, root, origin)
+	root, origin, destination := t.TempDir(), testutil.Workspace(t), testutil.Workspace(t)
+	// This bookmark format stored the old 32-character gx ID verbatim.
+	bucket, canonical, err := location(root, origin)
+	requireOK(t, err)
+	requireOK(t, ensureDir(bucket))
+	s, err := lockSession(bucket, canonical, "1234567890abcdef1234567890abcdef")
+	requireOK(t, err)
 	requireOK(t, s.Append(model.Message{Role: "user", Content: "legacy work"}))
 	requireOK(t, s.Close())
 	dir := filepath.Join(root, "continue")
@@ -383,10 +504,12 @@ func TestBrowsingKeepsSessionTimeAndOrder(t *testing.T) {
 	root, repo, other := t.TempDir(), t.TempDir(), t.TempDir()
 	older := newSession(t, root, repo)
 	requireOK(t, older.Append(model.Message{Role: "user", Content: "earlier"}))
+	requireOK(t, older.saveAt(older.state, 1_000_000))
 	when := older.state.ActiveAt
 	requireOK(t, older.Close())
 	newer := newSession(t, root, repo)
 	requireOK(t, newer.Append(model.Message{Role: "user", Content: "later"}))
+	requireOK(t, newer.saveAt(newer.state, 2_000_000))
 	requireOK(t, newer.Close())
 	for _, workspace := range []string{repo, other, repo} {
 		browsed, err := OpenID(root, workspace, older.ID())
@@ -533,5 +656,172 @@ func TestVisionReferencesAfterCompaction(t *testing.T) {
 	}
 	if len(s.Messages()[2].Images) != 1 {
 		t.Fatal("projection changed the session")
+	}
+}
+
+func TestForegroundPromptQueueSurvivesResume(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	first := newSession(t, root, repo)
+	task := ChildTask{Agent: "reviewer", WorkID: "work"}
+	_, err := first.SaveChildReport(task, task.Report("completed", "ready"))
+	requireOK(t, err)
+	_, wake := first.WatchNextPrompt()
+	image := model.Image{Name: "frame.png", MediaType: "image/png", Base64: "AQ=="}
+	report := model.SkillLoadNotice{Summary: "requested skills", Details: "saved failure details"}
+	_, err = first.QueueInput(model.Message{Content: "first", Images: []model.Image{image}, SkillContext: "skill context", SkillSpans: []model.SkillSpan{{Name: "skill"}}, SkillLoad: &report}, false)
+	requireOK(t, err)
+	select {
+	case <-wake:
+	default:
+		t.Fatal("parent was not woken")
+	}
+	requireOK(t, first.QueueSteering("second", []model.Image{image}, ""))
+	requireOK(t, first.Close())
+	resumed, err := OpenID(root, repo, first.ID())
+	requireOK(t, err)
+	defer resumed.Close()
+	for i, text := range []string{"first", "second"} {
+		m, _ := resumed.WatchNextPrompt()
+		if m == nil || m.Role != "user" || m.Content != text || len(m.Images) != 1 || m.Images[0].ID != i+1 {
+			t.Fatal(i, m)
+		}
+		if i == 0 && (m.SkillContext != "skill context" || len(m.SkillSpans) != 1 || m.SkillLoad == nil || *m.SkillLoad != report) {
+			t.Fatal(m)
+		}
+		requireOK(t, resumed.BeginQueuedTurn(*m, "system", true))
+		requireOK(t, resumed.AppendReply(model.Message{Role: "assistant", Content: "done"}))
+	}
+	if m, _ := resumed.WatchNextPrompt(); m != nil {
+		t.Fatal(m)
+	}
+}
+
+func TestOpenRefusesLinkedSessionBucket(t *testing.T) {
+	root, repo, target := t.TempDir(), t.TempDir(), t.TempDir()
+	bucket, _, err := location(root, repo)
+	requireOK(t, err)
+	requireOK(t, os.MkdirAll(filepath.Dir(bucket), 0700))
+	if err := os.Symlink(target, bucket); err != nil {
+		t.Skip(err)
+	}
+	s, err := Open(root, repo, false)
+	if s != nil {
+		s.Close()
+	}
+	if !errors.Is(err, ErrUnsafeRecoveryPath) {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(target)
+	requireOK(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("unexpected session files: %v", entries)
+	}
+}
+
+func TestApprovalFeedbackSurvivesInterruptedBatch(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "inspect"}, "system", true))
+	calls := []model.Call{{ID: "one", Name: "read_file", Arguments: `{"path":"a"}`}, {ID: "two", Name: "read_file", Arguments: `{"path":"b"}`}}
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: calls}))
+	requireOK(t, s.SaveApprovalFeedback("one", "read after both"))
+	requireOK(t, s.Skip(calls[0], "denied", "denied"))
+	if len(s.BatchApprovalFeedback()) != 0 {
+		t.Fatal("feedback split a pending batch")
+	}
+	s.Close()
+	restored, err := OpenID(root, repo, s.ID())
+	requireOK(t, err)
+	defer restored.Close()
+	messages := restored.Messages()
+	if len(messages) != 5 || messages[3].ToolCallID != "two" || messages[4].ApprovalFeedbackFor != "one" || messages[4].Content != "read after both" {
+		t.Fatalf("recovered batch: %+v", messages)
+	}
+	requireOK(t, restored.Append(model.Message{Role: "assistant", Content: "recovered"}))
+	detail, err := Inspect(root, repo, s.ID(), 0)
+	requireOK(t, err)
+	if len(detail.History) != 1 || detail.History[0].Execution == nil || len(detail.History[0].Execution.Steps) != 1 {
+		t.Fatalf("missing recovered step: %+v", detail.History)
+	}
+	step := detail.History[0].Execution.Steps[0]
+	if step.Results[0].ResultMetadata == nil || !reflect.DeepEqual(step.Results[0].Feedback, []string{"read after both"}) {
+		t.Fatalf("inspection lost feedback: %+v", step)
+	}
+}
+
+// fx decoded a gx checkpoint and re-encoded these two tool results and comments.
+func TestApprovalFeedbackPortableCheckpoint(t *testing.T) {
+	data, err := os.ReadFile("testdata/engine-v2-approval-feedback.fxcp")
+	requireOK(t, err)
+	for range 2 {
+		restored := NewEphemeral(t.TempDir())
+		requireOK(t, restored.RestoreEngineCheckpoint(data))
+		msgs := restored.Messages()
+		if len(msgs) != 7 || msgs[3].ToolCallID != "bb" || !msgs[3].ToolFailed || msgs[4].ApprovalFeedbackFor != "aa" || msgs[5].ApprovalFeedbackFor != "bb" || msgs[4].Content != "allow comment" || msgs[5].Content != "deny comment" {
+			t.Fatalf("restored batch: %+v", msgs)
+		}
+		data, err = restored.EngineCheckpoint()
+		requireOK(t, err)
+	}
+}
+
+func TestScopedRulesAtInterruptedBatchBoundary(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "inspect"}, "system", true))
+	calls := []model.Call{{ID: "one", Name: "shell", Arguments: "{}"}, {ID: "two", Name: "read_file", Arguments: "{}"}}
+	requireOK(t, s.Append(model.Message{Role: "assistant", Calls: calls}))
+	source := model.NoteSource{Path: filepath.Join(repo, "sub", "AGENTS.md"), Stamp: 37}
+	note := model.BoundaryNote{Text: "scoped rule", Sources: []model.NoteSource{source}}
+	requireOK(t, s.DeferForInstructions(calls[0], []model.BoundaryNote{note}))
+	if last := s.Messages()[2]; len(last.BoundaryNotes) != 0 {
+		t.Fatal(last)
+	}
+	requireOK(t, s.Close())
+	restored, err := OpenID(root, repo, s.ID())
+	requireOK(t, err)
+	defer restored.Close()
+	last := restored.Messages()[3]
+	if last.ToolCallID != "two" || !reflect.DeepEqual(last.BoundaryNotes, []model.BoundaryNote{note}) {
+		t.Fatal(last)
+	}
+	requireOK(t, restored.Append(model.Message{Role: "assistant", Content: "done"}))
+	portable, err := restored.EngineCheckpoint()
+	requireOK(t, err)
+	continued := NewEphemeral(repo)
+	requireOK(t, continued.RestoreEngineCheckpoint(portable))
+	if op := continued.Operations()[0]; op.Status != "deferred" || op.Result != DeferredForInstructions {
+		t.Fatal(op)
+	}
+	prior, current := continued.ScopedRuleStamps()
+	if len(prior) != 0 || current[source.Path] != source.Stamp {
+		t.Fatal(prior, current)
+	}
+	requireOK(t, continued.BeginTurn(model.Message{Role: "user", Content: "continue"}, "system", false))
+	prior, current = continued.ScopedRuleStamps()
+	if prior[source.Path] != source.Stamp || len(current) != 0 {
+		t.Fatal(prior, current)
+	}
+}
+
+func TestCutoffsPreserveCrashBudgetAcrossClaims(t *testing.T) {
+	s := newSession(t, t.TempDir(), t.TempDir())
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "work"}, "system", false))
+	for _, step := range []struct {
+		cutoff  bool
+		crashes uint8
+	}{
+		{true, 0}, {false, 1}, {true, 1}, {false, 2}, {true, 2},
+	} {
+		_, stopped, err := s.ClaimPendingTurn(PendingTurnClaim{Editor: true, AfterCutoff: step.cutoff})
+		requireOK(t, err)
+		if stopped || s.JournalCrashes() != step.crashes {
+			t.Fatalf("cutoff=%v: stopped=%v, crashes=%d, want %d", step.cutoff, stopped, s.JournalCrashes(), step.crashes)
+		}
+	}
+	_, stopped, err := s.ClaimPendingTurn(PendingTurnClaim{Editor: true})
+	requireOK(t, err)
+	if !stopped {
+		t.Fatal("third unexpected interruption should stop the turn")
 	}
 }

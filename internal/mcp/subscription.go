@@ -42,6 +42,20 @@ func (c *rpcClient) observe(msg map[string]json.RawMessage) bool {
 	if string(msg["jsonrpc"]) != `"2.0"` {
 		return false
 	}
+	if string(msg["method"]) == `"notifications/elicitation/complete"` && msg["id"] == nil && msg["result"] == nil && msg["error"] == nil {
+		params, _ := object(msg["params"])
+		var id string
+		if jsonString(params["elicitationId"], &id) {
+			c.editorURLs.complete(id)
+		}
+		return false
+	}
+	if string(msg["method"]) == `"notifications/progress"` && msg["id"] == nil {
+		if msg["result"] == nil && msg["error"] == nil {
+			c.receiveProgress(msg["params"])
+		}
+		return false
+	}
 	s := &c.notices
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -142,9 +156,9 @@ func (w *httpWire) listenOnce(ctx context.Context, message map[string]any, c *rp
 	}
 	req.Header.Set("Mcp-Protocol-Version", modernVersion)
 	req.Header.Set("Mcp-Method", "subscriptions/listen")
-	resp, err := w.client.Do(req)
+	resp, err := w.send(req, true)
 	if err != nil {
-		return ctx.Err() == nil
+		return ctx.Err() == nil && !needsHTTPLogin(err)
 	}
 	defer resp.Body.Close()
 	if !isEventStream(resp) {
@@ -213,25 +227,28 @@ func (w *httpWire) legacyListenOnce(ctx context.Context, c *rpcClient, lastID st
 	if lastID != "" {
 		req.Header.Set("Last-Event-ID", lastID)
 	}
-	resp, err := w.client.Do(req)
+	resp, err := w.send(req, true)
 	if err != nil {
-		return ctx.Err() == nil
+		return ctx.Err() == nil && !needsHTTPLogin(err)
 	}
 	defer resp.Body.Close()
 	if !isEventStream(resp) {
 		if resp.StatusCode == http.StatusNotFound && req.Header.Get("Mcp-Session-Id") != "" {
 			w.expired.Store(true)
+			c.completions.endEditorWaits()
+			c.editorURLs.reset()
 			c.generation.Add(1)
 		}
 		return false
 	}
-	err = readEventStream(resp.Body, func(msg map[string]json.RawMessage) bool {
+	err = readEventStream(resp.Body, func(reply wireReply) bool {
+		msg := reply.msg
 		// Only the response on the original exchange can arm a tool's waiter.
 		if msg["id"] == nil && msg["method"] != nil && msg["error"] == nil && msg["result"] == nil {
 			c.completions.observe(msg)
 			c.observe(msg)
 		}
 		return false
-	}, maxMessageBytes, func(event streamEvent) { onEvent(event.id) })
+	}, maxMessageBytes, func(event streamEvent) { onEvent(event.id) }, nil)
 	return errors.Is(err, io.ErrUnexpectedEOF)
 }

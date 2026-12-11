@@ -14,7 +14,7 @@ func TestHistoryRestoresUnsubmittedDraft(t *testing.T) {
 	c.remember("first")
 	c.remember("二番目")
 	c.set("draft")
-	for _, k := range []key{up, up, down} {
+	for _, k := range []key{up, up, up, up, down} {
 		c.edit(k)
 	}
 	if string(c.text) != "二番目" {
@@ -24,6 +24,10 @@ func TestHistoryRestoresUnsubmittedDraft(t *testing.T) {
 	c.edit(127)
 	if string(c.text) != "二目" {
 		t.Fatal(string(c.text))
+	}
+	c.edit(down)
+	if c.cursor != len(c.text) || string(c.text) != "二目" {
+		t.Fatal("Down skipped the end of the recalled entry")
 	}
 	c.edit(down)
 	if string(c.text) != "draft" {
@@ -37,6 +41,26 @@ func TestHistoryRestoresUnsubmittedDraft(t *testing.T) {
 	c.edit(21)
 	if string(c.text) != "!" || c.cursor != 0 {
 		t.Fatal(string(c.text), c.cursor)
+	}
+}
+
+func TestEmptyHistoryEntryPreservesDraftUntilRestoredAndCleared(t *testing.T) {
+	var c composer
+	c.remember("earlier")
+	c.set("unsent")
+	c.edit(up)
+	if c.cursor != 0 || string(c.text) != "unsent" {
+		t.Fatal("Up skipped the start of the unsent draft")
+	}
+	c.edit(up)
+	c.edit(21)
+	if len(c.text) != 0 || !c.hasUnsentDraft() {
+		t.Fatal("empty history entry hid the unsent draft")
+	}
+	c.edit(down)
+	c.edit(21)
+	if c.hasUnsentDraft() {
+		t.Fatal("clearing the restored draft should allow a restart")
 	}
 }
 
@@ -175,7 +199,7 @@ func TestInlineSkillDraft(t *testing.T) {
 	}
 	c.inline = &inlineSkills{start: start, matches: []workspace.Skill{{Name: "review", Path: "first"}, {Name: "review", Path: "second"}}}
 	c.inlineKey(down)
-	c.inlineKey('\t')
+	c.inlineKey('\r')
 	c.edit(home)
 	c.edit('β')
 	if skills := c.selectedSkills(); len(skills) != 1 || skills[0].Path != "second" || c.bound[0].start != 3 {
@@ -192,37 +216,35 @@ func TestInlineSkillDraft(t *testing.T) {
 }
 
 func TestInlineSkillSuffix(t *testing.T) {
-	for _, accept := range []key{right, '\t'} {
-		for _, tc := range []struct{ query, suffix string }{
-			{"MAN", "界-review"}, {"", ""}, {"man界-review", ""}, {"metadata", ""},
-		} {
-			var c composer
-			c.set("see $" + tc.query)
-			c.inline = &inlineSkills{start: 4, catalog: []workspace.Skill{{Name: "man界-review", Path: "selected", Description: "metadata"}}}
-			c.updateInline(nil)
-			if got := c.inline.visibleSuffix(1); got != "" || c.inlineKey(right) {
-				t.Fatal(tc, got)
-			}
-			if got := c.inline.visibleSuffix(80); got != tc.suffix {
-				t.Fatal(tc, got)
-			}
-			if tc.suffix == "" {
-				continue
-			}
-			if got := c.inline.visibleSuffix(2); got != "界" {
-				t.Fatal(got)
-			}
-			if !c.inlineKey(accept) || len(c.selectedSkills()) != 1 || c.selectedSkills()[0].Path != "selected" {
-				t.Fatal(c.bound)
-			}
-			c.edit(' ')
-			if string(c.text) != "see $man界-review " {
-				t.Fatal(string(c.text))
-			}
-			c.edit(' ')
-			if string(c.text) != "see $man界-review  " {
-				t.Fatal(string(c.text))
-			}
+	for _, tc := range []struct{ query, suffix string }{
+		{"MAN", "界-review"}, {"", ""}, {"man界-review", ""}, {"metadata", ""},
+	} {
+		var c composer
+		c.set("see $" + tc.query)
+		c.inline = &inlineSkills{start: 4, catalog: []workspace.Skill{{Name: "man界-review", Path: "selected", Description: "metadata"}}}
+		c.updateInline()
+		if got := c.inline.visibleSuffix(1); got != "" || c.inlineKey(right) {
+			t.Fatal(tc, got)
+		}
+		if got := c.inline.visibleSuffix(80); got != tc.suffix {
+			t.Fatal(tc, got)
+		}
+		if tc.suffix == "" {
+			continue
+		}
+		if got := c.inline.visibleSuffix(2); got != "界" {
+			t.Fatal(got)
+		}
+		if !c.inlineKey(right) || len(c.selectedSkills()) != 1 || c.selectedSkills()[0].Path != "selected" {
+			t.Fatal(c.bound)
+		}
+		c.edit(' ')
+		if string(c.text) != "see $man界-review " {
+			t.Fatal(string(c.text))
+		}
+		c.edit(' ')
+		if string(c.text) != "see $man界-review  " {
+			t.Fatal(string(c.text))
 		}
 	}
 }
@@ -475,5 +497,162 @@ func TestEscapeInputReports(t *testing.T) {
 	}
 	if ev := <-queue; !ev.eof {
 		t.Fatalf("unexpected event %+v", ev)
+	}
+}
+
+func TestTerminalMouseWheelReports(t *testing.T) {
+	wire := "\x1b[<68;1;2M\x1b[<81;10;65536M" // Shift+Up, Ctrl+Down
+	wire += "\x1b[M\x60\xff\xe0\x1b[M\x69!!"  // X10 Up, Alt+Down
+	wire += "\x1b[<64;0;1M\x1b[<65;1;2m\x1b[<66;1;2M\x1b[<65;1M\x1b[M\x62!!"
+	wire += "x"
+	queue := make(chan inputEvent, 20)
+	readInput(strings.NewReader(wire), true, queue, nil)
+	for _, want := range []key{wheelUp, wheelDown, wheelUp, wheelDown, 'x'} {
+		if got := <-queue; got.key != want {
+			t.Fatalf("got %+v, want key %d", got, want)
+		}
+	}
+	if got := <-queue; !got.eof {
+		t.Fatalf("unexpected event %+v", got)
+	}
+}
+
+func TestBoundSkillDisplayAndCursor(t *testing.T) {
+	var c composer
+	c.setDraft("$a🇺🇸b $plain\n12345")
+	c.bound = []boundSkill{{start: 0, skill: workspace.Skill{Name: "a🇺🇸b", Path: "selected"}}}
+	c.cursor = c.bound[0].end()
+	if text, back := c.viewport(4); text != "🇺🇸b " || back != 1 {
+		t.Fatalf("scrolled skill %q, cursor back %d", text, back)
+	}
+	c.edit(left)
+	if c.cursor != 0 {
+		t.Fatal(c.cursor)
+	}
+	if text, back := c.viewport(3); text != "a🇺🇸" || back != 3 {
+		t.Fatalf("clipped skill %q, cursor back %d", text, back)
+	}
+	c.edit(right)
+	c.edit(down)
+	if c.cursor-c.lineStart(c.cursor) != 4 {
+		t.Fatal("column after skill", c.cursor)
+	}
+	c.edit(left)
+	c.edit(up)
+	if c.cursor != 0 {
+		t.Fatal("vertical motion landed inside skill", c.cursor)
+	}
+	if text, _ := c.viewport(40); text != "a🇺🇸b $plain" {
+		t.Fatal(text)
+	}
+}
+
+func TestVerticalMotionKeepsColumnAcrossBoundSkill(t *testing.T) {
+	var c composer
+	c.setDraft("1234\n$review\nabcdef")
+	c.bound = []boundSkill{{start: 5, skill: workspace.Skill{Name: "review"}}}
+	c.cursor = 4
+	c.edit(down)
+	if c.cursor != 5 {
+		t.Fatal(c.cursor)
+	}
+	c.edit(down)
+	if c.cursor-c.lineStart(c.cursor) != 4 {
+		t.Fatal(c.cursor)
+	}
+	c.edit(left)
+	c.edit(up)
+	c.edit(up)
+	if c.cursor != 3 {
+		t.Fatal(c.cursor)
+	}
+}
+
+func TestSelectionDirectionAndAtomicEdits(t *testing.T) {
+	var c composer
+	c.setDraft("ae\u0301z")
+	c.edit(left)
+	c.edit(selectLeft)
+	if start, end := c.selectedRange(); start != 1 || end != 3 {
+		t.Fatalf("selected %d:%d", start, end)
+	}
+	c.edit(right)
+	if c.cursor != 3 || c.selecting {
+		t.Fatal("right failed to collapse selection", c.cursor)
+	}
+	c.edit(selectLeft)
+	c.insertPaste("paste", false)
+	if got := string(c.text); got != "apastez" {
+		t.Fatal(got)
+	}
+	c.edit(31)
+	if got := string(c.text); got != "ae\u0301z" {
+		t.Fatal(got)
+	}
+
+	c.setDraft("")
+	pasted := strings.Repeat("wide", 300)
+	c.insertPaste(pasted, true)
+	c.edit(selectLeft)
+	c.edit(23)
+	if len(c.text) != 0 {
+		t.Fatal("cut left a partial paste block")
+	}
+	c.edit(25)
+	if c.expandedDraft() != pasted {
+		t.Fatal("yank lost the paste block")
+	}
+}
+
+func TestVerticalSelectionSkipsHistory(t *testing.T) {
+	var c composer
+	c.remember("previous")
+	c.setDraft("abcdef")
+	c.layoutDraft(6, 4)
+	c.edit(selectUp)
+	c.edit(selectUp)
+	if start, end := c.selectedRange(); start != 2 || end != 6 || c.index != len(c.history) {
+		t.Fatalf("range %d:%d, history %d", start, end, c.index)
+	}
+	c.edit(del)
+	if string(c.text) != "ab" {
+		t.Fatal(string(c.text))
+	}
+}
+
+func TestParagraphBoundaries(t *testing.T) {
+	var c composer
+	c.setDraft("a\nb\n \t\nc\n\nd")
+	for _, tc := range []struct{ at, prev, next int }{
+		{0, 0, 7}, {2, 0, 7}, {4, 0, 7}, {6, 0, 7},
+		{7, 0, 10}, {8, 7, 10}, {9, 7, 10}, {10, 7, 11}, {11, 10, 11},
+	} {
+		c.cursor = tc.at
+		if prev, next := c.paragraphBoundary(paragraphUp), c.paragraphBoundary(paragraphDown); prev != tc.prev || next != tc.next {
+			t.Errorf("from %d got (%d,%d), want (%d,%d)", tc.at, prev, next, tc.prev, tc.next)
+		}
+	}
+}
+
+func TestCutsStayOnLogicalLine(t *testing.T) {
+	var c composer
+	c.setDraft("alpha\nbeta\tword")
+	c.edit(23)
+	if string(c.text) != "alpha\nbeta\t" {
+		t.Fatal(string(c.text))
+	}
+	c.edit(23)
+	c.edit(23)
+	if string(c.text) != "alpha\n" {
+		t.Fatal(string(c.text))
+	}
+	c.edit(21)
+	c.edit('X')
+	if string(c.text) != "alphaX" {
+		t.Fatal(string(c.text))
+	}
+	c.edit(25)
+	if string(c.text) != "alphaX\n" {
+		t.Fatal(string(c.text))
 	}
 }

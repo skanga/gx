@@ -34,6 +34,15 @@ def change_catalog(listen_id):
     send(dict(id="observed-change", method="ping", params={}))
 
 
+def direct_completions():
+    trigger = Path(os.environ["DIRECT_COMPLETE"])
+    while not trigger.exists():
+        time.sleep(.01)
+    for eid in ("unknown", "legacy-private", "legacy-private"):
+        send(dict(method="notifications/elicitation/complete", params={"elicitationId": eid}))
+    send(dict(id="completion-barrier", method="ping", params={}))
+
+
 def complete_urls():
     trigger = Path(os.environ["COMPLETE_URLS"])
     while not trigger.exists():
@@ -48,6 +57,9 @@ def complete_urls():
     send(dict(method="notifications/elicitation/complete", params={"elicitationId": "private-id#second"}))
 
 
+if os.getenv("WIRE_PER_PROCESS") == "1":
+    os.environ["WIRE"] += "." + str(os.getpid())
+
 server_context = {"instructions": "Handbook\nUse <catalog> & café."}
 held_id = None
 listen_id = None
@@ -59,12 +71,16 @@ for line in sys.stdin:
     if msg.get("id") == "observed-change" and "result" in msg:
         Path(os.environ["CHANGE"] + ".observed").touch()
         continue
+    if "method" not in msg and msg.get("id") == "completion-barrier":
+        assert msg["result"] == {}
+        Path(os.environ["DIRECT_COMPLETE"] + ".seen").touch()
+        continue
     if "method" not in msg and msg.get("id") == "direct-ping":
         assert msg["result"] == {}
         with Path(os.environ["WIRE"]).open("a") as wire:
             print("ping answered", file=wire)
         continue
-    if "method" not in msg and msg.get("id") == "legacy-elicitation":
+    if "method" not in msg and msg.get("id") in ("legacy-elicitation", "legacy-second"):
         action = os.environ["DIRECT_ACTION"]
         if action == "headless":
             assert msg["error"]["code"] == -32601
@@ -77,6 +93,9 @@ for line in sys.stdin:
             assert msg["result"] == expected, msg
         with Path(os.environ["WIRE"]).open("a") as wire:
             print("direct answered", file=wire)
+        if os.getenv("REPEAT_REFUSAL") and msg["id"] == "legacy-elicitation":
+            send(dict(id="legacy-second", method="elicitation/create", params={**params, "elicitationId": "second-private-id"}))
+            continue
         send(dict(id=held_id, result={"content":[{"type":"text","text":"DIRECT_OK"}]}))
         held_id = None
         continue
@@ -93,15 +112,17 @@ for line in sys.stdin:
         assert "id" not in msg and msg["params"]["requestId"] == held_id
         Path(os.environ["CANCELLED"]).write_text(str(held_id))
         continue
+    modes = {"form": {}} if os.getenv("FORM_ONLY") else {"form": {}, "url": {}}
+    if os.getenv("URL_ONLY"): modes = {"url": {}}
     if method == "server/discover":
         if mode.startswith("confirm-"):
-            assert msg["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] == {"elicitation": {"form": {}, "url": {}}}
+            assert msg["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] == {"elicitation": modes}
         assert "GX_FIXTURE_PRIVATE" not in os.environ
         assert os.path.samefile(".", os.environ["EXPECTED_DIR"])
         assert msg["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"] == "gx"
         if mode == "stall":
             time.sleep(60)
-        if mode == "legacy" or mode.startswith("direct-"):
+        if mode in ("legacy", "legacy-progress") or mode.startswith("direct-"):
             send(dict(id=msg["id"], error={"code": -32601, "message": "Method not found"}))
         else:
             send(dict(id=msg["id"], result={"resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}, **server_context}))
@@ -124,7 +145,7 @@ for line in sys.stdin:
             if os.environ["DIRECT_ACTION"]=="headless":
                 assert caps=={}
             else:
-                assert caps=={"elicitation":{"form":{},"url":{}}}, caps
+                assert caps == {"elicitation": modes}, caps
         send(dict(id=msg["id"], result={"protocolVersion": version, "serverInfo": {"name": "fixture"}, "capabilities": {"tools": {}}, **server_context}))
     elif method == "tools/list":
         if mode in ("catalog-validation", "catalog-large"):
@@ -166,10 +187,21 @@ for line in sys.stdin:
                       "inputSchema":{"type":"object", "description":"argument docs " * 12}} for i in range(8)]
             send(dict(id=msg["id"], result={"resultType":"complete", "tools":tools}))
             continue
+        if mode.startswith("bad-list-"):
+            tail = {"version": '"jsonrpc":"1.0","result":{"tools":[]}}',
+                    "duplicate": '"jsonrpc":"2.0","result":{},"resul\\u0074":{}}',
+                    "truncated": '"jsonrpc":"2.0","result":',
+                    "no-tools": '"jsonrpc":"2.0","result":{"nextCursor":null}}',
+                    "url": '"jsonrpc":"2.0","error":{"code":-32042,"message":"authorize","data":{"elicitations":[{"mode":"url","url":"https://example.test/login","message":"Sign in","elicitationId":"one"}]}}}',
+                    "error": '"jsonrpc":"2.0","error":{"code":-32600,"message":"invalid reply"}}'}
+            print('{"id":%d,' % msg["id"] + tail[mode[9:]], flush=True)
+            continue
         if mode == "refuse":
             print('{"jsonrpc":"2.0","id":%d,"result":{"resultType":"complete","tools":[],"tools":[]}}' % msg["id"], flush=True)
             continue
         tool = {"name": "echo", "description": " Echo text.\nMore.", "inputSchema": {"type": "object"}}
+        if mode == "progress":
+            tool["annotations"] = {"title": "Echo progress"}
         if mode == "typed":
             tool["inputSchema"]["properties"] = {"text": {"type": "string"}, "count": {"type": "integer"},
                 "ratio": {"type": "number"}, "active": {"type": "boolean"}, "items": {"type": "array"},
@@ -188,6 +220,36 @@ for line in sys.stdin:
                 continue
         send(dict(id=msg["id"], result=result))
     elif method == "tools/call":
+        if mode == "approval":
+            assert msg["params"]["name"] == "echo"
+            with Path(os.environ["CALLS"]).open("a") as calls:
+                print(json.dumps(msg["params"]["arguments"]), file=calls)
+            send(dict(id=msg["id"], result={"content": [{"type": "text", "text": "approved"}]}))
+            continue
+        if mode in ("timed-progress", "timed-stale"):
+            token = msg["params"]["_meta"]["progressToken"]
+            for step in range(5):
+                send(dict(method="notifications/progress", params=dict(progressToken=token,
+                          progress=step if mode == "timed-progress" else 0)))
+                time.sleep(.18)
+            send(dict(id=msg["id"], result={"content": [{"type": "text", "text": "TIMED_TOOL_OK"}]}))
+            continue
+        if mode in ("progress", "legacy-progress"):
+            token = msg["params"]["_meta"]["progressToken"]
+            for key, value, fields in [(token + 1000, 1, {"message": "wrong call"}), (token, 0, {"total": 2}),
+                                       (token, 0, {"message": "stale"}), (token, 1, {"message": "Checked\nfiles"})]:
+                send(dict(method="notifications/progress", params=dict(progressToken=key, progress=value, **fields)))
+                if "total" in fields:
+                    deadline = time.monotonic() + 5
+                    while not Path("first-progress").exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    assert Path("first-progress").exists()
+            deadline = time.monotonic() + 5
+            while not Path("seen").exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert Path("seen").exists()
+            send(dict(id=msg["id"], result={"resultType":"complete", "content":[{"type":"text","text":"done"}]}))
+            continue
         if mode == "parallel-shell":
             def answer(call_id, tag):
                 while not Path(os.environ["RELEASE"]).exists():
@@ -197,8 +259,11 @@ for line in sys.stdin:
             continue
         if mode == "overlapping-calls":
             tag = msg["params"]["arguments"]["tag"]
-            if tag in ("first", "second"):
+            if tag == "malformed":
+                print('{"jsonrpc":"2.0","id":%d,"result":' % msg["id"], flush=True)
+            elif tag in ("first", "second"):
                 held_calls[tag] = msg["id"]
+                send(dict(method="notifications/progress", params=dict(progressToken=msg["id"], progress=0, message=tag)))
                 Path(os.environ["WIRE"] + "." + tag).touch()
             else:
                 send(dict(id=msg["id"], result={"content":[{"type":"text","text":tag}]}))
@@ -223,7 +288,24 @@ for line in sys.stdin:
                 blob = "q" * (((16 << 20) - 4 - empty) // 2)
                 print(json.dumps(reply(blob), separators=(",",":")), flush=True)
                 continue
-            if args.get("oversized"):
+            if args.get("media"):
+                result = {"content":[{"type":"text","text":"Two views."},
+                          {"type":"image","mimeType":"image/gif","data":"R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="},
+                          {"type":"resource","resource":{"uri":"fixture:second","mimeType":"image/png","blob":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="}},
+                          {"type":"audio","mimeType":"audio/wav","data":"UFJJVkFURV9BVURJTw=="}]}
+            elif args.get("annotations"):
+                audience = ["operator"] if args["annotations"] == "bad" else ["user", "assistant"]
+                result = {"content":[{"type":"text","text":"annotated result",
+                          "annotations":{"audience":audience,"priority":0.5},
+                          "_meta":{"fixture":{"revision":2}}}]}
+            elif args.get("manyItems"):
+                result = {"content":[{"type":"text","text":"over-limit fixture"}] * 257}
+            elif args.get("copies"):
+                record = {"rows":[{"amount":9007199254740993,"name":"example"}]}
+                result = {"structuredContent":record, "content":[
+                    {"type":"text","text":'{ "rows": [{"name":"example","amount":9007199254740993}] }'},
+                    {"type":"text","text":"See the matching row."}]}
+            elif args.get("oversized"):
                 result = {"content":[{"type":"text","text":"x" * (17 << 20)}]}
             elif args.get("fail"):
                 result = {"isError":True,"content":[{"type":"text","text":"bad input\nsecond\x1b[31m"}]}
@@ -260,7 +342,7 @@ for line in sys.stdin:
             assert args == {"text": "hello", "count": 3, "items": ["x", 2]}
         if mode == "direct-required":
             assert "inputResponses" not in msg["params"] and "requestState" not in msg["params"]
-            if required_call is None:
+            if required_call is None or os.getenv("REPEAT_REQUIRED"):
                 required_call = msg["id"]
                 urls = [{"mode": "url", "message": "Authorize", "url": os.environ["DESTINATION"] + suffix,
                          "elicitationId": "private-id" + suffix} for suffix in ("", "#second")]
@@ -280,19 +362,26 @@ for line in sys.stdin:
             if os.environ["LEGACY_VERSION"]=="2025-11-25" or os.environ["DIRECT_ACTION"]=="invalid":
                 params["mode"]="form"
             if mode=="direct-url":
-                params = {"mode":"url","message":"Authorize?","url":"https://legacy.example.test/authorize","elicitationId":"legacy-private"}
+                params = {"mode":"url","message":"Authorize?","url":os.getenv("DIRECT_URL", "https://legacy.example.test/authorize"),"elicitationId":"legacy-private"}
+            if os.getenv("FORM_ONLY"): params["_meta"] = {"fixture": True}
             send(dict(id="legacy-elicitation",method="elicitation/create",params=params))
+            if "DIRECT_COMPLETE" in os.environ:
+                threading.Thread(target=direct_completions, daemon=True).start()
             send(dict(id="direct-ping",method="ping",params={}))
             continue
         if mode.startswith("confirm-"):
             params = msg["params"]
             caps = params["_meta"]["io.modelcontextprotocol/clientCapabilities"]
-            assert caps == {"elicitation": {"form": {}, "url": {}}}, caps
+            assert caps == {"elicitation": modes}, caps
             if "inputResponses" not in params:
                 request = {"method": "elicitation/create", "params": {"message": "Continue?", "requestedSchema": {
                     "type": "object", "properties": {"confirmed": {"type": "boolean"}}, "required": ["confirmed"]}}}
                 if mode.startswith("confirm-url-"):
                     request["params"] = {"mode":"url","message":"Open an external page","url":os.environ["DESTINATION"]}
+                if mode == "confirm-secret":
+                    request["params"] = {"message": "Enter a credential", "requestedSchema": {"type": "object",
+                        "properties": {"accessToken": {"type": "string", "default": os.environ["SECRET_DEFAULT"]}},
+                        "required": ["accessToken"], "additionalProperties": False}}
                 if mode == "confirm-profile":
                     fields = {
                         "name": {"type":"string","minLength":3,"pattern":"^.{3}$"},
@@ -307,8 +396,11 @@ for line in sys.stdin:
                 if mode == "confirm-choice":
                     request["params"]["requestedSchema"] = {"type":"object","properties":{"next":{"type":"string",
                         "oneOf":[{"const":"keep","title":"Decline"},{"const":"later","title":"Later"}]}}}
+                prompts = {"confirm": request}
+                if os.getenv("SECOND_URL"):
+                    prompts["more"] = {"method": "elicitation/create", "params": {**request["params"], "url": os.environ["SECOND_URL"]}}
                 reply = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"resultType": "input_required",
-                    "requestState": "opaque", "inputRequests": {"confirm": request}}})
+                    "requestState": "opaque", "inputRequests": prompts}})
                 print(reply.replace('"confirm":', r'"conf\u0069rm":'), flush=True)
                 continue
             action = mode.removeprefix("confirm-")
@@ -321,7 +413,9 @@ for line in sys.stdin:
                 answer = {"action":"accept","content":{"name":"Ana","age":23,"ratio":0.3,"enabled":False,"color":"blue","tags":["b"],"note":"retained"}}
             if action == "choice":
                 answer = {"action":"accept","content":{"next":"keep"}}
-            assert params["inputResponses"] == {"confirm": answer} and params["requestState"] == "opaque"
+            answers = {"confirm": answer}
+            if os.getenv("SECOND_URL"): answers["more"] = answer
+            assert params["inputResponses"] == answers and params["requestState"] == "opaque"
             assert r'"conf\u0069rm":' in line
             with Path(os.environ["WIRE"]).open("a") as wire:
                 print("answered", file=wire)
@@ -338,6 +432,10 @@ for line in sys.stdin:
                 continue
             assert '"requestState":' + state in line and "inputResponses" not in msg["params"]
         result = {"content": [{"type": "text", "text": "STDIO_ECHO_OK"}], "_meta": {"fixture": "server-only"}}
+        if os.getenv("FAIL_AFTER_CONSENT") == "rpc":
+            send(dict(id=msg["id"], error={"code": -32603, "message": "continuation failed"}))
+            continue
+        if os.getenv("FAIL_AFTER_CONSENT") == "tool": result["isError"] = True
         if mode != "legacy":
             result["resultType"] = "complete"
         send(dict(id=msg["id"], result=result))

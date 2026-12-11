@@ -62,11 +62,11 @@ func TestStatusCLI(t *testing.T) {
 		Turns                  *int   `json:"history_turns"`
 		MCP                    mcp.Health
 	}
-	root, err := filepath.EvalSymlinks(repo)
+	launchDirectory, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if json.Unmarshal([]byte(raw), &result) != nil || result.Kind != "status" || result.Model != "saved-model" || result.Origin != "settings" || result.Mode != "ask" || result.Workspace != root || result.Steps != 7 || result.Turns == nil || *result.Turns != 0 || strings.Contains(raw, `"session_saved"`) || strings.Contains(raw, `"session":`) {
+	if json.Unmarshal([]byte(raw), &result) != nil || result.Kind != "status" || result.Model != "saved-model" || result.Origin != "settings" || result.Mode != "ask" || result.Workspace != launchDirectory || result.Steps != 7 || result.Turns == nil || *result.Turns != 0 || strings.Contains(raw, `"session_saved"`) || strings.Contains(raw, `"session":`) {
 		t.Fatal(raw)
 	}
 	h := result.MCP
@@ -89,4 +89,161 @@ func TestStatusCLI(t *testing.T) {
 		t.Fatal(raw, err)
 	}
 
+}
+
+func TestStatusProviderModelDefaults(t *testing.T) {
+	for _, tc := range []struct{ name, override, id, source string }{{"gateway", "", "google/gemini-4-neon", ""}, {"google", "", "gemini-4-neon", "Google"}, {"codex", "example", "example", "Codex subscription"}, {"grok", "example", "example", "Grok subscription"}} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "status", "--json")
+		cmd.Dir = t.TempDir()
+		home := t.TempDir()
+		if tc.name == "google" {
+			enableGoogleExperiment(t, home)
+		}
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_MODEL="+tc.override, "GX_PROVIDER="+tc.name, "GX_HOME="+home)
+		raw, err := cmd.CombinedOutput()
+		var data map[string]any
+		if err != nil || json.Unmarshal(raw, &data) != nil {
+			t.Fatalf("%s: %v %s", tc.name, err, raw)
+		}
+		source, _ := data["model_source"].(string)
+		if data["model"] != tc.id || source != tc.source || data["provider_endpoint"] != nil || tc.override == "" && data["model_origin"] != "default" {
+			t.Fatalf("%s: %s", tc.name, raw)
+		}
+	}
+}
+
+func TestStatusConfiguredProviderDoesNotProbeCredentials(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	const endpoint = "https://example.invalid/a%20b/v1///"
+	for _, tc := range []struct {
+		name, auth, token string
+		ready             bool
+	}{
+		{"none", `{"type":"none"}`, "", true},
+		{"missing bearer", `{"type":"bearer","env":"GX_TEST_STATUS_TOKEN"}`, " ", false},
+		{"present bearer", `{"type":"bearer","env":"GX_TEST_STATUS_TOKEN"}`, "fixture", true},
+		{"command", `{"type":"command","command":["unavailable-test-program"]}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := `{"provider":"local","models":{"local":"fixture"},"providers":{"local":{"protocol":"openai-chat-completions","base_url":"` + endpoint + `","headers":{"X-Org":{"env":"GX_TEST_STATUS_ORG"}},"auth":` + tc.auth + `}}}`
+			if err := os.WriteFile(filepath.Join(home, profile.SettingsFile), []byte(settings), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "status", "--json")
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_HOME="+home, "GX_PROVIDER=", "GX_TEST_STATUS_ORG=", "GX_TEST_STATUS_TOKEN="+tc.token, "AI_GATEWAY_API_KEY=unrelated")
+			raw, err := cmd.CombinedOutput()
+			var got struct {
+				Auth      string
+				Source    string   `json:"model_source"`
+				Endpoint  string   `json:"provider_endpoint"`
+				Connected []string `json:"connected_providers"`
+			}
+			if err != nil || json.Unmarshal(raw, &got) != nil || got.Source != "local" || got.Endpoint != strings.TrimSuffix(endpoint, "/") {
+				t.Fatalf("status: %v %s", err, raw)
+			}
+			if tc.ready && (got.Auth != "configured provider" || strings.Join(got.Connected, ",") != "local") || !tc.ready && (got.Auth != "missing" || len(got.Connected) != 0) {
+				t.Fatalf("credential status: %+v", got)
+			}
+		})
+	}
+}
+
+func TestStatusListsStoredSubscriptionAlongsideConfiguredProvider(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GX_HOME", root)
+	path := filepath.Join(root, "codex-auth.json")
+	if err := os.WriteFile(path, []byte(`{"account_id":"sample","access_token":"fixture","refresh_token":"fixture","expires_at":"2099-01-01T00:00:00Z"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client := &provider.Client{Protocol: "local", Connection: &profile.ModProvider{Name: "local"}}
+	factory := func(id string) *provider.Client { return &provider.Client{Protocol: id, AuthPath: path} }
+	snapshot := client.Status(factory)
+	auth, ids, display := snapshot.Auth, snapshot.Connected, snapshot.ConnectedLabel
+	if auth.Source != "configured provider" || strings.Join(ids, ",") != "local,codex" || display != "local, Codex" {
+		t.Fatal(auth, ids, display)
+	}
+}
+
+func TestInteractiveStatusConfiguredConnection(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	repo := filepath.Join(root, "nested")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	settings := `{"provider":"local","models":{"local":"example"},"update_channel":"dev","providers":{"local":{"protocol":"openai-chat-completions","base_url":"https://example.invalid/test/v1","auth":{"type":"none"}}}}`
+	if err := os.WriteFile(filepath.Join(home, profile.SettingsFile), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "--full-access")
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_PROVIDER=", "GX_HOME="+home, "GX_MODEL=")
+	cmd.Stdin = strings.NewReader("/status\n/quit\n")
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v %s", err, raw)
+	}
+	for _, row := range []string{"Provider  local", "Endpoint  https://example.invalid/test/v1", "Connected  local", "Auth  configured provider", "Permissions  full access", "Ultrafast  not requested", "Updates  dev", "Build  stable"} {
+		if !strings.Contains(string(raw), row) {
+			t.Fatalf("missing %q in %s", row, raw)
+		}
+	}
+}
+
+func TestNestedLaunchUsesDirectoryPreferences(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	nested := filepath.Join(repo, "sub")
+	for _, d := range []string{filepath.Join(repo, ".git"), nested} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rootKey, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nestedKey := filepath.Join(rootKey, "sub")
+	cfg := map[string]any{"provider": "codex", "models": map[string]string{"codex": "test-model"}, "workspaces": map[string]any{
+		rootKey: map[string]any{"effort": "low", "ultrafast_mode": false}, nestedKey: map[string]any{"effort": "high", "ultrafast_mode": true},
+	}}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, profile.SettingsFile), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		dir, key, effort string
+		ultra            bool
+	}{{repo, rootKey, "low", false}, {nested, nestedKey, "high", true}} {
+		run := func(args ...string) string {
+			t.Helper()
+			cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+			cmd.Dir = tc.dir
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_PROVIDER=", "GX_MODEL=", "GX_EFFORT=", "GX_MODELS_FIXTURE=1", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture/v1")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v: %v %s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		var status struct {
+			Workspace, Effort string
+			Requested         bool `json:"ultrafast_requested"`
+		}
+		if err := json.Unmarshal([]byte(run("status", "--json")), &status); err != nil || status.Workspace != tc.key || status.Effort != tc.effort || status.Requested != tc.ultra {
+			t.Fatalf("status for %s: %+v %v", tc.dir, status, err)
+		}
+		if got := run("config", "get", "effort"); got != tc.effort {
+			t.Fatalf("config effort for %s = %s", tc.dir, got)
+		}
+		var reply askResult
+		if err := json.Unmarshal([]byte(run("ask", "--no-ultrafast", "--no-save", "--json", "hello")), &reply); err != nil || reply.Final != tc.effort {
+			t.Fatalf("provider effort for %s = %s (%v)", tc.dir, reply.Final, err)
+		}
+	}
 }

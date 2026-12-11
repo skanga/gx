@@ -8,11 +8,13 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 
 	"gx/internal/filetree"
 	"gx/internal/syntax"
+	"gx/internal/workspace"
 )
 
 // Source positions are rune offsets in the editable composer.
@@ -21,77 +23,62 @@ type fileQuery struct {
 	prefix, name, parent string
 }
 
+// A few commands own their argument picker or accept literal package names.
+func commandOwnsFileQuery(text []rune) bool {
+	for len(text) > 0 && strings.ContainsRune(" \t\r\n", text[0]) {
+		text = text[1:]
+	}
+	if len(text) == 0 || text[0] != '/' {
+		return false
+	}
+	for i, r := range text {
+		if r != ' ' && r != '\t' {
+			continue
+		}
+		switch string(text[:i]) {
+		case "/mcp", "/hook", "/hooks":
+			return true
+		case "/copy", "/model", "/effort", "/provider", "/login":
+			return r == ' '
+		}
+		break
+	}
+	return false
+}
+
 func composerFileQuery(text []rune, cursor int, root string) (fileQuery, bool) {
-	if len(text) == 0 || text[0] == '/' {
+	if cursor < 0 || cursor > len(text) || commandOwnsFileQuery(text) {
 		return fileQuery{}, false
 	}
-	for i := 0; i < cursor; i++ {
-		if text[i] != '@' || i > 0 && !strings.ContainsRune(" \t\r\n([{<'\"`", text[i-1]) {
-			continue
-		}
-		start := i
-		quoted := i+1 < len(text) && text[i+1] == '"'
-		if quoted {
-			i++
-		}
-		var value strings.Builder
-		j := i + 1
-		for ; j < cursor; j++ {
-			r := text[j]
-			if quoted && r == '"' || !quoted && unicode.IsSpace(r) {
-				break
-			}
-			if quoted && r == '\\' {
-				j++
-				if j >= cursor {
-					return fileQuery{}, false
-				}
-				r = text[j]
-			}
-			value.WriteRune(r)
-		}
-		i = j
-		if j != cursor {
-			continue
-		}
-		end := cursor
-		if quoted {
-			for k := cursor; k < len(text); k++ {
-				if text[k] == '\\' {
-					k++
-					continue
-				}
-				if text[k] == '"' {
-					end = k + 1
-					break
-				}
-			}
-		}
-		path := value.String()
-		if path == "." || path == ".." || path == "~" {
-			path += "/"
-		}
-		split := strings.LastIndexByte(path, '/') + 1
-		if !filetree.SafeName(path) {
+	if !slices.Contains(text[:cursor], '@') {
+		return fileQuery{}, false
+	}
+	draft := string(text)
+	path, first, last, ok := workspace.FileMentionQuery(draft, len(string(text[:cursor])))
+	if !ok {
+		return fileQuery{}, false
+	}
+	start := utf8.RuneCountInString(draft[:first])
+	end := start + utf8.RuneCountInString(draft[first:last])
+	if path == "." || path == ".." || path == "~" {
+		path += "/"
+	}
+	split := strings.LastIndexByte(path, '/') + 1
+	if split == 0 {
+		return fileQuery{start: start, end: end, name: path, parent: root}, true
+	}
+	prefix := path[:split]
+	dir := filepath.FromSlash(prefix)
+	if strings.HasPrefix(prefix, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
 			return fileQuery{}, false
 		}
-		if split == 0 {
-			return fileQuery{start: start, end: end, name: path, parent: root}, true
-		}
-		prefix := path[:split]
-		dir := filepath.FromSlash(prefix)
-		if strings.HasPrefix(prefix, "~/") {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return fileQuery{}, false
-			}
-			dir = filepath.Join(home, filepath.FromSlash(prefix[2:]))
-		} else if !filepath.IsAbs(dir) {
-			dir = filepath.Join(root, dir)
-		}
-		return fileQuery{start, end, prefix, path[split:], dir}, true
+		dir = filepath.Join(home, filepath.FromSlash(prefix[2:]))
+	} else if !filepath.IsAbs(dir) {
+		dir = filepath.Join(root, dir)
 	}
-	return fileQuery{}, false
+	return fileQuery{start, end, prefix, path[split:], dir}, true
 }
 
 type fileMatch struct {
@@ -329,10 +316,10 @@ func (c *composer) fileKey(k key) (handled, refresh bool) {
 			return p.selected < 0 || p.status != noMatchingFiles, false
 		case '\t':
 			return true, false
-		case up, down:
+		case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
 			if len(p.matches) > 0 {
 				p.selected = 0
-				if k == up {
+				if verticalDelta(k, c.pageRows) < 0 {
 					p.selected = len(p.matches) - 1
 				}
 				return true, false
@@ -341,10 +328,9 @@ func (c *composer) fileKey(k key) (handled, refresh bool) {
 		return false, false
 	}
 	switch k {
-	case up:
-		p.selected = (p.selected + len(p.matches) - 1) % len(p.matches)
-	case down:
-		p.selected = (p.selected + 1) % len(p.matches)
+	case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
+		delta := verticalDelta(k, c.pageRows)
+		p.selected = wrapSelection(p.selected, delta, len(p.matches))
 	case '\t', '\r', '\n':
 		m := p.matches[p.selected]
 		stat := os.Stat

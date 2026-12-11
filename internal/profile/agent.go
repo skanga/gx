@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 	"gx/internal/safepath"
 )
@@ -24,6 +25,11 @@ func (l NameList) Allows(name string) bool {
 }
 
 type AgentProfile struct {
+	FX             *FXProfileBinding `json:",omitempty"`
+	FXModeOverride string            `json:",omitempty"`
+
+	Speed                             string `json:",omitempty"` // The speed selected for this child.
+	Provider                          string `json:",omitempty"` // The provider selected when a child was created.
 	Name, Model, Mode, Effort, Prompt string
 	Replace                           bool
 	Tools, Servers                    NameList
@@ -31,23 +37,29 @@ type AgentProfile struct {
 
 var agentName = regexp.MustCompile("^[a-z0-9_-]{1,64}$")
 
+func ValidAgentProfileName(name string) bool { return agentName.MatchString(name) }
+
 func LoadAgent(storage, repo, name string) (AgentProfile, error) {
+	return loadAgent(storage, repo, name, ".gx")
+}
+
+func loadAgent(storage, repo, name, projectDir string) (AgentProfile, error) {
 	p := AgentProfile{Name: name}
-	if !agentName.MatchString(name) {
+	if !ValidAgentProfileName(name) {
 		return p, fmt.Errorf("invalid agent profile name %q", name)
 	}
 	if name == "main" {
 		return p, nil
 	}
 	home := filepath.Join(storage, "agents", name)
-	if found, err := readAgent(name, home, ""); !errors.Is(err, os.ErrNotExist) {
+	if found, err := readAgent(name, home, "", projectDir == ".fx"); !errors.Is(err, os.ErrNotExist) {
 		return found, err
 	}
-	if mod, ok, err := loadModAgent(storage, name); ok || err != nil {
+	if mod, ok, err := loadModAgent(storage, name, projectDir == ".fx"); ok || err != nil {
 		return mod, err
 	}
-	project := filepath.Join(repo, ".gx", "agents", name)
-	if found, err := readAgent(name, project, repo); !errors.Is(err, os.ErrNotExist) {
+	project := filepath.Join(repo, projectDir, "agents", name)
+	if found, err := readAgent(name, project, repo, projectDir == ".fx"); !errors.Is(err, os.ErrNotExist) {
 		return found, err
 	}
 	if name == "agent" {
@@ -56,14 +68,31 @@ func LoadAgent(storage, repo, name string) (AgentProfile, error) {
 	return p, fmt.Errorf("no profile named %q", name)
 }
 
-func readAgent(name, dir, within string) (AgentProfile, error) {
+func readAgent(name, dir, within string, fx bool) (AgentProfile, error) {
 	p := AgentProfile{Name: name}
 	data, err := agentFile(filepath.Join(dir, "profile.json"), within, 64<<10)
 	if err != nil {
 		return p, err
 	}
+	p, err = parseAgentSettings(name, data, within != "", fx)
+	if err != nil {
+		return p, err
+	}
+	prompt, err := agentFile(filepath.Join(dir, "prompt.md"), within, 256<<10)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return p, err
+	}
+	p.Prompt = string(prompt)
+	if !fx {
+		p.Prompt = strings.TrimSpace(p.Prompt)
+	}
+	return p, nil
+}
+
+func parseAgentSettings(name string, data []byte, project, fx bool) (AgentProfile, error) {
+	p := AgentProfile{Name: name}
 	var fields map[string]json.RawMessage
-	if !utf8.Valid(data) || json.Unmarshal(data, &fields) != nil || fields == nil {
+	if !utf8.Valid(data) || fx && !jsonwire.ValidWithinDepth(string(data), 128) || json.Unmarshal(data, &fields) != nil || fields == nil {
 		return p, fmt.Errorf("profile %q: profile.json must be a JSON object", name)
 	}
 	var description, promptMode string
@@ -75,7 +104,7 @@ func readAgent(name, dir, within string) (AgentProfile, error) {
 		case "model":
 			dst = &p.Model
 		case "permission_mode":
-			if within != "" {
+			if project {
 				continue
 			}
 			dst = &p.Mode
@@ -93,12 +122,7 @@ func readAgent(name, dir, within string) (AgentProfile, error) {
 					return p, fmt.Errorf("profile %q: invalid %s entry", name, k)
 				}
 				if k == "tools" {
-					prefix := ""
-					if strings.HasPrefix(v, "!") {
-						prefix = "!"
-						v = v[1:]
-					}
-					list[i] = prefix + CanonicalToolName(v)
+					list[i] = canonicalToolRule(v)
 				}
 			}
 			if k == "tools" {
@@ -127,6 +151,14 @@ func readAgent(name, dir, within string) (AgentProfile, error) {
 	if p.Model != "" && (len(p.Model) > 1024 || strings.TrimSpace(p.Model) != p.Model || strings.IndexFunc(p.Model, unicode.IsControl) >= 0) {
 		return p, fmt.Errorf("profile %q: invalid model", name)
 	}
+	if fx {
+		switch strings.ToLower(p.Mode) {
+		case "yolo", "full access", "full-access":
+			p.Mode = "full-access"
+		case "ask", "auto":
+			p.Mode = strings.ToLower(p.Mode)
+		}
+	}
 	if p.Mode != "" && !ValidMode(p.Mode) {
 		return p, fmt.Errorf("profile %q: unknown permission mode %q", name, p.Mode)
 	}
@@ -134,30 +166,11 @@ func readAgent(name, dir, within string) (AgentProfile, error) {
 		return p, fmt.Errorf("profile %q: prompt must be append or replace", name)
 	}
 	p.Replace = promptMode == "replace"
-	prompt, err := agentFile(filepath.Join(dir, "prompt.md"), within, 256<<10)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return p, err
-	}
-	p.Prompt = strings.TrimSpace(string(prompt))
 	return p, nil
 }
 
 func agentFile(path, within string, limit int64) ([]byte, error) {
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return nil, err
-	}
-	if within != "" {
-		root, err := filepath.EvalSymlinks(within)
-		if err != nil {
-			return nil, err
-		}
-		rel, err := filepath.Rel(root, real)
-		if err != nil || !filepath.IsLocal(rel) {
-			return nil, fmt.Errorf("profile file %s links outside the repository", path)
-		}
-	}
-	real, err = filepath.Abs(real)
+	real, err := agentPath(path, within)
 	if err != nil {
 		return nil, err
 	}
@@ -171,4 +184,29 @@ func agentFile(path, within string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("%s exceeds %d bytes", path, limit)
 	}
 	return data, err
+}
+
+func agentPath(path, within string) (string, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if within != "" {
+		root, err := filepath.EvalSymlinks(within)
+		if err != nil {
+			return "", err
+		}
+		rel, err := filepath.Rel(root, real)
+		if err != nil || !filepath.IsLocal(rel) {
+			return "", fmt.Errorf("profile file %s links outside the repository", path)
+		}
+	}
+	return filepath.Abs(real)
+}
+
+func canonicalToolRule(name string) string {
+	if n, deny := strings.CutPrefix(name, "!"); deny {
+		return "!" + CanonicalToolName(n)
+	}
+	return CanonicalToolName(name)
 }

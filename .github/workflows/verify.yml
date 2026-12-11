@@ -26,23 +26,85 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test sdk/browser-workspace.test.mjs sdk/durable.test.mjs sdk/journal.test.mjs sdk/chatgpt.test.mjs sdk/grok.test.mjs sdk/mcp.test.mjs sdk/models.test.mjs sdk/model-choice.test.mjs sdk/skills.test.mjs sdk/subscription.test.mjs sdk/xterm.test.mjs sdk/wasm-module.test.mjs
+      - name: Resume a Go SDK checkpoint under WebAssembly
+        if: runner.os == 'Linux'
+        run: |
+          runner="$(go env GOROOT)/lib/wasm/go_js_wasm_exec"
+          if [ ! -x "$runner" ]; then runner="$(go env GOROOT)/misc/wasm/go_js_wasm_exec"; fi
+          GOOS=js GOARCH=wasm go test -c -o "$RUNNER_TEMP/gx-sdk.test.wasm" ./sdk
+          env -i PATH="$PATH" HOME="$HOME" "$runner" "$RUNNER_TEMP/gx-sdk.test.wasm" -test.run '^TestMemorySessionCheckpointResume$' -test.v
+          GOOS=js GOARCH=wasm go build -o "$RUNNER_TEMP/gx-acp.wasm" ./sdk/wasm
+          node sdk/testdata/wasm-acp.mjs "$(dirname "$runner")/wasm_exec.js" "$RUNNER_TEMP/gx-acp.wasm"
+          GOOS=js GOARCH=wasm go build -tags gx_terminal -o "$RUNNER_TEMP/gx-term.wasm" ./sdk/wasm
+          python3 sdk/testdata/run-browser-turn.py "$(dirname "$runner")/wasm_exec.js" "$RUNNER_TEMP/gx-acp.wasm" "$RUNNER_TEMP/gx-term.wasm"
+      - name: Exercise the browser SDK in Chrome
+        if: runner.os == 'Linux'
+        run: |
+          google-chrome --headless --allow-file-access-from-files --dump-dom "file://$PWD/sdk/testdata/browser-models.html" > "$RUNNER_TEMP/browser-models.out"
+          grep -F '<body data-result="passed">' "$RUNNER_TEMP/browser-models.out"
+      - name: Check SDK adapter declarations
+        if: runner.os == 'Linux'
+        run: npm exec --yes --package=typescript@5.9.3 -- tsc --noEmit --strict --module nodenext --target es2022 --exactOptionalPropertyTypes --noUncheckedIndexedAccess sdk/adapters.test.mts sdk/browser.d.mts sdk/durable/*.d.mts
+      - if: runner.os == 'Linux'
+        run: node sdk/adapters.test.mts
       - run: go env GOOS GOARCH
       - run: go vet ./...
-      - run: go test -count=1 -v ./...
+      - name: Exercise concurrent sandbox consent creation on macOS
+        if: runner.os == 'macOS'
+        run: go test -count=20 -run '^TestConsentScopeAndConcurrentWrites$' ./internal/runner
+      # The macOS capture tests run Git subprocesses under the same deadlines as gx.
+      - if: runner.os == 'macOS'
+        run: go test -p 1 -timeout=15m -count=1 -v ./...
+      - if: runner.os != 'macOS'
+        run: go test -count=1 -v ./...
       - if: runner.os == 'Windows'
         run: python tests/platform/windows_console.py
 
-  race:
-    name: Race tests / linux-amd64
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  native-sdk:
+    name: Node SDK / ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: false
-      - run: go test -race -count=1 ./...
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test the embedded Node.js engine
+        run: |
+          node_include="$(dirname "$(command -v node)")/../include/node"
+          CGO_CFLAGS="-I$node_include" go build -buildmode=c-shared -tags gxnode -o dist/libgx.node ./sdk/native
+          node --test sdk/native/core.test.mjs
+      - name: Recover a durable turn across native Node processes
+        run: |
+          npm ci --prefix sdk/durable --no-audit --no-fund
+          node --test sdk/native/durable-process.test.mjs
+
+  race:
+    name: Race tests / linux-amd64
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # CLI tests spawn hundreds of race-instrumented subprocesses.
+      GORACE: atexit_sleep_ms=0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test -race -timeout=20m -count=1 ./...
 
   binaries:
     name: Build / ${{ matrix.goos }}-${{ matrix.goarch }}
@@ -64,18 +126,11 @@ jobs:
           cache: false
       - name: Build standalone executable
         shell: bash
-        run: |
-          mkdir -p dist
-          suffix=""
-          if [[ "$GOOS" == windows ]]; then suffix=".exe"; fi
-          go build -trimpath -ldflags='-s -w' -o "dist/gx$suffix" ./cmd/gx
-          # A tar archive preserves the executable bit through artifact download.
-          cp -R README.md notices dist/
-          mkdir -p dist/docs
-          cp docs/permissions.md docs/verification.md dist/docs/
-          tar -C dist -czf "gx-$GOOS-$GOARCH.tar.gz" "gx$suffix" README.md notices docs
+        run: bash scripts/package-release.sh
       - uses: actions/upload-artifact@v4
         with:
           name: gx-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: gx-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
+          path: |
+            gx-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
+            gx-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz.sha256
           if-no-files-found: error

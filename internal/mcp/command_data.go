@@ -10,6 +10,9 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	imagefile "gx/internal/attachment"
+	"gx/internal/jsonwire"
 )
 
 var ErrCommandTool = errors.New("MCP tool returned an error")
@@ -38,10 +41,15 @@ func (r *Runtime) ResolveCommandTool(name string) error {
 	return err
 }
 
-func commandLine(text string) string {
+func commandText(text string) string {
 	if strings.ContainsRune(text, 0) {
 		text = fmt.Sprintf("binary or non-utf8 tool output omitted (%d bytes)", len(text))
 	}
+	return text
+}
+
+func commandLine(text string) string {
+	text = commandText(text)
 	if strings.HasSuffix(text, "\n") {
 		return text
 	}
@@ -120,14 +128,6 @@ func commandJSON(raw json.RawMessage) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func commandImageType(mime string) bool {
-	switch mime {
-	case "image/png", "image/jpeg", "image/webp", "image/gif":
-		return true
-	}
-	return false
-}
-
 func commandObject(fields []entry) []byte {
 	var out bytes.Buffer
 	out.WriteByte('{')
@@ -180,81 +180,9 @@ func commandData(m Match, result map[string]json.RawMessage, limit int) (string,
 	default:
 		return "", errors.New("MCP tool result isError must be a boolean")
 	}
-	content, err := commandJSON(result["content"])
+	content, texts, err := projectToolContent(result["content"], nil)
 	if err != nil {
 		return "", err
-	}
-	var items []json.RawMessage
-	if json.Unmarshal(content, &items) != nil || items == nil {
-		return "", errors.New("MCP tool result must contain a content array")
-	}
-	var texts []string
-	changed := false
-	for i, raw := range items {
-		var item struct {
-			Type     string
-			Text     *string
-			MimeType string
-			Resource json.RawMessage
-		}
-		if err := json.Unmarshal(raw, &item); err != nil || item.Type == "" {
-			return "", errors.New("invalid MCP content item")
-		}
-		switch item.Type {
-		case "text":
-			if item.Text == nil {
-				return "", errors.New("invalid MCP text item")
-			}
-			texts = append(texts, *item.Text)
-		case "image", "audio":
-			delivery := "unsupported media; content was not sent to the model"
-			if item.Type == "image" && commandImageType(item.MimeType) {
-				delivery = "image content"
-			}
-			items[i], err = commandMedia(raw, "data", delivery)
-			changed = true
-		case "resource":
-			var res struct {
-				Blob     *string
-				MimeType string
-			}
-			if json.Unmarshal(item.Resource, &res) == nil && res.Blob != nil {
-				delivery := "binary resource content was not sent to the model"
-				if commandImageType(res.MimeType) {
-					delivery = "image content"
-				}
-				projected, e := commandMedia(item.Resource, "blob", delivery)
-				if e != nil {
-					return "", e
-				}
-				fields, e := members(raw)
-				if e != nil {
-					return "", e
-				}
-				for j := range fields {
-					if fields[j].name == "resource" {
-						fields[j].raw = projected
-					}
-				}
-				items[i] = commandObject(fields)
-				changed = true
-			}
-		}
-		if err != nil {
-			return "", err
-		}
-	}
-	if changed {
-		var arr bytes.Buffer
-		arr.WriteByte('[')
-		for i, item := range items {
-			if i > 0 {
-				arr.WriteByte(',')
-			}
-			arr.Write(item)
-		}
-		arr.WriteByte(']')
-		content = arr.Bytes()
 	}
 	structured := result["structuredContent"]
 	if structured != nil {
@@ -305,16 +233,7 @@ func fitCommandText(text string, m Match, original, limit int) string {
 	markerBytes := len(marker) + 2 // Both newlines become two-byte JSON escapes.
 	length, keep := 0, 0
 	for i, r := range text {
-		size := utf8.RuneLen(r)
-		switch r {
-		case '"', '\\', '\n', '\r', '\t', '\b', '\f':
-			size = 2
-		default:
-			if r < 32 {
-				size = 6
-			}
-		}
-		length += size
+		length += jsonRuneBytes(r)
 		if length <= budget-markerBytes {
 			keep = i + utf8.RuneLen(r)
 		}
@@ -323,6 +242,17 @@ func fitCommandText(text string, m Match, original, limit int) string {
 		}
 	}
 	return text
+}
+
+func jsonRuneBytes(r rune) int {
+	switch r {
+	case '"', '\\', '\n', '\r', '\t', '\b', '\f':
+		return 2
+	}
+	if r < 32 {
+		return 6
+	}
+	return utf8.RuneLen(r)
 }
 
 // Error output can go directly to a terminal. Preserve lines while making
@@ -343,4 +273,142 @@ func CommandDiagnostic(text string) string {
 		}
 	}
 	return out.String()
+}
+
+const maxContentTextBytes = 8 << 20
+
+func projectToolContent(content []byte, images *toolImageList) ([]byte, []string, error) {
+	if exceedsDepth(string(content), 127) {
+		return nil, nil, errors.New("MCP server reply is nested deeper than 128 levels")
+	}
+	if !jsonwire.Valid(content) {
+		return nil, nil, errors.New("invalid JSON in MCP tool result")
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(content, &items) != nil || items == nil {
+		return nil, nil, errors.New("MCP tool result must contain a content array")
+	}
+	if len(items) > 256 {
+		return nil, nil, errors.New("MCP tool result exceeds 256 content items")
+	}
+	var texts []string
+	changed := false
+	for i, raw := range items {
+		fields, err := object(raw)
+		var kind, mime string
+		if err != nil || json.Unmarshal(fields["type"], &kind) != nil || kind == "" {
+			return nil, nil, errors.New("invalid MCP content item")
+		}
+		if _, err := resultMetadata(fields["_meta"]); err != nil {
+			return nil, nil, err
+		}
+		if err := validateResultAnnotations(fields["annotations"]); err != nil {
+			return nil, nil, err
+		}
+		switch kind {
+		case "text":
+			var text *string
+			if json.Unmarshal(fields["text"], &text) != nil || text == nil || len(*text) > maxContentTextBytes {
+				return nil, nil, errors.New("invalid MCP text item")
+			}
+			if images == nil {
+				texts = append(texts, commandText(*text))
+			}
+		case "image", "audio":
+			if e := images.add(fields, kind); e != nil {
+				return nil, nil, e
+			}
+			delivery := "unsupported media; content was not sent to the model"
+			if kind == "image" && json.Unmarshal(fields["mimeType"], &mime) == nil && imagefile.SupportedImageType(mime) {
+				delivery = "image content"
+			}
+			items[i], err = commandMedia(raw, "data", delivery)
+			changed = true
+		case "resource":
+			resource, e := object(fields["resource"])
+			if e != nil {
+				return nil, nil, errors.New("invalid MCP embedded resource")
+			}
+			if e := images.add(resource, "resource"); e != nil {
+				return nil, nil, e
+			}
+			if resource["blob"] != nil {
+				delivery := "binary resource content was not sent to the model"
+				_ = json.Unmarshal(resource["mimeType"], &mime)
+				if imagefile.SupportedImageType(mime) {
+					delivery = "image content"
+				}
+				projected, e := commandMedia(fields["resource"], "blob", delivery)
+				if e != nil {
+					return nil, nil, e
+				}
+				fields, e := members(raw)
+				if e != nil {
+					return nil, nil, e
+				}
+				for j := range fields {
+					if fields[j].name == "resource" {
+						fields[j].raw = projected
+					}
+				}
+				items[i] = commandObject(fields)
+				changed = true
+			}
+		case "resource_link":
+			if !validResourceLink(raw) {
+				return nil, nil, errors.New("invalid MCP resource link")
+			}
+		default:
+			return nil, nil, errors.New("unsupported MCP content item type")
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if changed {
+		var arr bytes.Buffer
+		arr.WriteByte('[')
+		for i, item := range items {
+			if i > 0 {
+				arr.WriteByte(',')
+			}
+			arr.Write(item)
+		}
+		arr.WriteByte(']')
+		content = arr.Bytes()
+	}
+	content, err := commandJSON(content)
+	return content, texts, err
+}
+
+func validResourceLink(raw json.RawMessage) bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var link map[string]any
+	if d.Decode(&link) != nil {
+		return false
+	}
+	uri, hasURI := link["uri"].(string)
+	name, hasName := link["name"].(string)
+	if !hasURI || len(uri) > 1<<20 || !hasName || len(name) > titleLimit ||
+		!optionalText(link, "title", titleLimit) || !optionalText(link, "description", 64<<10) ||
+		!optionalText(link, "mimeType", titleLimit) {
+		return false
+	}
+	if icons, ok := link["icons"]; ok && !validToolIcons(icons) {
+		return false
+	}
+	if size, ok := link["size"]; ok {
+		n, ok := size.(json.Number)
+		if !ok || !argumentNumber(n.String(), true) {
+			return false
+		}
+		mantissa, _, _ := strings.Cut(strings.ToLower(n.String()), "e")
+		if strings.Trim(mantissa, "-.0") == "" {
+			return true
+		}
+		value := decimal(json.RawMessage(n))
+		return value != nil && value.IsInt() && value.Num().IsUint64()
+	}
+	return true
 }

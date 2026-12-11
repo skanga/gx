@@ -7,13 +7,31 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-
+	"slices"
 	"strings"
 
 	"gx/internal/profile"
 )
 
 const workspaceUsage = "gx workspace [list|add PATH|remove PATH|clear] [--json]"
+
+const workspaceHelp = `gx workspace
+
+Manage additional workspace directories
+
+Usage:
+  ` + workspaceUsage + `
+
+Commands:
+  list         List the primary and additional directories (default)
+  add PATH     Persist an existing additional directory
+  remove PATH  Remove an additional directory
+  clear        Remove all additional directories
+
+Options:
+  --json  Emit machine-readable JSON instead of text
+
+Additional directories are stored for the current primary workspace.`
 
 func workspaceCommand(storage string, args []string, out io.Writer) error {
 	var words []string
@@ -26,9 +44,6 @@ parse:
 			break parse
 		case "--json":
 			asJSON = true
-		case "--help", "-h":
-			_, err := fmt.Fprintln(out, workspaceUsage)
-			return err
 		default:
 			if strings.HasPrefix(arg, "-") {
 				unknown = true
@@ -45,13 +60,7 @@ parse:
 	}
 	valid := (action == "list" || action == "clear") && len(words) <= 1 || (action == "add" || action == "remove") && len(words) == 2 && path != ""
 	if !valid || unknown {
-		if !asJSON {
-			return &usageError{"usage: " + workspaceUsage}
-		}
-		if err := json.NewEncoder(out).Encode(map[string]string{"kind": "workspace", "code": "InvalidWorkspaceArgs", "error": "invalid arguments"}); err != nil {
-			return err
-		}
-		return errors.Join(errReported, &usageError{"invalid arguments"})
+		return sessionUsageFailure(out, asJSON, "workspace", "InvalidWorkspaceArgs", workspaceUsage, errors.New("invalid arguments"))
 	}
 	primary, err := os.Getwd()
 	if err != nil {
@@ -63,18 +72,23 @@ parse:
 	}
 	paths, err := profile.SavedDirectories(storage, primary)
 	if errors.Is(err, profile.ErrInvalidDirectories) {
-		fmt.Fprintln(os.Stderr, "gx: config user:", err)
+		fmt.Fprintln(os.Stderr, "gx: config user: invalid_additional_directories; key=additional_directories;", err)
 		err = nil
 	}
-	before := len(paths)
+	launch, _ := (profile.DirectoryLaunch{}).Canonical(primary)
+	before, rowsErr := launch.Rows(paths)
+	if err == nil {
+		err = rowsErr
+	}
 	changed := false
 	if err == nil && action != "list" {
-		paths, changed, err = profile.ChangeDirectories(storage, primary, action, path)
+		paths, changed, err = launch.Change(storage, primary, action, path)
 	}
-	runtimeChanged := changed && (action != "clear" || before > 0)
+
 	if err != nil {
 		if !asJSON {
-			return fmt.Errorf("workspace: %w", err)
+			fmt.Fprintln(os.Stderr, "gx workspace:", err)
+			return errors.Join(errReported, err)
 		}
 		code := "WorkspaceSettingsError"
 		var e *profile.DirectoryError
@@ -86,10 +100,11 @@ parse:
 		}
 		return errReported
 	}
-	rows, err := (profile.DirectoryLaunch{}).Rows(paths)
+	rows, err := launch.Rows(paths)
 	if err != nil {
 		return err
 	}
+	runtimeChanged := !slices.Equal(before, rows)
 	if asJSON {
 		result := map[string]any{"kind": "workspace", "action": action, "changed": changed, "primary_directory": primary, "limit": profile.DirectoryLimit, "saved_suppressed": false, "additional_directories": rows}
 		if action != "list" {
@@ -102,10 +117,12 @@ parse:
 		}
 		return json.NewEncoder(out).Encode(result)
 	}
+
 	fmt.Fprintf(out, "[workspace] primary=%s\n[workspace] saved_suppressed=false limit=%d\n", tableText(primary), profile.DirectoryLimit)
 	if action != "list" {
 		fmt.Fprintf(out, "[workspace] %s saved_changed=%t runtime_changed=%t launch_flag_can_restore=false\n", strings.TrimSpace(action+" "+tableText(path)), changed, runtimeChanged)
 	}
+
 	if len(rows) == 0 {
 		_, err = fmt.Fprintln(out, "[workspace] additional directories: (none)")
 		return err

@@ -15,6 +15,28 @@ import (
 	"gx/internal/model"
 )
 
+func TestGatewayGenerationIdentity(t *testing.T) {
+	const id = "gen_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	for _, tc := range []struct{ first, second, want string }{
+		{id, id, id},
+		{id, "gen_01ARZ3NDEKTSV4RRFFQ69G5FAX", id},
+		{"gen_01ARZ3NDEKTSV4RRFFQ69G5FAI", id, id},
+		{"invalid", "", ""},
+	} {
+		frames := []string{
+			`{"type":"response-metadata","id":"resp_1","modelId":false}`,
+			`{"type":"response-metadata","modelId":"provider/resolved"}`,
+			`{"type":"text-start","id":"t1","providerMetadata":{"gateway":{"generationId":"` + tc.first + `"}}}`,
+			`{"type":"response-metadata","modelId":"provider/other"}`,
+			`{"type":"finish","finishReason":{"unified":"stop"},"providerMetadata":{"gateway":{"generationId":"` + tc.second + `"}}}`,
+		}
+		reply, err := readGatewayReply(strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), nil, "alias")
+		if err != nil || reply.GenerationID != tc.want || reply.ServedModel != "provider/resolved" {
+			t.Fatalf("first=%q second=%q: generation=%q model=%q err=%v", tc.first, tc.second, reply.GenerationID, reply.ServedModel, err)
+		}
+	}
+}
+
 func TestGatewayStreamToolArguments(t *testing.T) {
 	for _, ended := range []bool{true, false} {
 		frames := []string{`{"type":"tool-input-start","id":"one","toolName":"read_file"}`, `{"type":"tool-input-delta","id":"one","delta":"{\"path\":\"fixture\"}"}`}
@@ -139,9 +161,27 @@ func TestRememberedGatewayPassStartsWhileCreditsPending(t *testing.T) {
 	}
 }
 
+func TestGatewayCreditCodes(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"error":{"code":"credit_card_required"}}`, true},
+		{`{"error":{"type":"insufficient_quota"}}`, true},
+		{`{"error":{"code":"invalid_api_key","type":"insufficient_quota"}}`, false},
+		{`{"error":{"message":"credit_card_required"}}`, false},
+		{`{"error":{"code":"rate_limit_exceeded"}}`, false},
+		{`credit_card_required`, false},
+	} {
+		if got := namesOutOfCredits([]byte(tc.body)); got != tc.want {
+			t.Errorf("%s: got %v", tc.body, got)
+		}
+	}
+}
+
 func TestGatewayForbiddenMasksAndBoundsDetail(t *testing.T) {
 	raw := []byte(`{"error":{"param":{"name":"AccessError","message":"secret-value AI_GATEWAY_API_KEY=example-private-key Authorization: Bearer another-secret\u001b[31m"}}}`)
-	detail, noPass := gatewayForbidden(raw, "secret-value")
+	detail, noPass := gatewayAccessDiagnostic(403, raw, "secret-value")
 	if noPass || !strings.Contains(detail, "AccessError") || strings.Contains(detail, "secret-value") || strings.Contains(detail, "example-private-key") || strings.Contains(detail, "another-secret") || strings.ContainsRune(detail, 27) {
 		t.Fatal(detail, noPass)
 	}
@@ -196,6 +236,84 @@ func TestGatewayModelReplyOutlastsPendingCredits(t *testing.T) {
 	}
 }
 
+func TestGatewayUnreadableFinish(t *testing.T) {
+	call := `{"type":"tool-call","toolCallId":"discard","toolName":"write_file","input":{"path":"discarded"}}`
+	for _, reason := range []string{"null", "true", `"stop"`, `{}`, `{"unified":22}`, `{"unified":"unknown"}`} {
+		wire := events(call, `{"type":"finish","finishReason":`+reason+`}`)
+		msg, err := readGatewayReply(strings.NewReader(wire), nil, "m")
+		if !errors.Is(err, errIncomplete) || len(msg.Calls) != 0 {
+			t.Fatal(reason, msg, err)
+		}
+	}
+	wire := events(`{"type":"error","code":"invalid_request_error"}`, `{"type":"finish"}`)
+	if _, err := readGatewayReply(strings.NewReader(wire), nil, "m"); !errors.Is(err, model.ErrRequestRejected) {
+		t.Fatal(err)
+	}
+	wire = events(`{"type":"text-delta","delta":"done"}`, `{"type":"finish","finishReason":{"unified":"stop","raw":42}}`)
+	if msg, err := readGatewayReply(strings.NewReader(wire), nil, "m"); err != nil || msg.Content != "done" {
+		t.Fatal(msg, err)
+	}
+}
+
+func TestGatewayFinishMatchesToolCalls(t *testing.T) {
+	const call = `{"type":"tool-call","toolCallId":"pending","toolName":"read_file","input":{"path":"file"}}`
+	for _, tc := range []struct {
+		reason      string
+		call, valid bool
+	}{
+		{"other", true, false}, {"other", false, true}, {"tool-calls", false, false},
+		{"tool-calls", true, true}, {"stop", true, false}, {"stop", false, true},
+	} {
+		frames := []string{}
+		if tc.call {
+			frames = append(frames, call)
+		}
+		frames = append(frames, `{"type":"finish","finishReason":{"unified":"`+tc.reason+`"}}`)
+		msg, err := readGatewayReply(strings.NewReader(events(frames...)), nil, "m")
+		if (err == nil) != tc.valid || (len(msg.Calls) > 0) != (tc.valid && tc.call) {
+			t.Fatal(tc, msg, err)
+		}
+	}
+}
+
+func TestGatewayRejectedStream(t *testing.T) {
+	for _, kind := range []string{"invalid_request_error", "invalid_prompt"} {
+		wire := "data: " + `{"type":"error","providerError":{"code":"` + kind + `"}}` + "\n\n"
+		_, err := readGatewayReply(strings.NewReader(wire), nil, "m")
+		if !errors.Is(err, model.ErrRequestRejected) {
+			t.Fatalf("%s: got %v", kind, err)
+		}
+	}
+}
+
+func TestGatewayStreamFailureDetail(t *testing.T) {
+	const key = "gateway-fixture-credential"
+	for _, tc := range []struct{ event, want string }{
+		{`{"type":"error","code":"invalid_prompt","message":"messages.1.content is missing"}`, "invalid_prompt: messages.1.content is missing"},
+		{`{"type":"error","error":{"type":"error","message":"wrapper","error":{"type":"invalid_request_error","message":"bad gateway-fixture-credential\u001b[0m"}}}`, `invalid_request_error: bad [redacted]\x1b[0m`},
+		{`{"type":"error","providerError":{"code":"permission_error","detail":"account disabled"}}`, "provider_error: account disabled"},
+		{`{"type":"error","statusCode":403,"message":"Access denied"}`, "provider_error: Access denied"},
+		{`{"type":"error","error":{"type":"AI_APICallError","message":"Required field is missing","param":{"statusCode":400}}}`, "AI_APICallError: Required field is missing"},
+	} {
+		err := gatewayErrorEvent(tc.event, key).err
+		if err.Error() != tc.want {
+			t.Fatalf("got %q, want %q", err, tc.want)
+		}
+	}
+	detail := gatewayErrorEvent(`{"type":"error","code":"invalid_request_error","message":"password=hide `+strings.Repeat("x", 700)+`"}`, key).err.Error()
+	if len(detail) > 256 || !strings.Contains(detail, "password=[redacted]") || !strings.HasSuffix(detail, "...") {
+		t.Fatal(detail)
+	}
+	const rejected = `{"type":"error","providerError":{"type":"invalid_request_error","message":"bad input"}}`
+	for _, end := range []string{"[DONE]", `{"type":"finish","finishReason":{"unified":"error"}}`} {
+		wire := events(`{"type":"error","code":"server_error","message":"earlier"}`, rejected, `{"type":"error","code":"rate_limit_error","message":"later"}`, end)
+		_, err := readGatewayReply(strings.NewReader(wire), nil, "m")
+		if !errors.Is(err, model.ErrRequestRejected) || err.Error() != "invalid_request_error: bad input" {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestGatewayStreamErrorPrecedence(t *testing.T) {
 	const transient = `{"type":"error","error":{"type":"error","error":{"type":"overloaded_error"}}}`
 	const timeout = `{"type":"finish","finishReason":{"unified":"error","raw":"gateway_stream_timeout"}}`
@@ -208,7 +326,7 @@ func TestGatewayStreamErrorPrecedence(t *testing.T) {
 		success bool
 	}{
 		{[]string{transient}, "server", false},
-		{[]string{transient, timeout}, "gateway_stream_timeout", false},
+		{[]string{transient, timeout}, "dropped", false},
 		{[]string{transient, limited, timeout}, "rate_limited", false},
 		{[]string{denied, limited, timeout}, "", false},
 		{[]string{limited, denied, "[DONE]"}, "rate_limited", false},
@@ -217,7 +335,7 @@ func TestGatewayStreamErrorPrecedence(t *testing.T) {
 		{[]string{`{"type":"error","error":{"param":{"statusCode":503},"type":"AI_APICallError"}}`}, "server", false},
 		{[]string{`{"type":"error","error":{"code":"unknown","statusCode":"503"}}`}, "", false},
 		{[]string{`{"type":"error","error":"arbitrary provider message"}`, `{"type":"finish","finishReason":{"unified":"error"}}`}, "server", false},
-		{[]string{`{"type":"finish","code":"gateway_stream_timeout","finishReason":{"unified":"stop"}}`}, "gateway_stream_timeout", false},
+		{[]string{`{"type":"finish","code":"gateway_stream_timeout","finishReason":{"unified":"stop"}}`}, "dropped", false},
 	} {
 		wire := "data: " + strings.Join(tc.events, "\n\ndata: ") + "\n\n"
 		_, err := readGatewayReply(strings.NewReader(wire), nil, "m")
@@ -241,9 +359,33 @@ func TestGatewayFilterBlockRequiresMatchingCodeMessageAndStatus(t *testing.T) {
 		{`{"error":{"message":"` + message + `","error":{"type":"invalid_request_error"}}}`, false},
 	} {
 		var retry *model.RetryFailure
-		err := gatewayErrorEvent(tc.raw).err
+		err := gatewayErrorEvent(tc.raw, "").err
 		if (errors.As(err, &retry) && retry.Cause == "content_filter") != tc.blocked {
 			t.Fatal(tc.raw, err)
 		}
+	}
+}
+
+func TestGatewayStreamTokenProgress(t *testing.T) {
+	var updates [][2]uint64
+	ctx := model.WithStreamProgress(context.Background(), func(reasoning, arguments uint64) {
+		updates = append(updates, [2]uint64{reasoning, arguments})
+	})
+	frames := []string{
+		`{"type":"reasoning-delta","id":"r","delta":"private reasoning"}`,
+		`{"type":"tool-input-start","id":"one","toolName":"read_file"}`,
+		`{"type":"tool-input-delta","id":"one","delta":"{\"path\":\""}`,
+		`{"type":"tool-input-delta","id":"one","delta":"README.md\"}"}`,
+		`{"type":"tool-input-end","id":"one"}`,
+		`{"type":"tool-call","toolName":"read_file","toolCallId":"one","input":{"path":"README.md"}}`,
+		`{"type":"finish","finishReason":{"unified":"tool-calls"}}`,
+	}
+	var visible strings.Builder
+	m, err := readGatewaySearchReply(ctx, strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), func(text string) { visible.WriteString(text) }, "m", "", "")
+	var reasoning, arguments model.TokenEstimator
+	reasoning.Add("private reasoning")
+	arguments.Add(`{"path":"README.md"}`)
+	if err != nil || len(m.Calls) != 1 || visible.Len() != 0 || len(updates) != 3 || updates[0][0] != reasoning.Count() || updates[0][1] != 0 || updates[1][1] == 0 || updates[2][1] <= updates[1][1] || updates[2][1] != arguments.Count() {
+		t.Fatalf("updates=%v visible=%q reply=%v err=%v", updates, visible.String(), m, err)
 	}
 }

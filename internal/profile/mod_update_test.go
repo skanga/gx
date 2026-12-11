@@ -6,11 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"gx/internal/testutil"
 )
 
 func TestUpdatePreservesReviewedVersion(t *testing.T) {
 	ctx := context.Background()
-	home, src := t.TempDir(), t.TempDir()
+	home, src := testutil.Workspace(t), t.TempDir()
 	write := func(path, content string) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
@@ -76,7 +78,7 @@ func TestUpdatePreservesReviewedVersion(t *testing.T) {
 
 func TestRemoveModUnlinksBeforeLastReaderReleases(t *testing.T) {
 	ctx := context.Background()
-	home, source := t.TempDir(), t.TempDir()
+	home, source := testutil.Workspace(t), t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"experimental":{"mods":true}}`), 0600); err != nil {
 		t.Fatal(err)
 	}

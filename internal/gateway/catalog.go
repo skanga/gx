@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -15,9 +16,13 @@ import (
 	"unicode/utf8"
 
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
+const PublicCatalogNotice = "Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."
+
 type CatalogEntry struct {
+	FastVariantOf string `json:"-"`
 	ContextWindow uint32 `json:"-"`
 	MaxTokens     uint32 `json:"-"`
 	TokenPass     bool   `json:"-"`
@@ -35,17 +40,39 @@ type CatalogEntry struct {
 type Catalog struct {
 	Entries      []CatalogEntry
 	PublicNotice string
+	source       string
+}
+
+func (c Catalog) PickerNotice() string {
+	if c.PublicNotice != "" {
+		return c.PublicNotice
+	}
+	switch c.source {
+	case "Vercel login":
+		return "Gateway catalog: authenticated with gx login."
+	case "API key":
+		return "Note: Gateway catalog is authenticated with an API key"
+	case "Vercel OIDC":
+		return "Gateway catalog: authenticated with the Vercel session."
+	case "stored API key":
+		return "Gateway catalog: authenticated with the stored API key."
+	}
+	return "Using an authenticated AI Gateway catalog."
 }
 
 type CatalogError string
 
 func (e CatalogError) Error() string {
+	return e.Message("AI Gateway")
+}
+
+func (e CatalogError) Message(service string) string {
 	detail := "Unavailable"
 	switch e {
 	case "MalformedResponse", "AuthenticationRejected":
 		detail = string(e)
 	case "TransportFailure":
-		detail = "couldn't connect to AI Gateway; check your network connection or firewall"
+		detail = "couldn't connect to " + service + "; check your network connection or firewall"
 	case "Cancelled":
 		detail = "the request was cancelled"
 	}
@@ -59,54 +86,132 @@ type catalogHTTPError struct {
 
 func (e catalogHTTPError) Unwrap() error { return e.CatalogError }
 
+func CatalogRetryNotice(err error) string {
+	var failure catalogHTTPError
+	if errors.As(err, &failure) && (failure.status == 501 || failure.status == 505) {
+		return ""
+	}
+	switch {
+	case errors.Is(err, CatalogError("RateLimited")):
+		return "AI Gateway rate limited model discovery; gx retries automatically."
+	case errors.Is(err, CatalogError("TransportFailure")), errors.Is(err, CatalogError("GatewayUnavailable")):
+		return "Could not reach AI Gateway; gx retries automatically."
+	}
+	return ""
+}
+
 func FetchCatalog(ctx context.Context) (Catalog, error) { return fetchCatalog(ctx, true) }
 
 // FetchPrivateCatalog verifies that the selected credential can access the gateway.
 func FetchPrivateCatalog(ctx context.Context) (Catalog, error) { return fetchCatalog(ctx, false) }
 
+// ModelForSource verifies a credential choice against its own private catalog
+// before that choice becomes the profile default.
+func ModelForSource(ctx context.Context, source, preferredModel string) (string, error) {
+	auth, err := catalogCredentialForSource(ctx, source)
+	if err != nil {
+		return "", err
+	}
+	catalog, err := catalogFor(ctx, auth, false)
+	if err != nil {
+		return "", err
+	}
+	return catalog.selectModel(preferredModel)
+}
+
+func catalogCredentialForSource(ctx context.Context, source string) (RequestAuth, error) {
+	if !profile.IsGatewayCredentialSource(source) {
+		return RequestAuth{}, errors.New("unrecognized Gateway credential source")
+	}
+	auth, err := resolveSource(ctx, true, source)
+	if err == nil && (auth.Key == "" || source == "fx_login" && auth.Team == "") {
+		err = CatalogError("AuthenticationRejected")
+	}
+	return auth, err
+}
+
+func (catalog Catalog) selectModel(preferredModel string) (string, error) {
+	for _, entry := range catalog.Entries {
+		if entry.ID == preferredModel {
+			return preferredModel, nil
+		}
+	}
+	if len(catalog.Entries) == 0 {
+		return "", errors.New("target model catalog is empty")
+	}
+	return catalog.PickerEntries()[0].ID, nil
+}
+
 func fetchCatalog(ctx context.Context, publicFallback bool) (Catalog, error) {
 	auth, err := RequestCredential(ctx)
-	if err != nil {
+	if err != nil && (!publicFallback || ctx.Err() != nil) {
 		return Catalog{}, err
 	}
-	return catalogFor(ctx, auth, publicFallback)
+	var refresh loginRefreshError
+	var notice string
+	switch {
+	case err == nil && auth.Source == "Vercel login" && auth.Team == "":
+		if !publicFallback {
+			return Catalog{}, CatalogError("AuthenticationRejected")
+		}
+		notice = "Choose a Vercel team to load its private models."
+	case err == nil:
+		return catalogFor(ctx, auth, publicFallback)
+	case errors.Is(err, errLoginExpired):
+		notice = "Vercel sign-in must refresh before team-private models can load."
+	case errors.As(err, &refresh):
+		notice = "Vercel sign-in refresh failed; using the public model catalog."
+	default:
+		return Catalog{}, err
+	}
+	catalog, err := catalogFor(ctx, RequestAuth{}, true)
+	catalog.PublicNotice = notice
+	return catalog, err
 }
+func catalogResponse(ctx context.Context, origin, key, team string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/coding-agent/v1/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+		if team != "" {
+			req.URL.RawQuery = "teamId=" + team
+		}
+	}
+	resp, err := gatewayHTTPClient().Do(req)
+	if ctx.Err() != nil {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return nil, CatalogError("Cancelled")
+	}
+	if err != nil {
+		return nil, CatalogError("TransportFailure")
+	}
+	return resp, nil
+}
+
 func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Catalog, error) {
 	origin, err := Origin()
 	if err != nil {
 		return Catalog{}, err
 	}
 	key := auth.Key
-	notice := ""
+	catalog := Catalog{source: auth.Source}
 	if key == "" {
 		if !publicFallback {
-			return Catalog{}, CatalogError("AuthenticationRejected")
+			return catalog, CatalogError("AuthenticationRejected")
 		}
-		notice = "Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."
+		catalog.PublicNotice = PublicCatalogNotice
 	}
-	client := gatewayHTTPClient()
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/coding-agent/v1/models", nil)
+		resp, err := catalogResponse(ctx, origin, key, auth.Team)
 		if err != nil {
-			return Catalog{}, err
+			return catalog, err
 		}
-		req.Header.Set("Accept", "application/json")
-		if key != "" {
-			req.Header.Set("Authorization", "Bearer "+key)
-			if auth.Team != "" {
-				req.URL.RawQuery = "teamId=" + auth.Team
-			}
-		}
-		resp, err := client.Do(req)
-		if ctx.Err() != nil {
-			if resp != nil {
-				resp.Body.Close()
-			}
-			return Catalog{}, CatalogError("Cancelled")
-		}
-		if err != nil {
-			return Catalog{}, CatalogError("TransportFailure")
-		}
+
 		if resp.StatusCode != http.StatusOK {
 			// Reuse the connection across team probes with small error responses.
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
@@ -114,30 +219,31 @@ func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Cat
 			switch {
 			case resp.StatusCode == 401 || resp.StatusCode == 403:
 				if key == "" || !publicFallback {
-					return Catalog{}, catalogHTTPError{CatalogError("AuthenticationRejected"), resp.StatusCode}
+					return catalog, catalogHTTPError{CatalogError("AuthenticationRejected"), resp.StatusCode}
 				}
 				key = ""
-				notice = "Your Gateway credential was rejected; using the public model catalog."
+				catalog.PublicNotice = "Your Gateway credential was rejected; using the public model catalog."
 				continue
 			case resp.StatusCode == 429:
-				return Catalog{}, catalogHTTPError{CatalogError("RateLimited"), resp.StatusCode}
+				return catalog, catalogHTTPError{CatalogError("RateLimited"), resp.StatusCode}
 			case resp.StatusCode >= 500 && resp.StatusCode < 600:
-				return Catalog{}, catalogHTTPError{CatalogError("GatewayUnavailable"), resp.StatusCode}
+				return catalog, catalogHTTPError{CatalogError("GatewayUnavailable"), resp.StatusCode}
 			default:
-				return Catalog{}, catalogHTTPError{CatalogError("Unavailable"), resp.StatusCode}
+				return catalog, catalogHTTPError{CatalogError("Unavailable"), resp.StatusCode}
 			}
 		}
 		const limit = 16 << 20
 		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		resp.Body.Close()
 		if ctx.Err() != nil {
-			return Catalog{}, CatalogError("Cancelled")
+			return catalog, CatalogError("Cancelled")
 		}
 		if err != nil || len(body) > limit || !utf8.Valid(body) {
-			return Catalog{}, CatalogError("MalformedResponse")
+			return catalog, CatalogError("MalformedResponse")
 		}
 		entries, err := parseCatalog(body)
-		return Catalog{entries, notice}, err
+		catalog.Entries = entries
+		return catalog, err
 	}
 }
 
@@ -180,6 +286,9 @@ func parseCatalog(body []byte) ([]CatalogEntry, error) {
 			continue
 		}
 		e := CatalogEntry{ID: id, Name: strings.TrimSpace(text(m["name"])), Efforts: []string{}}
+		if base := text(m["fast_variant_of"]); base != id {
+			e.FastVariantOf = base
+		}
 		e.TokenPass, _ = m["token_pass"].(bool)
 		e.ContextWindow = catalogUint32(m["context_window"])
 		e.MaxTokens = catalogUint32(m["max_tokens"])
@@ -240,6 +349,10 @@ var providers = []string{"anthropic", "openai", "google", "xai", "deepseek", "me
 var geminiLineup = []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"}
 var majorVersion = regexp.MustCompile(`(gpt|grok)-([0-9]+)`)
 
+func catalogWords(lower string) []string {
+	return strings.FieldsFunc(lower, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') })
+}
+
 func modelRank(id string) (tier, provider, lineup int) {
 	prefix, _, hasPrefix := strings.Cut(id, "/")
 	provider = slices.Index(providers, prefix)
@@ -252,7 +365,7 @@ func modelRank(id string) (tier, provider, lineup int) {
 	}
 	lineup = len(geminiLineup)
 	lower := strings.ToLower(id)
-	words := strings.FieldsFunc(lower, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') })
+	words := catalogWords(lower)
 	switch {
 	case strings.Contains(lower, "preview") || slices.Contains(words, "beta"):
 		tier = 4

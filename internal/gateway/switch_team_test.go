@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +21,9 @@ func TestSwitchTeamChecksBeforeSaving(t *testing.T) {
 	t.Setenv("GX_TEST_OAUTH_ISSUER_URL", "")
 	t.Setenv("GX_GATEWAY_BASE_URL", "http://127.0.0.1:3211")
 	t.Setenv("VERCEL_OIDC_TOKEN", "environment-fixture")
+	if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(`{"credential_source":"vercel_oidc_token"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	s := deviceSession{Issuer: vercelIssuer, Client: "fixture", Access: "saved", TeamID: "old", Expires: time.Now().Unix() + 600}
 	if err := saveDeviceLogin(ctx, s); err != nil {
@@ -83,5 +87,18 @@ func TestSwitchTeamChecksBeforeSaving(t *testing.T) {
 	}
 	if _, err := list.Apply(ctx, "new", "", false, nil); err == nil {
 		t.Fatal("accepted stale team list")
+	}
+	// A missing saved session is still an exact login choice until logout.
+	if err := os.Remove(filepath.Join(root, LoginFile)); err != nil {
+		t.Fatal(err)
+	}
+	if auth := LocalRequestAuth(); auth.Key != "" {
+		t.Fatal("lost login selected another credential")
+	}
+	if _, err := VercelLogout(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if auth := LocalRequestAuth(); auth.Source != "Vercel OIDC" {
+		t.Fatal("logout did not restore automatic precedence")
 	}
 }

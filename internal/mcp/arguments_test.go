@@ -20,7 +20,7 @@ func TestRepairArguments(t *testing.T) {
 		if want == "" {
 			want = tc.args
 		}
-		if got := repairArguments(schema, tc.args); got != want {
+		if got := RepairArguments(schema, tc.args); got != want {
 			t.Fatalf("got %.200s, want %.200s", got, want)
 		}
 	}

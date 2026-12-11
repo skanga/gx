@@ -3,8 +3,6 @@ package terminal
 import (
 	"os"
 	"strings"
-
-	"github.com/charmbracelet/x/term"
 )
 
 // Keep each provider delta's rendered bytes together when repainting the composer.
@@ -26,7 +24,7 @@ func (t *Terminal) newReplyStream() *replyStream {
 	s := &replyStream{terminal: t}
 	color := t.colorEnabled()
 	s.renderer = NewMarkdownStream(&s.output, color, t.currentPalette(color), func() int {
-		w, _, _ := term.GetSize(t.markdownOutput.Fd())
+		w, _, _ := t.size()
 		return w
 	})
 	return s
@@ -103,12 +101,27 @@ func (s *replyStream) finish() {
 }
 
 func (t *Terminal) replayAssistant(text string) {
-	if t.markdownOutput == nil {
+	if t.markdownOutput == nil && t.Host == nil {
 		t.print("assistant> " + text + "\n")
 		return
 	}
 	t.print("assistant> ")
 	s := t.newReplyStream()
+	// Feed complete lines to the same parser across batches. Fences, lists,
+	// and tables may span a batch boundary.
+	const batch = 64 * 1024
+	for len(text) > batch {
+		end := strings.LastIndexByte(text[:batch], '\n')
+		if end < 0 {
+			end = strings.IndexByte(text[batch:], '\n')
+			if end < 0 {
+				break
+			}
+			end += batch
+		}
+		s.push(text[:end+1])
+		text = text[end+1:]
+	}
 	s.push(text)
 	s.finish()
 }

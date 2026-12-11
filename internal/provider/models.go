@@ -19,8 +19,10 @@ import (
 )
 
 type CatalogModel struct {
-	ID     string `json:"id"`
-	Source string `json:"source"`
+	FastVariantOf string `json:"-"`
+	DisplayName   string `json:"-"`
+	ID            string `json:"id"`
+	Source        string `json:"source"`
 	*Capabilities
 }
 type Capabilities struct {
@@ -34,14 +36,19 @@ type Capabilities struct {
 }
 
 type capabilityCatalog struct {
+	notice     string
 	connection string
 	credential [sha256.Size]byte
+	ids        []string
 	models     map[string]Capabilities
 }
 
 func (c *Client) catalogCredential() [sha256.Size]byte {
 	if c.Protocol == "gateway" {
 		return gateway.LocalRequestAuth().Fingerprint()
+	}
+	if c.grok() {
+		return c.UsageIdentity()
 	}
 	return [sha256.Size]byte{}
 }
@@ -52,6 +59,44 @@ func (c *Client) currentCatalog() *capabilityCatalog {
 		return nil
 	}
 	return cached
+}
+
+// DisplayEffort uses capabilities already available to the terminal. Opening
+// the agent list must not fetch a catalog or interrupt an active model request.
+func (c *Client) DisplayEffort(id, selected string) string {
+	if selected == "" || selected == "auto" {
+		return ""
+	}
+	if c.Connection != nil {
+		selected = model.EffectiveEffort(c.Connection.ModelMetadata(id).EffortNames(), selected)
+	} else if c.Protocol == "codex" || c.Protocol == "gateway" || c.grok() {
+		if catalog := c.currentCatalog(); catalog != nil {
+			selected = model.EffectiveEffort(catalog.models[id].Efforts, selected)
+		}
+		if c.Protocol == "codex" && selected == "minimal" {
+			selected = "low"
+		}
+	}
+	if selected == "auto" {
+		return ""
+	}
+	return selected
+}
+
+// GatewayTurnEffort is empty on routes without in-conversation effort updates.
+func (c *Client) GatewayTurnEffort(ctx context.Context) string {
+	if c.Protocol != "gateway" || model.GatewayCompactionVendor(c.requestModelID(ctx)) != "openai" {
+		return ""
+	}
+	if wish := c.TurnSelection(ctx).Effort; wish != "" {
+		return wish
+	}
+	return "auto"
+}
+
+func (c *Client) GatewayEffortLevels(ctx context.Context) ([]string, error) {
+	caps, err := c.modelCapabilities(ctx, c.requestModelID(ctx))
+	return caps.Efforts, err
 }
 
 func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities, error) {
@@ -65,10 +110,30 @@ func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities
 	}
 	cached := c.currentCatalog()
 	if cached == nil {
+		state := c.turnCatalog(ctx)
+		if state != nil {
+			state.mu.Lock()
+			defer state.mu.Unlock()
+			if catalog := c.currentCatalog(); catalog != nil {
+				return catalog.models[id], nil
+			}
+			if state.failure != nil && time.Now().Before(state.retryAt) {
+				return Capabilities{}, ctx.Err()
+			}
+		}
 		if _, err := c.Models(ctx); err != nil {
+			if state != nil && ctx.Err() == nil {
+				state.failure = err
+				state.delay = min(5*time.Minute, max(5*time.Second, 2*state.delay))
+				state.retryAt = time.Now().Add(state.delay)
+			}
 			// Without advertised levels the provider chooses its default.
 			// A later turn can retry the catalog independently.
 			return Capabilities{}, ctx.Err()
+		}
+		if state != nil {
+			state.failure = nil
+			state.delay = 0
 		}
 		cached = c.currentCatalog()
 		if cached == nil {
@@ -79,17 +144,36 @@ func (c *Client) modelCapabilities(ctx context.Context, id string) (Capabilities
 }
 
 func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
-	bound := 30 * time.Second
-	if c.Connection != nil {
-		bound = timeoutDuration(c.Connection.Timeouts.FirstResponseMS, bound)
+	return c.loadModels(ctx, false)
+}
+
+// PickerModels allows browsing a public Gateway catalog when private models are unavailable.
+func (c *Client) PickerModels(ctx context.Context) ([]CatalogModel, error) {
+	return c.loadModels(ctx, true)
+}
+
+func (c *Client) CatalogNotice() string {
+	if cached := c.currentCatalog(); cached != nil {
+		return cached.notice
 	}
-	ctx, cancel := context.WithTimeout(ctx, bound)
-	defer cancel()
+	return ""
+}
+
+func (c *Client) loadModels(ctx context.Context, browse bool) ([]CatalogModel, error) {
+	if c.Connection == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
 	credential := c.catalogCredential()
 	var rows []CatalogModel
+	var notice string
 	var err error
 	if c.Connection != nil {
-		rows, err = c.connectionModels(ctx)
+		notice = ConfiguredModelsExplanation
+		rows, _, err = c.loadConnectionModels(ctx, browse)
+	} else if c.Protocol == "gateway" {
+		rows, notice, err = c.gatewayModels(ctx, browse, credential)
 	} else {
 		rows, err = c.fetchModels(ctx)
 	}
@@ -99,8 +183,9 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cached := &capabilityCatalog{connection: c.ConnectionID(), credential: credential, models: make(map[string]Capabilities, len(rows))}
+	cached := &capabilityCatalog{notice: notice, connection: c.ConnectionID(), credential: credential, models: make(map[string]Capabilities, len(rows))}
 	for _, row := range rows {
+		cached.ids = append(cached.ids, row.ID)
 		if row.Capabilities != nil {
 			caps := *row.Capabilities
 			caps.Efforts = slices.Clone(caps.Efforts)
@@ -111,18 +196,55 @@ func (c *Client) Models(ctx context.Context) ([]CatalogModel, error) {
 	return rows, nil
 }
 
+// ListCodexModels projects the subscription catalog onto the standalone CLI format.
+func (c *Client) ListCodexModels(ctx context.Context) ([]CatalogModel, error) {
+	rows, err := c.Models(ctx)
+	if err == nil {
+		for i := range rows {
+			rows[i].Source = "Codex subscription"
+			rows[i].Capabilities = nil
+		}
+		return rows, nil
+	}
+	var status interface{ HTTPStatus() int }
+	switch {
+	case errors.Is(err, context.Canceled):
+		return nil, gateway.CatalogError("Cancelled")
+	case errors.Is(err, ErrLoginRequired), errors.Is(err, errRefreshRejected):
+		return nil, gateway.CatalogError("AuthenticationRejected")
+	case errors.As(err, &status):
+		switch code := status.HTTPStatus(); {
+		case code == http.StatusUnauthorized || code == http.StatusForbidden:
+			return nil, gateway.CatalogError("AuthenticationRejected")
+		case code == http.StatusTooManyRequests:
+			return nil, gateway.CatalogError("RateLimited")
+		case code >= 500 && code < 600:
+			return nil, gateway.CatalogError("GatewayUnavailable")
+		}
+	case errors.Is(err, errMalformedModelCatalog):
+		return nil, gateway.CatalogError("MalformedResponse")
+	case catalogTransportFailed(err), errors.Is(err, context.DeadlineExceeded):
+		return nil, gateway.CatalogError("TransportFailure")
+	}
+	return nil, gateway.CatalogError("Unavailable")
+}
+
 func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
-	if c.Protocol == "gateway" {
-		cat, err := gateway.FetchPrivateCatalog(ctx)
+	if c.Protocol == "grok" {
+		entries, err := gateway.FetchGrokCatalog(ctx)
 		if err != nil {
 			return nil, err
 		}
-		rows := make([]CatalogModel, 0, len(cat.Entries))
-		denied := c.teamHasNoPass()
-		for _, m := range cat.Entries {
-			rows = append(rows, CatalogModel{ID: m.ID, Source: "gateway", Capabilities: &Capabilities{TokenPass: m.TokenPass && !denied, ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast, Ultrafast: m.Ultrafast}})
+		rows := make([]CatalogModel, 0, len(entries))
+		for _, m := range entries {
+			rows = append(rows, CatalogModel{ID: m.ID, Source: "grok", Capabilities: &Capabilities{ImageInput: &m.Vision, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxTokens, Efforts: m.Efforts, Fast: m.Fast}})
 		}
 		return rows, nil
+	}
+
+	if c.Protocol == "google" {
+		rows, _, err := c.ListGoogleModels(ctx)
+		return rows, err
 	}
 	path := "/models"
 	if c.Protocol == "codex" {
@@ -139,11 +261,17 @@ func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 		return nil, err
 	}
 	if len(b) > limit || !utf8.Valid(b) {
-		return nil, errors.New("invalid provider model catalog")
+		return nil, errMalformedModelCatalog
+	}
+	if c.Connection != nil {
+		return configuredCatalogRows(b)
 	}
 	var rows []CatalogModel
 	if c.Protocol == "codex" {
 		rows, err = codexModels(b)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errMalformedModelCatalog, err)
+		}
 	} else {
 		rows, err = chatModels(b)
 	}
@@ -202,44 +330,32 @@ func validModelID(id string) bool {
 	return id != "" && len(id) <= 1024 && strings.TrimSpace(id) == id && strings.IndexFunc(id, unicode.IsControl) < 0
 }
 
+// Codex exposes metadata only for API-supported, listed models. A hidden
+// model's private metadata can have a different shape from a public entry.
 func codexModels(b []byte) ([]CatalogModel, error) {
-	var catalog struct {
-		Models []struct {
-			ContextWindow uint32   `json:"context_window"`
-			MaxOutput     uint32   `json:"max_output_tokens"`
-			Modalities    []string `json:"input_modalities"`
-			Slug          string
-			Visibility    string
-			Supported     *bool                     `json:"supported_in_api"`
-			Levels        []struct{ Effort string } `json:"supported_reasoning_levels"`
-			Tiers         []string                  `json:"additional_speed_tiers"`
-		}
-	}
+	var catalog struct{ Models []json.RawMessage }
 	if err := json.Unmarshal(b, &catalog); err != nil || catalog.Models == nil || len(catalog.Models) > 128 {
 		return nil, errors.New("invalid Codex model catalog")
 	}
 	var rows []CatalogModel
 	hasReviewer := false
-	for _, m := range catalog.Models {
-		if m.Supported == nil || m.Visibility == "" {
+	for _, raw := range catalog.Models {
+		var listing struct {
+			Visibility string
+			Supported  *bool `json:"supported_in_api"`
+		}
+		if json.Unmarshal(raw, &listing) != nil || listing.Supported == nil || listing.Visibility == "" {
 			return nil, errors.New("missing Codex model visibility or API support")
 		}
-		if !*m.Supported || m.Visibility != "list" {
+		if !*listing.Supported || listing.Visibility != "list" {
 			continue
 		}
-		if !validModelID(m.Slug) || strings.Contains(m.Slug, " ") || len(m.Levels) > 16 || len(m.Tiers) > 32 {
-			return nil, errors.New("invalid Codex model entry")
+		row, err := codexModelEntry(raw)
+		if err != nil {
+			return nil, err
 		}
-		caps := &Capabilities{ImageInput: imageCapability(m.Modalities), ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutput, Efforts: []string{}, Fast: slices.Contains(m.Tiers, "fast")}
-		for _, level := range m.Levels {
-			effort, err := model.ParseEffort(level.Effort)
-			if err != nil {
-				return nil, errors.New("invalid Codex model effort")
-			}
-			caps.Efforts = append(caps.Efforts, effort)
-		}
-		rows = append(rows, CatalogModel{ID: m.Slug, Source: "Codex", Capabilities: caps})
-		if m.Slug == codexReviewer {
+		rows = append(rows, row)
+		if row.ID == codexReviewer {
 			hasReviewer = true
 		}
 	}
@@ -249,14 +365,121 @@ func codexModels(b []byte) ([]CatalogModel, error) {
 	return rows, nil
 }
 
+func codexModelEntry(raw json.RawMessage) (CatalogModel, error) {
+	var m struct {
+		Slug          string
+		ContextWindow uint32          `json:"context_window"`
+		MaxOutput     uint32          `json:"max_output_tokens"`
+		Modalities    json.RawMessage `json:"input_modalities"`
+		Tiers         json.RawMessage `json:"additional_speed_tiers"`
+		Levels        json.RawMessage `json:"supported_reasoning_levels"`
+	}
+	if json.Unmarshal(raw, &m) != nil || !validModelID(m.Slug) || strings.Contains(m.Slug, " ") {
+		return CatalogModel{}, errors.New("invalid Codex model entry")
+	}
+	image, err := codexListContains(m.Modalities, "image")
+	if err != nil {
+		return CatalogModel{}, err
+	}
+	fast, err := codexListContains(m.Tiers, "fast")
+	if err != nil {
+		return CatalogModel{}, err
+	}
+	var levels []struct{ Effort string }
+	if m.Levels != nil && (json.Unmarshal(m.Levels, &levels) != nil || levels == nil || len(levels) > 16) {
+		return CatalogModel{}, errors.New("invalid Codex reasoning levels")
+	}
+	caps := &Capabilities{ImageInput: &image, ContextWindow: m.ContextWindow, MaxOutputTokens: m.MaxOutput, Efforts: make([]string, 0, len(levels)), Fast: fast}
+	for _, level := range levels {
+		effort, err := model.ParseEffort(level.Effort)
+		if err != nil {
+			return CatalogModel{}, errors.New("invalid Codex model effort")
+		}
+		caps.Efforts = append(caps.Efforts, effort)
+	}
+	return CatalogModel{ID: m.Slug, Source: "Codex", Capabilities: caps}, nil
+}
+
+func codexListContains(raw json.RawMessage, value string) (bool, error) {
+	if raw == nil {
+		return false, nil
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil || items == nil || len(items) > 32 {
+		return false, errors.New("invalid Codex model capability list")
+	}
+	for _, item := range items {
+		var name *string
+		if json.Unmarshal(item, &name) != nil || name == nil {
+			return false, errors.New("invalid Codex model capability")
+		}
+		if *name == value {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // ContextWindow reports capacity already advertised for the active model.
-func (c *Client) ContextWindow() uint32 {
+func (c *Client) ContextWindow() uint32 { return c.ContextWindowFor(c.TurnModel()) }
+
+func (c *Client) ContextWindowFor(id string) uint32 {
 	if c.Connection != nil {
-		return c.Connection.ModelMetadata(c.Model).ContextWindow
+		return c.Connection.ModelMetadata(id).ContextWindow
 	}
 	catalog := c.currentCatalog()
 	if catalog == nil {
 		return 0
 	}
-	return catalog.models[c.Model].ContextWindow
+	return catalog.models[id].ContextWindow
+}
+
+// ModelOptionError identifies an explicit SDK option that the selected model cannot serve.
+type ModelOptionError struct {
+	Code       string `json:"code"`
+	Model      string `json:"model"`
+	Capability string `json:"capability"`
+	message    string
+}
+
+func (e *ModelOptionError) Error() string { return e.message }
+
+func (c *Client) ValidateSDKOptions(ctx context.Context, effort string, fast, ultra bool) error {
+	reject := func(capability, message string) error {
+		return &ModelOptionError{"LIBFX_MODEL_UNSUPPORTED_" + strings.ToUpper(capability), c.Model, capability, message}
+	}
+	namedEffort := effort != "" && effort != "auto"
+	// Plain chat endpoints have no standard capability catalog. Custom
+	// connections carry their model declarations in the host configuration.
+	if (namedEffort || fast) && (c.Connection != nil || c.Protocol == "codex") {
+		var caps Capabilities
+		known := true
+		if c.Connection != nil {
+			caps = connectionCapabilities(c.Connection.ModelMetadata(c.Model))
+		} else {
+			_, err := c.Models(ctx)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			catalog := c.currentCatalog()
+			known = err == nil && catalog != nil
+			if known {
+				caps = catalog.models[c.Model]
+			}
+		}
+		if known && namedEffort && !slices.Contains(caps.Efforts, effort) {
+			message := "Reasoning effort is unavailable for the active model"
+			if len(caps.Efforts) != 0 {
+				message = fmt.Sprintf("Reasoning effort %q is not available for model %q (available: %s)", effort, c.Model, strings.Join(caps.Efforts, ", "))
+			}
+			return reject("effort", message)
+		}
+		if known && fast && !caps.Fast && !strings.HasSuffix(c.Model, "-fast") {
+			return reject("fast", fmt.Sprintf("Fast mode is not available for model %q", c.Model))
+		}
+	}
+	if ultra && c.Protocol != "gateway" {
+		return reject("ultrafast", "Ultrafast mode is unavailable for the selected provider")
+	}
+	return nil
 }

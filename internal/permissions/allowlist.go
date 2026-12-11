@@ -2,6 +2,7 @@ package permissions
 
 import (
 	"fmt"
+	"strings"
 
 	"gx/internal/profile"
 	"gx/internal/workspace"
@@ -9,7 +10,7 @@ import (
 
 func toolPermission(name string) string {
 	switch name {
-	case "bash", "shell":
+	case "bash":
 		return "bash"
 	case "edit", "write_file", "edit_file":
 		return "edit"
@@ -19,8 +20,10 @@ func toolPermission(name string) string {
 		return "glob"
 	case "grep", "search", "grep_files":
 		return "grep"
-	case "skill":
+	case "skill", "install_skill":
 		return "skill"
+	case "terminal", "shell", "toolbox", "subagent", "web_search", "read_tool_result", "vision", "monitor", "ask_user_question":
+		return name
 	default:
 		return ""
 	}
@@ -31,7 +34,14 @@ func AllowRule(kind, pattern string) (profile.Rule, error) {
 		pattern = pattern[1 : len(pattern)-1]
 	}
 	if pattern != "" {
-		switch kind {
+		switch strings.ToLower(kind) {
+		case "url":
+			return profile.Rule{Permission: "url", Pattern: pattern, Action: "allow"}, nil
+		case "web-fetch-domain":
+			if domain, ok := profile.WebFetchDomainPattern(pattern); ok {
+				return profile.Rule{Permission: "web_fetch", Pattern: domain, Action: "allow"}, nil
+			}
+			return profile.Rule{}, fmt.Errorf("expected an exact web-fetch domain")
 		case "command":
 			return profile.Rule{Permission: "bash", Pattern: pattern, Action: "allow"}, nil
 		case "tool":
@@ -40,15 +50,15 @@ func AllowRule(kind, pattern string) (profile.Rule, error) {
 			}
 		}
 	}
-	return profile.Rule{}, fmt.Errorf("expected command <pattern> or tool <tool name>")
+	return profile.Rule{}, fmt.Errorf("expected command, tool, url, or web-fetch-domain followed by a pattern")
 }
 
 func RuleAllows(r profile.Rule, root string, a *workspace.Action) bool {
 	if r.Action != "allow" {
 		return false
 	}
-	if a.Call.Name == "shell" {
-		return within(root, a.Target) && r.Permission == "bash" && commandMatches(r.Pattern, a.ShellCommand())
+	if a.PermissionTool() == "shell" {
+		return within(root, a.Target) && (r.Permission == "bash" || r.Permission == "shell") && commandMatches(r.Pattern, a.ShellCommand())
 	}
 	return r.Permission != "" && r.Permission == toolPermission(a.PermissionTool()) && r.Pattern == "*"
 }

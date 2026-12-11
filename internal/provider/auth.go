@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"gx/internal/gateway"
+	"gx/internal/googleauth"
 	"io"
 	"net"
 	"net/http"
@@ -21,20 +22,50 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/safepath"
 )
 
 // The pinned fx checkout uses this public client ID for the Codex browser flow.
 const clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
 
-var ErrLoginRequired = errors.New("Codex credentials are missing; run gx login")
+var ErrLoginRequired = errors.New("Codex credentials are missing; run gx login codex")
 
-var errRefreshRejected = errors.New("Codex refresh token was rejected; run gx login")
+var errRefreshRejected = errors.New("Codex refresh token was rejected; run gx login codex")
 
 type credentials struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	AccountID    string    `json:"account_id"`
 	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+func (cred credentials) fingerprint() string {
+	if cred.AccessToken == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(cred.AccountID+"\x00"+cred.AccessToken)))
+}
+
+type subscriptionAccountKey struct{}
+
+// WithSubscriptionAccount keeps a retried request bound to the account that sent it.
+func WithSubscriptionAccount(ctx context.Context, account string) context.Context {
+	return context.WithValue(ctx, subscriptionAccountKey{}, account)
+}
+
+func subscriptionSignInExpired(protocol string, cred credentials, err error) *SignInExpired {
+	return &SignInExpired{httpFailure: httpFailure{status: 401, detail: err.Error()}, Provider: protocol, Account: cred.AccountID, Fingerprint: cred.fingerprint(), cause: err}
+}
+
+// StoredSubscriptionLoginChanged checks the saved login without refreshing its token.
+func (c *Client) StoredSubscriptionLoginChanged(previous, account string) bool {
+	if c.grok() {
+		access, err := gateway.LocalGrokCredential()
+		cred := credentials{AccountID: access.Account, AccessToken: access.Token}
+		return err == nil && (account == "" || account == access.Account) && time.Until(access.Expires) > time.Minute && cred.fingerprint() != previous
+	}
+	cred, err := c.load()
+	return err == nil && (account == "" || account == cred.AccountID) && time.Until(cred.ExpiresAt) > time.Minute && cred.fingerprint() != previous
 }
 
 func (c *Client) authURL(path string) string {
@@ -68,9 +99,25 @@ func (c *Client) lock(ctx context.Context) (func(), error) {
 	}
 }
 
-// CheckSelectionAuth prepares subscription credentials before reusing a saved selection.
+// CheckSelectionAuth resolves credentials before a provider becomes active.
 func (c *Client) CheckSelectionAuth(ctx context.Context) error {
-	if c.Protocol == "gateway" {
+	if c.Connection != nil {
+		for _, h := range c.Connection.Sends {
+			if os.Getenv(h.Env) == "" {
+				return errors.New("set " + h.Env)
+			}
+		}
+		if len(c.Connection.Command) > 0 {
+			_, err := c.helperCredential(ctx)
+			return err
+		}
+		return nil
+	}
+	if c.grok() {
+		_, err := gateway.GrokCredential(ctx, "", "")
+		return err
+	}
+	if c.Protocol == "gateway" || c.google() {
 		if status := c.LocalAuth(); status.Help != "" {
 			return errors.New(status.Help)
 		}
@@ -110,6 +157,13 @@ func (c *Client) LocalAuth() AuthStatus {
 		}
 		return AuthStatus{Source: "none"}
 	}
+	if c.grok() {
+		access, err := gateway.LocalGrokCredential()
+		if err != nil {
+			return AuthStatus{Source: "missing", Help: err.Error()}
+		}
+		return AuthStatus{Source: "Grok subscription", Refreshable: true, Expired: !access.Expires.After(time.Now())}
+	}
 	if c.Protocol == "gateway" {
 		_, source, err := gateway.LocalCredential()
 		if err != nil {
@@ -120,15 +174,37 @@ func (c *Client) LocalAuth() AuthStatus {
 		}
 		return AuthStatus{Source: "missing", Help: "set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN, or run gx login vercel --api-key"}
 	}
+	if c.google() {
+		has, err := googleauth.PlanStatus(c.GoogleCredentialSource)
+		if errors.Is(err, googleauth.ErrDamagedSession) {
+			return AuthStatus{Source: "missing", Help: err.Error()}
+		}
+		if err != nil {
+			return AuthStatus{Source: "unavailable", Help: err.Error()}
+		}
+		if has {
+			return AuthStatus{Source: "Google AI Ultra plan", Refreshable: true}
+		}
+	}
 	if c.APIKey != "" {
 		return AuthStatus{Source: "API key"}
+	}
+	if c.google() {
+		source, err := gateway.GeminiKeyStatus(context.Background())
+		if err != nil {
+			return AuthStatus{Source: "unavailable", Help: err.Error()}
+		}
+		if source == "missing" {
+			return AuthStatus{Source: source, Help: googleAuthHelp}
+		}
+		return AuthStatus{Source: source}
 	}
 	if c.Protocol != "codex" {
 		return AuthStatus{Source: "none"}
 	}
 	cred, err := c.load()
 	if errors.Is(err, ErrLoginRequired) {
-		return AuthStatus{Source: "missing", Help: "run gx login"}
+		return AuthStatus{Source: "missing", Help: "run gx login codex"}
 	}
 	if err != nil {
 		return AuthStatus{Source: "unavailable"}
@@ -152,21 +228,43 @@ func (a AuthStatus) String() string {
 
 func (c *Client) load() (credentials, error) {
 	var cred credentials
-	info, err := os.Lstat(c.AuthPath)
+	if c.AuthPath == "" {
+		return cred, ErrLoginRequired
+	}
+	// Accept profile directory aliases, including the standard macOS temp path.
+	// Resolve the directory only, then pin the credential file for the whole read.
+	abs, err := filepath.Abs(c.AuthPath)
+	if err != nil {
+		return cred, err
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(abs))
 	if errors.Is(err, os.ErrNotExist) {
 		return cred, ErrLoginRequired
 	}
 	if err != nil {
 		return cred, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 1<<20 || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return cred, errors.New("credential file must be a private regular file")
+	f, err := safepath.OpenSessionFile(filepath.Join(dir, filepath.Base(abs)))
+	if errors.Is(err, os.ErrNotExist) {
+		return cred, ErrLoginRequired
 	}
-	data, err := os.ReadFile(c.AuthPath)
 	if err != nil {
 		return cred, err
 	}
-	if json.Unmarshal(data, &cred) != nil || cred.AccessToken == "" || cred.RefreshToken == "" || cred.AccountID == "" {
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return cred, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return cred, errors.New("credential file must be a private regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	defer clear(data)
+	if err != nil {
+		return cred, err
+	}
+	if len(data) > 1<<20 || json.Unmarshal(data, &cred) != nil || cred.AccessToken == "" || cred.RefreshToken == "" || cred.AccountID == "" {
 		return credentials{}, errors.New("invalid Codex credential file")
 	}
 	return cred, nil
@@ -203,6 +301,9 @@ func (c *Client) access(ctx context.Context, rejected string) (credentials, erro
 	if err != nil {
 		return credentials{}, err
 	}
+	if account, _ := ctx.Value(subscriptionAccountKey{}).(string); account != "" && account != cred.AccountID {
+		return credentials{}, ErrLoginRequired
+	}
 	if cred.AccessToken != rejected && time.Until(cred.ExpiresAt) > time.Minute {
 		return cred, nil
 	}
@@ -213,6 +314,7 @@ func (c *Client) access(ctx context.Context, rejected string) (credentials, erro
 			if removeErr := os.Remove(c.AuthPath); removeErr != nil {
 				return credentials{}, removeErr
 			}
+			return credentials{AccountID: cred.AccountID}, err
 		}
 		return credentials{}, err
 	}
@@ -380,29 +482,37 @@ func (c *Client) Login(ctx context.Context, present func(string)) error {
 		if err != nil {
 			return err
 		}
-		return c.save(cred)
+		if err := c.save(cred); err != nil {
+			return err
+		}
+		// A failed cleanup can be retried without losing the new login.
+		c.processCodexSignOut(ctx, false, cred, nil)
+		return nil
 	}
 }
 
-func (c *Client) Logout() error {
+func (c *Client) processCodexSignOut(ctx context.Context, logout bool, cred credentials, readErr error) (gateway.LogoutResult, error) {
+	if errors.Is(readErr, ErrLoginRequired) {
+		readErr = os.ErrNotExist
+	}
+	queue := filepath.Join(filepath.Dir(c.AuthPath), "chatgpt-revocations.json")
+	return gateway.ProcessSubscriptionSignOut(ctx, c.AuthPath, queue, logout, cred.AccessToken, cred.RefreshToken, readErr, c.revokeCodex)
+}
+
+func (c *Client) Logout() (gateway.LogoutResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	unlock, err := c.lock(ctx)
 	if err != nil {
-		return err
+		return gateway.LogoutResult{}, err
 	}
 	defer unlock()
-	if _, err := os.Lstat(c.AuthPath); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	cred, readErr := c.load()
-	if err := os.Remove(c.AuthPath); err != nil {
-		return err
-	}
-	if readErr != nil {
-		return errors.New("credentials removed locally; could not revoke the stored token")
-	}
-	form := url.Values{"client_id": {clientID}, "token": {cred.RefreshToken}, "token_type_hint": {"refresh_token"}}
+	cred, err := c.load()
+	return c.processCodexSignOut(ctx, true, cred, err)
+}
+
+func (c *Client) revokeCodex(ctx context.Context, refresh string) error {
+	form := url.Values{"client_id": {clientID}, "token": {refresh}, "token_type_hint": {"refresh_token"}}
 	req, err := http.NewRequestWithContext(ctx, "POST", c.authURL("/oauth/revoke"), strings.NewReader(form.Encode()))
 	if err != nil {
 		return errors.New("credentials removed locally; invalid revocation endpoint")
@@ -446,6 +556,11 @@ func (c *Client) SubscriptionUsage(ctx context.Context, period string, progress 
 // UsageIdentity partitions terminal snapshots when a login or provider changes.
 func (c *Client) UsageIdentity() [32]byte {
 	id := c.Protocol
+	if c.grok() {
+		if a, err := gateway.LocalGrokCredential(); err == nil {
+			id += "\x00" + a.Account
+		}
+	}
 	switch c.Protocol {
 	case "codex":
 		if cred, err := c.load(); err == nil {
@@ -461,6 +576,11 @@ func (c *Client) UsageIdentity() [32]byte {
 func (c *Client) Usage(ctx context.Context, period string, progress gateway.UsageProgress) gateway.UsageReport {
 	if c.Protocol == "codex" {
 		return c.SubscriptionUsage(ctx, period, progress)
+	}
+	if c.grok() {
+		if path, err := gateway.ProfileKeyPath("grok-auth.json"); err == nil {
+			return gateway.FetchGrokUsage(ctx, filepath.Dir(path), period, progress)
+		}
 	}
 	return gateway.FetchUsage(ctx, period, c.Protocol, progress)
 }

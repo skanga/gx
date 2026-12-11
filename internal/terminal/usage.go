@@ -8,9 +8,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 	"gx/internal/gateway"
+	"gx/internal/localtime"
 	"gx/internal/provider"
 )
 
@@ -133,9 +133,9 @@ func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
 		p.index = (p.index + 1) % 3
 		p.selected = 0
 		p.detail = false
-	case down:
+	case down, pageDown, selectPageDown:
 		p.selected++
-	case up:
+	case up, pageUp, selectPageUp:
 		p.selected = max(0, p.selected-1)
 	case '\r', '\n':
 		p.detail = len(p.models(p.report.ForPeriod(usagePeriods[p.index]))) > 0
@@ -161,6 +161,9 @@ func (p *usagePanel) lines(width, height int) []string {
 	tabs := usagePeriods
 	tabs[p.index] = "[" + period + "]"
 	label := gateway.SafeLine(r.Label)
+	if r.Source == "grok" {
+		label = "Grok (xAI)"
+	}
 	if r.Source == "chatgpt" {
 		label = "codex (ChatGPT)"
 		if r.Codex != nil && r.Codex.Profile != nil && r.Codex.Profile.Name != nil {
@@ -178,7 +181,7 @@ func (p *usagePanel) lines(width, height int) []string {
 		if age >= 0 && age < time.Minute {
 			label += " · updated just now"
 		} else {
-			label += " · updated " + time.UnixMilli(*r.Fetched).Local().Format("15:04 MST")
+			label += " · updated " + localtime.Format(*r.Fetched, "15:04 MST")
 		}
 	}
 	lines := []string{fmt.Sprintf("Usage %d  %s     %s", len(rows), strings.Join(tabs[:], "  "), label)}
@@ -238,21 +241,25 @@ func (p *usagePanel) lines(width, height int) []string {
 
 func clipPanelLines(lines []string, width int) {
 	for i, line := range lines {
-		g := uniseg.NewGraphemes(line)
-		cells, end := 0, 0
-		for g.Next() {
-			cells += g.Width()
-			if cells > width {
-				break
-			}
-			_, end = g.Positions()
-		}
-		lines[i] = line[:end]
+		lines[i] = clipPanelText(line, width)
 	}
+}
+
+// Clip at a grapheme boundary so wide characters do not move the next column.
+func clipPanelText(line string, width int) string {
+	g := uniseg.NewGraphemes(line)
+	for g.Next() {
+		width -= g.Width()
+		if width < 0 {
+			start, _ := g.Positions()
+			return line[:start]
+		}
+	}
+	return line
 }
 func usageSummary(r gateway.UsageReport) []string {
 	var lines []string
-	if r.Source == "chatgpt" || r.Status == "failed" || r.Status == "unavailable" {
+	if r.Source == "chatgpt" || r.Source == "grok" || r.Status == "failed" || r.Status == "unavailable" {
 		for _, line := range strings.Split(strings.TrimSpace(r.Text()), "\n")[1:] {
 			if strings.HasPrefix(line, "By model") || strings.HasPrefix(line, "- ") && r.Source != "chatgpt" {
 				break
@@ -291,7 +298,7 @@ func usageAverage(sum float64, count uint64, suffix string) string {
 	return fmt.Sprintf("%.1f%s", value, suffix)
 }
 func (t *Terminal) drawUsage(p *usagePanel) {
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
 	}

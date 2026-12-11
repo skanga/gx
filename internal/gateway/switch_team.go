@@ -4,15 +4,22 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
+	"path/filepath"
 
 	"gx/internal/filelock"
+	"gx/internal/profile"
 )
 
 var ErrNoVercelLogin = errors.New("run gx login vercel first")
 
+var ErrTeamListUnavailable = errors.New("Could not reach Vercel to list teams. The current team is unchanged.")
+var ErrNoVercelTeams = errors.New("No Vercel teams are available for this account.")
+
 type TeamSwitch struct {
 	LoginTeam
 	Model, Warning string
+	loginID        string
 }
 
 // TeamSelection pins the login and team shown to the user. A concurrent
@@ -34,15 +41,19 @@ func LoadTeams(ctx context.Context) (*TeamSelection, error) {
 	}
 	rows, err := loginTeams(ctx, s.Issuer, s.Access)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, ErrTeamListUnavailable
 	}
 	if len(rows) == 0 {
-		return nil, errors.New("no Vercel teams available")
+		return nil, ErrNoVercelTeams
 	}
 	p := &TeamSelection{Teams: rows, loginID: s.ID, originalTeam: s.TeamID}
 	for i, t := range rows {
 		if t.ID == s.TeamID || t.Slug == s.TeamSlug {
 			p.Current = i
+			rows[i].Current = true
 			break
 		}
 	}
@@ -77,6 +88,7 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, ac
 	}
 	candidate := s
 	stepUp := selected.Limited
+	committed := false
 	check := selected.check
 	if stepUp {
 		candidate, err = deviceGrant(ctx, s.Issuer, s.Client, id, notify)
@@ -85,7 +97,7 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, ac
 		}
 		// Registered before the file lock's defer so cleanup sees the committed login.
 		defer func() {
-			if resultErr != nil {
+			if resultErr != nil && !committed {
 				resultErr = errors.Join(resultErr, discardGrant(ctx, candidate))
 			}
 		}()
@@ -138,9 +150,36 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, ac
 		}
 		latest = candidate
 	}
-	latest.TeamID, latest.TeamSlug, latest.Preferred = id, selected.Slug, true
+	latest.TeamID, latest.TeamSlug, latest.Preferred = id, selected.Slug, false
 	if err := writeLogin(path, latest); err != nil {
 		return TeamSwitch{}, err
 	}
-	return TeamSwitch{selected, model, warning}, nil
+	committed = true
+	if _, err := profile.SetGatewayCredentialSource(filepath.Dir(path), "fx_login"); err != nil {
+		return TeamSwitch{}, fmt.Errorf("changed the Vercel team but could not save the Gateway credential preference: %w", err)
+	}
+	selected.check = check
+	return TeamSwitch{LoginTeam: selected, Model: model, Warning: warning, loginID: latest.ID}, nil
+}
+
+// PrepareActivation reuses the model list already checked by the terminal team picker.
+func (s TeamSwitch) PrepareActivation(ctx context.Context) (VercelActivation, error) {
+	auth, err := catalogCredentialForSource(ctx, "fx_login")
+	if err != nil {
+		return VercelActivation{}, err
+	}
+	if auth.loginID != s.loginID || auth.Team != s.ID {
+		return VercelActivation{}, errors.New("Vercel login or team changed during activation")
+	}
+	origin, err := Origin()
+	if err != nil {
+		return VercelActivation{}, err
+	}
+	check, cancel := context.WithTimeout(ctx, teamCreditsWait)
+	defer cancel()
+	credits, _ := fetchCredits(check, origin, auth.Key, auth.Team)
+	if err := ctx.Err(); err != nil {
+		return VercelActivation{}, err
+	}
+	return vercelActivation(s.Model, origin, auth, credits, s.check.passMarks), nil
 }

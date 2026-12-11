@@ -94,6 +94,30 @@ func TestForkBeforeRestoresImageDraftAndCutsLedger(t *testing.T) {
 	}
 }
 
+func TestInteractiveForkInheritsLaunchEffortUntilRestart(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	source, err := Open(root, repo, false)
+	requireOK(t, err)
+	defer source.Close()
+	requireOK(t, source.SetEffort("low"))
+	source.SetLaunchEffort("medium")
+	requireOK(t, source.Append(model.Message{Role: "user", Content: "fork here"}))
+
+	fork, _, err := source.ForkBefore(root, 0)
+	requireOK(t, err)
+	id := fork.ID()
+	if got := fork.ReasoningEffort(); got != "medium" {
+		t.Fatalf("fork effort = %q, want medium", got)
+	}
+	requireOK(t, fork.Close())
+	reopened, err := OpenID(root, repo, id)
+	requireOK(t, err)
+	defer reopened.Close()
+	if got := reopened.ReasoningEffort(); got != "low" {
+		t.Fatalf("reopened fork effort = %q, want low", got)
+	}
+}
+
 func TestForkReboundInterruptedSessionAfterCheckoutRemoval(t *testing.T) {
 	root, origin, moved, caller := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	source := newSession(t, root, origin)
@@ -142,5 +166,108 @@ func TestForkReboundInterruptedSessionAfterCheckoutRemoval(t *testing.T) {
 	requireOK(t, err)
 	if !bytes.Equal(after, before) {
 		t.Fatal("copying changed source snapshot")
+	}
+}
+
+func TestForkCopiesChildAtParentTurnBoundary(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	parent := newSession(t, root, repo)
+	appendText := func(s *Session, role, text string) {
+		t.Helper()
+		if err := s.Append(model.Message{Role: role, Content: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendText(parent, "user", "delegate")
+	child, err := parent.OpenChild("reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	appendText(child, "user", "first review")
+	appendText(child, "assistant", "done")
+	appendText(parent, "assistant", "finished")
+	appendText(parent, "user", "second request")
+	appendText(child, "user", "later review")
+	appendText(child, "assistant", "later answer")
+	if err := parent.ArchiveChild("reviewer"); err != nil {
+		t.Fatal(err)
+	}
+	later, err := parent.OpenChild("later")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer later.Close()
+	result, err := Fork(root, repo, parent.ID())
+	if err != nil || result.CopiedAgents != 1 {
+		t.Fatal(result, err)
+	}
+	dst, err := OpenID(root, repo, result.ForkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	if dst.ChildID("later") != "" || dst.ChildID("reviewer") == child.ID() {
+		t.Fatal(dst.OpenChildNames())
+	}
+	copied, err := dst.OpenChild("reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer copied.Close()
+	if got := copied.Messages(); len(got) != 2 || got[1].Content != "done" {
+		t.Fatal(got)
+	}
+	appendText(copied, "user", "continue independently")
+	if len(child.Messages()) != 4 {
+		t.Fatal(child.Messages())
+	}
+}
+
+func TestForkWorkingChildOwnsHistoryAndOwesNoReport(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	parent := newSession(t, root, repo)
+	child, err := parent.OpenChild("helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	img := model.Image{MediaType: "image/gif", Base64: "R0lGODlhAQABAA=="}
+	handle, err := child.storeToolImage(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []model.Message{{Role: "user", Content: "check"}, {Role: "tool", Content: "image", ToolImageHandle: handle}, {Role: "assistant", Content: "done"}, {Role: "user", Content: "still running"}} {
+		if err := child.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := ChildTask{ChildID: child.ID(), Agent: "helper", WorkID: "open", UserStarted: true}
+	if err := parent.BeginChildPrompt(task); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []model.Message{{Role: "user", Content: "delegate"}, {Role: "assistant", Content: "waiting"}, {Role: "user", Content: "next"}} {
+		if err := parent.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dst, _, err := parent.ForkBefore(root, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	c, err := dst.OpenChild("helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if c.ID() == child.ID() || c.CurrentChildWork().Outcome != "cancelled" || len(c.Messages()) != 3 || len(dst.PendingChildReports())+len(dst.PendingChildTasks()) != 0 {
+		t.Fatal(c.CurrentChildWork(), c.Messages())
+	}
+	if images, err := c.loadToolImages(handle); err != nil || len(images) != 1 || images[0].Base64 != img.Base64 {
+		t.Fatal(images, err)
+	}
+	if len(parent.PendingChildTasks()) != 1 {
+		t.Fatal(parent.PendingChildTasks())
 	}
 }

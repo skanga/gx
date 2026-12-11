@@ -15,10 +15,15 @@ import (
 	"time"
 
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
 func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, error) {
-	return readModelStream(body, codex, "", emit, nil)
+	protocol := "chat"
+	if codex {
+		protocol = "codex"
+	}
+	return readModelStream(body, protocol, "", emit, nil, nil, nil)
 }
 
 func events(data ...string) string {
@@ -140,6 +145,54 @@ func TestTurnHistoryAndCancellation(t *testing.T) {
 	}
 }
 
+func TestInvalidStreamFrameCodes(t *testing.T) {
+	for _, tc := range []struct{ protocol, configured, duplicate, deep string }{
+		{"chat", "", "InvalidChunk", "JsonTooDeep"},
+		{"codex", "", "InvalidOpenAICodexSseEvent", "InvalidOpenAICodexSseEvent"},
+		{"local", "openai-responses", "InvalidResponsesEvent", "InvalidResponsesEvent"},
+		{"local", "anthropic-messages", "InvalidEvent", "JsonTooDeep"},
+	} {
+		for _, input := range []struct{ wire, code string }{
+			{`{"type":"a","type":"b"}`, tc.duplicate}, {strings.Repeat("[", 65), tc.deep},
+		} {
+			client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, events(input.wire))
+			}))
+			c := Client{BaseURL: "http://fixture", HTTP: client, Protocol: tc.protocol, Model: "fixture", APIKey: "synthetic"}
+			if tc.configured != "" {
+				c.Connection = &profile.ModProvider{Name: "local", Protocol: tc.configured, BaseURL: "http://localhost/v1"}
+			}
+			_, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil)
+			var code StreamDecodeError
+			var retry *model.RetryFailure
+			if !errors.As(err, &code) || string(code) != input.code || errors.As(err, &retry) {
+				t.Fatalf("%s/%s: want %s, got %v", tc.protocol, tc.configured, input.code, err)
+			}
+		}
+	}
+}
+
+func TestResponsesStreamSizeLimits(t *testing.T) {
+	// The same ignored line fits Codex but exceeds the Grok and configured limits.
+	wire := ":" + strings.Repeat("x", 1<<20) + "\n" + events(responseEnd)
+	for _, tc := range []struct {
+		protocol string
+		code     StreamDecodeError
+	}{
+		{"codex", ""}, {"grok", "XaiGrokSseEventTooLarge"}, {"openai-responses", "ResponsesEventTooLarge"}, {"chat", "EventTooLarge"},
+	} {
+		_, err := readModelStream(strings.NewReader(wire), tc.protocol, "", nil, nil, nil, nil)
+		if tc.code == "" {
+			if err != nil {
+				t.Fatal(tc.protocol, err)
+			}
+		} else if err != tc.code {
+			t.Fatal(tc.protocol, tc.code, err)
+		}
+	}
+}
+
 func TestRequestErrorProtectsCredentials(t *testing.T) {
 	const marker = "synthetic-secret-marker"
 	client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +208,7 @@ func TestRequestErrorProtectsCredentials(t *testing.T) {
 
 func TestCodexRequestIncludesDeveloperInstructions(t *testing.T) {
 	history := []model.Message{{Role: "system", Content: "first"}, {Role: "system", Content: "second"}, {Role: "user", Content: "prompt"}, {Role: "assistant", Content: "answer"}}
-	got, err := requestBody(true, "fixture", "http://server", history, nil)
+	got, err := (&Client{Protocol: "codex"}).requestBody("fixture", "http://server", history, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +308,7 @@ func TestToolImageBatchAndInputLimits(t *testing.T) {
 	im := model.Image{MediaType: "image/png", Base64: "cG5n", Width: 3420, Height: 2224}
 	calls := []model.Call{{ID: "one", Name: "read_file", Arguments: "{}"}, {ID: "two", Name: "read_file", Arguments: "{}"}}
 	h := []model.Message{{Role: "assistant", Calls: calls}, {Role: "tool", ToolCallID: "one", Content: "one", Images: []model.Image{im}}, {Role: "tool", ToolCallID: "two", Content: "two", Images: []model.Image{im}}}
-	body, err := requestBody(false, "m", "", h, nil)
+	body, err := (&Client{Protocol: "chat"}).requestBody("m", "", h, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,12 +317,12 @@ func TestToolImageBatchAndInputLimits(t *testing.T) {
 		t.Fatal(messages)
 	}
 	textOnly := false
-	projected := projectRequestImages(h, &textOnly)
-	if len(projected[1].Images) != 0 || !strings.Contains(projected[1].Content, "does not accept image input") || len(h[1].Images) != 1 {
+	projected := projectToolImageRoute(h, &textOnly, false)
+	if len(projected[1].Images) != 0 || !strings.Contains(projected[1].Content, "does not accept inline images") || len(h[1].Images) != 1 {
 		t.Fatal(projected)
 	}
 	h = append(h, model.Message{Role: "user", Images: make([]model.Image, 19)})
-	projected = projectRequestImages(h, nil)
+	projected = projectRequestImages(h)
 	if len(projected[2].Images) != 0 || !strings.Contains(projected[2].Content, "2000 per side") || len(h[2].Images) != 1 {
 		t.Fatal(projected)
 	}
@@ -447,7 +500,7 @@ func TestStreamProgressBeforeToolCompletion(t *testing.T) {
 		reasoning, arguments uint64
 	}{
 		{"chat", events(`{"choices":[{"delta":{"reasoning":"thinking","tool_calls":[{"index":0,"id":"one","function":{"name":"read","arguments":"{\"path\":\"ok\"}"}}]}}]}`, chatTools, "[DONE]"), 2, model.TextTokens(arg)},
-		{"responses", events(`{"type":"response.reasoning_summary_text.delta","output_index":1,"delta":"thinking"}`, responseStart, `{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"path\":"}`, responseDone, responseEnd), 2, model.TextTokens(arg)},
+		{"openai-responses", events(`{"type":"response.reasoning_summary_text.delta","output_index":1,"delta":"thinking"}`, responseStart, `{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"path\":"}`, responseDone, responseEnd), 2, model.TextTokens(arg)},
 		{"anthropic", anthropicFixture(t, "tool_call"), 0, model.TextTokens(`{"path":"/home/user/note.txt"}`)},
 	} {
 		t.Run(tc.protocol, func(t *testing.T) {
@@ -456,9 +509,9 @@ func TestStreamProgressBeforeToolCompletion(t *testing.T) {
 			emit := func(text string) { t.Fatalf("metadata reached assistant output: %q", text) }
 			var err error
 			if tc.protocol == "anthropic" {
-				_, err = readAnthropicReply(strings.NewReader(tc.wire), emit, true, nil, "", report)
+				_, err = readAnthropicReply(strings.NewReader(tc.wire), emit, true, nil, "", report, nil, nil)
 			} else {
-				_, err = readModelStream(strings.NewReader(tc.wire), tc.protocol == "responses", "", emit, report)
+				_, err = readModelStream(strings.NewReader(tc.wire), tc.protocol, "", emit, report, nil, nil)
 			}
 			if err != nil || gotR != tc.reasoning || gotA != tc.arguments {
 				t.Fatalf("reasoning=%d arguments=%d error=%v", gotR, gotA, err)
@@ -518,5 +571,209 @@ func TestReviewReadToolUsesReviewerModelAndReplaysResults(t *testing.T) {
 				t.Fatal(rounds.Load())
 			}
 		})
+	}
+}
+
+func TestReasoningUsageFromProviderStreams(t *testing.T) {
+	tests := []struct {
+		name string
+		read func() (model.Message, error)
+	}{
+		{"chat", func() (model.Message, error) {
+			return readStream(strings.NewReader(events(chatStop, `{"choices":[],"usage":{"completion_tokens":7,"completion_tokens_details":{"reasoning_tokens":3}}}`, "[DONE]")), false, nil)
+		}},
+		{"responses", func() (model.Message, error) {
+			return readStream(strings.NewReader(events(`{"type":"response.completed","response":{"status":"completed","usage":{"output_tokens":7,"output_tokens_details":{"reasoning_tokens":3}}}}`)), true, nil)
+		}},
+		{"gateway", func() (model.Message, error) {
+			return readGatewayReply(strings.NewReader(events(`{"type":"finish","finishReason":{"unified":"stop"},"usage":{"outputTokens":{"total":7,"reasoning":3}}}`)), nil, "fixture")
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := tc.read()
+			if err != nil || msg.Usage == nil || msg.Usage.Reasoning == nil || *msg.Usage.Reasoning != 3 || msg.Usage.Output == nil || *msg.Usage.Output != 7 {
+				t.Fatalf("usage %#v, error %v", msg.Usage, err)
+			}
+		})
+	}
+}
+
+func TestResponsesToolLimits(t *testing.T) {
+	large := "{" + strings.Repeat(" ", maxResponsesArgumentBytes-2) + "}"
+	client := Client{Protocol: "codex"}
+	call := model.Call{ID: "id", Name: "read", Arguments: large}
+	replay := func(calls []model.Call) error {
+		_, err := client.buildRequest("fixture", "", "", []model.Message{{Role: "assistant", Calls: calls}}, nil, nil)
+		return err
+	}
+	batch := make([]model.Call, maxResponsesToolCalls)
+	for i := range batch {
+		batch[i] = model.Call{ID: fmt.Sprint(i), Name: "read", Arguments: "{}"}
+	}
+	if err := replay(batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := replay(append(batch, call)); err != StreamDecodeError("OpenAICodexToolCallLimitExceeded") {
+		t.Fatal(err)
+	}
+	call.ID, call.Name = strings.Repeat("i", maxResponsesIdentityBytes), strings.Repeat("n", maxResponsesIdentityBytes)
+	if err := replay([]model.Call{call}); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"id", "name", "arguments"} {
+		c := call
+		want := StreamDecodeError("OpenAICodexToolCallLimitExceeded")
+		switch field {
+		case "id":
+			c.ID += "i"
+		case "name":
+			c.Name += "n"
+		case "arguments":
+			c.Arguments += " "
+			want = "OpenAICodexToolArgumentsTooLarge"
+		}
+		if err := replay([]model.Call{c}); err != want {
+			t.Fatal(field, err)
+		}
+	}
+	for _, excess := range []bool{false, true} {
+		args := large
+		if excess {
+			args += " "
+		}
+		final := fmt.Sprintf(`{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","call_id":"one","name":"read","arguments":%q}]}}`, args)
+		msg, err := readStream(strings.NewReader(events(responseStart, final)), true, nil)
+		if excess {
+			if len(msg.Calls) != 0 || err != StreamDecodeError("OpenAICodexToolArgumentsTooLarge") {
+				t.Fatal(len(msg.Calls), err)
+			}
+		} else if err != nil || len(msg.Calls) != 1 || msg.Calls[0].Arguments != large {
+			t.Fatal(len(msg.Calls), err)
+		}
+	}
+	// No individual delta is near the Grok frame limit. Together they exceed the call budget.
+	piece := strings.Repeat(" ", (1<<20)-200)
+	wire := events(responseStart) + strings.Repeat(events(fmt.Sprintf(`{"type":"response.function_call_arguments.delta","output_index":0,"delta":%q}`, piece)), 5)
+	msg, err := readModelStream(strings.NewReader(wire), "grok", "", nil, nil, nil, nil)
+	if len(msg.Calls) != 0 || err != StreamDecodeError("XaiGrokToolArgumentsTooLarge") {
+		t.Fatal(len(msg.Calls), err)
+	}
+}
+
+func TestResponsesRepeatedToolSnapshots(t *testing.T) {
+	final := `{"type":"response.function_call_arguments.done","output_index":0,"arguments":"{ \"path\" : \"ok\" }"}`
+	msg, err := readStream(strings.NewReader(events(responseStart, final, responseDone, `{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc"}}`, responseEnd)), true, nil)
+	if err != nil || len(msg.Calls) != 1 || msg.Calls[0].Arguments != `{ "path" : "ok" }` {
+		t.Fatal(msg.Calls, err)
+	}
+}
+
+func TestResponsesRequestValidatesSavedArguments(t *testing.T) {
+	for _, tc := range []struct {
+		args          string
+		hosted, valid bool
+	}{
+		{"[]", false, false}, {"42", false, false}, {"null", false, false}, {"true", false, false}, {`"text"`, false, false}, {"{]", false, false}, {"{} trailing", false, false}, {`{"x":1,"x":2}`, false, false},
+		{`{"x":` + strings.Repeat("[", 256) + strings.Repeat("]", 256) + "}", false, false},
+		{"[]", true, true}, {" \n{\"x\":[null]}\t", false, true},
+	} {
+		var gotRequest atomic.Bool
+		c := Client{Protocol: "codex", Model: "fixture", BaseURL: "http://fixture", APIKey: "synthetic", HTTP: localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotRequest.Store(true)
+			var req struct {
+				Input []struct{ Type, Arguments string }
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			found := false
+			for _, item := range req.Input {
+				if item.Type == "function_call" {
+					found = true
+					if item.Arguments != tc.args {
+						t.Errorf("replayed %q, want %q", item.Arguments, tc.args)
+					}
+				}
+			}
+			if !found {
+				t.Error("missing replayed function call")
+			}
+			fmt.Fprint(w, events(responseEnd))
+		}))}
+		history := []model.Message{{Role: "assistant", Calls: []model.Call{{ID: "id", Name: "read", Arguments: tc.args, ProviderExecuted: tc.hosted}}}, {Role: "tool", ToolCallID: "id", Content: "prior result"}, {Role: "user", Content: "continue"}}
+		_, err := c.Turn(context.Background(), history, nil, nil)
+		if gotRequest.Load() != tc.valid || tc.valid && err != nil || !tc.valid && err != StreamDecodeError("InvalidToolArguments") {
+			t.Fatalf("valid=%v, sent=%v, err=%v", tc.valid, gotRequest.Load(), err)
+		}
+	}
+}
+
+func TestResponsesReplayStateErrors(t *testing.T) {
+	for _, tc := range []struct{ protocol, tooLarge, invalid string }{
+		{"codex", "OpenAICodexProviderStateTooLarge", "InvalidOpenAICodexProviderState"},
+		{"grok", "XaiGrokProviderStateTooLarge", "InvalidXaiGrokProviderState"},
+		{"local", "ProviderStateTooLarge", "InvalidProviderState"},
+	} {
+		c := Client{Protocol: tc.protocol}
+		if tc.protocol == "local" {
+			c.Connection = &profile.ModProvider{Protocol: "openai-responses"}
+		}
+		for _, input := range []struct{ parts, code string }{{strings.Repeat(" ", (4<<20)+1), tc.tooLarge}, {`[{"type":"reasoning","type":"reasoning"}]`, tc.invalid}} {
+			binding := "origin"
+			if c.Connection != nil {
+				binding = c.SessionConnectionID()
+			}
+			history := []model.Message{{Role: "assistant", Codex: &model.CodexReplay{Parts: input.parts, Model: "m", EndpointHash: binding}}}
+			_, err := c.buildRequest("m", binding, "", history, nil, nil)
+			if err != StreamDecodeError(input.code) {
+				t.Fatal(tc.protocol, input.code, err)
+			}
+		}
+	}
+}
+
+func TestResponsesReusedIDsAcrossTurns(t *testing.T) {
+	history := []model.Message{{Role: "assistant", Calls: []model.Call{{ID: "dup", Name: "read", Arguments: `{"path":"old"}`}}}, {Role: "tool", ToolCallID: "dup", Content: "done"}, {Role: "tool", ToolCallID: "gx_call_1", Content: "earlier"}, {Role: "user", Content: "again"}}
+	ctx := WithCompactedCalls(context.Background(), []model.Call{{ID: "gx_call_2", Name: "other", Arguments: "{}"}})
+	items := []object{}
+	for i, args := range []string{`{"path":"new"}`, `{"request":{"path":"old"}}`, `{"path":"old"}`, "{}"} {
+		id := "dup"
+		if i == 3 {
+			id = "gx_call_3"
+		}
+		items = append(items, object{"type": "function_call", "call_id": id, "name": "read", "arguments": args})
+	}
+	raw, _ := json.Marshal(object{"type": "response.completed", "response": object{"output": items}})
+	c := Client{Protocol: "codex", Model: "fixture", BaseURL: "http://fixture", APIKey: "synthetic", HTTP: localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, events(string(raw))) }))}
+	msg, err := c.Turn(ctx, history, nil, nil)
+	if err != nil || len(msg.Calls) != 4 {
+		t.Fatal(err, msg.Calls)
+	}
+	for i, id := range []string{"gx_call_4", "dup", "gx_call_5", "gx_call_3"} {
+		call := msg.Calls[i]
+		if call.ID != id || (call.GatewayRepeatOf == "dup") != (i == 1) {
+			t.Fatal(msg.Calls)
+		}
+	}
+}
+
+func TestRepeatedCallArgumentDepth(t *testing.T) {
+	for _, depth := range []int{62, 63, 300} {
+		value := strings.Repeat("[", depth) + strings.Repeat("]", depth)
+		bare := `{"a":` + value + "}"
+		encoded, err := json.Marshal(bare)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sameRepeatArguments(bare, `{ "a" : `+value+" }") {
+			t.Errorf("depth %d: equivalent unwrapped arguments did not match", depth)
+		}
+		if sameRepeatArguments(bare, `{"request":`+bare+"}") != (depth+2 <= 64) {
+			t.Errorf("depth %d: object wrapper depth check", depth)
+		}
+		if sameRepeatArguments(bare, `{"request":`+string(encoded)+"}") != (depth+1 <= 64) {
+			t.Errorf("depth %d: encoded wrapper depth check", depth)
+		}
 	}
 }

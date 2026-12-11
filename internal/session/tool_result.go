@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"unicode/utf8"
+
+	"gx/internal/model"
 )
 
 // ResultHandle matches fx's content-addressed text handles.
@@ -34,7 +36,7 @@ func (s *Session) ToolResult(handle string) (string, error) {
 	if strings.HasPrefix(handle, "shell-output-") && len(handle) == len("shell-output-")+sha256.Size*2+len(".txt") && strings.HasSuffix(handle, ".txt") {
 		for i := len(s.state.Operations) - 1; i >= 0; i-- {
 			op := s.state.Operations[i]
-			if op.Call.Name != "shell" || op.Status != "completed" {
+			if !op.HasShellResult() {
 				continue
 			}
 			var result struct {
@@ -47,6 +49,17 @@ func (s *Session) ToolResult(handle string) (string, error) {
 		}
 		return "", errors.New(missing)
 	}
+	for i := len(s.state.Operations) - 1; i >= 0; i-- {
+		op := s.state.Operations[i]
+		if op.Legacy != nil && op.Legacy.ResultMetadata != nil && op.Legacy.Handle == handle && op.Legacy.HasBody {
+			return op.Result, nil
+		}
+	}
+	if recovered := s.state.RecoveredOutputs; recovered != nil {
+		if text, found := recovered.Results[handle]; found {
+			return text, nil
+		}
+	}
 	if len(handle) != len("result-")+sha256.Size*2+len(".txt") || !strings.HasPrefix(handle, "result-") || !strings.HasSuffix(handle, ".txt") {
 		return "", errors.New(missing)
 	}
@@ -56,5 +69,34 @@ func (s *Session) ToolResult(handle string) (string, error) {
 			return m.Content, nil
 		}
 	}
+	if text, ok := s.gatewayResult(handle); ok {
+		return text, nil
+	}
 	return "", errors.New(missing)
+}
+
+func (s *Session) HasGatewayResult(handle string) bool {
+	if !strings.HasPrefix(handle, "result-") || len(handle) != len("result-.txt")+sha256.Size*2 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.gatewayResult(handle)
+	return ok
+}
+
+// Called with the session locked. Hosted results belong to the conversation that received them.
+func (s *Session) gatewayResult(handle string) (string, bool) {
+	for i := len(s.state.Messages) - 1; i >= 0; i-- {
+		g := s.state.Messages[i].Gateway
+		if g == nil {
+			continue
+		}
+		for _, raw := range g.Parts {
+			if _, text, ok := model.ParseGatewayResult(raw); ok && ResultHandle(text) == handle {
+				return text, true
+			}
+		}
+	}
+	return "", false
 }

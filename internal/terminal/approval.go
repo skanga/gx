@@ -1,10 +1,14 @@
 package terminal
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"gx/internal/agent"
 	"gx/internal/syntax"
 )
 
@@ -12,9 +16,19 @@ type approvalChoice struct {
 	label, answer string
 }
 
+type mcpReview struct {
+	name, target, reason, arguments, agentName string
+}
+
 type approvalMenu struct {
-	choices  []approvalChoice
-	selected int
+	choices     []approvalChoice
+	selected    int
+	review      *fileReview
+	command     *commandReview
+	mcp         *mcpReview
+	setFeedback func(string)
+	drafts      map[string]*composer
+	editing     bool
 }
 
 func newApprovalMenu(scope string) *approvalMenu {
@@ -24,6 +38,92 @@ func newApprovalMenu(scope string) *approvalMenu {
 	}
 	choices = append(choices, approvalChoice{"No", "no"})
 	return &approvalMenu{choices: choices, selected: len(choices) - 1}
+}
+
+func toolApprovalMenu(p agent.ApprovalPrompt) *approvalMenu {
+	menu := newApprovalMenu(p.SessionScope)
+	menu.setFeedback = p.SetFeedback
+	if p.MCPCall {
+		var compact bytes.Buffer
+		args := p.Call.Arguments
+		if json.Compact(&compact, []byte(args)) == nil {
+			args = compact.String()
+		}
+		const maxPreview = 4096
+		preview := projectCommand(strings.ReplaceAll(args, "\n", `\x0a`))
+		if len(preview) > maxPreview {
+			end := maxPreview - len("…")
+			for !utf8.RuneStart(preview[end]) {
+				end--
+			}
+			preview = preview[:end] + "…"
+		}
+		menu.mcp = &mcpReview{
+			name: clean(p.Call.Name), target: statusLine(strings.TrimPrefix(p.Label, p.Call.Name+" "), 4096),
+			reason:    strings.Join(strings.Fields(clean(p.Explanation)), " "),
+			arguments: preview, agentName: statusLine(p.AgentName, 160),
+		}
+		menu.choices[0].label = "Allow once"
+		if p.SessionScope != "" {
+			menu.choices[1].label = "Allow this MCP tool for this session"
+		}
+		menu.choices[len(menu.choices)-1].label = "Deny"
+		return menu
+	}
+	if p.Call.Name == "shell" {
+		menu.command = newCommandReview(p)
+		if menu.command != nil {
+			menu.selected = 0
+			if p.SessionScope != "" {
+				menu.choices[1].label = "Yes, and don't ask again for this exact command"
+			}
+		}
+	}
+	if p.Call.Name != "write_file" && p.Call.Name != "edit_file" {
+		return menu
+	}
+	if review := p.FileReview; review != nil {
+		menu.selected = 0
+		operation := "Write"
+		if p.Call.Name == "edit_file" {
+			operation = "Edit"
+		}
+		menu.review = &fileReview{
+			label:    fmt.Sprintf("%s · +%d  -%d · %s", operation, review.Added, review.Removed, clean(review.Path)),
+			reason:   clean(strings.TrimSuffix(p.Explanation, "\n"+review.Question)),
+			patch:    review.Patch,
+			question: review.Question,
+			reveal:   p.RevealOnly,
+		}
+	}
+	verb, refusal := "Apply", "Don't apply"
+	if p.RevealOnly {
+		verb, refusal = "Reveal", "Don't reveal"
+	}
+	menu.choices[0].label = verb + " once"
+	if p.SessionScope != "" {
+		menu.choices[1].label = statusLine(verb+" + allow "+p.SessionScope+" for this session", 160)
+	}
+	menu.choices[len(menu.choices)-1].label = refusal
+	return menu
+}
+
+func (m *approvalMenu) moveChoice(k key) bool {
+	switch k {
+	case left, wordLeft, right, wordRight:
+		if m.review == nil && m.command == nil && m.setFeedback == nil {
+			return false
+		}
+	case up, down:
+	default:
+		return false
+	}
+	delta := 1
+	if k == up || k == left || k == wordLeft {
+		delta = -1
+	}
+	m.selected = wrapSelection(m.selected, delta, len(m.choices))
+	return true
 }
 
 func (m *approvalMenu) match(text string) int {
@@ -55,6 +155,34 @@ func (m *approvalMenu) answer(text string) string {
 	return text
 }
 
+func (t *Terminal) paintMCPReview(m *approvalMenu, width, height int, typed, heading string, palette syntax.Palette) {
+	r := m.mcp
+	reason := r.reason
+	if reason == "" || reason == "Approval requested in ask mode" {
+		reason = "This MCP tool needs approval before gx can send the request."
+	}
+	if heading == "" && r.agentName != "" {
+		heading = "Approval for " + r.agentName
+	}
+	prefix := r.name + " · "
+	if width >= blockWidth(prefix+"Arguments for this request: ")+16 {
+		prefix += "Arguments for this request: "
+	}
+	rows := []string{"MCP tool · " + r.name, "Allow this MCP tool call?", reason, r.target, prefix + r.arguments}
+	if heading != "" {
+		rows = append([]string{heading}, rows...)
+	}
+	for i, line := range rows {
+		if clipped := clipPanelText(line, width); len(clipped) < len(line) && width > 0 {
+			rows[i] = clipPanelText(clipped, width-1) + "…"
+		}
+	}
+	controls := m.rows(width, height, typed, palette)
+	rows = rows[:min(len(rows), max(0, height-len(controls)))]
+	rows = append(rows, controls...)
+	_ = t.writePanel("\x1b[H\x1b[2J" + strings.Join(rows, "\r\n"))
+}
+
 func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Palette) []string {
 	selected := m.selected
 	if typed != "" {
@@ -64,7 +192,7 @@ func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Pale
 	start := max(0, selected-n+1)
 	var rows []string
 	for i := start; i < start+n; i++ {
-		label := fmt.Sprintf("[%d] %s", i+1, m.choices[i].label)
+		label := fmt.Sprintf("[%d] %s", i+1, m.choiceLabel(i, width-6))
 		marker, slot := "  ", "dim"
 		if i == selected {
 			marker, slot = "❯ ", "tag"
@@ -75,8 +203,164 @@ func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Pale
 	}
 	if len(rows) < height {
 		hint := []string{"↑↓ choose · Enter confirm · Esc cancel"}
+		if m.setFeedback != nil {
+			hint[0] = "↑↓ choose · " + m.feedbackHint() + "Enter confirm · Esc cancel"
+		}
+		if m.command != nil || m.mcp != nil {
+			hint[0] = commandDecisionHint(width, len(m.choices), false, m.feedbackHint())
+		}
 		clipPanelLines(hint, width)
 		rows = append(rows, palette.Paint("dim", hint[0]))
 	}
 	return rows
+}
+
+// File approvals open at the end of the proposed diff. Distance from the
+// tail stays zero until the user scrolls, including when the window resizes.
+type fileReview struct {
+	label, reason, patch, question string
+	reveal                         bool
+	width, height, fromEnd         int
+	patchEnd, hunkStart, historyAt int
+	rows                           []reviewRow
+	history                        []transcriptEntry
+	observed, ready                bool
+}
+
+func (r *fileReview) scroll(k key) bool {
+	switch k {
+	case wheelUp:
+		r.fromEnd += 3
+	case wheelDown:
+		r.fromEnd -= 3
+	case pageUp:
+		r.fromEnd += max(1, r.height)
+	case pageDown:
+		r.fromEnd -= max(1, r.height)
+	default:
+		return false
+	}
+	r.fromEnd = max(0, r.fromEnd)
+	return true
+}
+
+type reviewRow struct {
+	text    string
+	changed bool
+}
+
+// Keep the newest visual row first so the initial frame needs only the tail
+// of a large diff. Scrolling extends the cache into earlier changes and turns.
+func (r *fileReview) loadRows(width, needed int) {
+	if r.width != width {
+		r.rows = nil
+		r.width, r.patchEnd, r.historyAt = width, len(strings.TrimSuffix(r.patch, "\n")), len(r.history)
+		r.hunkStart = strings.Index(r.patch, "\n@@ ")
+	}
+	for len(r.rows) < needed && (r.patchEnd >= 0 || r.historyAt > 0) {
+		var wrapped []string
+		changed := false
+		if r.patchEnd >= 0 {
+			start := strings.LastIndexByte(r.patch[:r.patchEnd], '\n') + 1
+			line := r.patch[start:r.patchEnd]
+			r.patchEnd = start - 1
+			changed = r.reveal || strings.HasPrefix(line, "Created empty file ") || (r.hunkStart >= 0 && start > r.hunkStart && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")))
+			wrapped = wrapRows(clean(line), width)
+		} else {
+			r.historyAt--
+			wrapped = r.history[r.historyAt].wrap(width, true)
+		}
+		for i := len(wrapped) - 1; i >= 0; i-- {
+			r.rows = append(r.rows, reviewRow{wrapped[i], changed})
+		}
+	}
+}
+
+func (t *Terminal) paintFileReview(m *approvalMenu, width, height int, typed, heading string, palette syntax.Palette) {
+	r := m.review
+	r.height = height
+	r.ready = false
+	if height < 8 {
+		compact := m.rows(width, min(height, len(m.choices)), typed, palette)
+		if len(compact) < height {
+			compact = append(compact, clipPanelText("Enlarge terminal to review · Esc cancel", width))
+		}
+		_ = t.writePanel("\x1b[H\x1b[2J" + strings.Join(compact, "\r\n"))
+		return
+	}
+	controls := wrapRows(heading, width)
+	controls = append(controls, wrapRows(r.label, width)...)
+	if height > 10 && r.reason != "" {
+		controls = append(controls, wrapRows(r.reason, width)...)
+	}
+	controls = append(controls, wrapRows(r.question, width)...)
+	if typed != "" {
+		controls = append(controls, clipPanelText("> "+typed, width))
+	}
+	selected := m.selected
+	if typed != "" {
+		selected = m.match(typed)
+	}
+	for i := range m.choices {
+		marker, slot := "  ", "dim"
+		if i == selected {
+			marker, slot = "❯ ", "tag"
+		}
+		for _, row := range wrapRows(fmt.Sprintf("%s%d  %s", marker, i+1, m.choiceLabel(i, width-6)), width) {
+			controls = append(controls, palette.Paint(slot, row))
+		}
+	}
+	choiceCount := len(controls)
+	controls = append(controls, clipPanelText(fmt.Sprintf("1–%d choose · ↑↓ options · %swheel scroll · Enter confirm · Esc cancel", len(m.choices), m.feedbackHint()), width))
+	r.loadRows(width, max(0, height+r.fromEnd-len(controls)))
+	choicesEnd := len(r.rows) + choiceCount
+	total := len(r.rows) + len(controls)
+	r.fromEnd = min(r.fromEnd, max(0, total-height))
+	end := total - r.fromEnd
+	start := max(0, end-height)
+	visible := make([]string, 0, height)
+	changedVisible := false
+	for i := start; i < min(end, len(r.rows)); i++ {
+		row := r.rows[len(r.rows)-1-i]
+		visible = append(visible, row.text)
+		changedVisible = changedVisible || row.changed
+	}
+	if end > len(r.rows) {
+		visible = append(visible, controls[max(0, start-len(r.rows)):end-len(r.rows)]...)
+	}
+	if t.writePanel("\x1b[H\x1b[2J"+strings.Join(visible, "\r\n")) != nil {
+		return
+	}
+	r.observed = r.observed || changedVisible
+	r.ready = r.observed && start <= len(r.rows) && end >= choicesEnd
+}
+
+func (t *Terminal) drawApprovalScreen(c *composer) {
+	m := c.approval
+	if !t.approvalScreenOpen {
+		t.openTranscript()
+		t.approvalScreenOpen = true
+		if m.review != nil && m.review.history == nil && t.Agent != nil {
+			_, msgs, ops := t.Agent.Session.TranscriptSince(0)
+			m.review.history = transcriptEntries(msgs, ops)
+		}
+	}
+	w, h, err := t.size()
+	if err != nil {
+		w, h = 80, 24
+	}
+	if m.mcp != nil {
+		t.paintMCPReview(m, max(1, w), max(1, h), string(c.text), "", t.currentPalette(t.colorEnabled()))
+		return
+	}
+	if m.command != nil {
+		t.paintCommandReview(m, max(1, w), max(1, h), string(c.text), m.command.title, t.currentPalette(t.colorEnabled()))
+		return
+	}
+	t.paintFileReview(m, max(1, w), max(1, h), string(c.text), "Permission needed · Review change", t.currentPalette(t.colorEnabled()))
+}
+
+func (r *fileReview) canConfirm(t *Terminal) bool {
+	w, h, err := t.size()
+	return r.ready && err == nil && w == r.width && h == r.height
 }

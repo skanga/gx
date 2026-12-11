@@ -22,24 +22,39 @@ type toolCount struct {
 	added, removed int
 }
 
+type mcpToolRow struct {
+	index, calls int
+}
+
 type toolGroup struct {
-	palette     syntax.Palette
-	exploration map[string]*explorationRow
-	linkFiles   bool
-	counts      map[string]*toolCount
-	order       []string
-	failedRows  int
-	ran         bool
-	command     commandAttempts
-	refused     refusedCommands
-	rows        []string
-	published   bool
-	entry       int
-	lastKey     string
-	repeats     int
-	files       map[string]*fileStoryRow
-	programs    map[string]string
-	jobs        map[string]shellStoryRow
+	reopenedCalls            int
+	mcpRows                  map[string]mcpToolRow
+	previewingRow            bool
+	cancellationNotices      []string
+	palette                  syntax.Palette
+	exploration              map[string]*explorationRow
+	webRows                  map[int]bool
+	fetchRows                map[int]bool
+	fetches                  map[string]*fetchPages
+	fetchFailed, fetchDenied int
+	linkFiles                bool
+	counts                   map[string]*toolCount
+	order                    []string
+	failedRows               int
+	failedCalls, deniedCalls int
+	cancelledCalls           int
+	endingFailures           int
+	ran                      bool
+	command                  commandAttempts
+	refused                  refusedCommands
+	rows                     []string
+	published                bool
+	entry                    int
+	lastKey                  string
+	repeats                  int
+	files                    map[string]*fileStoryRow
+	programs                 map[string]string
+	jobs                     map[string]shellStoryRow
 }
 
 type fileStoryRow struct {
@@ -52,6 +67,14 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	if status == "denied" {
 		result = permissions.DenialSummary(result)
 	}
+	if activity, ok := workspace.DescribeToolboxActivity(c, status, result); ok {
+		if activity.Kind == "mcp" && status != "denied" {
+			result = c.MCPFailureCause
+		}
+		g.addToolbox(activity, status, result)
+		return
+	}
+	g.endingFailures = 0
 	if c.Name == "shell" {
 		g.addShell(c, status, result)
 		return
@@ -61,6 +84,9 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	count := g.count(c.Name)
 	var args struct{ Path, Pattern, Query string }
 	_ = json.Unmarshal([]byte(c.Arguments), &args)
+	if args.Path == "" && e != nil {
+		args.Path = e.Path
+	}
 	label := args.Path
 	failed := status != "completed"
 	if e != nil {
@@ -68,6 +94,11 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		count.removed += e.Removed
 	}
 	identity := target
+	var searchRow string
+	if c.Name == "web_search" {
+		label, searchRow = webSearchLabel(c, status)
+		identity = label
+	}
 	if identity == "" && e != nil {
 		identity = e.Path
 	}
@@ -85,6 +116,18 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	if failed {
 		g.failedRows++
 	}
+	if c.Name == "web_fetch" {
+		host, page := fetchPage(c.Arguments)
+		if failed {
+			g.fetchFailed++
+		}
+		if status == "denied" {
+			g.fetchDenied++
+		}
+		g.lastKey, g.repeats = "", 0
+		g.addFetch(host, page, status)
+		return
+	}
 	file := "a file"
 	if args.Path != "" {
 		file = statusLine(filepath.Base(args.Path), 100)
@@ -93,10 +136,23 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		file = storyFileLink(file, target)
 	}
 	row := toolRowLabel(c.Name, file, args.Pattern, args.Query, e)
+	if c.Name == "monitor" {
+		row = monitorRow(c.Arguments, status)
+	}
 	g.lastKey = ""
 	g.repeats = 0
-	if failed {
-		row = "Failed: " + row
+	if c.Name == "web_search" {
+		row = searchRow
+		if g.webRows == nil {
+			g.webRows = make(map[int]bool)
+		}
+		g.webRows[len(g.rows)] = true
+	} else if c.Name == "read_file" && status == "interrupted" {
+		row = "Couldn't read " + file + " ✗"
+	} else if failed {
+		if c.Name != "monitor" {
+			row = "Failed: " + row
+		}
 		if c.Name == "read_file" || c.Name == "grep_files" || c.Name == "glob_files" {
 			result = workspace.FileFailureSummary(c.Name, result, args.Path)
 		}
@@ -145,6 +201,59 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	g.rows = append(g.rows, row)
 }
 
+func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, result string) {
+	g.command = commandAttempts{}
+	g.refused = refusedCommands{}
+	g.lastKey, g.repeats = "", 0
+	subject := statusLine(activity.Subject, 100)
+	label := strings.TrimSpace(activity.Verb + " " + subject)
+	if status == "completed" {
+		g.count(activity.Kind).n++
+		g.endingFailures = 0
+		if activity.Kind == "mcp" {
+			if g.mcpRows == nil {
+				g.mcpRows = make(map[string]mcpToolRow)
+			}
+			if row, ok := g.mcpRows[activity.Key]; ok {
+				row.calls++
+				g.mcpRows[activity.Key] = row
+				g.rows[row.index] = fmt.Sprintf("%s ×%d", label, row.calls)
+				return
+			}
+			g.mcpRows[activity.Key] = mcpToolRow{index: len(g.rows), calls: 1}
+		}
+	} else {
+		verb := "Failed"
+		switch status {
+		case "denied":
+			verb = "Denied"
+			g.deniedCalls++
+			g.endingFailures = 0
+		case "cancelled", "interrupted":
+			verb = "Cancelled"
+			g.cancelledCalls++
+			g.endingFailures = 0
+		default:
+			g.failedCalls++
+			g.endingFailures++
+		}
+		if activity.Kind == "mcp" {
+			verb = activity.Verb
+		}
+		if activity.Kind == "toolbox search" {
+			subject = "toolbox search " + subject
+		}
+		label = strings.TrimSpace(verb + " " + subject)
+		if reason := statusLine(result, 150); reason != "" {
+			label += " · " + g.palette.Paint("tool_stderr", reason)
+		}
+	}
+	if status == "cancelled" && activity.Kind == "mcp" {
+		g.cancellationNotices = append(g.cancellationNotices, "▪ "+label+cancellationFollowUp)
+	}
+	g.rows = append(g.rows, label)
+}
+
 func (g *toolGroup) count(name string) *toolCount {
 	if g.counts == nil {
 		g.counts = make(map[string]*toolCount)
@@ -160,17 +269,33 @@ func (g *toolGroup) count(name string) *toolCount {
 
 func (g toolGroup) header(collapsed bool) string {
 	if len(g.order) == 0 {
+		if len(g.rows) == 1 {
+			return "● " + g.rows[0] + "\n"
+		}
+		var states []string
+		if g.failedCalls > 0 {
+			states = append(states, recapCount(g.failedCalls, "call failed", "calls failed"))
+		}
+		if g.deniedCalls > 0 {
+			states = append(states, fmt.Sprintf("%d denied", g.deniedCalls))
+		}
+		if g.cancelledCalls > 0 {
+			states = append(states, fmt.Sprintf("%d cancelled", g.cancelledCalls))
+		}
+		if len(states) > 0 {
+			return "● " + strings.Join(states, " · ") + "\n"
+		}
 		return ""
 	}
 	names := []string{}
-	for _, name := range []string{"edit_file", "write_file", "shell", "read_file"} {
+	for _, name := range []string{"edit_file", "write_file", "shell", "mcp", "tool open", "skill open", "toolbox search", "read_file"} {
 		if g.counts[name] != nil {
 			names = append(names, name)
 		}
 	}
 	for _, name := range g.order {
 		switch name {
-		case "edit_file", "write_file", "shell", "read_file":
+		case "edit_file", "write_file", "shell", "mcp", "tool open", "skill open", "toolbox search", "read_file":
 		default:
 			names = append(names, name)
 		}
@@ -180,10 +305,16 @@ func (g toolGroup) header(collapsed bool) string {
 	var kinds []string
 	for _, name := range names {
 		n := g.counts[name].n
+		if name == "web_fetch" {
+			n -= g.fetchFailed
+			if n == 0 && len(names) > 1 {
+				continue
+			}
+		}
 		if r := g.exploration[name]; r != nil {
 			n += len(r.names) - r.calls
 		}
-		if name == "grep_files" || name == "glob_files" {
+		if name == "grep_files" || name == "glob_files" || name == "read_tool_result" {
 			name = "search"
 		}
 		if _, exists := amount[name]; !exists {
@@ -239,6 +370,30 @@ func (g toolGroup) header(collapsed bool) string {
 			} else if len(names) == 1 && c.first != "" {
 				part = "ran " + c.first
 			}
+		case "toolbox search":
+			part = "searched the toolbox"
+		case "tool open", "skill open":
+			noun, _, _ := strings.Cut(name, " ")
+			part = "opened a " + noun
+			if c.n > 1 {
+				part = "opened " + noun + "s"
+			}
+		case "mcp":
+			part = "used an MCP tool"
+			if c.n > 1 {
+				part = "used MCP tools"
+			}
+		case "web_search":
+			site := c.first
+			if c.different {
+				site = "the web"
+			}
+			part = "searched " + site
+			if c.n > 1 && len(names) == 1 {
+				part += fmt.Sprintf(" · %d queries", c.n)
+			}
+		case "web_fetch":
+			part = "read web pages"
 		case "list_files":
 			part = "listed files"
 		default:
@@ -248,10 +403,21 @@ func (g toolGroup) header(collapsed bool) string {
 	}
 	row := strings.Join(parts, ", ")
 	row = strings.ToUpper(row[:1]) + row[1:]
-	if g.failedRows > 0 {
+	if g.fetchDenied > 0 {
+		row += fmt.Sprintf(" · %d denied", g.fetchDenied)
+	} else if g.failedRows > g.fetchFailed || len(g.order) == 1 && g.fetchFailed > 0 {
 		row += " ✗"
 	} else if g.ran && !g.hasRunningJob() {
 		row += " ✓"
+	}
+	if collapsed && g.endingFailures > 0 {
+		row += fmt.Sprintf(" · %d failed", g.endingFailures)
+	}
+	if g.deniedCalls > 0 {
+		row += fmt.Sprintf(" · %d denied", g.deniedCalls)
+	}
+	if g.cancelledCalls > 0 {
+		row += fmt.Sprintf(" · %d cancelled", g.cancelledCalls)
 	}
 	return "● " + row + "\n"
 }
@@ -286,8 +452,34 @@ func commandDiagnostic(output string) string {
 	return fallback
 }
 
+func monitorRow(arguments, status string) string {
+	var args struct{ Action, Command, ID string }
+	_ = json.Unmarshal([]byte(arguments), &args)
+	var active, completed, failed, subject string
+	switch args.Action {
+	case "start":
+		active, completed, failed, subject = "Starting monitor", "Started monitor", "Couldn't start monitor", args.Command
+	case "stop":
+		active, completed, failed, subject = "Stopping monitor", "Stopped monitor", "Couldn't stop monitor", args.ID
+	case "list":
+		active, completed, failed = "Listing monitors", "Listed monitors", "Couldn't list monitors"
+	default:
+		active, completed, failed = "Running monitor", "Used monitor", "Couldn't run monitor"
+	}
+	label := failed
+	switch status {
+	case "started":
+		label = active
+	case "completed":
+		label = completed
+	}
+	return strings.TrimSpace(label + " " + statusLine(subject, 100))
+}
+
 func toolRowLabel(name, file, pattern, query string, e *session.EditSummary) string {
 	switch name {
+	case "vision":
+		return "Inspected images"
 	case "read_file":
 		return "Read " + file
 	case "edit_file", "write_file":
@@ -328,17 +520,36 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 	if !t.raw {
 		return false
 	}
-	switch c.Name {
-	case "shell":
+	if _, ok := workspace.DescribeToolboxActivity(c, "started", ""); ok {
 		return true
-	case "read_file", "edit_file", "write_file", "search", "grep_files", "glob_files", "list_files":
+	}
+	switch c.Name {
+	case "subagent":
+		return subagentMessageTarget(c) != ""
+	case "read_tool_result":
+		if reopenedID(c) != "" {
+			return true
+		}
+		_, q := t.savedWebQuery(c)
+		return q != ""
+	case "shell", "monitor":
+		return true
+	case "web_fetch", "web_search", "read_file", "edit_file", "write_file", "search", "grep_files", "glob_files", "list_files":
 		return true
 	}
 	return false
 }
 
 func (g toolGroup) text(collapsed bool) string {
-	if len(g.rows) == 0 || collapsed && (len(g.rows) != 1 || len(g.jobs) == 0 && g.command.runs < 2 && !g.command.corrected) {
+	text := g.rowText(collapsed)
+	if len(g.cancellationNotices) > 0 {
+		text += "\n" + strings.Join(g.cancellationNotices, "\n\n") + "\n"
+	}
+	return text
+}
+
+func (g toolGroup) rowText(collapsed bool) string {
+	if len(g.rows) == 0 || collapsed && (len(g.rows) != 1 || g.counts["read_tool_result"] == nil && len(g.jobs) == 0 && g.command.runs < 2 && !g.command.corrected) {
 		return g.header(collapsed)
 	}
 	if len(g.rows) == 1 {
@@ -362,25 +573,98 @@ func (g toolGroup) text(collapsed bool) string {
 		if i == len(g.rows)-1 {
 			branch = "└ "
 		}
+		if c := g.counts["web_search"]; c != nil && len(g.order) == 1 && !c.different {
+			row = strings.TrimPrefix(row, "Searched "+c.first+" for ")
+		}
 		out.WriteString(branch + row + "\n")
 	}
 	return out.String()
 }
 
+func (g *toolGroup) addReopened(row, status string) {
+	g.command = commandAttempts{}
+	g.refused = refusedCommands{}
+	g.lastKey, g.repeats = "", 0
+	if status == "completed" {
+		g.endingFailures = 0
+		g.count("read_tool_result").n++
+		g.reopenedCalls++
+		if g.reopenedCalls > 1 {
+			g.rows[len(g.rows)-1] = ReopenedGroupRow(g.reopenedCalls, false)
+			return
+		}
+	} else {
+		g.reopenedCalls = 0
+		if status == "cancelled" {
+			g.endingFailures = 0
+			g.cancelledCalls++
+			g.cancellationNotices = append(g.cancellationNotices, "▪ "+row+cancellationFollowUp)
+		} else {
+			g.failedCalls++
+			g.endingFailures++
+		}
+	}
+	g.rows = append(g.rows, row)
+}
+
+// Publish a running call in its existing row. Its completed predecessor still
+// owns the saved row until the new call has a result.
+func (t *Terminal) previewRow(index int, text string) {
+	saved := t.group.rows[index]
+	t.group.rows[index] = text
+	t.publishGroupLocked()
+	t.group.rows[index] = saved
+	t.group.previewingRow = true
+	t.progress.phase = ""
+}
+
 func (t *Terminal) observeTool(c model.Call, target, status, result string, edit *session.EditSummary, live bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.group.previewingRow {
+		t.group.previewingRow = false
+		if status == "deferred" && !t.viewerOpen {
+			t.publishGroupLocked()
+		}
+	}
+	if status == "deferred" {
+		if live && t.raw && !t.collapseTools {
+			t.progress.phase = ""
+			t.paintTurnProgressLocked()
+		}
+		return
+	}
 	if c.Name == "ask_user_question" {
 		t.flushGroupLocked()
 		return
 	}
+	handle, query := t.savedWebQuery(c)
 	if status == "started" {
 		if live && t.raw && !t.collapseTools {
 			var args struct{ Path string }
 			_ = json.Unmarshal([]byte(c.Arguments), &args)
-			if c.Name == "shell" {
+			if id := reopenedID(c); id != "" {
+				t.progress.phase = ReopenedRow(id, status, nil)
+				if n := t.group.reopenedCalls; n > 0 && !t.viewerOpen {
+					t.previewRow(len(t.group.rows)-1, ReopenedGroupRow(n+1, true))
+				}
+			} else if query != "" {
+				t.progress.phase = "Searching web results for " + query
+			} else if c.Name == "shell" {
 				sh := shellRunForDisplay(c.Arguments)
 				t.progress.phase = t.group.shellActivity(sh)
+			} else if activity, ok := workspace.DescribeToolboxActivity(c, "started", ""); ok {
+				t.progress.phase = strings.TrimSpace(activity.Verb + " " + statusLine(activity.Subject, 100))
+				if row, ok := t.group.mcpRows[activity.Key]; activity.Kind == "mcp" && ok && !t.viewerOpen {
+					t.previewRow(row.index, fmt.Sprintf("%s ×%d", t.progress.phase, row.calls+1))
+				}
+			} else if c.Name == "monitor" {
+				t.progress.phase = monitorRow(c.Arguments, status)
+			} else if c.Name == "web_search" {
+				_, t.progress.phase = webSearchLabel(c, status)
+			} else if c.Name == "web_fetch" {
+				host, page := fetchPage(c.Arguments)
+				t.progress.phase = fetchRow(host, page, status)
 			} else {
 				t.progress.phase = "Running " + statusLine(c.Name+" "+args.Path, 100)
 			}
@@ -388,11 +672,43 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		}
 		return
 	}
-	t.group.linkFiles = t.raw && (live || t.Agent.Session.InOriginalWorkspace(t.Repo))
+	var archiveRow string
+	if id := reopenedID(c); id != "" {
+		if row := ReopenedRow(id, status, t.Agent.Session.OpenedToolRecord(c.ID)); row != "" {
+			if t.raw {
+				archiveRow = row
+			} else {
+				t.printWithLayoutLocked(clean(row)+"\n", nil)
+				if status != "completed" {
+					t.printWithLayoutLocked(clean(result)+"\n", nil)
+				}
+				return
+			}
+		}
+	}
+	if archiveRow == "" {
+		t.group.reopenedCalls = 0
+	}
+	if name := subagentMessageTarget(c); name != "" && status == "completed" {
+		t.printWithLayoutLocked(clean(subagentMessageRow(name, result, t.Agent.Session.SubagentStarted(c.ID)))+"\n", nil)
+		return
+	}
+	t.group.linkFiles = t.raw && (live || t.Agent.Session.InOriginalWorkspace(t.launchDirectory()))
 	if t.themePalette != nil {
 		t.group.palette = *t.themePalette
 	}
-	t.group.add(c, target, status, result, edit)
+	if archiveRow != "" {
+		t.group.addReopened(archiveRow, status)
+	} else if query != "" && status == "completed" {
+		t.group.command = commandAttempts{}
+		t.group.refused = refusedCommands{}
+		t.group.lastKey, t.group.repeats = "", 0
+		t.group.endingFailures = 0
+		t.group.count("search").n++
+		t.group.explore(handle, "Searched web results for", query, query, "")
+	} else {
+		t.group.add(c, target, status, result, edit)
+	}
 	if live && t.raw && !t.collapseTools && !t.viewerOpen {
 		t.publishGroupLocked()
 	}
@@ -403,6 +719,9 @@ func (t *Terminal) publishGroupLocked() {
 	var render func(int) string
 	if !t.collapseTools {
 		render = t.group.explorationLayout(row)
+		if len(t.group.webRows) > 0 || t.group.counts["web_fetch"] != nil {
+			render = t.group.webLayout(row, render)
+		}
 		if render != nil {
 			row = render(t.display.width)
 		}

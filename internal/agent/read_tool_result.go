@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,72 +9,21 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/workspace"
 )
 
-type resultSelector struct {
-	Search json.RawMessage `json:"search"`
-	Handle string
-	Query  string
-	Start  *uint64 `json:"start_byte"`
-	Count  *uint64 `json:"byte_count"`
-}
+type resultSelector workspace.ResultSelector
 
-func (a *Agent) readToolResult(ctx context.Context, call model.Call) error {
-	var args map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
-		return a.recordSkipped(call, "invalid", "expected an object for read_tool_result")
-	}
-	raw := []byte(call.Arguments)
-	if nested, ok := args["request"]; ok {
-		raw = nested
-	}
-	var req resultSelector
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil {
-		return a.recordSkipped(call, "invalid", err.Error())
-	}
-	req.Handle = strings.TrimSpace(req.Handle)
-	if strings.HasPrefix(req.Handle, "image-result-") && !strings.HasSuffix(req.Handle, ".txt") {
-		req.Handle += ".txt"
-	}
-	var phrases []string
-	if req.Search != nil {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			return a.recordSkipped(call, "invalid", err.Error())
-		}
-		if h := fields["handle"]; h != nil && string(h) != "null" {
-			return a.recordSkipped(call, "invalid", "search takes no handle; use query to find text inside one handle")
-		}
-		var phrase string
-		if json.Unmarshal(req.Search, &phrase) == nil {
-			phrases = []string{phrase}
-		} else if json.Unmarshal(req.Search, &phrases) != nil {
-			phrases = nil
-		}
-		valid := len(phrases) >= 1 && len(phrases) <= 3
-		for _, p := range phrases {
-			if strings.TrimSpace(p) == "" {
-				valid = false
-			}
-		}
-		if !valid {
-			return a.recordSkipped(call, "invalid", "search requires one to three nonempty strings")
-		}
-	} else if req.Handle == "" || (req.Start != nil && *req.Start == 0) || (req.Count != nil && *req.Count == 0) {
-		return a.recordSkipped(call, "invalid", "read_tool_result requires a handle and positive byte positions")
-	}
-	if err := a.Session.Start(call, "Read previously available session output"); err != nil {
-		return err
-	}
+func (a *Agent) readToolResult(ctx context.Context, action *workspace.Action, lifecycle *toolHooks) error {
+	call := action.Call
+	req := resultSelector(*action.ResultRead)
 	var text string
 	var err error
 	var imageHandle string
-	if phrases != nil {
-		text, err = a.Session.SearchArchive(phrases)
+	var opened *session.OpenedRecord
+	if req.Phrases != nil {
+		text, err = a.Session.SearchArchive(req.Phrases)
 	} else if strings.HasPrefix(req.Handle, "image-result-") {
 		if req.Query != "" || req.Start != nil && *req.Start != 1 {
 			err = errors.New("Stored images are read as complete images. Use the handle without a query or byte offset.")
@@ -93,6 +41,7 @@ func (a *Agent) readToolResult(ctx context.Context, call model.Call) error {
 	} else {
 		text, err = a.Session.ToolResult(req.Handle)
 		if err == nil {
+			opened = session.DescribeOpenedRecord(req.Handle, text)
 			text, err = req.render(text)
 		}
 	}
@@ -101,11 +50,7 @@ func (a *Agent) readToolResult(ctx context.Context, call model.Call) error {
 		status = "error"
 		text = err.Error()
 	}
-	if imageHandle != "" {
-		err = a.Session.FinishImageRecall(call.ID, text, imageHandle)
-	} else {
-		err = a.Session.Finish(call.ID, status, text, nil)
-	}
+	text, err = lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: text, ImageHandle: imageHandle, OpenedRecord: opened})
 	if err != nil {
 		return err
 	}

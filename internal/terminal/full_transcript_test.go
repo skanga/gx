@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"gx/internal/agent"
 	"gx/internal/model"
+	"gx/internal/monitor"
 	"gx/internal/session"
 	"gx/internal/syntax"
 )
@@ -164,5 +166,54 @@ func TestToolResultColorsOnPrintAndRepaint(t *testing.T) {
 	term.themePalette = &light
 	if got := term.display.entries[1].render(8); got != "\x1b[31mone\x1b[39m\n\x1b[31m�[2Jtwo\x1b[39m\n" {
 		t.Fatalf("repaint = %q", got)
+	}
+}
+
+func TestFullTranscriptCancelledShell(t *testing.T) {
+	call := model.Call{ID: "run", Name: "shell", Arguments: `{"command":"./z.sh"}`}
+	messages := []model.Message{
+		{Role: "assistant", Calls: []model.Call{call}},
+		{Role: "tool", ToolCallID: call.ID, ToolFailed: true, Content: "context canceled"},
+	}
+	op := session.Operation{Call: call, Result: messages[1].Content, Status: "cancelled"}
+	entries := transcriptEntries(messages, []session.Operation{op})
+	if len(entries) != 1 || entries[0].text != "Cancelled ./z.sh" {
+		t.Fatal(entries)
+	}
+	op.Status = "uncertain"
+	entries = transcriptEntries(messages, []session.Operation{op})
+	if len(entries) != 2 || !strings.Contains(entries[0].text, call.Arguments) || !strings.Contains(entries[1].text, "uncertain") {
+		t.Fatal(entries)
+	}
+}
+
+func TestMonitorTranscriptRetainsAuthorAndMultilineBody(t *testing.T) {
+	frame := monitor.Header + `{"agent":"ci","source":"monitor","child_id":"shell-1","message":"build ok\nlint ok"}` + "\n"
+	s := session.NewEphemeral(t.TempDir())
+	if err := s.BeginTurn(model.Message{Role: "user", ChildMail: true, Content: frame}, "", false); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	term := Terminal{Agent: &agent.Agent{Session: s}, Out: &out}
+	term.transcript()
+	if got := out.String(); !strings.HasPrefix(got, "from ci · build ok lint ok\n") {
+		t.Fatalf("compact replay: %q", got)
+	}
+	for _, role := range []string{"user", "steering"} {
+		m := model.Message{Role: role, ChildMail: true, Content: frame}
+		rows := transcriptEntries([]model.Message{m}, nil)[0].wrap(80, true)
+		if got := strings.Join(rows, "\n"); got != "from ci\nbuild ok\nlint ok" {
+			t.Fatal(got)
+		}
+		m.ChildMail = false
+		if entry := transcriptInputEntry(m); entry.text != frame || entry.userPrefix != role+"> " {
+			t.Fatal(entry)
+		}
+	}
+	for _, field := range []string{"agent", "outcome", "output", "message"} {
+		m := model.Message{ChildMail: true, Content: monitor.Header + `{"` + field + `":[27,91,50,74]}`}
+		if _, _, ok := monitorMessage(m); ok {
+			t.Fatal(field)
+		}
 	}
 }

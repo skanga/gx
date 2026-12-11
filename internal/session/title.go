@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -39,8 +40,80 @@ func (s *Session) CanGenerateTitle() bool {
 	return len(s.state.Messages) == 0 && s.state.Title == ""
 }
 
-// InstallGeneratedTitle preserves a title pinned while the request was running.
-func (s *Session) InstallGeneratedTitle(raw string) error {
+type TitleGeneration struct {
+	Status    string `json:"status"`
+	Session   string `json:"session,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	ElapsedMS *int64 `json:"elapsed_ms,omitempty"`
+	started   time.Time
+}
+
+type TitleReport struct {
+	Setting    bool            `json:"setting"`
+	Title      string          `json:"title,omitempty"`
+	Generation TitleGeneration `json:"generation"`
+}
+
+func (s *Session) TitleReport(enabled bool) TitleReport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := s.titleGeneration
+	switch g.Status {
+	case "":
+		g.Status = "none"
+	case "running":
+		ms := time.Since(g.started).Milliseconds()
+		g.ElapsedMS = &ms
+	}
+	return TitleReport{Setting: enabled, Title: s.state.Title, Generation: g}
+}
+
+func (s *Session) BeginTitleGeneration(model string, cancel context.CancelFunc, done <-chan struct{}) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing || s.titleGeneration.Status != "" {
+		return false
+	}
+	s.titleCancel, s.titleDone = cancel, done
+	s.titleGeneration = TitleGeneration{Status: "running", Session: s.id, Model: model, started: time.Now()}
+	return true
+}
+
+// FinishTitleGeneration records only a classified failure. Provider response
+// bodies and transport error messages can contain private request details.
+func (s *Session) FinishTitleGeneration(raw, reason, detail string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.titleCancel, s.titleDone = nil, nil
+	g := &s.titleGeneration
+	ms := time.Since(g.started).Milliseconds()
+	g.ElapsedMS = &ms
+	if reason != "" {
+		g.Status, g.Reason, g.Detail = "failed", reason, detail
+		return
+	}
+	title := sanitizeGeneratedTitle(raw)
+	switch {
+	case raw == "":
+		g.Status, g.Reason = "failed", "empty_content"
+	case title == "":
+		g.Status, g.Reason = "failed", "unsanitizable"
+	case s.closing:
+		g.Status, g.Reason = "dropped", "no_active_session"
+	case s.state.Title != "":
+		g.Status, g.Reason = "dropped", "user_title_present"
+	default:
+		if err := s.saveTitle(title); err != nil {
+			g.Status, g.Reason = "dropped", "install_failed"
+		} else {
+			g.Status = "installed"
+		}
+	}
+}
+
+func sanitizeGeneratedTitle(raw string) string {
 	line, _, _ := strings.Cut(raw, "\n")
 	title := strings.Trim(line, " \t\r\"'`")
 	if len(title) > 60 {
@@ -50,21 +123,16 @@ func (s *Session) InstallGeneratedTitle(raw string) error {
 		}
 		title = title[:end]
 	}
+	if !utf8.ValidString(title) {
+		return ""
+	}
 	title = strings.Trim(strings.Map(func(r rune) rune {
 		if r < 32 || r == 127 {
 			return -1
 		}
 		return r
 	}, title), " \t\"'`")
-	if title == "" || !utf8.ValidString(line) {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.Title != "" {
-		return nil
-	}
-	return s.saveTitle(title)
+	return title
 }
 
 func (s *Session) saveTitle(title string) error {
@@ -85,15 +153,40 @@ func (s *Session) saveTitle(title string) error {
 
 // CurrentTitle returns a pinned or derived chat title once one is available.
 func (s *Session) CurrentTitle() string {
+	title, _ := s.TitleAndPendingGeneration()
+	return title
+}
+
+// TitleAndPendingGeneration lets an idle terminal wake when the current title
+// request finishes. Read both under one lock to avoid missing its completion.
+func (s *Session) TitleAndPendingGeneration() (string, <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.Title != "" {
-		return s.state.Title
+	return s.state.currentTitle(), s.titleDone
+}
+
+// DisplayMetadata reads the title and its saved timestamp from one snapshot.
+func (s *Session) DisplayMetadata() (string, time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	title := s.state.currentTitle()
+	if title == "" {
+		title = "Untitled session"
 	}
-	d := s.state.Summary
-	if d == nil && len(s.state.Messages) > 0 {
+	if s.state.ActiveAt == 0 {
+		return title, time.Now()
+	}
+	return title, time.Unix(0, s.state.ActiveAt)
+}
+
+func (state *snapshot) currentTitle() string {
+	if state.Title != "" {
+		return state.Title
+	}
+	d := state.Summary
+	if d == nil && len(state.Messages) > 0 {
 		// Older snapshots have a transcript but no display summary.
-		d = summarize(s.state, 0)
+		d = summarize(*state, 0)
 	}
 	if d == nil || d.Preview == nil && d.Title == "Untitled session" {
 		return ""

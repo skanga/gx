@@ -192,3 +192,70 @@ func TestExplorationPatternsAndFolders(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestToolboxFailureInMixedGroup(t *testing.T) {
+	var g toolGroup
+	call := model.Call{Name: "toolbox", Arguments: `{"open":"format","kind":"tool"}`}
+	g.add(call, "", "completed", "<skill_content name=\"format\">", nil)
+	g.add(model.Call{Name: "mcp_example_format"}, "", "error", "Invalid input", nil)
+	if got := g.text(false); got != "● Opened a tool\n├ Opened format\n└ Couldn't use Example to format\n" {
+		t.Fatal(got)
+	}
+	if got := g.text(true); got != "● Opened a tool · 1 failed\n" {
+		t.Fatal(got)
+	}
+	g.add(call, "", "completed", "", nil)
+	if got := g.text(true); got != "● Opened tools\n" {
+		t.Fatal(got)
+	}
+}
+
+func TestDeniedToolboxCallsPreserveReason(t *testing.T) {
+	var g toolGroup
+	open := model.Call{Name: "toolbox", Arguments: `{"open":"format","kind":"tool"}`}
+	g.add(open, "", "denied", "approval declined", nil)
+	if got := g.text(true); !strings.Contains(got, "Denied format") {
+		t.Fatal(got)
+	}
+	g.add(model.Call{Name: "mcp_example_format"}, "", "cancelled", "", nil)
+	if got := g.header(true); got != "● 1 denied · 1 cancelled\n" {
+		t.Fatal(got)
+	}
+	g.add(open, "", "completed", "", nil)
+	if got := g.header(true); got != "● Opened a tool · 1 denied · 1 cancelled\n" {
+		t.Fatal(got)
+	}
+}
+
+func TestRepeatedMCPCallsKeepTheirFirstRow(t *testing.T) {
+	var g toolGroup
+	slack := model.Call{Name: "mcp_slack_read_thread", MCPServer: "slack", MCPTool: "read_thread"}
+	notes := model.Call{Name: "mcp_notes_read_thread", MCPServer: "notes", MCPTool: "read_thread"}
+	g.add(slack, "", "completed", "", nil)
+	g.add(notes, "", "completed", "", nil)
+	g.add(slack, "", "error", "rate limited", nil)
+	for i := 0; i < 3; i++ {
+		g.add(slack, "", "completed", "", nil)
+	}
+	want := "● Used MCP tools\n├ Used Slack to read thread ×4\n├ Used Notes to read thread\n└ Couldn't use Slack to read thread\n"
+	if got := g.text(false); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestCancellationNoticesFollowMixedToolRows(t *testing.T) {
+	var g toolGroup
+	shell := model.Call{Name: "shell", Arguments: `{"command":"sleep 30"}`}
+	echo := model.Call{Name: "mcp_fixture_echo"}
+	g.add(shell, "", "cancelled", "context canceled", nil)
+	g.add(echo, "", "cancelled", "context canceled", nil)
+	g.add(shell, "", "cancelled", "context canceled", nil)
+
+	const notices = "\n\n▪ Cancelled · What can gx do differently?\n\n▪ Cancelled using Fixture to echo · What can gx do differently?\n\n▪ Cancelled · What can gx do differently?\n"
+	for _, collapsed := range []bool{false, true} {
+		got := g.text(collapsed)
+		if !strings.HasSuffix(got, notices) {
+			t.Errorf("collapsed=%t: %q", collapsed, got)
+		}
+	}
+}

@@ -8,12 +8,29 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"syscall"
 	"time"
 
 	"gx/internal/model"
+	"gx/internal/netdiag"
 )
+
+var errProviderConnection = errors.New("provider connection failed")
+
+// TransportError carries a stable code and a local diagnostic. A transport's original error
+// can include the full URL, request headers, or credential helper output.
+type TransportError struct {
+	Code    string
+	message string
+}
+
+var ErrUnexpectedSocket = TransportError{"Unexpected", "unexpected"}
+
+func (e TransportError) ProviderErrorCode() string { return e.Code }
+func (e TransportError) Error() string             { return e.message }
+func (e TransportError) Unwrap() error             { return errProviderConnection }
 
 func connectionFailure(err error) error {
 	var timed *phaseTimeout
@@ -24,19 +41,66 @@ func connectionFailure(err error) error {
 		}
 		return &model.RetryFailure{Cause: "dropped", Label: label, Err: timed}
 	}
-	failure := errors.New("provider connection failed")
 	var dns *net.DNSError
-	if errors.As(err, &dns) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENETDOWN) || errors.Is(err, syscall.EADDRNOTAVAIL) {
-		return &model.RetryFailure{Cause: "offline", Label: "Offline", Err: failure}
+	var code TransportError
+	switch {
+	case errors.As(err, &dns):
+		code = TransportError{"NameServerFailure", "DNS lookup failed"}
+		if dns.IsNotFound {
+			code = TransportError{"UnknownHostName", "cannot resolve host"}
+		}
+	case errors.Is(err, syscall.ENETUNREACH):
+		code = TransportError{"NetworkUnreachable", "network unreachable"}
+	case errors.Is(err, syscall.EHOSTUNREACH):
+		code = TransportError{"HostUnreachable", "host unreachable"}
+	case errors.Is(err, syscall.ECONNREFUSED):
+		code = TransportError{"ConnectionRefused", "connection refused"}
+	case errors.Is(err, syscall.ENETDOWN):
+		code = TransportError{"NetworkDown", "network is down"}
+	case errors.Is(err, syscall.EADDRNOTAVAIL):
+		code = TransportError{"AddressUnavailable", "address unavailable"}
+	}
+	if code.Code != "" {
+		return &model.RetryFailure{Cause: "offline", Label: "Offline", Err: code}
+	}
+	var op *os.SyscallError
+	if errors.As(err, &op) && (errors.Is(op, syscall.EPERM) || errors.Is(op, syscall.EACCES)) {
+		switch op.Syscall {
+		case "socket":
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			number, name := syscall.EPERM, "EPERM"
+			if errors.Is(op, syscall.EACCES) {
+				number, name = syscall.EACCES, "EACCES"
+			}
+			netdiag.Process.RecordOSError(netdiag.OSError{At: now, AtMS: now.UnixMilli(), Call: "connect", Errno: int(number), Name: name})
+			return &model.RetryFailure{Cause: "dropped", Label: "Connection lost", Err: ErrUnexpectedSocket}
+		case "connect":
+			return TransportError{"AccessDenied", "access denied"}
+		}
 	}
 	var ne net.Error
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.As(err, &ne) && ne.Timeout() {
-		return &model.RetryFailure{Cause: "dropped", Label: "Connection lost", Err: failure}
+	switch {
+	case errors.Is(err, syscall.ECONNRESET):
+		code = TransportError{"ConnectionResetByPeer", "connection reset"}
+	case errors.Is(err, syscall.EPIPE):
+		code = TransportError{"BrokenPipe", "broken pipe"}
+	case errors.As(err, &ne) && ne.Timeout():
+		code = TransportError{"ConnectionTimedOut", "connection timed out"}
 	}
-	return failure
+	if code.Code != "" {
+		return &model.RetryFailure{Cause: "dropped", Label: "Connection lost", Err: code}
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return &model.RetryFailure{Cause: "dropped", Label: "Connection lost", Err: errProviderConnection}
+	}
+	return errProviderConnection
 }
 
 func streamReadFailure(err error) error {
+	var frame StreamDecodeError
+	if errors.As(err, &frame) {
+		return err
+	}
 	var retry *model.RetryFailure
 	if errors.As(connectionFailure(err), &retry) {
 		return retry
@@ -84,10 +148,52 @@ func rateLimitFailure(err error) *model.RetryFailure {
 }
 
 type httpFailure struct {
-	status int
-	quota  bool
-	detail string
+	updatesRefused bool
+	status         int
+	quota          bool
+	detail         string
 }
+
+type gatewayRequestRejected struct {
+	httpFailure
+	reason string
+}
+
+func (e gatewayRequestRejected) Error() string {
+	base := e.httpFailure.Error()
+	if e.detail == "" && e.reason != "" {
+		return base + ": " + e.reason
+	}
+	return base
+}
+
+func (e gatewayRequestRejected) RecoveryNotice() string {
+	if e.reason != "" {
+		return e.reason
+	}
+	return e.Error()
+}
+
+func (gatewayRequestRejected) Unwrap() error { return model.ErrRequestRejected }
+
+// SignInExpired carries an opaque credential fingerprint for comparing
+// a saved login after restart. The access token stays in the credential store.
+type SignInExpired struct {
+	httpFailure
+	Account     string
+	Fingerprint string
+	Provider    string
+	cause       error
+}
+
+func (e *SignInExpired) Unwrap() error { return e.cause }
+
+type gatewayCreditFailure struct{ httpFailure }
+
+func (gatewayCreditFailure) Unwrap() error       { return model.ErrOutOfCredits }
+func (gatewayCreditFailure) FailureKind() string { return "quota_exhausted" }
+
+func (e httpFailure) HTTPStatus() int { return e.status }
 
 func (e httpFailure) Error() string {
 	if e.detail != "" {

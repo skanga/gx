@@ -1,16 +1,18 @@
 package terminal
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/charmbracelet/x/term"
-
+	"gx/internal/localtime"
 	"gx/internal/model"
+	"gx/internal/monitor"
 	"gx/internal/session"
 	"gx/internal/syntax"
+	"gx/internal/workspace"
 )
 
 func callDuration(ms int64) string {
@@ -31,14 +33,10 @@ func tokenCount(n int64) string {
 	return digits
 }
 
-const lastTimestamp = 253402300799999 // End of year 9999 UTC.
-
 func transcriptClock(atMS, previousMS int64) string {
-	if atMS > 0 && atMS <= lastTimestamp {
-		at := time.UnixMilli(atMS).Local()
+	if at, ok := localtime.Read(atMS); ok && atMS > 0 {
 		layout := "15:04:05"
-		if previousMS > 0 && previousMS <= lastTimestamp {
-			before := time.UnixMilli(previousMS).Local()
+		if before, ok := localtime.Read(previousMS); ok && previousMS > 0 {
 			if before.Year() != at.Year() || before.YearDay() != at.YearDay() {
 				layout = "Jan 2 15:04:05"
 			}
@@ -132,14 +130,20 @@ func callLine(r model.CallRecord, previousMS int64) string {
 }
 
 type transcriptEntry struct {
-	slot      string
-	text      string
-	assistant bool
-	metadata  bool
+	skillSpans []model.SkillSpan
+	userPrefix string
+	slot       string
+	text       string
+	assistant  bool
+	metadata   bool
+}
+
+func (e transcriptEntry) equal(other transcriptEntry) bool {
+	return e.text == other.text && e.userPrefix == other.userPrefix && e.slot == other.slot && e.assistant == other.assistant && e.metadata == other.metadata && slices.Equal(e.skillSpans, other.skillSpans)
 }
 
 func (e transcriptEntry) wrap(width int, complete bool) []string {
-	text := clean(e.text)
+	text := e.userPrefix + clean(e.text)
 	if e.assistant {
 		var out strings.Builder
 		md := NewMarkdownStream(&out, false, syntax.Palette{}, func() int { return width })
@@ -170,12 +174,129 @@ func (e transcriptEntry) wrap(width int, complete bool) []string {
 	return rows
 }
 
+func subagentMessageTarget(call model.Call) string {
+	if call.Name != "subagent" {
+		return ""
+	}
+	type request struct{ Action, Agent string }
+	var args struct {
+		request
+		Request *request
+	}
+	if json.Unmarshal([]byte(call.Arguments), &args) != nil {
+		return ""
+	}
+	if args.Request != nil {
+		args.request = *args.Request
+	}
+	if args.Action != "message" {
+		return ""
+	}
+	return args.Agent
+}
+
+func subagentMessageRow(target, result string, started bool) string {
+	// Older fx sessions record creation only in receipts that include new-child context.
+	if started || strings.Contains(result, "starts with no history") {
+		return "Started " + target
+	}
+	var receipt struct{ Delivery string }
+	if json.Unmarshal([]byte(result), &receipt) == nil {
+		switch receipt.Delivery {
+		case "queued", "applied":
+			return "Sent feedback to " + target
+		case "not_applied":
+			return "Feedback to " + target + " not applied"
+		}
+	}
+	return "Messaged " + target
+}
+
+func cancelledFXRow(op session.Operation) string {
+	if op.Status != "cancelled" || op.Legacy == nil {
+		return ""
+	}
+	name, args := op.Call.Name, op.Call.Arguments
+	if name == "toolbox" {
+		var nested struct {
+			Run       string
+			Arguments json.RawMessage
+		}
+		if json.Unmarshal([]byte(args), &nested) == nil {
+			name, args = nested.Run, string(nested.Arguments)
+		}
+	}
+	if op.Legacy.CancelledCommand {
+		row := "Cancelled command"
+		if cmd := shellRunForDisplay(args).Command; cmd != "" {
+			row = "Cancelled " + cmd
+		}
+		if op.Legacy.ReplayFile != "" {
+			row += "\nCaptured output: " + op.Legacy.Replay
+		}
+		return row
+	}
+	if name == "shell" || name == "run_command" || name == "ask_user_question" {
+		return cancelledCommandNotice
+	}
+	if op.Legacy.CancelledWait {
+		if op.Legacy.WaitedFor != "" {
+			return "Cancelled wait for " + op.Legacy.WaitedFor
+		}
+		return "Cancelled wait"
+	}
+	return ""
+}
+
+func restoredInterruptionNotice(messages []model.Message, i int, op session.Operation) string {
+	m := messages[i]
+	if (m.TurnSummary != nil && m.TurnSummary.CancellationOrigin == "compaction") ||
+		(i+1 < len(messages) && messages[i+1].Role == "steering") {
+		return ""
+	}
+	if m.TranscriptInterruption == "Failed" {
+		return "▪ Failed"
+	}
+	if m.TranscriptInterruption == "Cancelled" {
+		if op.Status == "cancelled" || op.InterruptedBeforeResult() {
+			return ""
+		}
+		return cancelledCommandNotice
+	}
+	if m.InterruptedReply != "" {
+		return "[interrupted]"
+	}
+	return ""
+}
+
+func interruptedToolDetail(op session.Operation, interrupted bool) string {
+	if interrupted {
+		if row := cancelledFXRow(op); row != "" {
+			return row
+		}
+	}
+	if op.Call.Name == "shell" && op.Status == "cancelled" && op.Legacy == nil {
+		run := shellRunForDisplay(op.Call.Arguments)
+		var result struct {
+			State, Output string
+			FullOutput    string `json:"full_output_handle"`
+			ReplayError   string `json:"replay_error"`
+		}
+		_ = json.Unmarshal([]byte(op.Result), &result)
+		if cancelledShellRun(run, op.Status, op.Result, result.State) {
+			return "Cancelled " + run.Command + cancelledOutputDetail(result.Output, result.FullOutput, result.ReplayError)
+		}
+	}
+	return ""
+}
+
 func transcriptEntries(messages []model.Message, operations []session.Operation) []transcriptEntry {
 	var entries []transcriptEntry
 	add := func(s string) { entries = append(entries, transcriptEntry{text: s}) }
 	assistant := func(text string) { entries = append(entries, transcriptEntry{text: text, assistant: true}) }
 	ops := make(map[string]session.Operation, len(operations))
 	for _, op := range operations {
+		op.Call = workspace.CarriedTool(op.Call)
 		ops[op.Call.ID] = op
 	}
 	var records []model.CallRecord
@@ -209,26 +330,52 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 			assistant(text)
 		}
 	}
+	addInput := func(m model.Message) {
+		entries = append(entries, transcriptInputEntry(m))
+		if report := m.SkillLoad; report != nil {
+			add(report.Summary)
+			if report.Details != "" {
+				add(strings.TrimSuffix(report.Details, "\n"))
+			}
+		}
+	}
 	for i, m := range messages {
 		switch m.Role {
 		case "user":
 			flush("", false)
 			steps, steering, records = 0, 0, m.ModelCalls
-			add("user> " + m.Content)
+			addInput(m)
 		case "steering":
 			flush("", false)
 			steering++
-			add("steering> " + m.Content)
-		case "assistant", model.SummaryRequestRole:
+			addInput(m)
+		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {
-				add("[" + call.Name + "] " + call.Arguments)
+				if interruptedToolDetail(ops[call.ID], m.InterruptedTool) == "" {
+					add("[" + call.Name + "] " + call.Arguments)
+				}
 			}
 			if len(m.Calls) > 0 {
 				steps++
 			}
 		case "tool":
 			op := ops[m.ToolCallID]
+			if row := interruptedToolDetail(op, m.InterruptedTool); row != "" {
+				add(row)
+				break
+			}
+			if target := subagentMessageTarget(op.Call); target != "" && op.Status == "completed" {
+				add(subagentMessageRow(target, m.Content, op.SubagentStarted))
+			}
+			if id := reopenedID(op.Call); id != "" {
+				if row := ReopenedRow(id, op.Status, op.OpenedRecord); row != "" {
+					add(row + " (" + id + ")")
+				}
+			}
+			if op.DisplayError != "" {
+				m.Content = op.DisplayError
+			}
 			label := op.Call.Name
 			if label == "" {
 				label = m.ToolCallID
@@ -241,23 +388,33 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 				}
 			}
 			entries = append(entries, transcriptEntry{text: "[" + label + " result] " + m.Content, slot: slot})
+			if action := op.TerminalActionLabel(); action != "" {
+				add(action)
+			}
+			if process := op.CommandProcessLabel(); process != "" {
+				add(process)
+			}
 			if op.Edit != nil {
 				add(session.FormatEdit(*op.Edit))
+			} else if _, review := op.ImportedFileReview(); review != "" {
+				add(review)
 			}
 		}
 		for _, im := range m.Images {
 			add("[image] " + im.Name)
 		}
-		if (m.Role == "user" || m.Role == "steering") && m.SentAtMS > 0 && m.SentAtMS <= lastTimestamp {
-			stamp := time.UnixMilli(m.SentAtMS).Local().Format("Jan 2 15:04:05")
-			entries = append(entries, transcriptEntry{text: stamp, metadata: true})
-			previousMS = m.SentAtMS
+		if (m.Role == "user" || m.Role == "steering") && m.SentAtMS > 0 {
+			if at, ok := localtime.Read(m.SentAtMS); ok {
+				stamp := at.Format("Jan 2 15:04:05")
+				entries = append(entries, transcriptEntry{text: stamp, metadata: true})
+				previousMS = m.SentAtMS
+			}
 		}
 		if m.InterruptedReply != "" {
 			flush(m.InterruptedReply, false)
-			if (m.TurnSummary == nil || m.TurnSummary.CancellationOrigin != "compaction") && (i+1 == len(messages) || messages[i+1].Role != "steering") {
-				add("[interrupted]")
-			}
+		}
+		if notice := restoredInterruptionNotice(messages, i, ops[m.ToolCallID]); notice != "" {
+			add(notice)
 		}
 		if summary := m.TurnSummary; summary != nil {
 			flush("", false)
@@ -270,6 +427,9 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 }
 
 type transcriptPager struct {
+	agents        *agentList
+	messageMarker string
+	messageFill   string
 	palette       syntax.Palette
 	revision      uint64
 	entries       []transcriptEntry
@@ -295,7 +455,12 @@ func (p *transcriptPager) rowsAt(index int) []string {
 		return rows
 	}
 	entry := p.entries[index]
-	rows := entry.wrap(p.width, true)
+	var rows []string
+	if entry.userPrefix != "" && p.messageMarker != "" {
+		rows = userMessageRows(userSkillText(entry.text, entry.skillSpans, p.palette, p.messageFill), p.messageMarker, p.messageFill, p.width)
+	} else {
+		rows = entry.wrap(p.width, true)
+	}
 	if entry.metadata && p.color {
 		for i := range rows {
 			rows[i] = "\x1b[2m" + rows[i] + "\x1b[0m"
@@ -384,22 +549,118 @@ func wrapRows(line string, width int) []string {
 }
 
 func (p *transcriptPager) render(t *Terminal, k key) {
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil {
 		w, h = 80, 24
 	}
 	w, h = max(1, w), max(1, h)
-	body := max(1, h-2)
-	revision, messages, ops := t.Agent.Session.TranscriptSince(p.revision)
+	title := "Full transcript"
+	footer := []string{"↑/↓ scroll · PgUp/PgDn page · Ctrl+O or Esc close"}
+	revision := p.revision
+	var messages []model.Message
+	var ops []session.Operation
+	main := true
+	if list := p.agents; list != nil {
+		list.refresh(t)
+		index := list.index(list.selected)
+		row := list.rows[index].agent
+		main = index == 0
+		title = row.Name
+		if list.showingApproval() {
+			q := list.approval
+			if cmd := q.approval.command; cmd != nil {
+				if cmd.needsScreen(w, h) {
+					t.paintCommandReview(q.approval, w, h, "", "Approval for "+title, p.palette)
+					p.lastFrame = ""
+				} else {
+					rows := q.approval.inlineCommandRows(w, h, "", "Approval for "+title, p.palette)
+					frame := "\x1b[H\x1b[2J" + strings.Join(rows, "\r\n")
+					if frame != p.lastFrame {
+						_ = t.writeControl(frame)
+						p.lastFrame = frame
+					}
+				}
+				return
+			}
+			if r := q.approval.review; r != nil {
+				if r.history == nil {
+					_, messages, operations, err := row.Transcript(nil)
+					if err == nil {
+						r.history = transcriptEntries(messages, operations)
+					}
+				}
+				t.paintFileReview(q.approval, w, h, "", "Approval for "+title+" · Review change", p.palette)
+				p.lastFrame = ""
+				return
+			}
+			if q.approval.mcp != nil {
+				t.paintMCPReview(q.approval, w, h, "", "Approval for "+title, p.palette)
+				p.lastFrame = ""
+				return
+			}
+			var rows []string
+			for _, line := range strings.Split(clean(q.text), "\n") {
+				rows = append(rows, wrapRows(line, w)...)
+			}
+			choices := q.approval.rows(w, min(5, max(1, h-2)), "", syntax.Palette{})
+			available := max(1, h-1-len(choices))
+			list.approvalOffset = min(list.approvalOffset, max(0, len(rows)-available))
+			rows = rows[list.approvalOffset:min(len(rows), list.approvalOffset+available)]
+			frame := "\x1b[H\x1b[2J" + clipPanelText("Approval for "+title, w) + "\r\n" + strings.Join(append(rows, choices...), "\r\n")
+			if frame != p.lastFrame {
+				_ = t.writeControl(frame)
+				p.lastFrame = frame
+			}
+			return
+		}
+		working, _ := t.Agent.ChildScreenState(row.ID)
+		footer = list.footer(h, w, t.hiddenActivity(row.ID), working)
+		if list.sourceID != row.ID {
+			list.sourceID = row.ID
+			list.generation = nil
+			p.revision, revision = 0, 0
+			p.entries, p.cache = nil, nil
+			p.follow = true
+		}
+		if !main {
+			info, msgs, operations, err := row.Transcript(list.generation)
+			if err != nil {
+				title += " · transcript unavailable"
+				p.entries, p.cache = nil, nil
+				list.generation = nil
+			} else if list.generation != info {
+				revision++
+				messages, ops = msgs, operations
+				list.generation = info
+			}
+		}
+	}
+	if main {
+		revision, messages, ops = t.Agent.Session.TranscriptSince(p.revision)
+	}
+	body := max(1, h-1-len(footer))
 	resized := w != p.width
-	if resized || p.cache == nil {
+	marker, fill := t.userMessageMarker(), t.userMessageFill()
+	if resized || p.cache == nil || fill != p.messageFill || marker != p.messageMarker {
+		p.messageMarker = marker
+		p.messageFill = fill
 		p.cache = make(map[int][]string)
 		p.width = w
 	}
 	if revision != p.revision {
 		entries := transcriptEntries(messages, ops)
+		if main && len(t.ConfigWarnings) != 0 {
+			warnings := make([]transcriptEntry, 0, len(t.ConfigWarnings)+len(entries))
+			for _, issue := range t.ConfigWarnings {
+				warnings = append(warnings, transcriptEntry{text: issue})
+			}
+			entries = append(warnings, entries...)
+		}
+		if main && t.instance != nil && t.instance.host.tape != nil {
+			entries = append([]transcriptEntry{{text: t.instance.host.tape.notice}}, entries...)
+		}
 		for i := range p.cache {
-			if i >= len(entries) || entries[i] != p.entries[i] {
+			if i >= len(entries) || !entries[i].equal(p.entries[i]) {
 				delete(p.cache, i)
 			}
 		}
@@ -408,7 +669,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	}
 	t.mu.Lock()
 	liveText := ""
-	if live := t.activeReply; live != nil {
+	if live := t.activeReply; main && live != nil {
 		liveText = live.source.String()
 	}
 	t.mu.Unlock()
@@ -421,7 +682,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	}
 	var b strings.Builder
 	b.WriteString("\x1b[H\x1b[2J")
-	b.WriteString(wrapRows("Full transcript", w)[0])
+	b.WriteString(wrapRows(title, w)[0])
 	for _, s := range p.viewport(k, body) {
 		if h > 1 {
 			b.WriteString("\r\n")
@@ -429,7 +690,9 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		}
 	}
 	if h > 2 {
-		fmt.Fprintf(&b, "\x1b[%d;1H%s", h, wrapRows("↑/↓ scroll · PgUp/PgDn page · Ctrl+O or Esc close", w)[0])
+		for i, line := range footer {
+			fmt.Fprintf(&b, "\x1b[%d;1H%s", h-len(footer)+1+i, clipPanelText(line, w))
+		}
 	}
 	frame := b.String()
 	if frame != p.lastFrame || resized || p.height != h || k == 12 {
@@ -439,13 +702,20 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	p.width, p.height = w, h
 }
 
+const enterTranscriptScreen = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h"
+const leaveTranscriptScreen = "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"
+
 func (t *Terminal) openTranscript() {
 	t.hide()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.flushGroupLocked()
-	t.viewerOpen = true
-	fmt.Fprint(t.Out, "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h")
+	t.approvalScreenOpen = false
+	if !t.viewerOpen {
+		t.viewerOpen = true
+		t.resumeWrites.alternateScreen(true)
+		fmt.Fprint(t.Out, enterTranscriptScreen)
+	}
 }
 
 func (t *Terminal) closeTranscript() {
@@ -456,7 +726,86 @@ func (t *Terminal) closeTranscript() {
 	}
 	t.flushGroupLocked()
 	t.viewerOpen = false
-	fmt.Fprint(t.Out, "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l")
+	t.approvalScreenOpen = false
+	fmt.Fprint(t.Out, leaveTranscriptScreen)
+	t.resumeWrites.alternateScreen(false)
 	t.printLocked(t.viewerOutput.String())
 	t.viewerOutput.Reset()
+	if t.viewerThemeChanged {
+		t.viewerThemeChanged = false
+		t.repaintThemeLocked()
+	}
+}
+
+func transcriptPrompt(m model.Message) string {
+	if m.ParentFeedbackID != "" {
+		return "parent> "
+	}
+	if m.ChildMail {
+		return "subagent> "
+	}
+	return m.Role + "> "
+}
+
+// fx journals mark monitor events as child-authored input. The author check
+// keeps a pasted frame in the user's own transcript row.
+func monitorMessage(m model.Message) (label, body string, ok bool) {
+	if !m.ChildMail || m.ParentFeedbackID != "" {
+		return "", "", false
+	}
+	raw, found := strings.CutPrefix(m.Content, monitor.Header)
+	if !found {
+		return "", "", false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &fields) != nil || fields == nil {
+		return "", "", false
+	}
+	for _, key := range []string{"agent", "outcome", "output", "message"} {
+		value, exists := fields[key]
+		if !exists {
+			continue
+		}
+		var text string
+		if value[0] != '"' || json.Unmarshal(value, &text) != nil {
+			return "", "", false
+		}
+		switch key {
+		case "agent":
+			label = monitor.Label(text)
+		case "message":
+			body = text
+		}
+	}
+	if label == "" {
+		label = "a subagent"
+	}
+	return label, body, true
+}
+
+// The polling loop supplies only frames that gx generated. A restart frame
+// keeps its full command list for the model and gets a short terminal notice.
+func liveMonitorRow(frame string) string {
+	var item struct {
+		Agent, Message string
+		ID             string `json:"child_id"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, monitor.Header)), &item); err != nil {
+		return "monitor event"
+	}
+	if item.ID == "restart" {
+		return "monitors ended when gx restarted; the agent can start them again"
+	}
+	row := "from " + monitor.Label(item.Agent)
+	if preview := statusLine(item.Message, 120); preview != "" {
+		row += " · " + preview
+	}
+	return row
+}
+
+func transcriptInputEntry(m model.Message) transcriptEntry {
+	if label, body, ok := monitorMessage(m); ok {
+		return transcriptEntry{text: "from " + label + "\n" + body}
+	}
+	return transcriptEntry{userPrefix: transcriptPrompt(m), text: m.Content, skillSpans: m.SkillSpans}
 }

@@ -39,6 +39,19 @@ func TestCreditsRetriesCutOffBody(t *testing.T) {
 		t.Fatalf("%+v: %v", c, err)
 	}
 }
+func TestCreditsRetriesCutOffHeadersOnce(t *testing.T) {
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	calls := 0
+	http.DefaultTransport = transportFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return nil, io.EOF
+	})
+	_, err := fetchCredits(context.Background(), "http://localhost:8123", "", "")
+	if calls != 2 || err == nil || err.Error() != "unexpected response from gateway" {
+		t.Fatalf("%d attempts: %v", calls, err)
+	}
+}
 func TestGatewayOverride(t *testing.T) {
 	for _, url := range []string{"http://[::1]:8080", "http://localhost:8080", "http://127.0.0.1:80"} {
 		if got, err := gatewayOrigin(url); err != nil || got != url {

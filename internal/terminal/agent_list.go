@@ -1,0 +1,574 @@
+package terminal
+
+import (
+	"cmp"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/rivo/uniseg"
+
+	"gx/internal/agent"
+	"gx/internal/profile"
+	"gx/internal/provider"
+	"gx/internal/session"
+)
+
+type agentListRow struct {
+	agent  session.LiveAgent
+	branch string
+	cells  [5]string
+}
+
+type agentList struct {
+	drafts           map[string]*composer
+	approval         *question
+	approvalOffset   int
+	notice           string
+	rows             []agentListRow
+	selected, origin string
+	mode             string
+	browsing         bool
+	armedID          string
+	editKey          key
+	closeError       string
+	search           composer
+	matches          []agentListRow
+	labels           map[string]session.AgentDisplayLabels
+	mainSeen         uint64
+	sourceID         string
+	generation       os.FileInfo
+
+	interruptDeadline time.Time
+}
+
+func (l *agentList) refresh(t *Terminal) {
+	s := t.Agent.Session
+	client, _ := t.Agent.Provider.(*provider.Client)
+	root := session.LiveAgent{ID: s.ID(), Name: "main", State: "idle"}
+	if s.HasPendingTurn() {
+		root.State = "working"
+	}
+	l.rows = []agentListRow{{agent: root}}
+	children := s.AgentRoster()
+	now := time.Now()
+	if l.labels == nil {
+		l.labels = make(map[string]session.AgentDisplayLabels)
+	}
+	if l.browsing {
+		orderAgentBranches(children, func(child *session.LiveAgent) int64 {
+			if state := t.Agent.RosterActivity(child.ID, now); state != "" {
+				child.State = state
+			}
+			labels := child.DisplayLabels(l.labels[child.ID])
+			l.labels[child.ID] = labels
+			return labels.LastReplyMS
+		})
+	}
+	l.addChildren(children, "")
+	if l.index(l.selected) < 0 {
+		l.selected = root.ID
+	}
+	if l.armedID != l.selected {
+		l.armedID = ""
+	}
+	l.matches = l.rows
+	query := foldAgentSearch(string(l.search.text))
+	if !l.browsing {
+		l.mode = t.Agent.PermissionMode()
+		selected := l.rows[l.index(l.selected)].agent
+		// A nested child follows the nearest ancestor with an explicit mode.
+		for _, row := range l.rows[1:] {
+			child := row.agent
+			if child.ID == selected.ID || strings.HasPrefix(selected.Address, child.Address+"/") {
+				labels := child.DisplayLabels(l.labels[child.ID])
+				l.labels[child.ID] = labels
+				l.mode = cmp.Or(t.Agent.ChildScreenMode(child.ID), labels.Mode, l.mode)
+			}
+		}
+		return
+	}
+	l.matches = nil
+	mainEffort := s.ReasoningEffort()
+	for _, row := range l.rows {
+		var labels session.AgentDisplayLabels
+		if row.agent.ID == root.ID {
+			labels.Title, labels.Profile = s.CurrentTitle(), s.AgentProfile().Name
+		} else {
+			labels = l.labels[row.agent.ID]
+		}
+		if query != "" {
+			if !strings.Contains(foldAgentSearch(row.agent.Name), query) && !strings.Contains(foldAgentSearch(labels.Title), query) && !strings.Contains(foldAgentSearch(labels.Purpose), query) {
+				continue
+			}
+			row.branch = ""
+		}
+		model := cmp.Or(row.agent.LiveModel, labels.Model, t.Model)
+		effort := cmp.Or(labels.Effort, mainEffort)
+		if client != nil {
+			effort = client.DisplayEffort(model, effort)
+		}
+		if labels.Profile == "main" {
+			labels.Profile = ""
+		}
+		state := row.agent.State
+		if row.agent.ID == root.ID {
+			state = cmp.Or(t.Agent.RosterActivity(root.ID, now), state)
+		}
+		if state == "idle" {
+			switch labels.Outcome {
+			case "failed", "lost":
+				state = "failed"
+			case "cancelled", "interrupted":
+				state = "stopped"
+			}
+		}
+		row.cells = [5]string{row.branch + row.agent.Name, cmp.Or(labels.Title, labels.Purpose, "new session"), state, agentModelLabel(model, effort), labels.Profile}
+		for i, value := range row.cells {
+			row.cells[i] = strings.Join(strings.Fields(clean(value)), " ")
+		}
+		l.matches = append(l.matches, row)
+	}
+	if len(l.matches) > 0 && l.matchIndex() < 0 {
+		l.selected = l.matches[0].agent.ID
+	}
+	ended := t.Agent.EndedTurns()
+	if l.selected == root.ID || l.sourceID == root.ID {
+		l.mainSeen = ended
+	} else if ended != l.mainSeen && len(l.matches) > 0 && l.matches[0].agent.ID == root.ID && l.matches[0].cells[2] == "idle" {
+		l.matches[0].cells[2] = "finished"
+	}
+}
+
+func agentModelLabel(model, effort string) string {
+	model = model[strings.LastIndexByte(model, '/')+1:]
+	if name, ok := strings.CutPrefix(model, "claude-"); ok {
+		model = name
+		family, version, found := strings.Cut(name, "-")
+		if found && (family == "opus" || family == "sonnet" || family == "haiku") {
+			model = family + " " + version
+		}
+	}
+	if model != "" && effort != "" && effort != "auto" {
+		model += " " + effort
+	}
+	return model
+}
+
+// Size columns across all matches so scrolling never shifts a column.
+func agentColumnWidths(rows []agentListRow, width int) [5]int {
+	var cols [5]int
+	for _, row := range rows {
+		for i, cell := range row.cells {
+			cols[i] = max(cols[i], uniseg.StringWidth(cell))
+		}
+	}
+	cols[0] = min(cols[0], 22)
+	cols[2] = min(cols[2], 14)
+	cols[3] = min(cols[3], 24)
+	cols[4] = min(cols[4], 16)
+	// Reserve the selection marker, two gaps, and the last terminal cell.
+	room := max(0, width-7-cols[0]-cols[2])
+	for _, i := range []int{4, 3} {
+		need := min(cols[1], 14)
+		for _, w := range cols[3:] {
+			if w > 0 {
+				need += w + 2
+			}
+		}
+		if need > room {
+			cols[i] = 0
+		}
+	}
+	for _, w := range cols[3:] {
+		if w > 0 {
+			room -= w + 2
+		}
+	}
+	cols[1] = min(cols[1], max(0, room))
+	return cols
+}
+
+func (r agentListRow) line(cols [5]int, selected bool) string {
+	marker := "  "
+	if selected {
+		marker = "› "
+	}
+	line := marker
+	for i, width := range cols {
+		if width == 0 {
+			continue
+		}
+		cell := clipPanelText(r.cells[i], width)
+		line += cell + strings.Repeat(" ", width-uniseg.StringWidth(cell)+2)
+	}
+	return strings.TrimRight(line, " ")
+}
+
+func foldAgentSearch(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
+}
+
+// Rank each branch by the most urgent agent anywhere below it. The parent's
+// own state stays visible even when a descendant moves its branch forward.
+func orderAgentBranches(children []session.LiveAgent, load func(*session.LiveAgent) int64) int {
+	const (
+		attention = iota
+		working
+		idle
+	)
+	best := idle
+	if len(children) == 0 {
+		return best
+	}
+	type priority struct {
+		urgency int
+		reply   int64
+	}
+	ranks := make(map[string]priority, len(children))
+	for i := range children {
+		child := &children[i]
+		reply := load(child)
+		rank := orderAgentBranches(child.Agents, load)
+		switch {
+		case child.State == "needs approval" || child.State == "has a question":
+			rank = attention
+		case child.State == "working" || strings.HasPrefix(child.State, "working "):
+			rank = min(rank, working)
+		}
+		best = min(best, rank)
+		ranks[child.ID] = priority{rank, reply}
+	}
+	slices.SortStableFunc(children, func(a, b session.LiveAgent) int {
+		left, right := ranks[a.ID], ranks[b.ID]
+		if left.urgency == idle && right.urgency == idle {
+			return cmp.Compare(right.reply, left.reply)
+		}
+		return cmp.Compare(left.urgency, right.urgency)
+	})
+	return best
+}
+
+func (l *agentList) addChildren(children []session.LiveAgent, indent string) {
+	for i, child := range children {
+		branch, next := "├ ", "│ "
+		if i == len(children)-1 {
+			branch, next = "└ ", "  "
+		}
+		l.rows = append(l.rows, agentListRow{agent: child, branch: indent + branch})
+		l.addChildren(child.Agents, indent+next)
+	}
+}
+
+func (l *agentList) index(id string) int {
+	return slices.IndexFunc(l.rows, func(row agentListRow) bool { return row.agent.ID == id })
+}
+
+func (l *agentList) draft() *composer {
+	c := l.drafts[l.selected]
+	if c == nil {
+		c = new(composer)
+		l.drafts[l.selected] = c
+	}
+	return c
+}
+
+func (l *agentList) editChild(ev inputEvent) (string, bool) {
+	if l.browsing || l.index(l.selected) <= 0 {
+		return "", false
+	}
+	c := l.draft()
+	switch {
+	case !ev.pasted && ev.key == 16:
+		return "/model", true
+	case ev.pasted:
+		c.insertPaste(ev.line, false)
+	case ev.key == insertNewline:
+		c.edit(10)
+	case ev.key == '\r' || ev.key == '\n':
+		if c.draftKey(ev.key) == continueLine {
+			c.edit(continueLine)
+			break
+		}
+		prompt := c.expandedDraft()
+		if strings.TrimSpace(prompt) == "" {
+			return "", true
+		}
+		return prompt, true
+	case ev.key == down && len(c.text) == 0 && c.index == len(c.history):
+		l.browsing = true
+		l.origin = l.selected
+	case ev.key == 24 || ev.key == 27 || ev.key == 3 || ev.key == 15 || ev.key == pageUp || ev.key == pageDown || ev.key == wheelUp || ev.key == wheelDown:
+		return "", false
+	default:
+		c.edit(ev.key)
+	}
+	l.notice = ""
+	return "", true
+}
+
+func (l *agentList) mainSessionCommand(prompt string) bool {
+	switch name := firstCommand(prompt); name {
+	case "/new", "/resume", "/fork", "/clear", "/reset":
+		l.draft().clear()
+		l.notice = name + " works on main's screen. Press Ctrl+X and pick main to go back."
+		return true
+	}
+	return false
+}
+
+// Permission commands are handled on the selected screen before model input.
+func (l *agentList) permissionCommand(prompt string, change func(string, bool, bool)) bool {
+	fields := strings.Fields(prompt)
+	if len(fields) == 0 || (fields[0] != "/permissions" && fields[0] != "/mode") {
+		return false
+	}
+	l.draft().remember(prompt)
+	if len(fields) == 1 {
+		l.notice = "Permission mode: " + l.mode
+		return true
+	}
+	save := fields[0] == "/permissions"
+	mode := strings.ToLower(fields[1])
+	reset := save && mode == "reset"
+	if reset {
+		mode = "ask"
+	}
+	if mode == "yolo" {
+		mode = "full-access"
+	}
+	if len(fields) != 2 || !profile.ValidMode(mode) {
+		l.notice = "Choose ask, auto or full-access."
+		return true
+	}
+	change(mode, save, reset)
+	return true
+}
+
+func (l *agentList) showingApproval() bool {
+	return l.approval != nil && !l.browsing && l.approval.childID == l.selected
+}
+
+func (l *agentList) approvalInput(k key, t *Terminal) (string, bool) {
+	m := l.approval.approval
+	if (m.fullScreen(t) && m.scroll(k)) || (m.hasReview() && m.moveChoice(k)) {
+		return "", false
+	}
+	switch k {
+	case up:
+		m.selected = max(0, m.selected-1)
+	case down:
+		m.selected = min(len(m.choices)-1, m.selected+1)
+	case 'y', 'Y':
+		m.selected = 0
+	case 'n', 'N':
+		m.selected = len(m.choices) - 1
+	case pageDown:
+		l.approvalOffset += 5
+	case pageUp:
+		l.approvalOffset = max(0, l.approvalOffset-5)
+	case '\r', '\n':
+		answer := m.answer("")
+		if m.review != nil && answer != "no" && !m.review.canConfirm(t) {
+			return "", false
+		}
+		m.submitFeedback(answer)
+		return answer, true
+	case 27, 3:
+		return "no", true
+	}
+	return "", false
+}
+
+func (l *agentList) matchIndex() int {
+	return slices.IndexFunc(l.matches, func(row agentListRow) bool { return row.agent.ID == l.selected })
+}
+
+// A held delete key may empty the query. It must be released and followed
+// by another key before it can arm a close.
+func (l *agentList) closeKey(k key, closeChild func(session.LiveAgent) error) bool {
+	if !l.browsing {
+		return false
+	}
+	if k == 8 {
+		k = 127
+	}
+	if k != l.editKey {
+		l.editKey = 0
+	}
+	l.closeError = ""
+	if k != del && k != 127 {
+		l.armedID = ""
+		return false
+	}
+	if len(l.search.text) != 0 {
+		l.editKey = k
+		l.armedID = ""
+		return false
+	}
+	index := l.index(l.selected)
+	if l.editKey == k || index <= 0 {
+		return true
+	}
+	if l.armedID != l.selected {
+		l.armedID = l.selected
+		return true
+	}
+	l.armedID = ""
+	if err := closeChild(l.rows[index].agent); err != nil {
+		l.closeError = clean(err.Error())
+		return true
+	}
+	l.selected = l.rows[index-1].agent.ID
+	return true
+}
+
+func (l *agentList) input(ev inputEvent) bool {
+	k := ev.key
+	if !l.browsing {
+		switch k {
+		case 24:
+			l.browsing = true
+			l.origin = l.selected
+		case 27, 3, 15:
+			return true
+		}
+		return false
+	}
+	i := l.matchIndex()
+	switch k {
+	case up, 11, pageUp, selectPageUp:
+		if i > 0 {
+			step := min(-1, verticalDelta(k, ev.pageRows))
+			l.selected = l.matches[max(0, i+step)].agent.ID
+			return false
+		}
+		if i < 0 {
+			return false
+		}
+		l.browsing = false
+	case 27, 3, 24:
+		if k == 27 && len(l.search.text) != 0 {
+			l.search = composer{}
+			return false
+		}
+		if l.index(l.origin) >= 0 {
+			l.selected = l.origin
+		}
+		l.browsing = false
+	case down, '\n', pageDown, selectPageDown:
+		if i+1 < len(l.matches) {
+			step := max(1, verticalDelta(k, ev.pageRows))
+			l.selected = l.matches[min(len(l.matches)-1, i+step)].agent.ID
+		}
+	case '\r':
+		l.browsing = false
+	case left, right, 8, 127, del:
+		l.search.edit(k)
+	default:
+		if k >= 32 && k <= 0x10ffff {
+			l.search.edit(k)
+		}
+	}
+	if !l.browsing {
+		l.search = composer{}
+	}
+	return !l.browsing && l.index(l.selected) <= 0
+}
+
+func (l *agentList) footer(height, width int, note agent.ActivityNote, working bool) []string {
+	if !l.browsing {
+		draft := l.draft()
+		prompt, _ := draft.viewport(max(1, width-4))
+		action := "Esc main"
+		if working {
+			action = "Esc twice to interrupt"
+		}
+		hint := withActivityNote(l.mode+" · PgUp/PgDn scroll · Ctrl+X agents · "+action, note, width)
+		if time.Now().Before(l.interruptDeadline) {
+			hint = "esc again to interrupt"
+		}
+		lines := []string{hint, "> " + clean(prompt)}
+		if wait := subagentWaitLabel(note, agentSwitchKey(draft, false)); wait != "" {
+			lines = append([]string{wait}, lines...)
+		}
+		if l.notice != "" {
+			lines = append([]string{l.notice}, lines...)
+		}
+		return lines
+	}
+	count := len(l.matches)
+	limit := min(count, max(0, height-4))
+	start := max(0, min(l.matchIndex()-limit/2, count-limit))
+	query, _ := l.search.viewport(max(1, width-8))
+	lines := []string{fmt.Sprintf("Agents %d", count), "Search: " + clean(query)}
+	cols := agentColumnWidths(l.matches, width)
+	for _, row := range l.matches[start : start+limit] {
+		lines = append(lines, row.line(cols, row.agent.ID == l.selected))
+	}
+	if l.closeError != "" {
+		return append(lines, l.closeError)
+	}
+	if l.armedID != "" {
+		return append(lines, "Press Delete again to close this subagent")
+	}
+	if len(l.search.text) > 0 {
+		return append(lines, "↑/↓ preview · Enter switch · Esc clear")
+	}
+	if l.index(l.selected) > 0 {
+		return append(lines, "↑/↓ preview · Enter switch · Delete close · Esc back")
+	}
+	return append(lines, "↑/↓ preview · Enter switch · Esc back")
+}
+
+func withActivityNote(label string, note agent.ActivityNote, width int) string {
+	if note.Text == "" {
+		return label
+	}
+	if note.NeedsAttention {
+		for _, hint := range []string{label, "Ctrl+X agents"} {
+			line := note.Text + " · " + hint
+			if uniseg.StringWidth(line) <= width {
+				return line
+			}
+		}
+		return clipPanelText(note.Text, max(0, width))
+	}
+	line := label + " · " + note.Text
+	if uniseg.StringWidth(line) <= width {
+		return line
+	}
+	return label
+}
+
+func subagentWaitLabel(note agent.ActivityNote, shortcut string) string {
+	if note.WaitingOn == 0 {
+		return ""
+	}
+	label := "• waiting on " + recapCount(note.WaitingOn, "subagent", "subagents")
+	if note.WaitAge >= 0 {
+		label += " (" + note.WaitAge.String() + ")"
+	}
+	return label + " · " + shortcut + " to view"
+}
+
+func agentSwitchKey(c *composer, hasImages bool) string {
+	if len(c.text) == 0 && c.index == len(c.history) && !hasImages {
+		return "↓"
+	}
+	return "Ctrl+X"
+}
+
+func agentDraftShortcut(shortcut string) string {
+	if shortcut == "↓" {
+		return "main ↓"
+	}
+	return "main · Ctrl+X"
+}

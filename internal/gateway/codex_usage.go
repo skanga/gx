@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/localtime"
 )
 
 type CodexUsage struct {
@@ -168,13 +169,13 @@ func FetchCodexUsage(ctx context.Context, period, token, account string, progres
 		At    int64
 		Usage *CodexUsage
 	}
-	if data, err := readPrivateFile(path, 2<<20); err == nil && json.Unmarshal(data, &cache) == nil && cache.At > 0 && cache.Usage != nil {
+	if data, err := ReadPrivateFile(path, 2<<20); err == nil && json.Unmarshal(data, &cache) == nil && cache.At > 0 && cache.Usage != nil {
 		r.Codex = cache.Usage
 		at := cache.At
 		r.Fetched = &at
 		progress.snapshot(r)
 	}
-	body, reason := accountUsageGet(ctx, whamOrigin+"/usage", RequestAuth{Key: token}, account, 256<<10)
+	body, reason := accountUsageGet(ctx, whamOrigin+"/usage", RequestAuth{Key: token}, "ChatGPT-Account-ID", account, 256<<10)
 	if reason != "" {
 		return r.problem("failed", reason)
 	}
@@ -189,7 +190,7 @@ func FetchCodexUsage(ctx context.Context, period, token, account string, progres
 	r.Codex, r.Fetched = u, &now
 	progress.snapshot(r)
 	get := func(path string) ([]byte, string) {
-		return accountUsageGet(ctx, whamOrigin+path, RequestAuth{Key: token}, account, 1<<20)
+		return accountUsageGet(ctx, whamOrigin+path, RequestAuth{Key: token}, "ChatGPT-Account-ID", account, 1<<20)
 	}
 	if body, reason := get("/profiles/me"); reason == "" {
 		if p := parseCodexProfile(body); p != nil {
@@ -210,7 +211,7 @@ func FetchCodexUsage(ctx context.Context, period, token, account string, progres
 	cache.At, cache.Usage = now, u
 	r.Codex, r.Fetched, r.Status = u, &now, "ready"
 	data, err := json.Marshal(cache)
-	if err != nil || writePrivateFile(path, data) != nil {
+	if err != nil || WritePrivateFile(path, data) != nil {
 		return r.problem("failed", "cache")
 	}
 	return r
@@ -223,7 +224,7 @@ func (r UsageReport) codexText() string {
 		fmt.Fprintf(&b, " for %s", SafeLine(*r.Codex.Profile.Name))
 	}
 	if r.Fetched != nil {
-		fmt.Fprintf(&b, ", updated %s", time.UnixMilli(*r.Fetched).Local().Format("15:04 MST"))
+		fmt.Fprintf(&b, ", updated %s", localtime.Format(*r.Fetched, "15:04 MST"))
 	}
 	b.WriteByte('\n')
 	if r.Reason != nil {
@@ -280,7 +281,7 @@ func (r UsageReport) codexText() string {
 			}
 			fmt.Fprintf(&b, "- %s (%dh window): %.0f%% used", SafeLine(l.Name), w.Seconds/3600, w.Used)
 			if w.Reset != nil {
-				fmt.Fprintf(&b, ", resets %s", time.UnixMilli(*w.Reset).Local().Format("15:04 MST"))
+				fmt.Fprintf(&b, ", resets %s", localtime.Format(*w.Reset, "15:04 MST"))
 			}
 			b.WriteByte('\n')
 		}

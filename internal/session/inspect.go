@@ -3,29 +3,76 @@ package session
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
+var ErrUnsupportedVersion = errors.New("record uses an unsupported session version")
+
 var ErrNoSavedSessions = errors.New("no saved sessions for this workspace")
+
+var ErrNoReadableSessions = errors.New("saved sessions are unreadable; run `gx doctor` for recovery guidance")
 
 type TurnImage struct {
 	Path      string `json:"path"`
 	MediaType string `json:"media_type"`
 }
 type TurnUser struct {
+	workID string
 	Text   string      `json:"text"`
 	Images []TurnImage `json:"images"`
 }
-type InspectCall struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments_json"`
+
+// fx includes the work ID in its journal but omits it from session detail JSON.
+func (u *TurnUser) UnmarshalJSON(raw []byte) error {
+	type plain TurnUser
+	var saved struct {
+		plain
+		Text jsonwire.DurableText `json:"text"`
+		Work *string              `json:"work_id"`
+	}
+	saved.plain.Images = []TurnImage{}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return err
+	}
+	*u = TurnUser(saved.plain)
+	u.Text = string(saved.Text)
+	if saved.Work != nil {
+		if !validConversationIdentity(*saved.Work) {
+			return ErrInvalidSessionFormat
+		}
+		u.workID = *saved.Work
+	}
+	return nil
 }
+
+type InspectCall struct {
+	providerExecuted bool
+	ID               string          `json:"id"`
+	Name             string          `json:"name"`
+	Arguments        string          `json:"arguments_json"`
+	ProviderResult   json.RawMessage `json:"provider_result,omitempty"`
+}
+type ResultMetadata struct {
+	Handle         string          `json:"output_handle,omitempty"`
+	Preview        *string         `json:"preview,omitempty"`
+	Truncated      bool            `json:"truncated"`
+	ProviderNative bool            `json:"provider_native"`
+	Created        int64           `json:"created_at_ms"`
+	Feedback       []string        `json:"permission_feedback"`
+	Presentation   json.RawMessage `json:"committed_file_presentation,omitempty"`
+}
+
 type InspectResult struct {
+	*ResultMetadata
 	ID          string `json:"tool_call_id"`
 	Name        string `json:"tool_name"`
 	Status      string `json:"status"`
@@ -34,20 +81,11 @@ type InspectResult struct {
 	StoredBytes int    `json:"stored_output_bytes"`
 }
 type InspectStep struct {
-	Assistant string          `json:"assistant"`
+	Assistant *string         `json:"assistant"`
 	Calls     []InspectCall   `json:"tool_calls"`
 	Results   []InspectResult `json:"tool_results"`
 }
-type FileEvidence struct {
-	Path         string  `json:"path"`
-	NewPath      *string `json:"new_path"`
-	CallID       string  `json:"tool_call_id"`
-	Tool         string  `json:"tool_name"`
-	Action       string  `json:"action"`
-	Status       string  `json:"status"`
-	FullFileView bool    `json:"model_view_covers_full_file"`
-	Stale        bool    `json:"stale"`
-}
+type FileEvidence = model.FileEvidence
 
 type InspectSteering struct {
 	Text   string  `json:"text"`
@@ -55,24 +93,56 @@ type InspectSteering struct {
 	After  int     `json:"after_tool_step_count"`
 }
 type TurnExecution struct {
-	ModelCalls []model.CallRecord `json:"model_calls,omitempty"`
-	Steering   []InspectSteering  `json:"steering"`
-	Files      []FileEvidence     `json:"files"`
-	Steps      []InspectStep      `json:"tool_steps"`
+	WorkspaceCaptures []json.RawMessage  `json:"workspace_captures,omitempty"`
+	SchemaVersion     int                `json:"schema_version"`
+	ModelCalls        []model.CallRecord `json:"model_calls,omitempty"`
+	Steering          []InspectSteering  `json:"steering"`
+	Files             []FileEvidence     `json:"files"`
+	Steps             []InspectStep      `json:"tool_steps"`
 }
 type InterruptedTools struct {
 	Call      *InspectCall `json:"tool_call"`
 	Completed []string     `json:"completed_tool_names"`
 }
+type CompactedSummary struct {
+	Summary     string `json:"summary"`
+	Removed     int    `json:"removed_turn_count"`
+	Compactions int    `json:"compaction_count"`
+}
+
 type InspectTurn struct {
+	*CompactedSummary
 	*InterruptedTools
-	CancellationOrigin string         `json:"cancellation_origin,omitempty"`
+	TerminalReason     string         `json:"-"`
+	CancellationOrigin string         `json:"-"`
 	Kind               string         `json:"kind"`
 	User               TurnUser       `json:"user"`
 	Assistant          *string        `json:"assistant"`
 	Execution          *TurnExecution `json:"execution,omitempty"`
 }
+
+func (t InspectTurn) MarshalJSON() ([]byte, error) {
+	if t.CompactedSummary != nil {
+		return json.Marshal(struct {
+			Kind string `json:"kind"`
+			*CompactedSummary
+		}{t.Kind, t.CompactedSummary})
+	}
+	if t.InterruptedTools != nil && t.Call != nil && len(t.Call.ProviderResult) != 0 {
+		// The public transcript shows the pending call's inputs. Resume
+		// retains the provider's receipt on the original call.
+		tools := *t.InterruptedTools
+		call := *tools.Call
+		call.ProviderResult = nil
+		tools.Call = &call
+		t.InterruptedTools = &tools
+	}
+	type plain InspectTurn
+	return json.Marshal(plain(t))
+}
+
 type Detail struct {
+	Address  string        `json:"address,omitempty"`
 	Kind     string        `json:"kind"`
 	ID       string        `json:"id"`
 	Created  int64         `json:"created_at_ms"`
@@ -86,6 +156,10 @@ type Detail struct {
 // Derive the file list from the recorded operation, including a tool run
 // through toolbox. Reading the current checkout would change historical facts.
 func (e *TurnExecution) recordFile(op Operation) {
+	switch op.Status {
+	case "started", "cancelled", "uncertain":
+		return
+	}
 	var action string
 	switch op.Call.Name {
 	case "read_file":
@@ -127,18 +201,28 @@ func (e *TurnExecution) recordFile(op Operation) {
 			}
 		}
 	}
-	e.Files = append(e.Files, FileEvidence{Path: path, CallID: op.Call.ID, Tool: op.Call.Name, Action: action, Status: status, FullFileView: op.FullFileView})
+	e.Files = append(e.Files, FileEvidence{Path: path, CallID: op.Call.ID, Tool: op.Call.Name, Action: action, Status: status, FullFileView: status == "success" && action == "read" && op.FullFileView})
 }
 
 func (t *InspectTurn) interrupt(operations map[string]Operation) {
 	t.Kind = "interrupted"
-	t.InterruptedTools = &InterruptedTools{Completed: []string{}}
-	if len(t.Execution.Steps) == 0 && len(t.Execution.Steering) == 0 && len(t.Execution.ModelCalls) == 0 {
+	explicit := t.InterruptedTools != nil
+	if !explicit {
+		t.InterruptedTools = &InterruptedTools{Completed: []string{}}
+	}
+	if len(t.Execution.Steps) == 0 && len(t.Execution.Steering) == 0 && len(t.Execution.ModelCalls) == 0 && len(t.Execution.WorkspaceCaptures) == 0 && len(t.Execution.Files) == 0 {
 		t.Execution = nil
+		return
+	}
+	if explicit {
 		return
 	}
 	for i, step := range t.Execution.Steps {
 		for _, call := range step.Calls {
+			if len(call.ProviderResult) > 0 && string(call.ProviderResult) != "null" {
+				t.Completed = append(t.Completed, call.Name)
+				continue
+			}
 			switch operations[call.ID].Status {
 			case "completed", "success", "error":
 				t.Completed = append(t.Completed, call.Name)
@@ -157,6 +241,9 @@ func LatestSummary(root, repo string) (Summary, error) {
 		return Summary{}, err
 	}
 	if page.Count == 0 {
+		if page.Skipped > 0 {
+			return Summary{}, ErrNoReadableSessions
+		}
 		return Summary{}, ErrNoSavedSessions
 	}
 	return page.Sessions[0], nil
@@ -213,16 +300,14 @@ func readSnapshot(root, repo, id string) (snapshot, error) {
 	if err != nil {
 		return state, err
 	}
-	path := f.Name()
 	defer f.Close()
-	if err = json.NewDecoder(f).Decode(&state); err != nil {
+	return decodeSnapshot(f, id)
+}
+
+func decodeSnapshot(f *os.File, id string) (snapshot, error) {
+	state, err := readStoredSnapshot(f, id)
+	if err != nil {
 		return state, err
-	}
-	if state.Version != 1 || state.Repository == "" || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {
-		return state, errors.New("invalid saved session")
-	}
-	if n, _ := state.verifiedTurns(); n != len(state.TurnSeals) {
-		return state, errors.New("saved turn checksum mismatch; use gx session recover " + id)
 	}
 	if state.ActiveAt == 0 {
 		info, err := f.Stat()
@@ -234,13 +319,77 @@ func readSnapshot(root, repo, id string) (snapshot, error) {
 	return state, nil
 }
 
+// Read the whole snapshot so inspection and resume agree on damaged trailing data.
+func readStoredSnapshot(f *os.File, id string) (snapshot, error) {
+	var state snapshot
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return state, err
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return state, fmt.Errorf("%w: %w", ErrInvalidSessionFormat, err)
+	}
+	if state.Version > 1 {
+		return state, ErrUnsupportedVersion
+	}
+	if state.Version != 1 || state.Repository == "" || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(f.Name())) {
+		return state, ErrInvalidSessionFormat
+	}
+	if n, _ := state.verifiedTurns(); n != len(state.TurnSeals) {
+		return state, fmt.Errorf("%w: saved turn checksum mismatch; use gx session recover %s", ErrInvalidSessionFormat, id)
+	}
+	if !state.validPermissionHistory() {
+		return state, ErrInvalidSessionFormat
+	}
+	if err := validateCheckpoints(state); err != nil {
+		return state, fmt.Errorf("%w: %w", ErrInvalidSessionFormat, err)
+	}
+	return state, nil
+}
+
+// The gateway stores hosted calls and their results as signed replay parts.
+func (step *InspectStep) recoveredGatewayResults(m model.Message) {
+	messages := m.RecoveredGatewayMessages()
+	if len(messages) == 0 {
+		return
+	}
+	index := map[string]int{}
+	for _, call := range messages[0].Calls {
+		index[call.ID] = len(step.Calls)
+		step.Calls = append(step.Calls, InspectCall{ID: call.TranscriptID(), Name: call.Name, Arguments: call.Arguments})
+	}
+	for _, result := range messages[1:] {
+		i, ok := index[result.ToolCallID]
+		if !ok {
+			continue
+		}
+		call := &step.Calls[i]
+		call.ProviderResult, _ = json.Marshal(result.Content)
+		status := "success"
+		if result.ToolFailed {
+			status = "failure"
+		}
+		meta := &ResultMetadata{ProviderNative: true, Created: m.SentAtMS, Feedback: []string{}}
+		step.Results = append(step.Results, InspectResult{ID: call.ID, Name: call.Name, Output: result.Content, OutputBytes: len(result.Content), StoredBytes: len(result.Content), Status: status, ResultMetadata: meta})
+	}
+}
+
 // Inspect opens one immutable generation of the snapshot. Opening a Session
 // would take its lock, run recovery and change the activity timestamp.
 func Inspect(root, repo, id string, tail int) (Detail, error) {
+	if strings.Contains(id, "/") {
+		return inspectAddress(root, repo, id, tail)
+	}
 	var result Detail
 	s, err := readSnapshot(root, repo, id)
+	if errors.Is(err, os.ErrNotExist) {
+		return inspectLegacy(root, id, tail)
+	}
 	if err != nil {
 		return result, err
+	}
+	if s.FXMissingChildLog && len(s.Messages) == 0 {
+		return result, os.ErrNotExist
 	}
 	updated := time.Unix(0, s.ActiveAt).UnixMilli()
 	result = Detail{Kind: "session_detail", ID: id, Created: updated, Updated: updated, Language: s.conversationLanguage(), History: []InspectTurn{}}
@@ -251,7 +400,18 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 	for _, op := range s.Operations {
 		operations[op.Call.ID] = op
 	}
+	feedback := map[string][]string{}
+	resultTimes := map[string]int64{}
+	for _, m := range s.Messages {
+		if m.Role == "tool" && m.SentAtMS != 0 {
+			resultTimes[m.ToolCallID] = m.SentAtMS
+		}
+		if m.ApprovalFeedbackFor != "" {
+			feedback[m.ApprovalFeedbackFor] = append(feedback[m.ApprovalFeedbackFor], m.Content)
+		}
+	}
 	var turn *InspectTurn
+	var hasSavedFiles bool
 	for i, m := range s.Messages {
 		switch m.Role {
 		case "user":
@@ -259,12 +419,29 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				turn.interrupt(operations)
 				result.History = append(result.History, *turn)
 			}
-			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, Images: []TurnImage{}}, Execution: &TurnExecution{ModelCalls: m.ModelCalls, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
+			turn = &InspectTurn{Kind: "assistant", User: TurnUser{Text: m.Content, workID: m.ChildWorkID, Images: []TurnImage{}}, Execution: &TurnExecution{SchemaVersion: 3, ModelCalls: m.ModelCalls, Steps: []InspectStep{}, Files: []FileEvidence{}, Steering: []InspectSteering{}}}
+			hasSavedFiles = m.FileEvidence != nil
+			if hasSavedFiles {
+				turn.Execution.Files = append(turn.Execution.Files, (*m.FileEvidence)...)
+			}
+			if m.ImportedInterruption {
+				turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
+				if d := m.InterruptionDetails; d != nil {
+					turn.TerminalReason = d.TerminalReason
+					turn.Completed = append(turn.Completed, d.CompletedTools...)
+					if d.EmptyReply {
+						turn.Assistant = new(string)
+					}
+				}
+			}
+			if len(m.WorkspaceCaptures) > 0 {
+				turn.Execution.WorkspaceCaptures = append(turn.Execution.WorkspaceCaptures, m.WorkspaceCaptures...)
+			}
 			for _, im := range m.Images {
 				turn.User.Images = append(turn.User.Images, TurnImage{im.Name, im.MediaType})
 			}
 		case "steering":
-			if turn != nil {
+			if turn != nil && m.ApprovalFeedbackFor == "" {
 				turn.Execution.Steering = append(turn.Execution.Steering, InspectSteering{Text: m.Content, Prefix: turn.Assistant, After: len(turn.Execution.Steps)})
 				turn.Assistant = nil
 			}
@@ -272,7 +449,27 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 			if turn == nil {
 				continue
 			}
-			if len(m.Calls) == 0 {
+			if m.InterruptedTool && len(m.Calls) == 1 {
+				c := m.Calls[0]
+				if turn.InterruptedTools == nil {
+					turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
+				}
+				turn.Call = &InspectCall{ID: c.TranscriptID(), Name: c.Name, Arguments: c.Arguments}
+				if op := operations[c.ID]; op.Legacy != nil {
+					if string(op.Legacy.ProviderResult) != "null" {
+						turn.Call.ProviderResult = op.Legacy.ProviderResult
+					}
+					turn.Execution.Files = append(turn.Execution.Files, op.Legacy.Files...)
+				}
+				if m.Content != "" {
+					turn.Assistant = &m.Content
+				}
+				continue
+			}
+			if len(m.Calls) == 0 && !m.StandaloneResponse {
+				if len(m.WorkspaceCaptures) > 0 {
+					turn.Execution.WorkspaceCaptures = append(turn.Execution.WorkspaceCaptures, m.WorkspaceCaptures...)
+				}
 				text := model.JoinedReply(s.Messages, i)
 				turn.Assistant = &text
 				if m.OutputCut != nil {
@@ -282,17 +479,58 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				turn = nil
 				continue
 			}
-			step := InspectStep{Assistant: m.Content, Results: []InspectResult{}}
+			step := InspectStep{Calls: []InspectCall{}, Results: []InspectResult{}}
+			step.recoveredGatewayResults(m)
+			if m.Content != "" {
+				step.Assistant = &m.Content
+			}
 			for _, call := range m.Calls {
-				step.Calls = append(step.Calls, InspectCall{call.ID, call.Name, call.Arguments})
+				step.Calls = append(step.Calls, InspectCall{ID: call.TranscriptID(), Name: call.Name, Arguments: call.Arguments})
 				if op, ok := operations[call.ID]; ok && op.Status != "started" {
-					turn.Execution.recordFile(op)
-					step.Results = append(step.Results, InspectResult{call.ID, call.Name, op.Status, op.Result, len(op.Result), len(op.Result)})
+					if op.Legacy != nil {
+						turn.Execution.Files = append(turn.Execution.Files, op.Legacy.Files...)
+						step.Calls[len(step.Calls)-1].ProviderResult = op.Legacy.ProviderResult
+						result := op.Legacy.InspectResult
+						if op.Legacy.ShowPreviewHandle {
+							result.Output = op.modelOutput()
+						}
+						step.Results = append(step.Results, result)
+						continue
+					}
+					if !hasSavedFiles {
+						turn.Execution.recordFile(op)
+					}
+					r := InspectResult{ID: call.ID, Name: call.Name, Status: op.Status, Output: op.Result, OutputBytes: len(op.Result), StoredBytes: len(op.Result)}
+					review, err := op.fileReview()
+					if err != nil {
+						return Detail{}, err
+					}
+					if notes := feedback[call.ID]; len(notes) > 0 || review != nil || op.CheckpointCommand != nil {
+						r.ResultMetadata = &ResultMetadata{Feedback: append([]string{}, notes...), Created: resultTimes[call.ID], Presentation: review}
+					}
+					if saved := op.CheckpointCommand; saved != nil {
+						r.Status = "failure"
+						if op.Status == "completed" {
+							r.Status = "success"
+						}
+						r.OutputBytes, r.StoredBytes = saved.OutputBytes, saved.StoredBytes
+						r.Preview, r.Truncated = saved.Preview, saved.Truncated
+						if saved.Handle != nil {
+							r.Handle = *saved.Handle
+						}
+					}
+					step.Results = append(step.Results, r)
 				}
+			}
+			if len(step.Results) > 1 && operations[step.Results[0].ID].Legacy != nil {
+				sort.SliceStable(step.Results, func(i, j int) bool {
+					a, b := operations[step.Results[i].ID].Legacy, operations[step.Results[j].ID].Legacy
+					return a != nil && (b == nil || a.Order < b.Order)
+				})
 			}
 			turn.Execution.Steps = append(turn.Execution.Steps, step)
 		}
-		if turn != nil && m.TurnSummary != nil {
+		if turn != nil && m.TurnSummary != nil && !m.TurnSummary.FXJournalOrigin {
 			turn.CancellationOrigin = m.TurnSummary.CancellationOrigin
 		}
 		if turn != nil && m.InterruptedReply != "" {
@@ -303,11 +541,16 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 		turn.interrupt(operations)
 		result.History = append(result.History, *turn)
 	}
+	s.includeFXSummaries(&result)
+	result.trimHistory(tail)
+	return result, nil
+}
+
+func (result *Detail) trimHistory(tail int) {
 	result.Total = len(result.History)
 	if tail > 0 {
 		start := max(0, result.Total-tail)
 		result.First = start + 1
 		result.History = result.History[start:]
 	}
-	return result, nil
 }

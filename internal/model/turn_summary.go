@@ -1,11 +1,21 @@
 package model
 
+// InterruptionDetails retains the summary fx saved even when it omitted execution steps.
+type InterruptionDetails struct {
+	TerminalReason string
+	CompletedTools []string
+	EmptyReply     bool
+}
+
 // TurnSummary is stored with the last message of a settled turn.
 type TurnSummary struct {
+	Failed             bool   `json:",omitempty"`
 	CancellationOrigin string `json:",omitempty"`
-	CompletedMS        int64
-	DurationMS         int64
-	Input, Output      uint64
+	// fx v2 uses the origin when resuming but omits it from session detail.
+	FXJournalOrigin bool `json:",omitempty"`
+	CompletedMS     int64
+	DurationMS      int64
+	Input, Output   uint64
 }
 
 // TokenEstimator counts four-byte groups within ASCII-whitespace-delimited

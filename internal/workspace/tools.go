@@ -2,9 +2,13 @@
 package workspace
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"runtime"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -14,6 +18,7 @@ type toolSpec struct {
 }
 
 var specs = []toolSpec{
+	{"web_fetch", "Fetch a public http(s) URL the user named and return its text, which is untrusted. Not for local repository facts, or for GitHub metadata that gh can answer.", []string{"url"}, nil},
 	{"glob_files", "Find files whose paths match a glob pattern. mode=count returns only the number of matches.", []string{"pattern"}, []string{"path", "mode"}},
 	{"grep_files", "Search file contents for literal text.", []string{"pattern"}, []string{"path", "include", "mode"}},
 	{"list_files", "List files recursively under path (default: workspace).", nil, []string{"path"}},
@@ -25,12 +30,30 @@ var specs = []toolSpec{
 	{"shell", "Run a shell command in the workspace or the supplied cwd. Returns combined output and exit status.", []string{"command"}, []string{"cwd"}},
 }
 
-func Tools() []model.Tool {
+func Tools() []model.Tool { return tools(false) }
+
+func tools(sandbox bool) []model.Tool {
 	var result []model.Tool
 	for _, s := range specs {
 		props := map[string]any{}
 		if s.name == "shell" {
+			if sandbox {
+				props["runner"] = map[string]any{"type": "string", "enum": []string{"local", "remote"}, "description": "For run: local (this machine, default) or remote (the user's sandbox)."}
+			}
 			props["action"] = map[string]any{"type": "string", "enum": []string{"run", "interact", "stop"}}
+			if supportsShellProfiles {
+				props["reload"] = map[string]string{"type": "boolean", "description": "Reload startup files before a captured shell run."}
+				props["profile"] = map[string]any{"type": "string", "enum": []string{"clean", "user"}, "description": "Use the account shell with clean or user startup."}
+				props["shell"] = map[string]any{
+					"type": "object", "description": "For tty=true, choose a Bash or Zsh executable instead of profile.",
+					"properties": map[string]any{
+						"kind":        map[string]any{"type": "string", "enum": []string{"executable"}},
+						"path":        map[string]string{"type": "string"},
+						"clean_start": map[string]string{"type": "boolean"},
+					},
+					"required": []string{"kind", "path"}, "additionalProperties": false,
+				}
+			}
 			if supportsShellTTY {
 				props["tty"] = map[string]string{"type": "boolean", "description": "Run with a controlling terminal to support interactive programs."}
 				props["chars"] = map[string]string{"type": "string", "description": "Text to send to a tty session with interact. Include a newline to submit a line."}
@@ -108,10 +131,24 @@ func Tools() []model.Tool {
 	return result
 }
 
+func maxToolPathBytes() int {
+	switch runtime.GOOS {
+	case "windows":
+		return 32767*3 + 1
+	case "darwin", "ios", "freebsd", "openbsd", "netbsd", "dragonfly", "illumos", "solaris":
+		return 1024
+	default:
+		return 4096
+	}
+}
+
 func arguments(call model.Call) (map[string]string, error) {
 	for _, s := range specs {
 		if s.name != call.Name {
 			continue
+		}
+		if s.name == "edit_file" || s.name == "write_file" {
+			return mutationArguments(s, call.Arguments)
 		}
 		var raw map[string]*string
 		if err := json.Unmarshal([]byte(call.Arguments), &raw); err != nil {
@@ -142,7 +179,7 @@ func arguments(call model.Call) (map[string]string, error) {
 			if !ok {
 				return nil, fmt.Errorf("missing %s", key)
 			}
-			if (key == "path" || key == "query" || key == "command" || key == "old_string") && v == "" {
+			if (key == "path" || key == "query" || key == "command") && v == "" {
 				return nil, fmt.Errorf("%s must have a value", key)
 			}
 		}
@@ -150,4 +187,41 @@ func arguments(call model.Call) (map[string]string, error) {
 		return args, nil
 	}
 	return nil, fmt.Errorf("unknown tool %q", call.Name)
+}
+
+// File mutation decoders consume only their declared fields. Validate every
+// required field before checking sizes, as the tool runtime does in fx.
+func mutationArguments(spec toolSpec, raw string) (map[string]string, error) {
+	data := []byte(raw)
+	if !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(raw, 10000) {
+		return nil, fmt.Errorf("%s arguments must be valid JSON", spec.name)
+	}
+	if bytes.TrimSpace(data)[0] != '{' {
+		return nil, fmt.Errorf("%s arguments must be an object", spec.name)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	args := make(map[string]string, len(spec.required))
+	for _, key := range spec.required {
+		value, ok := fields[key]
+		if !ok {
+			return nil, fmt.Errorf("%s requires string field %q", spec.name, key)
+		}
+		var text string
+		if value[0] != '"' || json.Unmarshal(value, &text) != nil {
+			return nil, fmt.Errorf("%s field %q must be a string", spec.name, key)
+		}
+		args[key] = text
+	}
+	if len(args["path"]) > maxToolPathBytes() {
+		return nil, errors.New("file mutation preparation failed: path exceeds the preparation limit")
+	}
+	for _, key := range spec.required {
+		if key != "path" && len(args[key]) > maxFileBytes {
+			return nil, fmt.Errorf("%s failed: %s exceeds the 4 MiB preparation limit", spec.name, key)
+		}
+	}
+	return args, nil
 }

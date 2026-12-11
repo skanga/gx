@@ -6,7 +6,8 @@ import (
 	"os"
 	"strings"
 
-	"gx/internal/profile"
+	"gx/internal/session"
+	"gx/internal/syntax"
 	"gx/internal/terminal"
 
 	"github.com/charmbracelet/x/term"
@@ -16,7 +17,7 @@ import (
 // An open tool row stays visible while the tool runs. Finish it before writing
 // assistant text or an approval prompt, so both can use native scrollback.
 type askTerminal struct {
-	storage       string
+	session       *session.Session
 	out           io.Writer
 	group         askToolGroup
 	painted       string
@@ -27,9 +28,8 @@ type askTerminal struct {
 	markdown      *terminal.MarkdownStream
 }
 
-func (t *askTerminal) header(model, effort string, fast, ultra, color bool, background *bool) {
+func (t *askTerminal) header(model, effort string, fast, ultra, color bool, palette syntax.Palette) {
 	t.color = color
-	palette := profile.SyntaxPalette(t.storage, color, background)
 	t.markdown = terminal.NewMarkdownStream(t.out, color, palette, t.columns)
 	name := "gx"
 	if color {
@@ -51,7 +51,7 @@ func (t *askTerminal) header(model, effort string, fast, ultra, color bool, back
 }
 
 func (t *askTerminal) columns() int {
-	if f, ok := t.out.(*os.File); ok {
+	if f, ok := t.out.(interface{ Fd() uintptr }); ok {
 		if w, _, err := term.GetSize(f.Fd()); err == nil && w > 0 {
 			return w
 		}
@@ -130,6 +130,8 @@ func (t *askTerminal) text(text string) {
 
 func askToolLabel(name, target string) string {
 	switch name {
+	case "vision":
+		return "Inspecting images"
 	case "read_file":
 		return strings.TrimSpace("Reading " + printableSetting(target))
 	case "edit_file":

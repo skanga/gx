@@ -1,8 +1,12 @@
 package profile
 
-import "strings"
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
 
-// MCP permission names and targets use fx's byte-oriented * and ? wildcards.
+// Permission names and targets use fx's byte-oriented * and ? wildcards.
 func matchPermission(pattern, value string) bool {
 	p, i, star, retry := 0, 0, -1, 0
 	for i < len(value) {
@@ -23,34 +27,199 @@ func matchPermission(pattern, value string) bool {
 	return strings.Trim(pattern[p:], "*") == ""
 }
 
-type MCPRules []Rule
+type PermissionRules []Rule
 
-// Decision returns the last rule that matches both the prefixed tool and target.
-func (rules MCPRules) Decision(tool, target string) string {
+// Decision returns the last rule that matches both the tool and target.
+func (rules PermissionRules) Decision(tool, target string) string {
+	return rules.MatchingRule(tool, tool, target).Action
+}
+
+// MatchingRule returns the last applicable rule, or the zero value.
+func (rules PermissionRules) MatchingRule(tool, permission, target string) Rule {
 	for i := len(rules) - 1; i >= 0; i-- {
 		r := rules[i]
-		if matchPermission(r.Permission, tool) && matchPermission(r.Pattern, target) {
+		if !ruleNamesTool(r.Permission, tool, permission) {
+			continue
+		}
+		// A literal directory tree pattern also matches the directory itself.
+		dir, tree := strings.CutSuffix(r.Pattern, "/**")
+		if matchPermission(r.Pattern, target) || (tree && dir != "" && target == dir) {
+			return r
+		}
+	}
+	return Rule{}
+}
+
+// WebFetchDecision restricts reusable allows to one canonical domain.
+func (rules PermissionRules) WebFetchDecision(target string) string {
+	for i := len(rules) - 1; i >= 0; i-- {
+		r := rules[i]
+		if r.Action == "allow" {
+			if r.Permission == "web_fetch" && r.Pattern == target {
+				if canonical, ok := WebFetchDomainPattern(target); ok && canonical == target {
+					return "allow"
+				}
+			}
+			continue
+		}
+		if !matchPermission(r.Permission, "web_fetch") {
+			continue
+		}
+		if r.Pattern == "*" {
+			return r.Action
+		}
+		host, ok := strings.CutPrefix(r.Pattern, "domain:")
+		pattern := "domain:" + strings.ToLower(strings.TrimSuffix(host, "."))
+		if ok && len(pattern) <= 260 && matchPermission(pattern, target) {
 			return r.Action
 		}
 	}
 	return ""
 }
 
-func (rules MCPRules) DenyAll(tool string) bool {
+func ruleNamesTool(pattern, tool, permission string) bool {
+	return matchPermission(pattern, tool) || (permission != tool && matchPermission(pattern, permission))
+}
+
+func (rules PermissionRules) DenyAll(tool string) bool {
+	return rules.denyAllFor(tool, tool)
+}
+
+// HidesBuiltin applies both the tool name and its permission category. Web
+// fetch always checks the requested domain at call time.
+func (rules PermissionRules) HidesBuiltin(tool string) bool {
+	if tool == "web_fetch" {
+		return false
+	}
+	tool, permission := builtinRuleNames(tool)
+	return rules.denyAllFor(tool, permission)
+}
+
+func builtinRuleNames(tool string) (string, string) {
+	switch tool {
+	case "read_file":
+		return tool, "read"
+	case "write_file", "edit_file":
+		return tool, "edit"
+	case "glob_files", "list_files":
+		return "glob_files", "glob"
+	case "grep_files", "search":
+		return "grep_files", "grep"
+	case "install_skill":
+		return tool, "skill"
+	}
+	return tool, tool
+}
+
+func (rules PermissionRules) BuiltinDecision(tool, target string) string {
+	name, permission := builtinRuleNames(tool)
+	return rules.MatchingRule(name, permission, target).Action
+}
+
+func (rules PermissionRules) denyAllFor(tool, permission string) bool {
 	for i := len(rules) - 1; i >= 0; i-- {
 		r := rules[i]
-		if !matchPermission(r.Permission, tool) || strings.Trim(r.Pattern, "*") != "" {
+		if !ruleNamesTool(r.Permission, tool, permission) || r.Pattern == "" || strings.Trim(r.Pattern, "*") != "" {
 			continue
 		}
 		if r.Action != "deny" {
 			return false
 		}
 		for _, later := range rules[i+1:] {
-			if later.Action != "deny" && matchPermission(later.Permission, tool) && rules.Decision(tool, later.Pattern) != "deny" {
+			if later.Action != "deny" && ruleNamesTool(later.Permission, tool, permission) && rules.MatchingRule(tool, permission, later.Pattern).Action != "deny" {
 				return false
 			}
 		}
 		return true
 	}
 	return false
+}
+
+// EffectivePermissionRules reads the user's ordered permission settings. A workspace
+// entry replaces the profile setting. The gx allowlist remains the fallback.
+func EffectivePermissionRules(storage, launchDir, repo string) (PermissionRules, error) {
+	layers, err := readSettingsLayers(storage, launchDir)
+	if err != nil {
+		return nil, err
+	}
+	rules, _, err := permissionScope(storage, repo, "effective", layers)
+	return rules, err
+}
+
+// AllowlistView reports which rules are visible in this scope and whether
+// workspace rules take precedence over a populated global scope.
+func AllowlistView(storage, launchDir, repo, scope string) (rules PermissionRules, shadowed bool, err error) {
+	layers, err := readSettingsLayers(storage, launchDir)
+	if err != nil {
+		return nil, false, err
+	}
+	rules, origin, err := permissionScope(storage, repo, scope, layers)
+	if err != nil || scope == "workspace" {
+		return rules, false, err
+	}
+	if scope == "global" && len(rules) != 0 {
+		_, origin, err = permissionScope(storage, repo, "effective", layers)
+		return rules, origin == "workspace", err
+	}
+	if scope == "effective" && origin == "workspace" {
+		global, _, err := permissionScope(storage, repo, "global", layers)
+		return rules, len(global) > 0, err
+	}
+	return rules, false, nil
+}
+
+func permissionScope(storage, repo, scope string, layers []settingsLayer) (PermissionRules, string, error) {
+	for i := len(layers) - 1; i >= 0; i-- {
+		origin := "global"
+		if i == 1 {
+			origin = "workspace"
+		}
+		if raw := layers[i].Permission; raw != nil && (scope == "effective" || scope == origin) {
+			rules, err := parsePermissionRules(raw)
+			return rules, origin, err
+		}
+	}
+	return legacyRuleScope(storage, repo, scope)
+}
+
+func parsePermissionRules(raw json.RawMessage) (PermissionRules, error) {
+	var rules PermissionRules
+	add := func(name, pattern string, raw json.RawMessage) error {
+		var action string
+		if json.Unmarshal(raw, &action) != nil || (action != "deny" && action != "allow" && action != "ask") {
+			return fmt.Errorf("invalid permission action for %q", name)
+		}
+		rules = append(rules, Rule{Permission: name, Pattern: strings.TrimSpace(pattern), Action: action})
+		return nil
+	}
+	if len(raw) > 0 && raw[0] == '"' {
+		err := add("*", "*", raw)
+		return rules, err
+	}
+	entries, err := modMembers(raw)
+	if err != nil {
+		return nil, fmt.Errorf("permission: %w", err)
+	}
+	for _, entry := range entries {
+		name := strings.TrimSpace(entry.name)
+		if name == "" {
+			return nil, fmt.Errorf("empty permission name")
+		}
+		if entry.raw[0] == '"' {
+			if err := add(name, "*", entry.raw); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		targets, err := modMembers(entry.raw)
+		if err != nil {
+			return nil, fmt.Errorf("permission %q: %w", name, err)
+		}
+		for _, target := range targets {
+			if err := add(name, target.name, target.raw); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return rules, nil
 }

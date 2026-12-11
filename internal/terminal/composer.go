@@ -9,6 +9,8 @@ import (
 	"github.com/rivo/uniseg"
 
 	"gx/internal/mcp"
+	"gx/internal/provider"
+	"gx/internal/syntax"
 	"gx/internal/workspace"
 )
 
@@ -29,9 +31,34 @@ const (
 	redoEdit
 	pageUp
 	pageDown
+	selectPageUp
+	selectPageDown
 	wheelUp
 	wheelDown
 	backTab
+	selectLeft
+	selectRight
+	selectUp
+	selectDown
+	selectWordLeft
+	selectWordRight
+	selectHome
+	selectEnd
+	selectAll
+	draftStart
+	draftEnd
+	selectDraftStart
+	selectDraftEnd
+	paragraphUp
+	paragraphDown
+	selectParagraphUp
+	selectParagraphDown
+	insertNewline
+	continueLine
+	backProviderColumn
+	copySelection
+	cutSelection
+	openAllSessions
 )
 
 type boundSkill struct {
@@ -58,21 +85,47 @@ type composer struct {
 	edits             editHistory
 	killed            killedText
 	slash             slashMenu
+	loadSkills        func() []workspace.Skill
+	launchOptions     func() []slashCommand
 	themeOptions      func() []slashCommand
-	copyReplies       func() []string
-	loadServers       func() []mcp.Server
+	effortOptions     func() ([]string, string)
+	modelOptions      func() ([]provider.CatalogModel, string, string)
+	providerOptions   func() ([]string, string)
+	providerSources   map[string]string
+	googleMethods     bool
+	gatewayMethods    bool
+	gatewayKeys       []string
+	gatewayActiveKey  string
+	copyReplies       func() (string, []string)
+	loadServers       func() []mcp.ServerCompletion
 	bound             []boundSkill
 	inline            *inlineSkills
 	files             *filePicker
 	workspaceActions  []string
 	workspaceAction   int
 	text              []rune
+	anchor            int
+	selecting         bool
 	cursor            int
+	preferredColumn   int
+	movingVertically  bool
+	visibleFirst      int
+	visibleLast       int
+	firstPrefixCells  int
+	rows              []draftRow
+	pageRows          int
+	layoutCols        int
+	layoutFirstWidth  int
 	autoSpaceCursor   int
 	historyImageBytes int
 	history           []draftSnapshot
 	index             int
 	draft             draftSnapshot
+}
+
+// A draft can be stashed while the composer displays a history entry.
+func (c *composer) hasUnsentDraft() bool {
+	return len(c.text) != 0 || c.index < len(c.history) && c.draft.visible != ""
 }
 
 func (c *composer) set(text string) {
@@ -85,7 +138,10 @@ func (c *composer) set(text string) {
 }
 
 func (c *composer) setDraft(text string) {
+	c.selecting = false
 	c.edits = editHistory{}
+	c.movingVertically = false
+	c.rows = nil
 	c.slash = slashMenu{}
 	c.autoSpaceCursor = 0
 	c.pastes = nil
@@ -112,10 +168,10 @@ func (c *composer) clear() {
 
 func (c *composer) remember(line string) {
 	d := draftSnapshot{visible: line}
-	if len(c.pastes) > 0 && c.expandedDraft() == line {
+	if (len(c.pastes) > 0 || len(c.bound) > 0) && c.expandedDraft() == line {
 		d = c.snapshot()
 	}
-	if line != "" && (len(c.history) == 0 || d.visible != c.history[len(c.history)-1].visible || !slices.Equal(d.blocks, c.history[len(c.history)-1].blocks)) {
+	if line != "" && (len(c.history) == 0 || d.visible != c.history[len(c.history)-1].visible || !slices.Equal(d.blocks, c.history[len(c.history)-1].blocks) || !slices.EqualFunc(d.bound, c.history[len(c.history)-1].bound, sameSkillBinding)) {
 		c.history = append(c.history, d)
 		c.historyImageBytes += d.imageBytes()
 		for len(c.history) > 100 || c.historyImageBytes > 64<<20 && len(c.history) > 1 {
@@ -127,7 +183,61 @@ func (c *composer) remember(line string) {
 	c.clear()
 }
 
+func (c *composer) selectedRange() (int, int) {
+	if c.selecting {
+		return min(c.anchor, c.cursor), max(c.anchor, c.cursor)
+	}
+	return c.cursor, c.cursor
+}
+
+func (c *composer) insertAtSelection(chars []rune, blocks []pasteBlock) bool {
+	start, end := c.selectedRange()
+	return c.replaceWithPastes(start, end, chars, start+len(chars), blocks)
+}
+
+var selectionMotion = map[key]key{
+	selectLeft: left, selectRight: right, selectUp: up, selectDown: down,
+	selectDraftStart: draftStart, selectDraftEnd: draftEnd,
+	selectPageUp: pageUp, selectPageDown: pageDown,
+	selectParagraphUp: paragraphUp, selectParagraphDown: paragraphDown,
+	selectWordLeft: wordLeft, selectWordRight: wordRight, selectHome: home, selectEnd: end,
+}
+
+// Only the draft that owns Enter can turn it into a line continuation.
+func (c *composer) draftKey(k key) key {
+	if k == insertNewline {
+		return 10
+	}
+	if k == 13 && c.cursor > 0 && c.text[c.cursor-1] == '\\' {
+		return continueLine
+	}
+	return k
+}
+
 func (c *composer) edit(k key) {
+	if k == copySelection || k == cutSelection {
+		start, end := c.selectedRange()
+		if start == end || !writeClipboard(string(c.text[start:end])) {
+			return
+		}
+		if k == cutSelection {
+			c.autoSpaceCursor = 0
+			c.replaceText(start, end, nil, start)
+		}
+		return
+	}
+	motion, extend := selectionMotion[k]
+	if extend {
+		if !c.selecting {
+			c.anchor = c.cursor
+		}
+		c.selecting = true
+		k = motion
+	}
+	start, stop := c.selectedRange()
+	if k != up && k != down && k != pageUp && k != pageDown && k != 14 && k != 16 {
+		c.movingVertically = false
+	}
 	if c.autoSpaceCursor != 0 {
 		claim := k == ' ' && c.cursor == c.autoSpaceCursor && c.text[c.cursor-1] == ' '
 		c.autoSpaceCursor = 0
@@ -140,35 +250,71 @@ func (c *composer) edit(k key) {
 			return
 		}
 	}
-	oldCursor := c.cursor
+	yankStart := start
 	var yank killedText
 	switch k {
+	case continueLine:
+		c.replaceText(c.cursor-1, c.cursor, []rune{'\n'}, c.cursor)
+	case 10:
+		c.insertAtSelection([]rune{'\n'}, nil)
+	case selectAll:
+		c.anchor, c.cursor = 0, len(c.text)
+		c.selecting = c.cursor > 0
 	case 31, redoEdit:
 		c.replayEdit(k == redoEdit)
 	case wordLeft, wordRight:
-		c.cursor = c.wordBoundary(k)
+		if !extend && start != stop {
+			if k == wordLeft {
+				c.cursor = start
+			} else {
+				c.cursor = stop
+			}
+		} else {
+			c.cursor = c.wordBoundary(k)
+		}
 	case deleteWordLeft, deleteWordRight, 8, 127, del, 4:
-		start, end := c.editRange(k)
-		c.replaceText(start, end, nil, start)
+		if start == stop {
+			start, stop = c.editRange(k)
+		}
+		c.replaceText(start, stop, nil, start)
 	case left, 2:
-		c.cursor, _ = c.editRange(left)
+		if !extend && start != stop {
+			c.cursor = start
+		} else {
+			c.cursor, _ = c.editRange(left)
+		}
 	case right, 6:
-		_, c.cursor = c.editRange(right)
+		if !extend && start != stop {
+			c.cursor = stop
+		} else {
+			_, c.cursor = c.editRange(right)
+		}
+	case draftStart:
+		c.cursor = 0
+	case draftEnd:
+		c.cursor = len(c.text)
+	case paragraphUp, paragraphDown:
+		c.cursor = c.paragraphBoundary(k)
 	case home, 1:
 		c.cursor = c.lineStart(c.cursor)
 	case end, 5:
 		c.cursor = c.lineEnd(c.cursor)
 	case 21, 11, 23:
 		start, end := c.cursor, c.cursor
-		switch k {
-		case 21:
-			start = 0
-		case 11:
+		switch {
+		case c.selecting:
+			start, end = c.selectedRange()
+		case k == 21:
+			start = c.lineStart(c.cursor)
+			if start == c.cursor && start > 0 {
+				start--
+			}
+		case k == 11:
 			end = c.lineEnd(c.cursor)
 			if end == c.cursor && end < len(c.text) {
 				end++
 			}
-		case 23:
+		case k == 23:
 			start = c.whitespaceWordStart()
 		}
 		if start < end {
@@ -176,16 +322,33 @@ func (c *composer) edit(k key) {
 			c.replaceText(start, end, nil, start)
 		}
 	case 25:
+		if len(c.killed.text) == 0 {
+			return
+		}
 		yank = c.freshImageIDs(c.killed)
-		if !c.replaceWithPastes(c.cursor, c.cursor, yank.text, c.cursor+len(yank.text), yank.blocks) {
+		if !c.insertAtSelection(yank.text, yank.blocks) {
+			return
+		}
+	case pageUp, pageDown:
+		if !c.moveVisualRow(verticalDelta(k, c.pageRows)) {
+			c.movingVertically = false
+			c.selecting = start != stop
 			return
 		}
 	case up, 16:
-		if start := c.lineStart(c.cursor); start > 0 {
-			c.moveToLine(c.lineStart(start-1), start-1)
+		if c.moveVisualRow(-1) {
 			break
 		}
-		if c.index > 0 {
+		if start := c.lineStart(c.cursor); start > 0 {
+			c.moveToLine(draftRow{start: start}, draftRow{start: c.lineStart(start - 1), last: start - 1})
+			break
+		}
+		c.movingVertically = false
+		if !extend && c.cursor > 0 {
+			c.cursor = 0
+			break
+		}
+		if !extend && c.index > 0 {
 			if c.index == len(c.history) {
 				c.draft = c.snapshot()
 			}
@@ -193,11 +356,19 @@ func (c *composer) edit(k key) {
 			c.recall(c.history[c.index])
 		}
 	case down, 14:
-		if end := c.lineEnd(c.cursor); end < len(c.text) {
-			c.moveToLine(end+1, c.lineEnd(end+1))
+		if c.moveVisualRow(1) {
 			break
 		}
-		if c.index < len(c.history) {
+		if end := c.lineEnd(c.cursor); end < len(c.text) {
+			c.moveToLine(draftRow{start: c.lineStart(c.cursor)}, draftRow{start: end + 1, last: c.lineEnd(end + 1)})
+			break
+		}
+		c.movingVertically = false
+		if !extend && c.cursor < len(c.text) {
+			c.cursor = len(c.text)
+			break
+		}
+		if !extend && c.index < len(c.history) {
 			c.index++
 			if c.index == len(c.history) {
 				c.restoreDraft(c.draft)
@@ -211,21 +382,25 @@ func (c *composer) edit(k key) {
 			r = ' '
 		}
 		if k >= 0 && k <= unicode.MaxRune && !unicode.IsControl(r) {
-			c.replaceText(c.cursor, c.cursor, []rune{r}, c.cursor+1)
+			c.insertAtSelection([]rune{r}, nil)
 		}
+	}
+	switch k {
+	case left, right, 2, 6, wordLeft, wordRight, home, end, draftStart, draftEnd, paragraphUp, paragraphDown, 1, 5, up, down, pageUp, pageDown, 14, 16:
+		c.selecting = extend && c.anchor != c.cursor
 	}
 	if k == 25 && len(yank.bound) != 0 {
 		c.edits = editHistory{}
 		at := len(c.bound)
 		for i, b := range c.bound {
-			if b.start >= oldCursor {
+			if b.start >= yankStart {
 				at = i
 				break
 			}
 		}
 		c.bound = slices.Insert(c.bound, at, yank.bound...)
 		for i := range yank.bound {
-			c.bound[at+i].start += oldCursor
+			c.bound[at+i].start += yankStart
 		}
 	}
 }
@@ -275,11 +450,12 @@ func (c *composer) captureKill(start, end int) {
 
 func (c *composer) whitespaceWordStart() int {
 	start := c.cursor
-	for start > 0 && c.text[start-1] == ' ' {
+	line := c.lineStart(start)
+	for start > line && (c.text[start-1] == ' ' || c.text[start-1] == '\t') {
 		start--
 	}
 	wordEnd := start
-	for start > 0 && c.text[start-1] != ' ' {
+	for start > line && c.text[start-1] != ' ' && c.text[start-1] != '\t' {
 		start--
 	}
 	// A bound skill may contain spaces, or touch ordinary text on its left.
@@ -430,28 +606,84 @@ func (c *composer) lineEnd(at int) int {
 	return at
 }
 
+// Paragraphs are runs of nonblank logical lines. Wrapping does not create a paragraph.
+func (c *composer) paragraphBoundary(direction key) int {
+	start := c.lineStart(c.cursor)
+	if direction == paragraphUp && start == c.cursor && start > 0 {
+		start = c.lineStart(start - 1)
+	}
+	crossedBoundary := false
+	for {
+		end := c.lineEnd(start)
+		blank := true
+		for _, r := range c.text[start:end] {
+			if r != ' ' && r != '\t' && r != '\r' {
+				blank = false
+				break
+			}
+		}
+		if direction == paragraphUp {
+			if blank && crossedBoundary {
+				return end + 1
+			}
+			crossedBoundary = !blank
+			if start == 0 {
+				return 0
+			}
+			start = c.lineStart(start - 1)
+		} else {
+			if !blank && crossedBoundary {
+				return start
+			}
+			crossedBoundary = blank
+			if end == len(c.text) {
+				return end
+			}
+			start = end + 1
+		}
+	}
+}
+
 // Move vertically by display cells, keeping the cursor at a grapheme boundary.
-func (c *composer) moveToLine(start, end int) {
-	column := uniseg.StringWidth(displayText(c.text[c.lineStart(c.cursor):c.cursor]))
-	clusters := uniseg.NewGraphemes(string(c.text[start:end]))
-	c.cursor = start
+func (c *composer) moveToLine(source, target draftRow) {
+	if !c.movingVertically {
+		c.preferredColumn = uniseg.StringWidth(c.rowSegment(source, c.cursor, syntax.Palette{}))
+		c.movingVertically = true
+	}
+	c.cursor = c.offsetAtColumn(target, c.preferredColumn)
+}
+
+func (c *composer) offsetAtColumn(target draftRow, preferred int) int {
+	column := preferred
+	clusters := uniseg.NewGraphemes(string(c.text[target.start:target.last]))
+	offset := target.start
 	for clusters.Next() {
 		width := clusters.Width()
 		if clusters.Str() == "\t" {
-			width = 4
+			width = draftTabWidth(target.prefix, preferred-column, target.width)
+		}
+		if c.hiddenSkillPrefix(offset) {
+			width = 0
 		}
 		if width > column {
 			break
 		}
 		column -= width
-		c.cursor += utf8.RuneCountInString(clusters.Str())
+		offset += utf8.RuneCountInString(clusters.Str())
 	}
-	for _, b := range c.pastes {
-		if c.cursor > b.start && c.cursor < b.end {
-			c.cursor = b.start
+	for _, b := range c.bound {
+		if offset > b.start && offset < b.end() {
+			offset = b.start
 			break
 		}
 	}
+	for _, b := range c.pastes {
+		if offset > b.start && offset < b.end {
+			offset = b.start
+			break
+		}
+	}
+	return offset
 }
 
 func displayText(text []rune) string {
@@ -470,29 +702,105 @@ func displayCell(r rune) string {
 // Keep the cursor visible without wrapping into scrollback. Measure visible
 // text in terminal cells, including wide characters and combining marks.
 func (c *composer) viewport(width int) (text string, back int) {
-	start, stop := c.cursor, c.cursor
+	return c.draftViewport(c.cursor, width, syntax.Palette{})
+}
+
+func (c *composer) hiddenSkillPrefix(i int) bool {
+	if c.text[i] != '$' {
+		return false
+	}
+	for _, b := range c.bound {
+		if b.start == i {
+			return true
+		}
+	}
+	return false
+}
+
+// Render the visible slice of each selected name. The dollar sign remains in
+// the editable buffer and the prompt passed to the provider.
+func (c *composer) renderDraftRange(start, stop int, palette syntax.Palette) string {
+	if len(c.bound) == 0 {
+		return displayText(c.text[start:stop])
+	}
+	var out strings.Builder
+	at := start
+	for _, b := range c.bound {
+		if b.end() <= start {
+			continue
+		}
+		if b.start >= stop {
+			break
+		}
+		if at < b.start {
+			out.WriteString(displayText(c.text[at:b.start]))
+		}
+		lo, hi := max(at, b.start+1), min(stop, b.end())
+		if lo < hi {
+			out.WriteString(palette.Paint("tag", displayText(c.text[lo:hi])))
+		}
+		at = hi
+	}
+	out.WriteString(displayText(c.text[at:stop]))
+	return out.String()
+}
+
+func (c *composer) draftViewport(cursor, width int, palette syntax.Palette) (text string, back int) {
+	start, stop := c.viewportBounds(cursor, width)
+	return c.renderDraftRange(start, stop, palette), uniseg.StringWidth(c.renderDraftRange(cursor, stop, syntax.Palette{}))
+}
+
+func (c *composer) viewportBounds(cursor, width int) (int, int) {
+	// An ASCII-only viewport needs no scan of the rest of the draft. Index
+	// grapheme clusters on demand when a Unicode character reaches the window.
+	type cell struct{ start, end, width int }
+	var clusters map[int]cell
+	cellAt := func(i int) cell {
+		if c.hiddenSkillPrefix(i) {
+			return cell{i, i + 1, 0}
+		}
+		if clusters == nil && (c.text[i] >= utf8.RuneSelf || i+1 < len(c.text) && c.text[i+1] >= utf8.RuneSelf) {
+			clusters = make(map[int]cell)
+			start := c.lineStart(i)
+			g := uniseg.NewGraphemes(string(c.text[start:c.lineEnd(i)]))
+			for g.Next() {
+				n := utf8.RuneCountInString(g.Str())
+				if n > 1 {
+					for j := start; j < start+n; j++ {
+						clusters[j] = cell{start, start + n, g.Width()}
+					}
+				}
+				start += n
+			}
+		}
+		if cluster, ok := clusters[i]; ok {
+			return cluster
+		}
+		return cell{i, i + 1, uniseg.StringWidth(displayCell(c.text[i]))}
+	}
+	start, stop := cursor, cursor
 	cells := 0
 	leftWidth := width
 	if stop < len(c.text) && c.text[stop] != '\n' {
-		leftWidth = max(0, width-uniseg.StringWidth(displayCell(c.text[stop])))
+		leftWidth = max(0, width-cellAt(stop).width)
 	}
 	for start > 0 && c.text[start-1] != '\n' {
-		n := uniseg.StringWidth(displayCell(c.text[start-1]))
-		if cells+n > leftWidth {
+		cell := cellAt(start - 1)
+		if cells+cell.width > leftWidth {
 			break
 		}
-		cells += n
-		start--
+		cells += cell.width
+		start = cell.start
 	}
 	for stop < len(c.text) && c.text[stop] != '\n' {
-		n := uniseg.StringWidth(displayCell(c.text[stop]))
-		if cells+n > width {
+		cell := cellAt(stop)
+		if cells+cell.width > width {
 			break
 		}
-		cells += n
-		stop++
+		cells += cell.width
+		stop = cell.end
 	}
-	return displayText(c.text[start:stop]), uniseg.StringWidth(displayText(c.text[c.cursor:stop]))
+	return start, stop
 }
 
 func clean(s string) string {

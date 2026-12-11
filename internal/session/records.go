@@ -16,6 +16,9 @@ import (
 // Deriving them from transcript order preserves the IDs on reopen and fork.
 func archiveRecord(state snapshot, handle string) (string, bool) {
 	id := strings.ToUpper(handle)
+	if saved := compactedFilenameID(handle); saved != "" {
+		id = saved
+	}
 	if len(id) < 2 {
 		return "", false
 	}
@@ -23,7 +26,17 @@ func archiveRecord(state snapshot, handle string) (string, bool) {
 	if err != nil || n < 1 || strconv.Itoa(n) != id[1:] || len(state.Checkpoints) == 0 {
 		return "", false
 	}
+	for i := len(state.Checkpoints) - 1; i >= 0; i-- {
+		if c := state.Checkpoints[i]; c.FX != nil {
+			if text, ok := c.FX.Records[id]; ok {
+				return text, true
+			}
+		}
+	}
 	last := state.Checkpoints[len(state.Checkpoints)-1]
+	if last.FX != nil {
+		return "", false
+	}
 	switch id[0] {
 	case 'L':
 		if n >= len(state.Checkpoints) || !last.Folded {
@@ -67,7 +80,13 @@ func visitTranscriptRecords(state snapshot, kind byte, number int, visit func(by
 			}
 		}
 		if b.Len() > 0 && m.Role == "steering" {
-			fmt.Fprintf(&b, "\nUser steering:\n%s\n", m.Content)
+			label := "User steering"
+			if m.ParentFeedbackID != "" {
+				label = "Parent feedback"
+			} else if m.ChildMail {
+				label = "Subagent message"
+			}
+			fmt.Fprintf(&b, "\n%s:\n%s\n", label, m.Content)
 		}
 		if b.Len() > 0 && m.InterruptedReply != "" {
 			fmt.Fprintf(&b, "\nInterrupted assistant reply:\n%s\n", m.InterruptedReply)
@@ -133,6 +152,9 @@ func ledgerText(state snapshot, index int) string {
 	state.Checkpoints = state.Checkpoints[:index+1]
 	var b strings.Builder
 	for _, m := range checkpointHistory(state) {
+		if m.ReplayFallback != "" {
+			m.Role, m.Content = "user", m.ReplayFallback
+		}
 		fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
 	}
 	return b.String()

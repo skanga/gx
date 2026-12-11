@@ -193,7 +193,7 @@ func TestModernConfirmationThroughSharedOwner(t *testing.T) {
 	defer cancel()
 	err = c.withContext(ctx, func() error {
 		result, err := c.callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), func(context.Context, string, Form) (FormAnswer, error) {
-			return FormAnswer{"accept", map[string]json.RawMessage{"confirmed": json.RawMessage("false")}}, nil
+			return FormAnswer{Action: "accept", Content: map[string]json.RawMessage{"confirmed": json.RawMessage("false")}}, nil
 		})
 		if err == nil && !strings.Contains(string(result["content"]), "STDIO_ECHO_OK") {
 			t.Errorf("result: %v", result)
@@ -246,7 +246,7 @@ func TestLegacyConfirmationRoutedToCallingPeer(t *testing.T) {
 						return FormAnswer{}, ctx.Err()
 					}
 				}
-				return FormAnswer{"accept", map[string]json.RawMessage{"choice": json.RawMessage(`"legacy-private"`)}}, nil
+				return FormAnswer{Action: "accept", Content: map[string]json.RawMessage{"choice": json.RawMessage(`"legacy-private"`)}}, nil
 			})
 			return err
 		})
@@ -300,47 +300,77 @@ func TestSharedOwnerForwardsRequiredURLCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	trigger := filepath.Join(dir, "urls")
-	env := map[string]string{"MODE": "direct-required", "DIRECT_ACTION": "auto", "LEGACY_VERSION": "2025-11-25", "WIRE": filepath.Join(dir, "wire"), "EXPECTED_DIR": dir, "DESTINATION": "https://example.test/private", "COMPLETE_URLS": trigger}
-	a := attachment{Launch: launchSpec{Path: python, Args: []string{python, fixture}, Dir: dir, Env: env}, Startup: 5 * time.Second}
-	owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
-	up, peer := net.Pipe()
-	go owner.serve(up)
-	c := sharedConnection(peer, a)
-	defer c.close()
-	c.forms = true
-	if _, _, err := c.attach(); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	consents := 0
-	err = c.withContext(ctx, func() error {
-		result, err := c.callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), func(q context.Context, _ string, f Form) (FormAnswer, error) {
-			if f.Browser != nil {
-				consents++
-				return FormAnswer{Action: "accept"}, nil
+	for _, name := range []string{"terminal", "editor"} {
+		t.Run(name, func(t *testing.T) {
+			editor := name == "editor"
+			dir := t.TempDir()
+			trigger := filepath.Join(dir, "urls")
+			env := map[string]string{"MODE": "direct-required", "DIRECT_ACTION": "auto", "LEGACY_VERSION": "2025-11-25", "WIRE": filepath.Join(dir, "wire"), "EXPECTED_DIR": dir, "DESTINATION": "https://example.test/private", "COMPLETE_URLS": trigger}
+			a := attachment{Launch: launchSpec{Path: python, Args: []string{python, fixture}, Dir: dir, Env: env}, Startup: 5 * time.Second}
+			owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
+			up, peer := net.Pipe()
+			go owner.serve(up)
+			c := sharedConnection(peer, a)
+			defer c.close()
+			c.forms = true
+			if editor {
+				c.editorInput = EditorURL
 			}
-			if !f.ConfirmBrowserCompletion || consents != 2 {
-				t.Fatal("expected completion after two consents")
+			if _, _, err := c.attach(); err != nil {
+				t.Fatal(err)
 			}
-			for _, path := range []string{trigger, trigger + ".finish"} {
-				if err := os.WriteFile(path, nil, 0600); err != nil {
-					t.Fatal(err)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			consents := 0
+			completed := make(chan string, 2)
+			err = c.withContext(ctx, func() error {
+				result, err := c.callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), func(q context.Context, _ string, f Form) (FormAnswer, error) {
+					if f.Browser != nil {
+						consents++
+						if editor {
+							if consents == 2 {
+								if err := os.WriteFile(trigger, nil, 0600); err != nil {
+									return FormAnswer{}, err
+								}
+							}
+							return FormAnswer{Action: "accept", OnComplete: func() {
+								completed <- f.Browser.id
+								if f.Browser.id == "private-id" {
+									if err := os.WriteFile(trigger+".finish", nil, 0600); err != nil {
+										t.Error(err)
+									}
+								}
+							}}, nil
+						}
+						return FormAnswer{Action: "accept"}, nil
+					}
+					if editor || !f.ConfirmBrowserCompletion || consents != 2 {
+						t.Fatal("expected completion after two consents")
+					}
+					for _, path := range []string{trigger, trigger + ".finish"} {
+						if err := os.WriteFile(path, nil, 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					<-q.Done()
+					return FormAnswer{}, q.Err()
+				})
+				if err == nil && !strings.Contains(string(result["content"]), "AUTHORIZED_OK") {
+					t.Fatalf("unexpected result %s", result["content"])
+				}
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if editor {
+				if len(completed) != 2 || <-completed != "private-id" || <-completed != "private-id#second" {
+					t.Fatal("shared editor received the wrong URL completions")
 				}
 			}
-			<-q.Done()
-			return FormAnswer{}, q.Err()
 		})
-		if err == nil && !strings.Contains(string(result["content"]), "AUTHORIZED_OK") {
-			t.Fatalf("unexpected result %s", result["content"])
-		}
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
+
 }
 
 func TestModernOwnerTranslatesCancellationID(t *testing.T) {
@@ -370,10 +400,12 @@ func TestModernOwnerTranslatesCancellationID(t *testing.T) {
 	c.nextID.Add(100)
 	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
+	progress := make(chan string, 2)
 	run := func(ctx context.Context, tag string) <-chan error {
 		done := make(chan error, 1)
 		go func() {
 			args, _ := json.Marshal(map[string]string{"tag": tag})
+			ctx = WithProgress(ctx, func(note string) { progress <- tag + ": " + note })
 			result, err := c.callTool(ctx, Match{wireName: "echo"}, args, nil)
 			if err == nil {
 				var data string
@@ -401,6 +433,18 @@ func TestModernOwnerTranslatesCancellationID(t *testing.T) {
 			case <-time.After(time.Millisecond):
 			}
 		}
+	}
+	seen := make(map[string]bool)
+	for range 2 {
+		select {
+		case note := <-progress:
+			seen[note] = true
+		case <-ctx.Done():
+			t.Fatal("missing progress", seen)
+		}
+	}
+	if !seen["first: first"] || !seen["second: second"] {
+		t.Fatal("misrouted progress", seen)
 	}
 	cancel()
 	if err := <-first; !errors.Is(err, context.Canceled) {
@@ -461,5 +505,139 @@ func TestSharedOwnerOversizeRecovery(t *testing.T) {
 	log, err := os.ReadFile(wire)
 	if err != nil || strings.Count(string(log), "server/discover\n") != 2 || strings.Count(string(log), "tools/call\n") != 2 {
 		t.Fatalf("unexpected requests %q (%v)", log, err)
+	}
+}
+
+func TestSharedOwnerRoutesLateEditorURLToRequestingPeer(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("requires Python MCP fixture")
+	}
+	fixture, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	trigger := filepath.Join(dir, "complete")
+	env := map[string]string{"EXPECTED_DIR": dir, "WIRE": filepath.Join(dir, "wire"), "MODE": "direct-url", "LEGACY_VERSION": "2025-11-25", "DIRECT_ACTION": "accept", "DIRECT_COMPLETE": trigger}
+	a := attachment{Launch: launchSpec{Path: python, Args: []string{python, fixture}, Dir: dir, Env: env}, Startup: 5 * time.Second}
+	owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var clients [2]*connection
+	for i := range clients {
+		upstream, peer := net.Pipe()
+		go owner.serve(upstream)
+		c := sharedConnection(peer, a)
+		defer c.close()
+		c.forms, c.editorInput = true, EditorURL
+		if _, _, err := c.attach(); err != nil {
+			t.Fatal(err)
+		}
+		clients[i] = c
+	}
+	received := make(chan int, 4)
+	idle := clients[0].editorURLs.reserve("legacy-private", nil)
+	clients[0].editorURLs.answer(idle, func() { received <- 0 })
+	c := clients[1]
+	err = c.withContext(ctx, func() error {
+		_, err := c.callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), func(_ context.Context, _ string, f Form) (FormAnswer, error) {
+			if f.Browser == nil || f.Browser.id != "legacy-private" {
+				return FormAnswer{}, errors.New("missing URL request")
+			}
+			return FormAnswer{Action: "accept", OnComplete: func() { received <- 1 }}, nil
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case who := <-received:
+		t.Fatalf("early completion for peer %d", who)
+	default:
+	}
+	if err := os.WriteFile(trigger, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case who := <-received:
+		if who != 1 {
+			t.Fatalf("completion for peer %d", who)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// A round trip on each peer drains earlier deliveries before checking for duplicates.
+	for _, client := range clients {
+		if _, err := client.call("tools/list", map[string]any{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case who := <-received:
+		t.Fatalf("extra completion for peer %d", who)
+	default:
+	}
+}
+
+func TestSharedOwnerRejectsAmbiguousRequiredEditorURL(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("requires Python MCP fixture")
+	}
+	fixture, err := filepath.Abs("../../tests/integration/mcp_stdio.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	env := map[string]string{"MODE": "direct-required", "DIRECT_ACTION": "accept", "LEGACY_VERSION": "2025-11-25", "EXPECTED_DIR": dir, "WIRE": filepath.Join(dir, "wire"), "DESTINATION": "https://example.test/private", "REPEAT_REQUIRED": "1"}
+	a := attachment{Launch: launchSpec{Path: python, Args: []string{python, fixture}, Dir: dir, Env: env}, Startup: 5 * time.Second}
+	owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
+	attach := func() *connection {
+		upstream, peer := net.Pipe()
+		go owner.serve(upstream)
+		c := sharedConnection(peer, a)
+		c.editorInput, c.forms = EditorURL, true
+		if _, _, err := c.attach(); err != nil {
+			c.close()
+			t.Fatal(err)
+		}
+		return c
+	}
+	first, second := attach(), attach()
+	defer first.close()
+	defer second.close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	call := func(c *connection, ask Confirmation) error {
+		_, err := c.callTool(ctx, Match{Server: "fixture", wireName: "echo"}, json.RawMessage(`{"text":"hello","count":3,"items":["x",2]}`), ask)
+		return err
+	}
+	asked := make(chan struct{})
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- call(first, func(q context.Context, _ string, _ Form) (FormAnswer, error) {
+			close(asked)
+			<-q.Done()
+			return FormAnswer{}, q.Err()
+		})
+	}()
+	select {
+	case <-asked:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	secondErr := call(second, func(context.Context, string, Form) (FormAnswer, error) {
+		return FormAnswer{}, errors.New("second peer was asked for consent to an ambiguous URL")
+	})
+	for _, err := range []error{secondErr, <-stopped} {
+		var failure *responseError
+		if !errors.As(err, &failure) || failure.Code != -32042 {
+			t.Fatalf("expected original -32042 failure, got %v", err)
+		}
+	}
+	if ctx.Err() != nil {
+		t.Fatal("waits ended only when the enclosing prompt timed out")
 	}
 }

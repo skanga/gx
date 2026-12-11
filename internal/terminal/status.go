@@ -1,13 +1,14 @@
 package terminal
 
 import (
+	"cmp"
 	"fmt"
+	"gx/internal/profile"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"unicode"
 
-	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 
 	"gx/internal/provider"
@@ -26,21 +27,48 @@ func (t *Terminal) statusFields() []statusField {
 		sessionLabel = id + " · " + state
 	}
 	fields := []statusField{{"Session", sessionLabel}, {"Model", t.Model}}
-	auth := "none"
+	auth := provider.AuthStatus{Source: "none"}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
-		fields = append(fields, statusField{"Provider", c.Protocol})
-		if origin := c.EndpointOrigin(); origin != "" {
-			fields = append(fields, statusField{"Endpoint", origin})
+		status := c.Status(t.NewProvider)
+		if status.Name != "" {
+			fields = append(fields, statusField{"Provider", status.Name})
 		}
-		auth = c.LocalAuth().String()
+		if status.Endpoint != "" {
+			fields = append(fields, statusField{"Endpoint", status.Endpoint})
+		}
+		if status.Name != "" {
+			fields = append(fields, statusField{"Connected", status.ConnectedLabel})
+		}
+		auth = status.Auth
+	}
+	help := auth.Help
+	auth.Help = ""
+	fields = append(fields, statusField{"Auth", auth.String()})
+	if help != "" {
+		fields = append(fields, statusField{"Auth help", help})
 	}
 	limit := "unlimited"
 	if n := t.Agent.Workspace.MaxAgentSteps; n > 0 {
 		limit = strconv.FormatUint(n, 10)
 	}
-	return append(fields, statusField{"Auth", auth}, statusField{"Permissions", t.Agent.PermissionMode()},
-		statusField{"Workspace", t.Repo}, statusField{"Turns", strconv.Itoa(s.TurnCount())},
-		statusField{"Session grants", strconv.Itoa(len(t.Agent.SessionGrants()))}, statusField{"Step limit", limit}, statusField{"Build", terminalBuild()})
+	requested := "not requested"
+	if t.ultrafastMode() {
+		requested = "requested"
+	}
+	channel := cmp.Or(t.Build.Channel, "stable")
+	updates, err := profile.SavedUpdateChannel(t.Storage)
+	if err != nil {
+		updates = "unavailable"
+	}
+	build := channel
+	if r := t.Build.Revision; r != "" {
+		build += " · " + r[:min(len(r), 12)]
+	}
+	mode := t.Agent.PermissionMode()
+	if mode == "full-access" {
+		mode = "full access"
+	}
+	return append(fields, statusField{"Permissions", mode}, statusField{"Workspace", t.launchDirectory()}, statusField{"Turns", strconv.Itoa(s.TurnCount())}, statusField{"Session grants", strconv.Itoa(len(t.Agent.SessionGrants()))}, statusField{"Step limit", limit}, statusField{"Ultrafast", requested}, statusField{"Updates", cmp.Or(updates, channel)}, statusField{"Build", build})
 }
 
 func terminalBuild() string {
@@ -100,12 +128,12 @@ func statusRows(fields []statusField, width int) []string {
 
 // Keep the cursor at the first panel row so streaming output can erase
 // the panel, write complete transcript lines, then repaint it below them.
-func (t *Terminal) drawStatus(offset int) int {
-	width, height, err := term.GetSize(t.fd)
+func (t *Terminal) drawStatus(fields []statusField, offset int) int {
+	width, height, err := t.size()
 	if err != nil || width < 2 || height < 4 {
 		width, height = 80, 24
 	}
-	rows := statusRows(t.statusFields(), width)
+	rows := statusRows(fields, width)
 	count := min(len(rows), max(1, height-5))
 	offset = max(0, min(offset, len(rows)-count))
 	lines := append([]string{"Status"}, rows[offset:offset+count]...)

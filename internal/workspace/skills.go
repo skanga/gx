@@ -1,20 +1,18 @@
 package workspace
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
+	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/safepath"
 )
@@ -23,10 +21,28 @@ type Skill struct {
 	Name               string `json:"name"`
 	Description        string `json:"description,omitempty"`
 	Path               string `json:"path"`
+	MenuSource         string `json:"-"`
+	MenuDescription    string `json:"-"`
 	ModName            string `json:"mod,omitempty"`
 	location           string
 	candidate, primary string
 	identity           os.FileInfo
+	discoveryNotice    string
+	diagnostics        []SkillDiagnostic
+}
+
+// MenuGroup orders equally ranked matches without changing discovery precedence.
+func (s Skill) MenuGroup() int {
+	switch s.MenuSource {
+	case "global .gx":
+		return 0
+	case "workspace .gx", "workspace .fx", "workspace skills/":
+		return 1
+	}
+	if s.ModName != "" {
+		return 2
+	}
+	return 3
 }
 
 // workspaceSkillParents follows fx's nearest-first discovery. Inside the
@@ -56,7 +72,7 @@ func isGitRoot(dir string) bool {
 	return err == nil && (info.IsDir() || info.Mode().IsRegular())
 }
 
-type skillRoot struct{ path, authority, modName string }
+type skillRoot struct{ path, authority, modName, label string }
 
 func (w *Workspace) skillRoots(modRoots []profile.ModSkillRoot) []skillRoot {
 	home, _ := os.UserHomeDir()
@@ -66,17 +82,21 @@ func (w *Workspace) skillRoots(modRoots []profile.ModSkillRoot) []skillRoot {
 	var roots []skillRoot
 	for _, parent := range workspaceSkillParents(w.Root, home) {
 		for _, name := range []string{".gx/skills", ".fx/skills", "skills", ".opencode/skills", ".codex/skills", ".claude/skills", ".agents/skills", ".claw/skills"} {
-			roots = append(roots, skillRoot{path: filepath.Join(parent, name), authority: parent})
+			label := strings.TrimSuffix(name, "/skills")
+			if name == "skills" {
+				label = "skills/"
+			}
+			roots = append(roots, skillRoot{path: filepath.Join(parent, name), authority: parent, label: "workspace " + label})
 		}
 	}
 	// The CLI stores managed data alongside its Codex credential.
-	roots = append(roots, skillRoot{path: filepath.Join(filepath.Dir(w.authPath), "skills")})
+	roots = append(roots, skillRoot{path: filepath.Join(filepath.Dir(w.authPath), "skills"), label: "global .gx"})
 	for _, mod := range modRoots {
-		roots = append(roots, skillRoot{path: mod.Path, modName: mod.Name})
+		roots = append(roots, skillRoot{path: mod.Path, modName: mod.Name, label: "mod " + mod.Name})
 	}
 	if home != "" {
 		for _, name := range []string{".config/opencode/skills", ".codex/skills", ".claude/skills", ".agents/skills", ".claw/skills"} {
-			roots = append(roots, skillRoot{path: filepath.Join(home, name), authority: home})
+			roots = append(roots, skillRoot{path: filepath.Join(home, name), authority: home, label: "global " + filepath.Base(filepath.Dir(name))})
 		}
 	}
 	return roots
@@ -115,15 +135,95 @@ func (w *Workspace) SkillCatalog() []Skill {
 func (w *Workspace) DiscoverSkills() ([]Skill, []string) {
 	skills, diagnostics, release := w.DiscoverSkillsPinned()
 	defer release()
-	return skills, diagnostics
+	if summary := diagnostics.Summary(); summary != "" {
+		return skills, []string{summary}
+	}
+	return skills, nil
+}
+
+type SkillDiagnostics struct {
+	Messages                           []string
+	Items                              []SkillDiagnostic
+	skippedCandidates, incompleteRoots int
+}
+
+type SkillDiagnostic struct {
+	Path, ModName, Cause string
+}
+
+func (d *SkillDiagnostics) record(root skillRoot, path, cause string) {
+	d.Items = append(d.Items, SkillDiagnostic{Path: path, ModName: root.modName, Cause: cause})
+	if cause == "incomplete_root" {
+		d.incompleteRoots++
+	} else {
+		d.skippedCandidates++
+	}
+}
+
+func (d SkillDiagnostic) summary() string {
+	path := d.Path
+	path = model.ContextScalar(path)
+	if len(path) > 4096 {
+		end := 4096
+		for !utf8.RuneStart(path[end]) {
+			end--
+		}
+		path = path[:end]
+		if amp := strings.LastIndexByte(path, '&'); amp >= 0 && !strings.Contains(path[amp:], ";") {
+			path = path[:amp]
+		}
+		path += "..."
+	}
+	switch d.Cause {
+	case "incomplete_root":
+		return fmt.Sprintf("inventory incomplete because root \"%s\" could not be read, so an unknown number of skills may be missing; fix access to the root and reload skills", path)
+	case "linked_candidate_unavailable":
+		return fmt.Sprintf("candidate \"%s\" was skipped because its linked skill directory could not be resolved to an authorized readable directory; repair or remove the link, or authorize its external location, then reload skills", path)
+	case "unreadable":
+		return fmt.Sprintf("candidate \"%s\" was skipped because SKILL.md is unreadable or not a regular file; fix the file type or access, then reload skills", path)
+	case "frontmatter_too_long":
+		return fmt.Sprintf("candidate \"%s\" was skipped because its frontmatter exceeds the supported %d-byte metadata header; shorten the name/description header, then reload skills", path, maxSkillHeader)
+	default:
+		return fmt.Sprintf("candidate \"%s\" was skipped because its metadata is invalid (%s); use one safe name and an optional inline description or a >, >-, or | block, then reload skills", path, d.Cause)
+	}
+}
+
+func (d SkillDiagnostics) Summary() string {
+	if len(d.Items) == 0 {
+		return ""
+	}
+	var items []string
+	for _, item := range d.Items[:min(4, len(d.Items))] {
+		items = append(items, item.summary())
+	}
+	msg := "skill discovery warning: " + strings.Join(items, "; ")
+	if extra := len(d.Items) - len(items); extra > 0 {
+		suffix := "s"
+		if extra == 1 {
+			suffix = ""
+		}
+		msg += fmt.Sprintf("; %d additional diagnostic%s omitted", extra, suffix)
+	}
+	return msg
+}
+
+func (d SkillDiagnostics) MenuWarning() string {
+	if d.skippedCandidates == 0 && d.incompleteRoots == 0 {
+		return ""
+	}
+	missing := "0"
+	if d.incompleteRoots > 0 {
+		missing = "unknown"
+	}
+	return fmt.Sprintf("<skill_discovery_warning skipped_candidate_count=\"%d\" incomplete_root_count=\"%d\" missing_from_incomplete_roots=\"%s\" />\n", d.skippedCandidates, d.incompleteRoots, missing)
 }
 
 // DiscoverSkillsPinned keeps mod files readable for the lifetime of a turn.
-func (w *Workspace) DiscoverSkillsPinned() ([]Skill, []string, func()) {
+func (w *Workspace) DiscoverSkillsPinned() ([]Skill, SkillDiagnostics, func()) {
 	modPaths, release := profile.PinModSkillRoots(filepath.Dir(w.authPath))
-	var diagnostics []string
+	var diagnostics SkillDiagnostics
 	warn := func(path string) {
-		diagnostics = append(diagnostics, fmt.Sprintf("Linked skill path %q is unavailable. Check the link or authorize its external location with skill_symlink_authorities.", path))
+		diagnostics.Messages = append(diagnostics.Messages, fmt.Sprintf("Linked skill path %q is unavailable. Check the link or authorize its external location with skill_symlink_authorities.", path))
 	}
 	skills := []Skill{}
 	seen := map[string]bool{}
@@ -132,15 +232,23 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, []string, func()) {
 		if !ok {
 			if info, err := os.Lstat(root.path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 				warn(root.path)
+				diagnostics.record(root, root.path, "incomplete_root")
 			}
 			continue
 		}
 		f, err := safepath.Open(dir, true)
+		var entries []os.DirEntry
+		if err == nil {
+			entries, err = f.ReadDir(-1)
+			f.Close()
+		}
 		if err != nil {
+			if !os.IsNotExist(err) {
+				diagnostics.record(root, root.path, "incomplete_root")
+				diagnostics.Messages = append(diagnostics.Messages, fmt.Sprintf("Unable to read skill root %q.", root.path))
+			}
 			continue
 		}
-		entries, _ := f.ReadDir(-1)
-		f.Close()
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 		for _, entry := range entries {
 			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
@@ -150,6 +258,7 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, []string, func()) {
 			candidate, ok := w.skillPath(logical, root)
 			if !ok && entry.Type()&os.ModeSymlink != 0 {
 				warn(logical)
+				diagnostics.record(root, logical, "linked_candidate_unavailable")
 			}
 			if !ok || seen[candidate] {
 				continue
@@ -158,17 +267,24 @@ func (w *Workspace) DiscoverSkillsPinned() ([]Skill, []string, func()) {
 			if !ok {
 				if info, err := os.Lstat(filepath.Join(candidate, "SKILL.md")); err == nil && info.Mode()&os.ModeSymlink != 0 {
 					warn(filepath.Join(logical, "SKILL.md"))
+					diagnostics.record(root, logical, "unreadable")
 				}
 				continue
 			}
-			name, description, identity := w.skillMetadata(primary, entry.Name())
-			if name == "" {
+			seen[candidate] = true
+			name, description, summary, identity, cause := w.skillMetadata(primary, entry.Name())
+			if cause != "" {
+				diagnostics.record(root, logical, cause)
 				continue
 			}
-			seen[candidate] = true
 			location, _ := w.relative(filepath.Join(logical, "SKILL.md"))
-			skills = append(skills, Skill{Name: name, Description: description, Path: location, ModName: root.modName, candidate: candidate, primary: primary, identity: identity})
+			skills = append(skills, Skill{Name: name, Description: description, Path: location, ModName: root.modName, MenuSource: root.label, MenuDescription: summary, candidate: candidate, primary: primary, identity: identity})
 		}
+	}
+	summary := diagnostics.Summary()
+	for i := range skills {
+		skills[i].discoveryNotice = summary
+		skills[i].diagnostics = diagnostics.Items
 	}
 	assignSkillLocations(skills)
 	return skills, diagnostics, release
@@ -219,78 +335,35 @@ func (s Skill) modelLocation() string {
 	return s.Path
 }
 
-func (w *Workspace) skillMetadata(path, fallback string) (string, string, os.FileInfo) {
+func (w *Workspace) skillMetadata(path, fallback string) (string, string, string, os.FileInfo, string) {
 	f, err := safepath.Open(path, false)
 	if err != nil {
-		return "", "", nil
+		return "", "", "", nil, "unreadable"
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return "", "", nil
+		return "", "", "", nil, "unreadable"
 	}
 	private, err := w.credential()
 	if err != nil || private.matches(path, info) {
-		return "", "", nil
+		return "", "", "", nil, "unreadable"
 	}
-	const limit = 64 << 10
-	lines := bufio.NewScanner(io.LimitReader(f, limit+1))
-	if !lines.Scan() || lines.Text() != "---" {
-		if lines.Err() == nil && validSkillDirectoryName(fallback) {
-			return fallback, "", info
-		}
-		return "", "", nil
+	name, description, cause := inspectSkillMetadata(f, fallback)
+	if cause != "" {
+		return "", "", "", nil, cause
 	}
-	var name, description string
-	var inDescription, blockDescription, closed bool
-	for lines.Scan() {
-		line := lines.Text()
-		if line == "---" {
-			closed = true
-			break
-		}
-		if !utf8.ValidString(line) {
-			return "", "", nil
-		}
-		if strings.HasPrefix(line, " ") {
-			if inDescription {
-				if !blockDescription && strings.Contains(line, ": ") {
-					return "", "", nil
-				}
-				description = strings.TrimSpace(description + " " + strings.TrimSpace(line))
-			}
-			continue
-		}
-		key, value, _ := strings.Cut(line, ":")
-		value = strings.TrimSpace(value)
-		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[0] == value[len(value)-1] {
-			value = value[1 : len(value)-1]
-		}
-		inDescription = key == "description"
-		blockDescription = false
-		switch key {
-		case "name":
-			name = value
-		case "description":
-			description = value
-			switch value {
-			case ">", ">-", "|", "|-":
-				blockDescription = true
-				description = ""
-			}
-		}
+	after, err := f.Stat()
+	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		return "", "", "", nil, "unreadable"
 	}
-	if !closed || len(name) > 256 || strings.IndexFunc(name+description, unicode.IsControl) >= 0 {
-		return "", "", nil
-	}
-	return name, description, info
+	preview, _, _ := strings.Cut(strings.TrimLeft(description, "\r\n"), "\n")
+	return name, description, preview, info, ""
 }
 
 const skillHeader = "\nAvailable skills in discovery order (use toolbox open with the selected location):\n["
 
-// Model-visible catalog. The terminal picker still has every discovered
-// skill. Fit identities first, then share remaining space across descriptions.
-func (w *Workspace) SkillInstructions(window uint32, all []Skill) string {
+func distinctMenuSkills(all []Skill) []Skill {
 	seen := map[[2]string]bool{}
 	skills := make([]Skill, 0, len(all))
 	for _, s := range all {
@@ -300,18 +373,27 @@ func (w *Workspace) SkillInstructions(window uint32, all []Skill) string {
 			skills = append(skills, s)
 		}
 	}
+	return skills
+}
+
+func (w *Workspace) skillListBudget(window uint32) (int, bool) {
+	if catalog, ok := w.ContextLimits[skillCatalog]; ok {
+		return catalog.bytes, false
+	}
+	if window > 0 {
+		return int(min(uint64(emergencyContextBytes), 4*max(uint64(1), uint64(window)*2/100))), false
+	}
+	return 8000, true
+}
+
+// Model-visible catalog. The terminal picker still has every discovered
+// skill. Fit identities first, then share remaining space across descriptions.
+func (w *Workspace) SkillInstructions(window uint32, all []Skill) string {
+	skills := distinctMenuSkills(all)
 	if len(skills) == 0 {
 		return ""
 	}
-	catalog, configured := w.ContextLimits[skillCatalog]
-	limit := catalog.bytes
-	characters := !configured && window == 0
-	if !configured {
-		limit = 8000
-		if window > 0 {
-			limit = int(min(uint64(emergencyContextBytes), 4*max(uint64(1), uint64(window)*2/100)))
-		}
-	}
+	limit, characters := w.skillListBudget(window)
 	cost := func(s string) int {
 		if characters {
 			return utf8.RuneCountInString(s)
@@ -429,12 +511,12 @@ func (w *Workspace) promptDescription(s string) string {
 		_, size := utf8.DecodeRuneInString(s[end:])
 		end += size
 	}
-	if s[end] != ' ' {
-		if last := strings.LastIndexByte(s[:end], ' '); last >= end/2 {
+	if strings.IndexByte(asciiSpaces, s[end]) < 0 {
+		if last := strings.LastIndexAny(s[:end], asciiSpaces); last >= end/2 {
 			end = last
 		}
 	}
-	return strings.TrimRight(s[:end], " ,;:") + "..."
+	return strings.TrimRight(s[:end], asciiSpaces+",;:") + "..."
 }
 
 func jsonScalarBytes(s string) int {

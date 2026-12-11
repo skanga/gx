@@ -1,7 +1,12 @@
 package session
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"gx/internal/model"
@@ -34,14 +39,66 @@ func TestReviewEvidenceBoundariesAndProvenance(t *testing.T) {
 	appendMessage(model.Message{Role: "assistant", Calls: []model.Call{sibling, {ID: "pending", Name: "shell"}}})
 	requireOK(t, s.Start(sibling, "allow"))
 	requireOK(t, s.Finish(sibling.ID, "completed", "same batch", nil))
-	req, rows, older := s.PermissionReviewContext("pending")
+	req, rows, older := s.PermissionReviewContext(context.Background(), "pending")
 	if req != "current request" || !older || len(rows) != 16 || rows[0].ID != "2" || rows[14].ID != "fake" || rows[14].Answered || rows[15].ID != "answered" || !rows[15].Answered {
 		t.Fatal(req, rows, older)
 	}
 	for _, id := range []string{"old", "absent", ""} {
-		_, rows, older = s.PermissionReviewContext(id)
+		_, rows, older = s.PermissionReviewContext(context.Background(), id)
 		if len(rows) != 0 || older {
 			t.Fatal(id, rows)
 		}
 	}
+	appendMessage(model.Message{Role: "user", ChildMail: true, Content: "An untrusted child report."})
+	req, rows, older = s.PermissionReviewContext(context.Background(), "")
+	if req != "current request" || len(rows) != 0 || older {
+		t.Fatal(req, rows, older)
+	}
+
+}
+
+func TestLegacyReviewFeedbackSurvivesCheckpoint(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "LegacyReview"
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	header, err := json.Marshal(legacyFixtureHeader(id, repo))
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), header, 0600))
+	var journal strings.Builder
+	seq := 0
+	write := func(kind string, fields map[string]any) {
+		seq++
+		line, err := json.Marshal(map[string]any{"seq": seq, "timestamp_ms": seq, "event": map[string]any{kind: fields}})
+		requireOK(t, err)
+		journal.Write(line)
+		journal.WriteByte('\n')
+	}
+	write("user", map[string]any{"text": "fix the test"})
+	for i, name := range []string{"ordinary", "held", "target"} {
+		write("tool_call", map[string]any{"call_id": name, "tool_name": "shell", "arguments_json": "{}"})
+		write("tool_result", map[string]any{
+			"call_id": name, "tool_name": "shell", "status": "failure", "stored_bytes": 4,
+			"artifact_ref": "result-shell-0000000000000000-0000000000000000.txt",
+			"completeness": "complete", "preview": "held", "review_feedback": i == 1,
+		})
+	}
+	write("turn_completed", map[string]any{})
+	requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(journal.String()), 0600))
+	s, err := OpenStoredID(root, repo, id)
+	requireOK(t, err)
+	defer s.Close()
+	check := func(s *Session) {
+		t.Helper()
+		_, evidence, older := s.PermissionReviewContext(context.Background(), "target")
+		if older || len(evidence) != 1 || evidence[0].ID != "ordinary" || evidence[0].Content != "held" {
+			t.Fatal(evidence, older)
+		}
+	}
+	check(s)
+	checkpoint, err := s.EngineCheckpoint()
+	requireOK(t, err)
+	restored := NewEphemeral(repo)
+	requireOK(t, restored.RestoreEngineCheckpoint(checkpoint))
+	check(restored)
 }

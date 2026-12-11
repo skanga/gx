@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -64,6 +64,7 @@ type clipboardBuffer struct {
 	data     bytes.Buffer
 	limit    int
 	overflow bool
+	stop     context.CancelFunc
 }
 
 func (b *clipboardBuffer) Write(p []byte) (int, error) {
@@ -71,6 +72,7 @@ func (b *clipboardBuffer) Write(p []byte) (int, error) {
 	b.data.Write(p[:n])
 	if n < len(p) {
 		b.overflow = true
+		b.stop()
 	}
 	return len(p), nil
 }
@@ -91,6 +93,8 @@ func readLocalClipboard(ctx context.Context, platform string, imageOnly bool) cl
 	if imageOnly {
 		return clipboardResult{notice: "no image found on clipboard"}
 	}
+	ctx, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
 	var cmd *exec.Cmd
 	switch platform {
 	case "linux":
@@ -100,19 +104,41 @@ func readLocalClipboard(ctx context.Context, platform string, imageOnly bool) cl
 	default:
 		return clipboardResult{notice: "Use your terminal's paste shortcut on this platform."}
 	}
-	out := clipboardBuffer{limit: pasteLimit}
-	diagnostic := clipboardBuffer{limit: 1024}
-	cmd.Stdout, cmd.Stderr = &out, &diagnostic
+	out := clipboardBuffer{limit: 16 << 20, stop: stop}
+	diagnostic := clipboardBuffer{limit: 1024, stop: stop}
+	cmd.Stderr = &diagnostic
 	cmd.WaitDelay = 250 * time.Millisecond
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(diagnostic.data.String())
+	stdout, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err == nil {
+		// Drain clipboard data before waiting for the helper. WaitDelay
+		// limits inherited pipes after exit and can cut off a large paste.
+		// The read deadline still applies if a descendant holds stdout open.
+		closeOnCancel := context.AfterFunc(ctx, func() { stdout.Close() })
+		_, readErr := io.Copy(&out, stdout)
+		closeOnCancel()
+		err = errors.Join(readErr, cmd.Wait())
+	}
+	if out.overflow {
+		return clipboardResult{notice: "clipboard text is larger than gx can paste"}
+	}
+	if diagnostic.overflow {
+		return clipboardResult{notice: "couldn't read the clipboard text"}
+	}
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return clipboardResult{notice: "couldn't read the clipboard: it took too long"}
+		}
+		msg := strings.Trim(diagnostic.data.String(), " \r\n\t")
 		var exit *exec.ExitError
 		if platform == "linux" && errors.As(err, &exit) && exit.ExitCode() == 1 && strings.HasPrefix(msg, "Error: target ") && strings.HasSuffix(msg, " not available") {
 			return clipboardResult{notice: "no image or text found on clipboard"}
 		}
 		return clipboardResult{notice: "couldn't read the clipboard text"}
 	}
-	if out.overflow {
+	if out.data.Len() > pasteLimit {
 		return clipboardResult{notice: pasteLimitNotice}
 	}
 	if out.data.Len() == 0 {
@@ -164,28 +190,33 @@ end run`
 		return nil, err
 	}
 	img, err := attachment.LoadImage(dir, "clipboard.png")
+	img.LocalPath = "" // Clipboard images have no source folder.
 	return &img, err
 }
 
-func writeClipboard(text string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+// macOS applications accept either a file URL or the older filename list
+// when pasting an attachment. Materialize and verify both before reporting success.
+func copyClipboardFile(ctx context.Context, path string) bool {
+	const script = `function run(args) {
+		ObjC.import("AppKit");
+		const path = args[0];
+		const url = ObjC.unwrap($.NSURL.fileURLWithPath(path).standardizedURL.absoluteString);
+		const pb = $.NSPasteboard.generalPasteboard;
+		pb.clearContents;
+		if (!pb.setStringForType(url, "public.file-url") ||
+		    !pb.setPropertyListForType($.NSArray.arrayWithObject(path), "NSFilenamesPboardType"))
+			throw new Error("Could not publish file");
+		const files = ObjC.deepUnwrap(pb.propertyListForType("NSFilenamesPboardType"));
+		if (ObjC.unwrap(pb.stringForType("public.file-url")) !== url ||
+		    !files || files.length !== 1 || files[0] !== path)
+			throw new Error("Could not verify file");
+	}`
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.CommandContext(ctx, "pbcopy")
-	case "linux":
-		cmd = exec.CommandContext(ctx, "xclip", "-selection", "clipboard")
-	default:
-		return false
-	}
-	cmd.Stdin = strings.NewReader(text)
-	cmd.WaitDelay = 250 * time.Millisecond
-	return cmd.Run() == nil
+	return exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", script, path).Run() == nil
 }
 
-func (t *Terminal) copyReply(target string) {
-	replies := t.Agent.Session.CopyReplies()
+func (t *Terminal) copyReply(target string, replies []string) {
 	if len(replies) == 0 {
 		t.print("No assistant reply to copy.\n")
 		return

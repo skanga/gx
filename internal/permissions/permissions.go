@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"gx/internal/model"
 	"gx/internal/workspace"
 )
 
@@ -27,21 +26,26 @@ func (t *Turn) Decide(ctx context.Context, mode string, a *workspace.Action, rev
 		if a.Routine {
 			return true, "Routine action", nil
 		}
-		reason = "Safety review unavailable"
-		if t.unavailable >= maxUnavailableReviews {
+		if review == nil {
+			if t.ReviewSkipped != nil {
+				t.ReviewSkipped(ctx, a.Call, "reviewer_unconfigured")
+			}
+		} else if t.unavailable >= maxUnavailableReviews {
+			if t.ReviewSkipped != nil {
+				t.ReviewSkipped(ctx, a.Call, "turn_review_budget_exhausted")
+			}
 			reviewErr = errReviewBudget
-			reason += ": " + reviewErr.Error()
-		} else if review != nil {
+		} else {
 			clear, why, err := review(ctx, a)
 			if ctx.Err() != nil {
 				return false, "", ctx.Err()
 			}
 			if errors.Is(err, ErrIncompleteReview) {
-				return false, t.hold(a, incompleteEvidence(a.Call.Name)), nil
+				return false, t.hold(a, incompleteEvidence(a.Call.Name), ""), nil
 			}
 			if err == nil {
 				if !clear {
-					return false, t.hold(a, reviewHeld(a.Call.Name, why)), nil
+					return false, t.hold(a, reviewHeld(a.Call.Name, why), why), nil
 				}
 				if why == "" {
 					why = "Reviewer cleared this action"
@@ -49,8 +53,8 @@ func (t *Turn) Decide(ctx context.Context, mode string, a *workspace.Action, rev
 				return true, why, nil
 			}
 			reviewErr = err
-			reason += ": " + model.RedactDiagnostic(err.Error())
 		}
+		reason = DescribeReviewFailure(reviewErr).explanation()
 	default:
 		return false, "", fmt.Errorf("unknown permission mode %q", mode)
 	}

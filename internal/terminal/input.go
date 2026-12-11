@@ -10,9 +10,16 @@ import (
 	"unicode/utf8"
 )
 
+type screenPoint struct{ row, column int }
+
 type inputEvent struct {
-	background          *bool
+	readAt              time.Time
+	click, cursorReport *screenPoint
+	pageRows            int
+	agentID             string
+	background          *terminalBackground
 	deviceAttributes    bool
+	schemeLight         *bool
 	chord               string
 	wire                *clipboardWireEvent
 	key                 key
@@ -26,6 +33,10 @@ type inputEvent struct {
 }
 
 func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan struct{}) {
+	readTerminalInput(in, raw, events, stop, nil)
+}
+
+func readTerminalInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan struct{}, tape *terminalTape) {
 	send := func(event inputEvent) bool {
 		select {
 		case events <- event:
@@ -48,8 +59,12 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 		send(inputEvent{eof: true, err: scanner.Err()})
 		return
 	}
-	source := &terminalInputReader{Reader: in}
+	source := &terminalInputReader{Reader: in, tape: tape}
 	reader := bufio.NewReader(source)
+	sendKey := func(ev inputEvent) bool {
+		ev.readAt = source.readAt
+		return send(ev)
+	}
 	esc := ""
 	var escapeTimer *time.Timer
 	var delivered chan struct{}
@@ -122,11 +137,22 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 				continue
 			}
 			switch esc {
+			case "\x1b[?997;1n", "\x1b[?997;2n":
+				light := esc == "\x1b[?997;2n"
+				if !send(inputEvent{schemeLight: &light}) {
+					return
+				}
 			case "\x1b[M":
-				// X10 sends three mouse bytes after its CSI final.
+				// X10 encodes the button and two coordinates as raw bytes.
 				source.timed = true
-				_, _ = reader.Discard(3)
+				var report [3]byte
+				_, err := io.ReadFull(reader, report[:])
 				source.timed = false
+				if err == nil && report[0] >= 32 {
+					if k := wheelKey(int(report[0]) - 32); k != 0 && !send(inputEvent{key: k}) {
+						return
+					}
+				}
 			case "\x1b[200~":
 				source.timed = true
 				event, err := readPaste(reader)
@@ -150,19 +176,17 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 					if !send(inputEvent{wire: &clipboardWireEvent{mode: true, supported: rest[0] >= '1' && rest[0] <= '3'}}) {
 						return
 					}
-				} else if strings.HasPrefix(esc, "\x1b[<64;") || strings.HasPrefix(esc, "\x1b[<65;") {
-					if strings.HasSuffix(esc, "M") {
-						k := wheelUp
-						if strings.HasPrefix(esc, "\x1b[<65;") {
-							k = wheelDown
-						}
-						if !send(inputEvent{key: k}) {
-							return
-						}
+				} else if report, ok := strings.CutPrefix(esc, "\x1b[<"); ok {
+					if ev, ok := sgrMouse(report); ok && !send(ev) {
+						return
+					}
+				} else if point := cursorPositionReport(esc); point != nil {
+					if !send(inputEvent{cursorReport: point}) {
+						return
 					}
 				} else if k, ok := escapeKeys[esc]; ok {
 					chord, _ := shortcutReport(esc)
-					if !send(inputEvent{key: k, chord: chord}) {
+					if !sendKey(inputEvent{key: k, chord: chord}) {
 						return
 					}
 				} else {
@@ -175,7 +199,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 					} else if !ok && chord != "" {
 						ev.ignoredKey = true
 					}
-					if (ok || chord != "") && !send(ev) {
+					if (ok || chord != "") && !sendKey(ev) {
 						return
 					}
 				}
@@ -187,7 +211,7 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 		if r >= 1 && r <= 26 && r != 8 && r != 9 && r != 10 && r != 13 {
 			ev.chord = "ctrl+" + string('a'+r-1)
 		}
-		if !send(ev) {
+		if !sendKey(ev) {
 			return
 		}
 	}
@@ -195,8 +219,10 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 
 // Apply an inactivity timeout while reading a framed paste or terminal reply.
 type terminalInputReader struct {
+	tape *terminalTape
 	io.Reader
-	timed bool
+	timed  bool
+	readAt time.Time
 }
 
 func (r *terminalInputReader) Read(data []byte) (int, error) {
@@ -205,7 +231,12 @@ func (r *terminalInputReader) Read(data []byte) (int, error) {
 			return 0, err
 		}
 	}
-	return r.Reader.Read(data)
+	n, err := r.Reader.Read(data)
+	r.readAt = time.Now()
+	if n > 0 && r.tape != nil && r.tape.input {
+		r.tape.recordInput(data[:n])
+	}
+	return n, err
 }
 
 const pasteLimit = 8 << 20
@@ -280,17 +311,98 @@ func readPaste(reader *bufio.Reader) (inputEvent, error) {
 	return event, nil
 }
 
+// Ctrl-J and Ctrl-K move the highlight while a composer picker owns input.
+func (ev inputEvent) pickerKey() key {
+	switch {
+	case ev.key == 10 && (ev.chord == "" || ev.chord == "ctrl+j"):
+		return down
+	case ev.key == 11 && (ev.chord == "" || ev.chord == "ctrl+k"):
+		return up
+	default:
+		return ev.key
+	}
+}
+
+func wheelKey(button int) key {
+	if button&64 != 0 {
+		switch button & 3 {
+		case 0:
+			return wheelUp
+		case 1:
+			return wheelDown
+		}
+	}
+	return 0
+}
+
+func sgrMouse(report string) (inputEvent, bool) {
+	fields, press := strings.CutSuffix(report, "M")
+	if !press || len(report) > 18 {
+		return inputEvent{}, false
+	}
+	parts := strings.Split(fields, ";")
+	if len(parts) != 3 {
+		return inputEvent{}, false
+	}
+	var values [3]int
+	for i, field := range parts {
+		for _, digit := range field {
+			if digit < '0' || digit > '9' {
+				return inputEvent{}, false
+			}
+			values[i] = min(65535, values[i]*10+int(digit-'0'))
+		}
+	}
+	button, column, row := values[0], values[1], values[2]
+	if column == 0 || row == 0 {
+		return inputEvent{}, false
+	}
+	if k := wheelKey(button); k != 0 {
+		return inputEvent{key: k}, true
+	}
+	if button&127 == 0 {
+		return inputEvent{click: &screenPoint{row, column}}, true
+	}
+	return inputEvent{}, false
+}
+
+func cursorPositionReport(sequence string) *screenPoint {
+	if !strings.HasSuffix(sequence, "R") || !strings.HasPrefix(sequence, "\x1b[") {
+		return nil
+	}
+	r, c, ok := strings.Cut(sequence[2:len(sequence)-1], ";")
+	if !ok {
+		return nil
+	}
+	row, e1 := strconv.ParseUint(r, 10, 16)
+	column, e2 := strconv.ParseUint(c, 10, 16)
+	if e1 != nil || e2 != nil || row == 0 || column == 0 {
+		return nil
+	}
+	return &screenPoint{int(row), int(column)}
+}
+
 // A keyboard report with no binding still ends a pending double press.
 func escapeKeyReport(sequence string) (inputEvent, bool) {
 	if len(sequence) == 2 && sequence[1] >= 32 && sequence[1] < 127 {
 		return inputEvent{ignoredKey: true}, true
 	}
-	if !strings.HasPrefix(sequence, "\x1b[") || !strings.HasSuffix(sequence, "u") {
+	if len(sequence) < 3 || !strings.HasPrefix(sequence, "\x1b[") {
 		return inputEvent{}, false
 	}
 	code, fields, _ := strings.Cut(sequence[2:len(sequence)-1], ";")
-	mods, event, _ := strings.Cut(fields, ":")
-	if event != "" && event != "1" && event != "2" {
+	switch sequence[len(sequence)-1] {
+	case '~':
+		if code != "27" {
+			return inputEvent{}, false
+		}
+		fields, code, _ = strings.Cut(fields, ";")
+	case 'u':
+	default:
+		return inputEvent{}, false
+	}
+	mods, event, qualified := strings.Cut(fields, ":")
+	if qualified && event != "1" && event != "2" {
 		return inputEvent{}, false
 	}
 	if code == "27" {
@@ -299,11 +411,198 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 			return inputEvent{key: 27}, true
 		}
 	}
-	_, err := strconv.ParseUint(code, 10, 32)
-	return inputEvent{ignoredKey: true}, err == nil
+	n, err := strconv.ParseUint(code, 10, 32)
+	if err != nil {
+		return inputEvent{}, false
+	}
+	// Kitty assigns private codes to keypad characters. Caps Lock and
+	// Num Lock do not change what they type.
+	modifier := uint64(1)
+	if fields != "" {
+		modifier, err = strconv.ParseUint(mods, 10, 16)
+		if err != nil || modifier == 0 || modifier > 256 {
+			return inputEvent{ignoredKey: true}, true
+		}
+	}
+	bits := (modifier - 1) & 63
+	if fallback := reportedTextKey(n, bits); fallback != 0 {
+		return inputEvent{key: fallback}, true
+	}
+	if bits <= 15 {
+		if name := kittyNavigation[n]; name != "" {
+			return inputEvent{key: navigationKey(name, int(bits))}, true
+		}
+		switch n {
+		case 57426:
+			switch {
+			case bits&8 != 0:
+				return inputEvent{key: 11}, true
+			case bits&6 != 0:
+				return inputEvent{key: deleteWordRight}, true
+			case bits == 0:
+				return inputEvent{key: del}, true
+			}
+		}
+	}
+	if n == 9 {
+		if bits&1 != 0 {
+			return inputEvent{key: backTab}, true
+		}
+		return inputEvent{key: 9}, true
+	}
+	if n == 127 {
+		switch {
+		case bits&8 != 0:
+			return inputEvent{key: 21}, true
+		case bits&6 != 0:
+			return inputEvent{key: deleteWordLeft}, true
+		default:
+			return inputEvent{key: 127}, true
+		}
+	}
+	if n == 13 || n == 57414 && bits <= 15 {
+		if bits&3 != 0 {
+			return inputEvent{key: insertNewline}, true
+		}
+		return inputEvent{key: 13}, true
+	}
+	if bits <= 1 {
+		switch {
+		case n >= 57399 && n <= 57408:
+			return inputEvent{key: key('0' + n - 57399)}, true
+		case n >= 57409 && n <= 57413:
+			return inputEvent{key: key("./*-+"[n-57409])}, true
+		case n == 57415:
+			return inputEvent{key: '='}, true
+		}
+	}
+	return inputEvent{ignoredKey: true}, true
+}
+
+// Kitty and modifyOtherKeys encode modified letters explicitly. Decode the
+// built-in action independently from the optional personal shortcut chord.
+func reportedTextKey(code, mods uint64) key {
+	if code == ' ' && mods == 1 {
+		return ' '
+	}
+	if code == '_' && mods&4 != 0 {
+		return 31
+	}
+	letter := code
+	if letter >= 'A' && letter <= 'Z' {
+		letter += 'a' - 'A'
+	}
+	if letter < 'a' || letter > 'z' {
+		return 0
+	}
+	if mods&8 != 0 {
+		switch letter {
+		case 'a':
+			return selectAll
+		case 'z':
+			if mods&1 != 0 {
+				return redoEdit
+			}
+			return 31
+		case 'c':
+			return copySelection
+		case 'x':
+			return cutSelection
+		case 'r':
+			return openAllSessions
+		}
+	}
+	if mods&5 == 5 {
+		switch letter {
+		case 'a':
+			return selectHome
+		case 'b':
+			return selectLeft
+		case 'e':
+			return selectEnd
+		case 'f':
+			return selectRight
+		}
+	}
+	if mods&2 != 0 {
+		switch code {
+		case 'b', 'f':
+			move := wordLeft
+			if code == 'f' {
+				move = wordRight
+			}
+			if mods&1 != 0 {
+				return kittySelection[move]
+			}
+			return move
+		case 'd', 'D':
+			return deleteWordRight
+		}
+	}
+	if mods&4 != 0 && (letter != 'o' || mods == 4) {
+		return key(letter - 'a' + 1)
+	}
+	return 0
+}
+
+var kittyNavigation = map[uint64]string{
+	57352: "up", 57353: "down", 57417: "left", 57418: "right",
+	57419: "up", 57420: "down", 57421: "page_up", 57422: "page_down", 57423: "home", 57424: "end",
+}
+
+// The four columns give plain, Alt, Ctrl and Super movement. Shift extends
+// the resulting movement into a selection.
+var navigationMoves = map[string][4]key{
+	"page_up":   {pageUp, pageUp, pageUp, pageUp},
+	"page_down": {pageDown, pageDown, pageDown, pageDown},
+	"left":      {left, wordLeft, wordLeft, home},
+	"right":     {right, wordRight, wordRight, end},
+	"up":        {up, paragraphUp, up, draftStart},
+	"down":      {down, paragraphDown, down, draftEnd},
+	"home":      {home, home, draftStart, draftStart},
+	"end":       {end, end, draftEnd, draftEnd},
+}
+
+func navigationKey(name string, bits int) key {
+	column := 0
+	switch {
+	case bits&8 != 0:
+		column = 3
+	case bits&2 != 0:
+		column = 1
+	case bits&4 != 0:
+		column = 2
+	}
+	move := navigationMoves[name][column]
+	if bits&1 != 0 {
+		return kittySelection[move]
+	}
+	return move
+}
+
+var kittySelection = map[key]key{
+	pageUp: selectPageUp, pageDown: selectPageDown,
+	left: selectLeft, right: selectRight, up: selectUp, down: selectDown,
+	home: selectHome, end: selectEnd, wordLeft: selectWordLeft, wordRight: selectWordRight,
+	draftStart: selectDraftStart, draftEnd: selectDraftEnd,
+	paragraphUp: selectParagraphUp, paragraphDown: selectParagraphDown,
 }
 
 var escapeKeys = map[string]key{
+	"\x1b\r": insertNewline, "\x1b\n": insertNewline,
+	"\x1b[27;2;13~": insertNewline, "\x1b[27;3;13~": insertNewline, "\x1b[27;5;13~": 13,
+	// SS3 reports from terminals in application-keypad mode.
+	"\x1bOp": '0', "\x1bOq": '1', "\x1bOr": '2', "\x1bOs": '3', "\x1bOt": '4',
+	"\x1bOu": '5', "\x1bOv": '6', "\x1bOw": '7', "\x1bOx": '8', "\x1bOy": '9',
+	"\x1bOj": '*', "\x1bOk": '+', "\x1bOl": ',', "\x1bOm": '-', "\x1bOn": '.', "\x1bOo": '/',
+	"\x1bOX": '=', "\x1bOM": '\r', "\x1bOA": up, "\x1bOB": down, "\x1bOC": right, "\x1bOD": left,
+	"\x1b\x1b[A": paragraphUp, "\x1b\x1b[B": paragraphDown,
+	"\x1b\x1bOA": paragraphUp, "\x1b\x1bOB": paragraphDown,
+	"\x1b[1;2D": selectLeft, "\x1b[1;2C": selectRight, "\x1b[1;2A": selectUp, "\x1b[1;2B": selectDown,
+	"\x1b[57417;2u": selectLeft, "\x1b[57418;2u": selectRight, "\x1b[57419;2u": selectUp, "\x1b[57420;2u": selectDown,
+	"\x1b[1;4D": selectWordLeft, "\x1b[1;4C": selectWordRight, "\x1b[1;6D": selectWordLeft, "\x1b[1;6C": selectWordRight,
+	"\x1b[1;2H": selectHome, "\x1b[1;2F": selectEnd, "\x1b[1;10D": selectHome, "\x1b[1;10C": selectEnd,
+	"\x1b[1;9D": home, "\x1b[1;9C": end, "\x1b[97;9u": selectAll, "\x1b[27;9;97~": selectAll,
 	"\x1b[Z":      backTab,
 	"\x1b[111;5u": 15, "\x1b[27;5;111~": 15,
 	"\x1b[5~": pageUp, "\x1b[6~": pageDown,

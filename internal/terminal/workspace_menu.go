@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/x/term"
-
 	"gx/internal/profile"
 )
 
@@ -71,7 +69,7 @@ func (m *workspaceMenu) move(delta int) {
 }
 
 func (t *Terminal) drawWorkspaceMenu(m *workspaceMenu) {
-	width, height, err := term.GetSize(t.fd)
+	width, height, err := t.size()
 	if err != nil {
 		width, height = 80, 24
 	}
@@ -106,11 +104,11 @@ func (c *composer) updateWorkspaceActions() {
 	if c.cursor != len(c.text) {
 		return
 	}
-	query, ok := strings.CutPrefix(string(c.text), "/workspace ")
-	if !ok {
+	command, query, separated := pickerArgument(strings.TrimLeft(string(c.text), " \t\r\n"))
+	if command != "/workspace" || !separated {
 		return
 	}
-	query = strings.TrimSpace(query)
+	query = strings.ToLower(strings.TrimSpace(query))
 	for _, action := range []string{"list", "add", "remove", "clear"} {
 		if strings.HasPrefix(action, query) {
 			c.workspaceActions = append(c.workspaceActions, action)
@@ -124,10 +122,9 @@ func (c *composer) workspaceActionKey(k key) bool {
 	}
 	action := c.workspaceActions[c.workspaceAction]
 	switch k {
-	case up:
-		c.workspaceAction = (c.workspaceAction + len(c.workspaceActions) - 1) % len(c.workspaceActions)
-	case down:
-		c.workspaceAction = (c.workspaceAction + 1) % len(c.workspaceActions)
+	case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
+		delta := verticalDelta(k, c.pageRows)
+		c.workspaceAction = wrapSelection(c.workspaceAction, delta, len(c.workspaceActions))
 	case 27:
 		c.workspaceActions = nil
 	case '\t', '\r', '\n':

@@ -3,26 +3,44 @@ package workspace
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gx/internal/filelock"
 	"gx/internal/mcp"
 	"gx/internal/model"
 	"gx/internal/profile"
+	"gx/internal/runner"
+	"gx/internal/webfetch"
 )
 
 type Workspace struct {
+	DefaultShellTimeout   *time.Duration // Used for captured runs that omit timeout_ms.
+	SubagentTool          *model.Tool    // Supplied by the host when the session can delegate.
+	Monitors              *Monitors
+	sandbox               *runner.Config
+	sandboxErr            error
+	SandboxSetup          *runner.Setup
+	WebEvents             webfetch.Events
+	WebArtifacts          webfetch.ArtifactStore
+	fetchCache            *webfetch.Cache
+	ContextNotice         func(string)
+	SkillDiagnostic       func(string)
+	AllowInstruction      func(path string, info os.FileInfo) (bool, error)
+	AttachmentCatalog     func() []model.Image
 	InspectImages         func(context.Context, string, []model.Image, int) (model.VisionResult, error)
 	AgentTools            profile.NameList
+	ToolRules             profile.PermissionRules
 	ShellSteering         *ShellSteering
+	ShellOwner            string
 	NewShellReplay        func() (*os.File, error)
 	jobs                  *shellJobs
 	DirectoryLaunch       profile.DirectoryLaunch
@@ -30,17 +48,37 @@ type Workspace struct {
 	AdditionalDirectories []string
 	MCP                   *mcp.Runtime
 	LaunchDirectory       string
+	Routing               profile.GatewayRouting
 	DefaultEffort         string
+	FirstToolChoice       string
+	ReviewModel           string
 	SettingsWarnings      []string
 	Placement             ToolPlacement
 	ContextLimits         ContextLimits
+	RepositoryRoot        string // Root for repository-scoped settings.
 	Root                  string
-	omitInstructions      bool
+	OmitInstructions      bool
+	startupRulesLoaded    bool
 	MaxAgentSteps         uint64
 	AutoCompactPercent    uint64
 	MaxToolResultBytes    uint64
 	skillAuthorities      []string
+	hookTrustPath         string
 	authPath              string
+}
+
+// ChildWorkspace keeps the launch configuration while giving the child its own
+// background shell jobs. Job handles belong to the agent that started them.
+func (w *Workspace) ChildWorkspace() *Workspace {
+	child := *w
+	child.Monitors = nil
+	child.jobs = new(shellJobs)
+	child.fetchCache = new(webfetch.Cache)
+	child.WebArtifacts = nil
+	child.WebEvents = webfetch.Events{Subagent: true}
+	child.MCP = nil
+	child.ShellSteering = nil
+	return &child
 }
 
 func Open(root, authPath string) (*Workspace, error) {
@@ -63,19 +101,40 @@ func Open(root, authPath string) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Workspace{jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, authPath: profilePathSpelling(authPath), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
+	return &Workspace{fetchCache: new(webfetch.Cache), jobs: new(shellJobs), LaunchDirectory: path, Placement: ToolPlacement{}, Root: path, RepositoryRoot: path, authPath: profilePathSpelling(authPath), hookTrustPath: filepath.Join(filepath.Dir(authPath), profile.HooksTrustFile), AutoCompactPercent: profile.DefaultCompactPercent, MaxToolResultBytes: profile.DefaultToolBytes}, nil
+}
+
+// ConfigureSandbox selects the runner policy for this launch and its children.
+func (w *Workspace) ConfigureSandbox(enabled bool) {
+	w.sandbox, w.sandboxErr = nil, nil
+	if !enabled {
+		return
+	}
+	cfg, err := runner.ReadConfig(filepath.Dir(w.hookTrustPath))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		w.sandboxErr = err
+		return
+	}
+	w.sandbox = &cfg
 }
 
 // OpenConfigured applies the profile and project defaults once at session startup.
 func OpenConfigured(root, authPath, storage, cwd string, launch profile.DirectoryLaunch) (*Workspace, error) {
-	w, err := Open(root, authPath)
+	w, err := Open(cwd, authPath)
 	if err != nil {
 		return nil, err
 	}
-	w.LaunchDirectory = cwd
-	primary, err := filepath.EvalSymlinks(cwd)
+	w.hookTrustPath = filepath.Join(storage, profile.HooksTrustFile)
+	w.RepositoryRoot, err = filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, err
+	}
+	primary := w.Root
+	enabled, settingErr := profile.ExperimentalEnabled(storage, primary, profile.SandboxExecution)
+	if settingErr != nil {
+		w.sandboxErr = settingErr
+	} else {
+		w.ConfigureSandbox(enabled)
 	}
 	dirs, err := profile.SavedDirectories(storage, primary)
 	if errors.Is(err, profile.ErrInvalidDirectories) {
@@ -83,7 +142,6 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	} else if err != nil {
 		return nil, err
 	}
-	w.LaunchDirectory = primary
 	w.DirectoryLaunch, err = launch.Canonical(primary)
 	if err != nil {
 		return nil, err
@@ -93,7 +151,7 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	if err != nil {
 		return nil, err
 	}
-	layers, err := profile.SettingsLayers(storage, w.Root)
+	layers, err := profile.SettingsLayers(storage, primary)
 	if err != nil {
 		return nil, err
 	}
@@ -103,25 +161,40 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	}
 	var paths []string
 	for _, layer := range layers {
+		if len(layer.FirstToolChoice) > 0 {
+			var choice string
+			if layer.FirstToolChoice[0] != '"' || json.Unmarshal(layer.FirstToolChoice, &choice) != nil {
+				return nil, fmt.Errorf("%s: %s must be a string", profile.SettingsFile, profile.FirstCallToolChoice)
+			}
+			if choice = profile.ParseFirstToolChoice(choice); choice != "" {
+				w.FirstToolChoice = choice
+			}
+		}
+		if id := layer.Reviewer(); id != "" {
+			w.ReviewModel = id
+		}
 		if layer.EffortWarning != "" {
 			w.SettingsWarnings = append(w.SettingsWarnings, layer.EffortWarning)
 		}
 		if layer.Effort != "" {
 			w.DefaultEffort = layer.Effort
 		}
-		var placed ToolPlacement
-		for name, value := range layer.Placement {
-			if _, duplicate := placed[profile.CanonicalToolName(name)]; duplicate {
-				return nil, fmt.Errorf("duplicate tool_placement for %s", profile.CanonicalToolName(name))
-			}
-			if err := placed.Set(name + "=" + value); err != nil {
-				return nil, err
-			}
-		}
-		maps.Copy(w.Placement, placed)
 		if layer.Authorities != nil {
 			paths = layer.Authorities
 		}
+	}
+	placement, malformed, err := profile.ResolveToolPlacement(storage, primary)
+	if err != nil {
+		return nil, err
+	}
+	for range malformed {
+		w.SettingsWarnings = append(w.SettingsWarnings, profile.PlacementDiagnostic())
+	}
+	for name, value := range placement {
+		w.Placement[profile.CanonicalToolName(name)] = value == "toolbox"
+	}
+	if id := profile.ReviewModelID(os.Getenv("GX_REVIEW_MODEL")); id != "" {
+		w.ReviewModel = id
 	}
 	paths = append(paths, filepath.SplitList(os.Getenv("GX_SKILL_SYMLINK_AUTHORITIES"))...)
 	for _, path := range paths {
@@ -138,19 +211,29 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	if err != nil {
 		return nil, err
 	}
-	enabled, set, err := profile.BoolSetting(storage, profile.ContextSetting)
+	projectRouting := profile.RoutingSettings{ProviderOrder: settings["provider_order"], ProviderStrict: settings["provider_strict"]}
+	w.Routing = projectRouting.Effective()
+	for _, layer := range layers {
+		w.Routing = w.Routing.With(layer.Routing)
+	}
+	w.Routing = w.Routing.With(profile.RoutingEnvironment())
+	entries, err := profile.AgentSettingEntries(storage, primary, "", true)
 	if err != nil {
 		return nil, err
 	}
-	w.omitInstructions = (!set && string(settings["context"]) == "false") || (set && !enabled)
+	if settings == nil || !profile.ValidProjectAgentSettings(settings) {
+		settings = map[string]json.RawMessage{}
+	}
+	// The compaction threshold can only come from the profile or environment.
+	delete(settings, profile.CompactSetting)
+	for _, e := range entries {
+		if e.Valid {
+			settings[e.Key] = e.Raw
+		}
+	}
+	w.OmitInstructions = string(settings["context"]) == "false"
 	for _, key := range []string{profile.StepSetting, profile.ToolBytesSetting, profile.CompactSetting} {
-		n, set, err := profile.SavedLimit(storage, key)
-		if err != nil {
-			return nil, err
-		}
-		if !set && key != profile.CompactSetting {
-			n, set = profile.ParseLimit(key, string(settings[key]))
-		}
+		n, set := profile.ParseLimit(key, string(settings[key]))
 		if name := profile.LimitEnv(key); name != "" {
 			if override, ok := profile.ParseLimit(key, strings.TrimSpace(os.Getenv(name))); ok {
 				n, set = override, true
@@ -217,6 +300,34 @@ func (w *Workspace) resolve(raw string) (string, error) {
 	}
 	return base, nil
 }
+
+// DisplayPath shortens absolute file targets for tool events. Preserve the
+// supplied spelling inside the workspace, including paths through symlinks.
+func (w *Workspace) DisplayPath(path string) string {
+	if !filepath.IsAbs(path) || filepath.Dir(w.Root) == w.Root {
+		return path
+	}
+	root := filepath.ToSlash(w.Root)
+	slashPath := filepath.ToSlash(path)
+	if slashPath == root {
+		return "."
+	}
+	if suffix, ok := strings.CutPrefix(slashPath, root+"/"); ok {
+		if suffix = strings.TrimLeft(suffix, "/"); suffix != "" {
+			return suffix
+		}
+		return "."
+	}
+	// The supplied path may enter through an alias outside the workspace.
+	// resolve also follows aliases above a file that has yet to be written.
+	if resolved, err := w.resolve(path); err == nil {
+		if rel, inside := w.relative(resolved); inside {
+			return rel
+		}
+	}
+	return path
+}
+
 func (w *Workspace) relative(path string) (string, bool) {
 	return relativeTo(w.Root, path)
 }
@@ -244,6 +355,7 @@ func (w *Workspace) containingRoot(path string) string {
 }
 
 const maxFileBytes = 4 << 20
+const maxMutationFileBytes = 16 << 20
 
 func (w *Workspace) openTextFile(path string) (*os.File, error) {
 	info, err := os.Stat(path)
@@ -288,12 +400,12 @@ func (w *Workspace) readText(path string) (string, error) {
 }
 
 func readTextFrom(f io.Reader, path string) (string, error) {
-	b, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
+	b, err := io.ReadAll(io.LimitReader(f, maxMutationFileBytes+1))
 	if err != nil {
 		return "", err
 	}
-	if len(b) > maxFileBytes {
-		return "", fmt.Errorf("%s exceeds the %d-byte text file limit", path, maxFileBytes)
+	if len(b) > maxMutationFileBytes {
+		return "", errors.New("file mutation preparation failed: the file is larger than the 16 MiB limit for edit_file and write_file; make the change with a shell command instead")
 	}
 	s := string(b)
 	if !utf8.ValidString(s) || strings.IndexByte(s, 0) >= 0 {
@@ -304,15 +416,18 @@ func readTextFrom(f io.Reader, path string) (string, error) {
 
 // Instructions returns the root and nested AGENTS.md files in precedence order.
 func (w *Workspace) Instructions(path string) (string, error) {
-	if w.omitInstructions {
+	return w.instructions(path, nil)
+}
+
+func (w *Workspace) instructions(path string, scoped *[]ScopedRule) (string, error) {
+	if w.OmitInstructions {
 		return "", nil
 	}
 	target, err := w.resolve(path)
 	if err != nil {
 		return "", err
 	}
-	root := w.containingRoot(target)
-	if root == "" {
+	if _, inside := w.relative(target); !inside {
 		return "", nil
 	}
 	info, err := os.Stat(target)
@@ -322,41 +437,62 @@ func (w *Workspace) Instructions(path string) (string, error) {
 	if info == nil || !info.IsDir() {
 		target = filepath.Dir(target)
 	}
-	relative, inside := relativeTo(root, target)
+	relative, inside := w.relative(target)
 	if !inside {
 		return "", fmt.Errorf("workspace root is unavailable: %s", w.Root)
 	}
-	dirs := []string{root}
+	dirs := []string{w.Root}
 	if relative != "." {
 		for _, part := range strings.Split(relative, "/") {
 			dirs = append(dirs, filepath.Join(dirs[len(dirs)-1], part))
 		}
 	}
-	local := *w
-	local.Root = root
-	return local.instructionBlocks(dirs)
+	if scoped != nil && w.startupRulesLoaded {
+		dirs = dirs[1:]
+	}
+	var omissions ruleOmissions
+	text, markers, err := w.collectInstructionBlocks(dirs, scoped, false, &omissions)
+	markers = strings.TrimSpace(markers + "\n\n" + strings.Join(omissions.render(w.ContextNotice), "\n\n"))
+	if scoped != nil && len(*scoped) > 0 && markers != "" {
+		last := &(*scoped)[len(*scoped)-1]
+		last.Content += "\n\n" + markers
+	}
+	return strings.TrimSpace(text + "\n\n" + markers), err
 }
 
 type Action struct {
-	VisionResult *model.VisionResult
-	Usage        *model.Usage
-	find         *findInput
-	vision       *visionPaths
-	ReadImage    *model.Image
-	FullFileView bool
-	lines        readRange
-	shell        ShellRun
-	mcpSchema    string
-	mcpRun       bool
-	mcpOpen      string
-	definition   string
-	lookup       *toolboxSearch
-	install      *skillSource
-	skill        *skillRead
-	Call         model.Call
-	Edit         *model.Edit
-	Instructions string
-	Routine      bool
+	QuestionArgs    map[string]any
+	ResultRead      *ResultSelector
+	monitor         *monitorInput
+	placementNotice string
+	providerLaunch  *runner.Launch
+	fetchURL        *webfetch.Target
+	CommandFailed   bool
+	CommandResult   *model.CommandResult
+	mutationEntries []mutationEntry
+	VisionResult    *model.VisionResult
+	Usage           *model.Usage
+	find            *findInput
+	vision          *visionRequestAction
+	ReadImage       *model.Image
+	MCPImages       []model.Image
+	FullFileView    bool
+	lines           readRange
+	shell           ShellRun
+	shellEpoch      uint64
+	implicitProfile bool
+	mcpSchema       string
+	mcpRun          bool
+	mcpOpen         string
+	definition      string
+	lookup          *toolboxSearch
+	install         *skillSource
+	skill           *skillRead
+	Call            model.Call
+	Edit            *model.Edit
+	ScopedRules     []ScopedRule
+	Instructions    string
+	Routine         bool
 	// Target is the canonical path or shell working directory shown to the reviewer.
 	Target    string
 	workspace *Workspace
@@ -388,10 +524,40 @@ func (a *Action) ExternalMutationIdentity() ([sha256.Size]byte, bool) {
 
 // PermissionTool names the operation covered by a saved tool rule.
 func (a *Action) PermissionTool() string {
+	if a.Call.Name == "monitor" || a.shell.SessionID != "" {
+		return "terminal"
+	}
 	if a.skill != nil {
 		return "skill"
 	}
 	return a.Call.Name
+}
+
+// SkillPermissionTarget is the discovered skill name on open, or the submitted
+// source and optional skill selector on install. Execution keeps its resolved path.
+func (a *Action) SkillPermissionTarget() (string, bool) {
+	if a.skill != nil {
+		return a.skill.skill.Name, true
+	}
+	if a.install != nil && a.Call.Name == "install_skill" {
+		source := a.args["source"]
+		if selector, ok := a.args["skill"]; ok {
+			source += "#" + selector
+		}
+		return source, true
+	}
+	return "", false
+}
+
+// ReadRuleTarget returns the path fx matches for file inspection permissions.
+func (w *Workspace) ReadRuleTarget(a *Action) (string, bool) {
+	switch a.Call.Name {
+	case "read_file", "glob_files", "list_files", "grep_files", "search":
+		target, _ := w.relative(a.Target)
+		return target, true
+	default:
+		return "", false
+	}
 }
 
 func (a *Action) ExecuteMCPCommand(ctx context.Context) (string, error) {
@@ -412,8 +578,10 @@ func (a *Action) ExecuteMCPCommand(ctx context.Context) (string, error) {
 	return a.workspace.MCP.RunCommand(ctx, a.Call.Name, a.Call.Arguments, a.mcpSchema, gate)
 }
 
+func (a *Action) IsMCPCall() bool { return a.mcpRun }
+
 func (a *Action) CanRemember() bool {
-	return !a.mcpRun || a.workspace.MCP.KnownTool(a.Call.Name)
+	return !a.shell.Reload && (!a.mcpRun || a.workspace.MCP.KnownTool(a.Call.Name))
 }
 
 // ReviewSchema returns the discovered schema of a dynamic tool without
@@ -440,6 +608,10 @@ func (w *Workspace) Prepare(ctx context.Context, call model.Call) (*Action, erro
 }
 
 func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, catalog []Skill) (*Action, error) {
+	return w.prepare(ctx, call, catalog, w.DefaultShellTimeout)
+}
+
+func (w *Workspace) prepare(ctx context.Context, call model.Call, catalog []Skill, shellTimeout *time.Duration) (*Action, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -454,6 +626,39 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		}
 		call.Arguments = args
 		return &Action{Call: call, workspace: w, Target: target, mcpRun: true, mcpSchema: schema}, nil
+	}
+	if call.Name == "monitor" {
+		return w.prepareMonitor(ctx, call)
+	}
+	if call.Name == "web_search" {
+		if err := validateSearchArguments(call.Arguments); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("web_search is unavailable: no local runtime with a configured Gateway transport policy is installed")
+	}
+	if call.Name == "ask_user_question" {
+		var args map[string]any
+		if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
+			return nil, errors.New("expected an object for ask_user_question")
+		}
+		if _, legacy := args["permission_request_id"]; legacy {
+			return nil, errors.New("(ask_user_question: permission_request_id is no longer supported; use the safety review advice to choose a different action)")
+		}
+		return &Action{Call: call, workspace: w, QuestionArgs: args, Target: call.Name, Routine: true}, nil
+	}
+	if call.Name == "read_tool_result" {
+		req, err := ParseResultSelector(call)
+		if err != nil {
+			return nil, err
+		}
+		return &Action{Call: call, workspace: w, ResultRead: req, Target: call.Name, Routine: true}, nil
+	}
+	if call.Name == "web_fetch" {
+		u, err := webfetch.ParseArguments(call.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		return &Action{Call: call, workspace: w, Target: u.Domain(), fetchURL: u}, nil
 	}
 	if call.Name == "vision" {
 		return w.prepareVision(call)
@@ -474,10 +679,16 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		if err != nil {
 			return nil, err
 		}
+		if run.Runner != "" && w.sandbox == nil && w.sandboxErr == nil {
+			return nil, shellProblem("Field \"runner\" is not accepted for run.", nil)
+		}
+		if run.Action == "run" && !run.TTY && run.Timeout == 0 && shellTimeout != nil {
+			run.Timeout = *shellTimeout
+		}
 		args = map[string]string{"command": run.Command, "cwd": run.Cwd}
 		if run.Action != "run" {
 			job := w.jobs.get(run.SessionID)
-			if job == nil {
+			if job == nil || job.tty && job.owner != w.ShellOwner {
 				return nil, &UnknownShellSession{ID: run.SessionID}
 			}
 			return &Action{Call: call, Target: job.target, workspace: w, shell: run, Routine: run.Action == "interact" && run.Chars == ""}, nil
@@ -516,7 +727,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 	if call.Name == "shell" {
 		raw = args["cwd"]
 	}
-	target, err := w.resolve(raw)
+	target, err := w.resolveToolTarget(call.Name, raw)
 	if err != nil {
 		return nil, fileFailure(call.Name, raw, err)
 	}
@@ -525,7 +736,8 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 			return nil, fileFailure(call.Name, target, err)
 		}
 	}
-	ins, err := w.Instructions(target)
+	var scoped []ScopedRule
+	ins, err := w.instructions(target, &scoped)
 	if err != nil {
 		var pe *os.PathError
 		if errors.Is(err, os.ErrPermission) && errors.As(err, &pe) {
@@ -533,7 +745,7 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		}
 		return nil, err
 	}
-	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, find: find, lines: lines, args: args, Instructions: ins, shell: run}
+	a := &Action{Call: call, Target: target, workspace: w, rawPath: raw, find: find, lines: lines, args: args, Instructions: ins, ScopedRules: scoped, shell: run}
 	rel, _ := w.relative(target)
 	inside := w.containingRoot(target) != ""
 	switch call.Name {
@@ -545,17 +757,65 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		if !info.IsDir() {
 			return nil, fmt.Errorf("shell cwd must be a directory: %s", target)
 		}
+		if w.sandboxErr != nil {
+			return nil, fmt.Errorf("gx could not read the sandbox configuration: %w", w.sandboxErr)
+		}
+		if w.sandbox != nil {
+			placement, notice := w.sandbox.Placement(w.Root, run.Command, run.Runner)
+			a.placementNotice = notice
+			if placement != "local" {
+				switch {
+				case run.ShellPath != "":
+					return nil, errors.New("shell applies only to local runs")
+				case run.Reload:
+					return nil, errors.New("reload applies only to local runs")
+				case run.Profile == "user":
+					return nil, errors.New("profile applies only to local runs")
+				}
+				if run.TTY {
+					return nil, errors.New("gx did not run this command: a tty=true command cannot run in a sandbox. Run it without tty, or change the rule in ~/.gx/sandbox/config.json.")
+				}
+				if _, insideRoot := w.relative(target); !insideRoot {
+					return nil, fmt.Errorf("gx did not run this command: a remote run needs a cwd inside the workspace %s.", w.Root)
+				}
+				a.providerLaunch, err = w.sandbox.Launch(ctx, w.SandboxSetup, filepath.Dir(w.hookTrustPath), w.Root, target, placement, run.Command, run.Timeout)
+				if err != nil {
+					return nil, err
+				}
+				return a, nil
+			}
+		}
 		if run.TTY && !supportsShellTTY {
 			return nil, shellProblem("Interactive shell terminals are unavailable on this platform.", nil)
 		}
 		if skillInstallCommand(args["command"]) {
-			if run.TTY {
-				return nil, shellProblem("Skill installation does not accept terminal input.", nil)
+			if run.TTY || run.Profile != "" || run.Reload {
+				return nil, shellProblem("Skill installation requires an ordinary captured shell command.", nil)
 			}
 			a.install, err = w.prepareInstall(args["command"], "", target)
 			return a, err
 		}
-		if run.TTY {
+		if (supportsShellProfiles || run.Reload) && a.shell.Profile == "" {
+			a.implicitProfile = !run.Reload
+			a.shell.Profile = "user"
+		}
+		if a.shell.Profile != "" {
+			if !supportsShellProfiles {
+				return nil, shellProblem("Shell profiles require a supported Unix host.", nil)
+			}
+			if a.shell.ShellPath == "" {
+				a.shell.ShellPath, err = loginShell(ctx)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		var snapshotShell string
+		if a.shell.Profile == "user" && !run.TTY {
+			snapshotShell = a.shell.ShellPath
+		}
+		a.shellEpoch = startupCache.revision(snapshotShell)
+		if run.TTY || run.Profile != "" || run.Reload || startupCache.needsReview(snapshotShell, run.Command) {
 			break
 		}
 		a.direct = directCommand(args["command"], target)
@@ -564,21 +824,71 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		}
 		a.Routine = inside && len(a.direct) > 0
 	case "write_file", "edit_file":
-		before, err := w.readText(target)
-		created := errors.Is(err, os.ErrNotExist)
-		if err != nil && !(created && call.Name == "write_file") {
+		protected, e := w.resolve(w.hookTrustPath)
+		if e != nil {
+			return nil, e
+		}
+		if rel, e := filepath.Rel(protected, target); e == nil && rel == "." {
+			return nil, errors.New("the hooks trust file changes only through gx hook trust")
+		}
+		if err := a.prepareMutationEntries(); err != nil {
 			return nil, err
+		}
+		if a.MutationRuleDecision(w.ToolRules, nil) == "deny" {
+			return nil, ErrMutationPolicyDenied
+		}
+		created := !a.mutationEntries[0].present
+		var before string
+		if !created || call.Name == "edit_file" {
+			f, err := w.openTextFile(target)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			info, err := f.Stat()
+			if err != nil {
+				return nil, err
+			}
+			id, err := mutationIdentity(target, info)
+			if err != nil {
+				return nil, err
+			}
+			if id != a.mutationEntries[0].id {
+				return nil, errMutationChanged
+			}
+			before, err = readTextFrom(f, target)
+			if err != nil {
+				return nil, err
+			}
 		}
 		after := args["content"]
 		if call.Name == "edit_file" {
-			old := args["old_string"]
-			if strings.Count(before, old) != 1 {
-				return nil, errors.New("old_string must match exactly once; read the current file and retry")
+			old, replacement := args["old_string"], args["new_string"]
+			if old == replacement {
+				return nil, &EditMatchFailure{identical: true}
 			}
-			after = strings.Replace(before, old, args["new_string"], 1)
+			if old == "" {
+				return nil, &EditMatchFailure{}
+			}
+			count := strings.Count(before, old)
+			if count == 0 {
+				if shown := model.UnescapeCarriedTags(old); shown != old {
+					if matches := strings.Count(before, shown); matches > 0 {
+						old, replacement = shown, model.UnescapeCarriedTags(replacement)
+						count = matches
+					}
+				}
+			}
+			if count != 1 {
+				return nil, &EditMatchFailure{Path: rel, Target: target, InWorkspace: inside, content: before, old: old, count: count}
+			}
+			if len(before)-len(old)+len(replacement) > maxMutationFileBytes {
+				return nil, errors.New("edit_file failed: the edit would make the file larger than the 16 MiB limit for edit_file; make the change with a shell command instead")
+			}
+			after = strings.Replace(before, old, replacement, 1)
 		}
-		if len(after) > maxFileBytes || strings.IndexByte(after, 0) >= 0 {
-			return nil, errors.New("result must fit the text file limit and contain no NUL bytes")
+		if strings.IndexByte(after, 0) >= 0 {
+			return nil, errors.New("result must contain no NUL bytes")
 		}
 		a.Edit = &model.Edit{Path: rel, Before: before, After: after, Created: created}
 		for _, name := range []string{profile.SettingsFile, profile.CompactSetting, profile.CompactSetting + ".lock", profile.ToolBytesSetting, profile.ToolBytesSetting + ".lock", profile.StepSetting, profile.StepSetting + ".lock", profile.ModelsFile, profile.ModelsFile + ".lock", profile.FastSetting, profile.FastSetting + ".lock", profile.ContextSetting, profile.ContextSetting + ".lock", profile.HistorySetting, profile.HistorySetting + ".lock", profile.ModeFile, profile.RulesFile, profile.RulesFile + ".lock"} {
@@ -608,7 +918,7 @@ func sensitive(path string) bool {
 }
 
 func (a *Action) checkTarget() error {
-	target, err := a.workspace.resolve(a.rawPath)
+	target, err := a.workspace.resolveToolTarget(a.Call.Name, a.rawPath)
 	if err != nil {
 		return err
 	}
@@ -626,11 +936,19 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if a.monitor != nil {
+		return a.executeMonitor(ctx)
+	}
+	if a.fetchURL != nil {
+		return a.workspace.fetchCache.Run(ctx, a.fetchURL, a.workspace.WebArtifacts, a.workspace.WebEvents, a.Call.ID)
+	}
 	if a.vision != nil {
-		return a.inspectPaths(ctx)
+		return a.inspectVision(ctx)
 	}
 	if a.mcpRun {
-		return a.workspace.MCP.RunPrepared(ctx, a.Call.Name, a.Call.Arguments, a.mcpSchema)
+		text, images, err := a.workspace.MCP.RunPreparedMedia(ctx, a.Call.Name, a.Call.Arguments, a.mcpSchema)
+		a.MCPImages = images
+		return text, err
 	}
 	if a.mcpOpen != "" {
 		return a.workspace.MCP.Open(a.mcpOpen)
@@ -645,7 +963,7 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 		return a.install.install(ctx, a.workspace)
 	}
 	if a.shell.SessionID != "" {
-		return a.workspace.jobs.control(ctx, a.shell, a.workspace.ShellSteering)
+		return a.workspace.jobs.control(ctx, a)
 	}
 	if err := a.checkTarget(); err != nil {
 		return "", fileFailure(a.Call.Name, a.Target, err)
@@ -654,6 +972,9 @@ func (a *Action) Execute(ctx context.Context) (string, error) {
 	case "write_file", "edit_file":
 		if err := a.apply(ctx); err != nil {
 			return "", err
+		}
+		if a.Edit.Unchanged() {
+			return "No changes to " + a.Edit.Path + "; it already contains the requested content", nil
 		}
 		return "edited " + a.Edit.Path, nil
 	case "skill", "toolbox":
@@ -694,7 +1015,8 @@ func (a *Action) apply(ctx context.Context) error {
 		return err
 	}
 	dir := filepath.Dir(a.Target)
-	if err := ensureEditDir(dir); err != nil {
+	entries, err := prepareEditDirectories(a.mutationEntries)
+	if err != nil {
 		return err
 	}
 	var info os.FileInfo
@@ -704,11 +1026,15 @@ func (a *Action) apply(ctx context.Context) error {
 			return err
 		}
 	}
-	tmp, err := stageFileEdit(dir, a.Edit.After, info)
-	if err != nil {
-		return err
+	noop := a.Edit.Unchanged()
+	var tmp string
+	if !noop {
+		tmp, err = stageFileEdit(dir, a.Edit.After, info)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp)
 	}
-	defer os.Remove(tmp)
 	if err := a.checkTarget(); err != nil {
 		return err
 	}
@@ -718,11 +1044,17 @@ func (a *Action) apply(ctx context.Context) error {
 			return err
 		}
 		if before != a.Edit.Before {
-			return errors.New("file changed after preview; read it and request a new edit")
+			return errMutationChanged
 		}
+	}
+	if err := checkMutationEntries(entries); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if noop {
+		return nil
 	}
 	if a.Edit.Created {
 		// A hard link publishes the complete file only if the destination remains absent.
@@ -739,29 +1071,6 @@ func (a *Action) apply(ctx context.Context) error {
 		return fmt.Errorf("%w: %v", ErrEditDurability, err)
 	}
 	return nil
-}
-
-// A new directory must itself be reachable after a crash before its contents
-// can be considered durable.
-func ensureEditDir(path string) error {
-	info, err := os.Stat(path)
-	if err == nil {
-		if !info.IsDir() {
-			return fmt.Errorf("%s is not a directory", path)
-		}
-		return nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	parent := filepath.Dir(path)
-	if err := ensureEditDir(parent); err != nil {
-		return err
-	}
-	if err := os.Mkdir(path, 0755); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	return filelock.SyncDir(parent)
 }
 
 func (w *Workspace) RefreshDirectories() ([]profile.DirectoryRow, error) {

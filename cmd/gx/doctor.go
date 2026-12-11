@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -59,12 +60,111 @@ func (d *diagnosis) add(group, name, status, detail, fix string) {
 	}
 }
 
+func (d *diagnosis) skillCheck(issue workspace.SkillDiagnostic) {
+	place := issue.Path
+	if issue.ModName != "" {
+		place = "mod " + issue.ModName + ": " + place
+	}
+	var detail, fix string
+	switch issue.Cause {
+	case "incomplete_root":
+		detail, fix = "could not be read, so some skills may be missing", "fix access to that folder"
+	case "linked_candidate_unavailable":
+		detail, fix = "was skipped: its link does not lead to a readable folder", "repair or remove the link"
+	case "unreadable":
+		detail, fix = "was skipped: SKILL.md cannot be read", "fix the file type or permissions of SKILL.md"
+	case "frontmatter_too_long":
+		detail, fix = "was skipped: its frontmatter is too large", "shorten its name and description"
+	default:
+		detail, fix = "was skipped: its SKILL.md frontmatter is invalid", "use one safe name and a short description in its frontmatter"
+	}
+	d.add("Config", "skills", "warn", place+" "+detail, fix)
+}
+
+func (d *diagnosis) checkProvider(storage string, c *provider.Client) {
+	d.Model = diagnosticModel(c, d.Model)
+	if err := c.MissingModel(storage, d.Model); err != nil {
+		fix := "gx provider " + c.Protocol
+		if c.Connection != nil {
+			fix = `save a model under "models" in ` + configSettingsPath(storage)
+		}
+		d.add("Config", "startup", "fail", err.Error(), fix)
+	} else if d.Model == "" {
+		d.add("Config", "startup", "warn", "no model selected", "set GX_MODEL or select a model with /model")
+	} else {
+		d.add("Config", "startup", "ok", fmt.Sprintf("resolved model=%s, permission_mode=%s, agent_step_limit=%d", d.Model, d.Mode, d.Limit), "")
+	}
+
+	auth := c.Status(nil).Auth
+	d.Auth, d.Refreshable = auth.Source, auth.Refreshable
+	status, detail, fix := "ok", auth.Source+" is configured", ""
+	login := "gx login " + c.Protocol
+	switch {
+	case c.Connection != nil:
+		detail = "connection " + c.Protocol + " uses auth type "
+		switch {
+		case auth.Help != "":
+			status, detail, fix = "fail", auth.Help, "check the connection's auth in "+configSettingsPath(storage)
+		case len(c.Connection.Command) > 0:
+			program := c.Connection.Command[0]
+			resolved, err := exec.LookPath(program)
+			detail += "command (" + statusText(program)
+			switch {
+			case err != nil || !filepath.IsAbs(resolved):
+				status, fix = "fail", "check providers."+c.Protocol+".auth.command in "+configSettingsPath(storage)+" or PATH"
+				detail += ", not found or not executable)"
+			case filepath.IsAbs(program):
+				detail += ", executable)"
+			default:
+				detail += ", resolved to " + statusText(resolved) + ")"
+			}
+		default:
+			detail += "none"
+			for _, send := range c.Connection.Sends {
+				if strings.EqualFold(send.Header, "Authorization") {
+					detail = "connection " + c.Protocol + " uses auth type bearer (" + send.Env + ")"
+					break
+				}
+			}
+		}
+	case c.Protocol == "chat":
+		detail = "configured endpoint uses " + auth.Source
+		if c.BaseURL == "" && c.APIKey == "" {
+			status, detail, fix = "fail", "OpenAI credentials are missing", "set OPENAI_API_KEY or choose a configured provider"
+		}
+	default:
+		switch c.Protocol {
+		case "google":
+			login = "set GEMINI_API_KEY"
+		case "gateway":
+			login = "gx login"
+		}
+		if auth.Source == "missing" || auth.Source == "unavailable" {
+			detail = c.MissingCredentialHelp(storage)
+			if detail == "" {
+				detail = auth.Help
+			}
+			if detail == "" {
+				detail = auth.Source + " credentials for " + c.Protocol
+			}
+			status, fix = "fail", login
+		} else {
+			if auth.Expired {
+				status, fix = "warn", login
+				detail += "; session expired"
+			}
+			detail += fmt.Sprintf("; refreshable=%t", auth.Refreshable)
+		}
+	}
+	d.add("Auth and model", "auth", status, detail, fix)
+}
+
 func doctor(parent context.Context, storage, mode string, c *provider.Client, configErr error, args []string, out io.Writer) error {
-	cwd, err := os.Getwd()
+	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}
-	d := diagnosis{Kind: "doctor", Workspace: repositoryRoot(cwd), Mode: mode, Model: c.Model, Version: "(devel)"}
+	d := diagnosis{Kind: "doctor", Workspace: cwd, Mode: mode, Model: c.Model, Version: "(devel)"}
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
 		d.Version = info.Main.Version
 	}
@@ -72,16 +172,17 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		d.Model, err = profile.Model(storage, c.ConnectionID())
 		configErr = errors.Join(configErr, err)
 	}
-	w, err := workspace.OpenConfigured(d.Workspace, c.AuthPath, storage, cwd, profile.DirectoryLaunch{})
+	w, err := workspace.OpenConfigured(repositoryRoot(cwd), c.AuthPath, storage, cwd, profile.DirectoryLaunch{})
 	configErr = errors.Join(configErr, err)
 	if w != nil {
 		d.Workspace, d.Limit = w.Root, w.MaxAgentSteps
 		for _, warning := range w.SettingsWarnings {
 			d.add("Config", "config", "warn", warning, "check the effort setting in settings.json")
 		}
-		_, notes := w.DiscoverSkills()
-		for _, note := range notes {
-			d.add("Config", "skill", "warn", note, "review the skill file")
+		_, diagnostics, release := w.DiscoverSkillsPinned()
+		release()
+		for _, issue := range diagnostics.Items {
+			d.skillCheck(issue)
 		}
 	}
 	d.add("", "workspace", "ok", "using workspace "+d.Workspace, "")
@@ -96,11 +197,19 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 			}
 		}
 	}
-	if configErr != nil {
+	if profile.RetiredSkillSettingActive(storage, cwd) {
+		file := configSettingsPath(storage)
+		d.add("Config", "config", "fail", file+" is ignored: "+profile.RetiredSkillDiagnostic, "fix or remove "+file+", then run gx doctor again")
+	} else if configErr != nil {
 		d.add("Config", "config", "fail", configErr.Error(), "check the profile and workspace settings")
 	} else {
 		d.add("Config", "config", "ok", "configuration loaded", "")
 	}
+	if issue := shortcutDiagnostic(storage); issue != "" {
+		file := configSettingsPath(storage)
+		d.add("Config", "config", "warn", file+": "+issue, "fix or remove "+file+", then run gx doctor again")
+	}
+	d.checkHooks(storage)
 	for _, theme := range profile.ThemeCatalog(storage) {
 		if theme.Diagnostic != "" {
 			d.add("Themes", "theme", "warn", theme.Diagnostic, "fix the theme file or select another with /theme")
@@ -113,13 +222,7 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	for _, issue := range unknown {
 		d.add("Config", "config", "warn", issue.String(), "check the setting name")
 	}
-	if d.Model == "" {
-		d.add("Config", "startup", "warn", "no model selected", "set GX_MODEL or select a model with /model")
-	} else {
-		d.add("Config", "startup", "ok", fmt.Sprintf("resolved model=%s, permission_mode=%s, agent_step_limit=%d", d.Model, d.Mode, d.Limit), "")
-	}
-	auth := c.LocalAuth()
-	d.Auth, d.Refreshable = auth.Source, auth.Refreshable
+	d.checkProvider(storage, c)
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	type mcpResult struct {
@@ -130,41 +233,12 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	go func() { h, p := mcp.CheckHealth(ctx, storage, cwd); result <- mcpResult{h, p} }()
 	toolsDone := make(chan diagnosis, 1)
 	go func() { var local diagnosis; local.tools(ctx, cwd); toolsDone <- local }()
-	switch {
-	case c.Protocol == "gateway":
-		if auth.Source == "missing" {
-			d.add("Auth and model", "auth", "fail", "Gateway credentials are missing", auth.Help)
-		} else {
-			d.add("Auth and model", "auth", "ok", "Gateway uses "+auth.Source, "")
-		}
-	case c.Protocol == "chat" && c.BaseURL == "" && c.APIKey == "":
-		d.add("Auth and model", "auth", "fail", "OpenAI credentials are missing", "set OPENAI_API_KEY or choose a configured provider")
-	case c.Protocol == "chat":
-		d.add("Auth and model", "auth", "ok", "configured endpoint uses "+auth.Source, "")
-	case auth.Source == "missing" || auth.Source == "unavailable":
-		d.add("Auth and model", "auth", "fail", "Codex credentials are "+auth.Source, "gx login")
-	default:
-		models, err := c.Models(ctx)
-		if err != nil {
-			d.add("Auth and model", "provider", "fail", "Codex model catalog: "+err.Error(), "check the connection and run gx models")
-		} else {
-			d.add("Auth and model", "provider", "ok", "Codex returned its model catalog", "")
-			if d.Model != "" {
-				found := slices.ContainsFunc(models, func(m provider.CatalogModel) bool { return m.ID == d.Model })
-				if found {
-					d.add("Auth and model", "model", "ok", "model is listed", "")
-				} else {
-					d.add("Auth and model", "model", "fail", "Codex does not list "+d.Model, "gx models")
-				}
-			}
-		}
-	}
 	deep := slices.Contains(args, "--deep")
 	scanCtx := ctx
 	if deep {
 		scanCtx = parent
 	}
-	d.sessions(scanCtx, storage, deep)
+	d.sessions(scanCtx, storage, cwd, deep)
 	sweep, sweepErr := session.SweepOrphans(scanCtx, storage, slices.Contains(args, "--fix"))
 	if sweep.Removable > 0 {
 		d.add("Sessions", "session", "warn", fmt.Sprintf("%d old terminal or side folder(s) whose session is gone can be removed", sweep.Removable), "gx doctor --fix")
@@ -214,70 +288,193 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	return nil
 }
 
-func (d *diagnosis) sessions(ctx context.Context, storage string, deep bool) {
-	cursor, count := "", 0
-	for {
-		page, err := session.SavedPage(storage, d.Workspace, false, 100, cursor)
-		if err != nil {
-			d.add("Sessions", "state", "fail", err.Error(), "check GX_HOME and its permissions")
-			return
-		}
-		if cursor == "" && page.Skipped > 0 {
-			d.add("Sessions", "sessions", "warn", fmt.Sprintf("%d unreadable session records", page.Skipped), "inspect the saved session files")
-		}
-		for _, s := range page.Sessions {
-			if ctx.Err() != nil {
-				d.add("Sessions", "sessions", "warn", "session check interrupted", "gx doctor --deep")
-				return
-			}
-			count++
-			if deep {
-				if _, err := session.Inspect(storage, d.Workspace, s.ID, 1); err != nil {
-					d.add("Sessions", "sessions", "fail", s.ID+": "+err.Error(), "gx session recover "+s.ID)
-				}
-			}
-		}
-		if !page.More {
-			break
-		}
-		cursor = page.Cursor
+func (d *diagnosis) sessions(ctx context.Context, storage, repo string, deep bool) {
+	report, err := session.DiagnoseSessions(ctx, storage, repo, deep)
+	if err != nil && ctx.Err() == nil {
+		d.add("Sessions", "state", "fail", err.Error(), "check GX_HOME and its permissions")
+		return
 	}
-	d.add("Sessions", "state", "ok", "session catalog readable", "")
-	msg := "no saved sessions yet"
-	if count > 0 {
-		msg = fmt.Sprintf("%d saved sessions", count)
+	d.add("Sessions", "state", "ok", "sessions ready", "")
+	if report.Saved.Skipped > 0 {
+		d.add("Sessions", "sessions", "warn", fmt.Sprintf("%d unreadable session records", report.Saved.Skipped), "inspect the saved session files")
 	}
-	d.add("Sessions", "sessions", "ok", msg, "")
+	for _, id := range report.Damaged {
+		fix := "gx session recover " + id
+		d.add("Sessions", "session", "warn", fmt.Sprintf("session %s has a damaged log; `%s` copies its good turns", id, fix), fix)
+	}
+	for _, s := range report.NativeFailures {
+		d.add("Sessions", "session", "fail", s.ID+": "+s.Reason, "gx session recover "+s.ID)
+	}
+	for _, p := range report.Problems {
+		detail := fmt.Sprintf("session %s saved by an older fx can't be converted: %s; ", p.ID, p.Reason)
+		fix := ""
+		if p.WithoutRules || p.GoodTurns {
+			fix = "gx session recover " + p.ID
+			detail += "`" + fix + "` copies "
+			if p.WithoutRules {
+				detail += "its conversation without its saved permission rules"
+			} else {
+				detail += "its good turns"
+			}
+		} else {
+			detail += "nothing in it can be copied, so it is kept as it is"
+		}
+		d.add("Sessions", "session", "warn", detail, fix)
+	}
+	for _, child := range report.Kept {
+		d.add("Sessions", "session", "ok", fmt.Sprintf("session %s, a subagent an older fx saved, is kept as it is: %s", child.ID, child.Reason), "")
+	}
+	if ctx.Err() != nil {
+		d.add("Sessions", "sessions", "warn", "session check interrupted", "gx doctor --deep")
+	}
+	if report.Truncated {
+		d.add("Sessions", "session", "warn", fmt.Sprintf("session diagnostics truncated after %d session directories to keep doctor bounded", session.DoctorSessionLimit), "run gx session ID to check a session doctor did not reach")
+	}
+	if report.Retained > 0 {
+		d.add("Sessions", "sessions", "ok", fmt.Sprintf("%d earlier session folder(s) under %s keep files their conversion left out", report.Retained, report.Directory), "")
+	}
+	if report.Convertible > 0 {
+		d.add("Sessions", "sessions", "ok", fmt.Sprintf("%d session(s) saved by an older fx will be converted when first opened", report.Convertible), "")
+	}
+	if n := len(report.Saved.Sessions); n > 0 {
+		d.add("Sessions", "sessions", "ok", fmt.Sprintf("%d saved session(s); latest=%s", n, report.Saved.Sessions[0].ID), "")
+	} else if report.Convertible == 0 && len(report.Problems) == 0 && ctx.Err() == nil {
+		d.add("Sessions", "sessions", "ok", "no saved sessions yet", "")
+	}
 }
 
 func (d *diagnosis) tools(ctx context.Context, cwd string) {
-	git, err := exec.LookPath("git")
-	if err != nil {
-		d.add("Tools", "git", "warn", "git is unavailable", "install git")
+	marker, err := os.Stat(filepath.Join(repositoryRoot(cwd), ".git"))
+	if err != nil || !(marker.IsDir() || marker.Mode().IsRegular()) {
+		d.add("Tools", "git", "warn", "this folder is not in a git repository; gx pr and gx issue need one", "run git init here, or run gx in a repository")
 		return
 	}
-	run := func(name string, args ...string) error {
-		cmd := exec.CommandContext(ctx, name, args...)
+	d.checkGit(ctx, cwd)
+	gh, err := exec.LookPath("gh")
+	if errors.Is(err, exec.ErrNotFound) {
+		d.add("Tools", "gh", "warn", "GitHub CLI not found on PATH; gx pr --create and gx issue --create need it", "install gh from https://cli.github.com")
+		return
+	}
+	if err == nil {
+		cmd := exec.CommandContext(ctx, gh, "repo", "view", "--json", "url")
 		cmd.Dir = cwd
 		cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GIT_TERMINAL_PROMPT=0")
 		subprocess.Configure(cmd)
-		return cmd.Run()
+		err = cmd.Run()
 	}
-	if run(git, "rev-parse", "--git-dir") != nil {
-		d.add("Tools", "git", "warn", "this folder is outside a git repository", "run gx inside a repository")
+	const seeWhy = "run gh repo view to see why"
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		d.add("Tools", "gh", "ok", "gh can use this repository", "")
+	case ctx.Err() == context.DeadlineExceeded:
+		d.add("Tools", "gh", "warn", "gh repo view did not answer in 5 s", seeWhy)
+	case !errors.As(err, &exit):
+		d.add("Tools", "gh", "warn", "GitHub CLI could not start: "+err.Error(), "gh --version")
+	case exit.ExitCode() == 4:
+		d.add("Tools", "gh", "warn", "gh is not signed in for this repository", "gh auth login")
+	case exit.ExitCode() < 0:
+		d.add("Tools", "gh", "warn", "gh repo view ended early ("+exit.String()+")", seeWhy)
+	default:
+		d.add("Tools", "gh", "warn", "gh could not use this repository", seeWhy)
+	}
+}
+
+func (d *diagnosis) checkGit(ctx context.Context, cwd string) {
+	git := workflowGitExecutable()
+	warn := func(detail, fix string) {
+		if ctx.Err() != nil {
+			detail, fix = "git did not answer gx's checks in time", "run gx doctor again"
+		}
+		d.add("Tools", "git", "warn", detail, fix)
+	}
+	if git == "" {
+		warn("git was not found where gx looks for it, such as /usr/bin/git; gx pr and gx issue need it", "install git")
+		return
+	}
+	run := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, git, args...)
+		cmd.Dir = cwd
+		cmd.Env = []string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}
+		for _, key := range []string{"HOME", "SystemRoot", "USERPROFILE", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"} {
+			if value, ok := os.LookupEnv(key); ok {
+				cmd.Env = append(cmd.Env, key+"="+value)
+			}
+		}
+		var out gitOutput
+		cmd.Stdout = &out
+		subprocess.Configure(cmd)
+		err := cmd.Run()
+		return out.buf.String(), err
+	}
+	version, err := run("--version")
+	var major, minor uint
+	if n, scanErr := fmt.Sscanf(version, "git version %d.%d", &major, &minor); err != nil || scanErr != nil || n != 2 {
+		warn("gx could not read the version of git", "git --version")
+		return
+	}
+	if major < 2 || major == 2 && minor < 25 {
+		warn("git is too old for gx", "update git")
+		return
+	}
+	reported, probeErr := run("rev-parse", "--absolute-git-dir")
+	if probeErr == nil {
+		dir := strings.TrimSpace(reported)
+		head, _ := os.Lstat(filepath.Join(dir, "HEAD"))
+		if head != nil && head.Mode()&os.ModeSymlink != 0 || filepath.Clean(dir) == filepath.Clean(cwd) {
+			warn("git would use a different repository than the one gx read here", "check GIT_DIR and GIT_WORK_TREE")
+			return
+		}
+	}
+	// Read local filter names separately. Hooks can also come from a user's
+	// included config. Git 2.25 supports both listings.
+	if probeErr == nil {
+		keys, err := run("config", "--local", "--includes", "--null", "--name-only", "--list")
+		if err != nil {
+			warn("gx could not read this repository's git config", "git config --list --show-origin")
+			return
+		}
+		if unsupportedGitName(keys, "filter") {
+			warn("this repository's git config names a filter gx cannot turn off, so gx does not run git here", "rename that filter in the repository's git config so its name has no =")
+			return
+		}
+	}
+	keys, err := run("config", "--null", "--name-only", "--list")
+	if err != nil {
+		if probeErr != nil {
+			warn("gx could not read this repository's git config", "git config --list --show-origin")
+		} else {
+			warn("gx could not list the hooks your git config defines", `git config --get-regexp '^hook\..*\.command$'`)
+		}
+		return
+	}
+	if unsupportedGitName(keys, "hook") {
+		warn("your git config names a hook with = in its name, which gx cannot turn off", "rename that hook so its name has no =")
 		return
 	}
 	d.add("Tools", "git", "ok", "git is installed and this folder is in a repository", "")
-	gh, err := exec.LookPath("gh")
-	if err != nil {
-		d.add("Tools", "gh", "warn", "gh is unavailable", "install GitHub CLI")
-		return
+}
+
+func unsupportedGitName(keys, section string) bool {
+	for _, key := range strings.Split(keys, "\x00") {
+		rest, ok := strings.CutPrefix(key, section+".")
+		last := strings.LastIndexByte(rest, '.')
+		if !ok || last < 0 {
+			continue
+		}
+		name := rest[:last]
+		switch section {
+		case "filter":
+			if name == "" || strings.Contains(name, "=") {
+				return true
+			}
+		case "hook":
+			if rest[last+1:] == "command" && strings.Contains(name, "=") {
+				return true
+			}
+		}
 	}
-	if run(gh, "repo", "view", "--json", "nameWithOwner") != nil {
-		d.add("Tools", "gh", "warn", "gh could not access this repository", "check the repository remote and gh auth status")
-		return
-	}
-	d.add("Tools", "gh", "ok", "gh can access this repository", "")
+	return false
 }
 
 func (d diagnosis) text(out io.Writer) error {
@@ -288,7 +485,7 @@ func (d diagnosis) text(out io.Writer) error {
 		limit = fmt.Sprint(d.Limit)
 	}
 	fmt.Fprintf(&b, "  Step limit   %s\n  MCP          %d servers\n", limit, len(d.MCP.Servers))
-	for _, group := range []string{"Install", "Config", "Auth and model", "Sessions", "Tools"} {
+	for _, group := range []string{"Install", "Config", "Themes", "Auth and model", "Sessions", "Tools"} {
 		fmt.Fprintf(&b, "\n%s\n", group)
 		for _, c := range d.Checks {
 			if c.Group != group {

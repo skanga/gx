@@ -150,7 +150,7 @@ func firstCommand(text string) string {
 	if i := strings.IndexAny(text, " \t\r\n"); i >= 0 {
 		text = text[:i]
 	}
-	return text
+	return canonicalSlashName(text)
 }
 
 func isSlashCommand(text string) bool {
@@ -164,6 +164,20 @@ func isSlashCommand(text string) bool {
 		}
 	}
 	return false
+}
+
+func slashNameEndsAtNewline(text string) bool {
+	text = strings.TrimLeft(text, " \t\r\n")
+	end := strings.IndexAny(text, " \t\r\n")
+	return end >= 0 && (text[end] == '\r' || text[end] == '\n') && isSlashCommand(text[:end])
+}
+
+// An unrecognized slash followed by prose or another path component belongs
+// to the prompt. An undismissed, bare command name gets a local diagnostic.
+func routeSlashCommand(text string, dismissed bool) bool {
+	text = strings.TrimLeft(text, " \t\r\n")
+	return isSlashCommand(text) || !dismissed && strings.HasPrefix(text, "/") &&
+		!strings.ContainsAny(text[1:], "/ \t\r\n")
 }
 
 func (c *composer) pasteWithImagePaths(root, text string) error {
@@ -198,11 +212,11 @@ func (c *composer) pasteWithImagePaths(root, text string) error {
 		at = e.end
 	}
 	replacement = append(replacement, runes[at:]...)
-	start := c.cursor
+	start, end := c.selectedRange()
 	if bareCommand {
 		start = 0
 	}
-	c.replaceWithPastes(start, c.cursor, replacement, start+len(replacement), blocks)
+	c.replaceWithPastes(start, end, replacement, start+len(replacement), blocks)
 	return err
 }
 

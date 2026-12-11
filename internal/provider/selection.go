@@ -163,26 +163,62 @@ func (client *Client) TrackGatewayProfile(storage string) {
 	}
 }
 
-// PrepareSelection authenticates and resolves a usable model before changing any preferences.
-func (client *Client) PrepareSelection(ctx context.Context, storage string, reuse bool, present func(string)) (string, bool, error) {
+// ApplyVercelSelection installs the chosen team and carries its credits result
+// into model discovery on this client.
+func (client *Client) ApplyVercelSelection(ctx context.Context, storage string, selection gateway.VercelActivation) error {
+	connection := client.ConnectionID()
+	if err := selection.Save(ctx, storage, connection); err != nil {
+		return err
+	}
+	auth := gateway.LocalRequestAuth()
+	if selection.DeniesPassFor(auth) {
+		client.noTokenPass.Store(&gatewayTeam{connection, auth.Fingerprint()})
+	}
+	client.TrackGatewayProfile(storage)
+	return nil
+}
+
+// PrepareGatewaySource checks the selected account before changing the active credential.
+func (client *Client) PrepareGatewaySource(ctx context.Context, storage, source string) (string, error) {
+	saved, err := profile.Model(storage, client.ConnectionID())
+	if err != nil {
+		return "", err
+	}
+	client.TrackGatewayProfile(storage)
+	return gateway.ModelForSource(ctx, source, saved)
+}
+
+// PrepareSelection authenticates and resolves a usable model before changing preferences.
+// Supplying the launch default permits reusing a saved model on the active provider.
+func (client *Client) PrepareSelection(ctx context.Context, storage, defaultProvider string, login func(context.Context) error) (string, bool, error) {
 	client.TrackGatewayProfile(storage)
 	connection := client.ConnectionID()
 	saved, err := profile.Model(storage, connection)
 	if err != nil {
 		return "", false, err
 	}
-	active, err := profile.SelectedProvider(storage)
-	if err != nil {
-		return "", false, err
+	already := false
+	if defaultProvider != "" && saved != "" {
+		active, err := profile.SelectedProvider(storage)
+		if err != nil {
+			return "", false, err
+		}
+		if active == "" {
+			active = defaultProvider
+		}
+		already = active == client.Protocol
 	}
 	err = client.CheckSelectionAuth(ctx)
-	if errors.Is(err, ErrLoginRequired) {
-		err = client.Login(ctx, present)
+	if login != nil && (errors.Is(err, ErrLoginRequired) || errors.Is(err, gateway.ErrGrokLoginRequired)) {
+		if err = login(ctx); err == nil {
+			err = client.CheckSelectionAuth(ctx)
+		}
+		already = false
 	}
 	if err != nil {
 		return "", false, err
 	}
-	if reuse && active == client.Protocol && saved != "" {
+	if already {
 		return saved, true, nil
 	}
 	catalog, err := client.Models(ctx)

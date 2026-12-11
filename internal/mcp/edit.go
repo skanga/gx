@@ -32,6 +32,7 @@ func validHTTPHeader(key, value string) bool {
 
 type editRequest struct {
 	name, scope string
+	checkLogin  bool
 	definition  json.RawMessage
 }
 
@@ -41,6 +42,7 @@ func parseEdit(op string, args []string) (editRequest, error) {
 	if op == "remove" {
 		usage = removeUsage
 	}
+	var noLogin bool
 	var words, command []string
 	headers, env := map[string]string{}, map[string]string{}
 	for i := 0; i < len(args); i++ {
@@ -58,8 +60,7 @@ func parseEdit(op string, args []string) (editRequest, error) {
 			}
 			i = len(args)
 		case op == "add" && arg == "--no-login":
-			// HTTP sign-in will use this flag when the transport is available.
-			continue
+			noLogin = true
 		case op == "add" && (arg == "--header" || arg == "--env"):
 			i++
 			if i >= len(args) {
@@ -135,6 +136,7 @@ func parseEdit(op string, args []string) (editRequest, error) {
 		if strings.Contains(endpoint, "#") || strings.IndexFunc(endpoint, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 			return r, errors.New("invalid space, control character or fragment in MCP URL")
 		}
+		r.checkLogin = !noLogin && r.scope != "--project"
 		cfg["type"] = "http"
 		cfg["url"] = endpoint
 		if len(headers) > 0 {
@@ -412,11 +414,7 @@ func (d *configDocument) save() error {
 	return filelock.SyncDir(dir)
 }
 
-func editConfig(ctx context.Context, storage, cwd, op string, args []string, out io.Writer) error {
-	r, err := parseEdit(op, args)
-	if err != nil {
-		return err
-	}
+func editConfig(ctx context.Context, storage, cwd, op string, r editRequest, out io.Writer) error {
 	docs := []configDocument{{path: filepath.Join(storage, "mcp.json"), label: "$GX_HOME/mcp.json"}, {path: filepath.Join(cwd, ".mcp.json"), label: ".mcp.json"}}
 	switch {
 	case r.scope == "--project":
@@ -471,19 +469,35 @@ func editConfig(ctx context.Context, storage, cwd, op string, args []string, out
 		}
 		return errors.New(msg)
 	}
+	var removed struct{ URL string }
 	action, prep := "Added", "to"
 	if op == "add" {
 		target.servers = append(target.servers, entry{name: r.name, raw: r.definition})
 	} else {
 		action, prep = "Removed", "from"
+		_ = json.Unmarshal(target.servers[index].raw, &removed)
 		target.servers = slices.Delete(target.servers, index, index+1)
 	}
 	if why := target.misspelledKey(""); why != "" {
 		return fmt.Errorf("Couldn't %s %s %s %s: %s.", op, r.name, prep, target.label, why)
 	}
-	if err = target.save(); err != nil {
+	if err := target.save(); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "%s %s %s %s.\n", action, r.name, prep, target.label)
+	suffix := ""
+	if removed.URL != "" {
+		s := Server{Name: r.name, Source: "profile", endpoint: expandConfigValue(removed.URL)}
+		if target.path == filepath.Join(cwd, ".mcp.json") {
+			s.Source = "project"
+		}
+		deleted, err := forgetRemovedLogin(ctx, storage, cwd, s)
+		if err != nil {
+			return fmt.Errorf("Removed %s from %s, but couldn't delete its saved login: %w. Once that's fixed, add it back and run gx mcp logout %s to delete it.", r.name, target.label, err, r.name)
+		}
+		if deleted {
+			suffix = ", and deleted its login"
+		}
+	}
+	_, err := fmt.Fprintf(out, "%s %s %s %s%s.\n", action, r.name, prep, target.label, suffix)
 	return err
 }

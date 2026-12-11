@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/profile"
 	"gx/internal/safepath"
 )
 
@@ -31,7 +32,10 @@ func readRevocations(path string) ([]pendingRevocation, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	raw, err := readPrivateFile(path, 256<<10)
+	raw, err := ReadSessionFile(path, 256<<10)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -60,11 +64,29 @@ func saveRevocations(path string, items []pendingRevocation) error {
 	if len(raw) > 250<<10 {
 		return errors.New("saved Vercel sign-outs exceed the file limit")
 	}
-	return writePrivateFile(path, raw)
+	return WritePrivateFile(path, raw)
 }
 
 type LogoutResult struct {
 	Deleted, Unconfirmed, RetryKept bool
+}
+
+// SubscriptionMessages describes the local result and any outstanding revocation.
+func (r LogoutResult) SubscriptionMessages(provider string) (message, warning string) {
+	message = "No " + provider + " login session found."
+	if r.Deleted {
+		message = "Signed out of " + provider + "."
+	}
+	if r.Unconfirmed {
+		warning = "an earlier " + provider + " sign-out could not be confirmed"
+		if r.Deleted {
+			warning = "local " + provider + " session removed, but remote revocation could not be confirmed"
+		}
+		if r.RetryKept {
+			warning += "; gx will try again later"
+		}
+	}
+	return message, warning
 }
 
 func (r LogoutResult) Message() string {
@@ -267,6 +289,11 @@ func processSignOuts(ctx context.Context, logout bool) (result LogoutResult, err
 		result.Unconfirmed = loadErr != nil
 	} else if loadErr != nil && !errors.Is(loadErr, os.ErrNotExist) {
 		return result, loadErr
+	}
+	if logout {
+		if _, err := profile.SetGatewayCredentialSource(root, ""); err != nil {
+			return result, err
+		}
 	}
 	if queueErr != nil {
 		if current.Access != "" {

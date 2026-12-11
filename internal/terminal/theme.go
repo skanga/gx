@@ -1,10 +1,14 @@
 package terminal
 
 import (
+	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
+	"gx/internal/gateway"
 	"gx/internal/profile"
 	"gx/internal/syntax"
 )
@@ -47,36 +51,116 @@ func (t *Terminal) themeOptions() []slashCommand {
 func (t *Terminal) themeCommand(args []string) {
 	if len(args) == 0 {
 		current := safeMarkdownText(t.currentTheme())
-		if current == "fx" {
+		if t.themePalette != nil && t.themeShown == "" {
+			current += " does not load, so gx uses its own colors"
+		} else if current == "fx" {
 			current += " (follows the terminal)"
 		}
-		t.print("theme: " + current + " · choose " + profile.ThemeChoices(profile.ThemeCatalog(t.Storage)) + "\n")
+		message := "theme: " + current + " · choose " + profile.ThemeChoices(profile.ThemeCatalog(t.Storage))
+		if os.Getenv("NO_COLOR") != "" {
+			message += " · NO_COLOR is set, so gx shows no colors"
+		}
+		t.print(message + "\n")
 		return
 	}
 	if len(args) != 1 {
 		t.print("usage: /theme [name]\n")
 		return
 	}
-	name, _, err := profile.SetTheme(t.Storage, args[0])
+	selected, err := profile.SelectTheme(t.Storage, args[0], t.backgroundLight)
 	if err != nil {
-		t.print(err.Error() + "\n")
+		message := ""
+		if errors.Is(err, fs.ErrNotExist) {
+			message = "no theme named " + args[0] + "; choose " + profile.ThemeChoices(profile.ThemeCatalog(t.Storage))
+		} else {
+			outcome := "gx uses its own colors"
+			if t.themeShown != "" {
+				outcome = "gx keeps " + t.themeShown
+			}
+			message = err.Error() + ", so " + outcome + " · fix the file, or pick another with /theme"
+		}
+		t.print(gateway.SafeLine(message) + "\n")
 		return
 	}
-	palette := profile.NamedPalette(t.Storage, name, t.colorEnabled(), t.backgroundLight)
-	t.mu.Lock()
-	t.themeName, t.themePalette = name, &palette
-	if t.assistantStream != nil {
-		t.assistantStream.renderer.palette = palette
+	name := selected.Name
+	palette := selected.Palette
+	if !t.colorEnabled() {
+		palette = syntax.Palette{}
 	}
-	if t.raw && t.display.width > 0 && t.display.height > 1 {
-		t.repaintTranscriptLocked(t.display.width, t.display.height, strings.Count(t.frame, "\n")+1, nil)
+	t.themeFiles = selected.Files
+	t.applyTheme(name, palette)
+	if _, err := selected.Save(t.Storage); err != nil {
+		t.print("theme: " + gateway.SafeLine(err.Error()) + "\n")
 	}
-	t.mu.Unlock()
 	if env := os.Getenv("GX_THEME"); env != "" {
 		t.print("theme: GX_THEME=" + strconv.QuoteToASCII(env) + " takes precedence on the next launch\n")
 	}
 	if os.Getenv("NO_COLOR") != "" {
 		t.print("theme: NO_COLOR is set, so gx shows no colors\n")
 	}
-	t.print("theme: " + name + "\n")
+	if selected.OtherMode {
+		mode := "dark"
+		if selected.Palette.Light {
+			mode = "light"
+		}
+		t.print("theme: " + name + " · not a " + mode + " theme, so gx shows its own colors in this " + mode + " terminal\n")
+	} else {
+		t.print("theme: " + name + "\n")
+	}
+}
+
+// refreshTheme runs on the terminal event loop. Keep observing the active
+// files if a different requested theme fails to load.
+func (t *Terminal) refreshTheme() bool {
+	source := "GX_THEME"
+	if os.Getenv("GX_THEME") == "" {
+		source = "settings.json"
+		if t.themeSettings.Changed() {
+			t.themeSettings.Watch(filepath.Join(t.Storage, profile.SettingsFile))
+			name := profile.ConfiguredTheme(t.Storage)
+			if name != t.themeName {
+				var files profile.ThemeFiles
+				p, notice := profile.ReadThemePalette(t.Storage, name, source, t.colorEnabled(), t.backgroundLight, &files, t.themeShown)
+				if notice != "" {
+					t.print(gateway.SafeLine(notice) + "\n")
+				} else {
+					t.themeFiles = files
+					t.applyTheme(name, p)
+					t.print("theme: " + gateway.SafeLine(name) + " · from settings.json\n")
+					return true
+				}
+			}
+		}
+	}
+	if !t.themeFiles.Changed() {
+		return false
+	}
+	var files profile.ThemeFiles
+	p, notice := profile.ReadThemePalette(t.Storage, t.themeName, source, t.colorEnabled(), t.backgroundLight, &files, t.themeShown)
+	t.themeFiles = files
+	if notice != "" {
+		t.print(gateway.SafeLine(notice) + "\n")
+		return false
+	}
+	t.applyTheme(t.themeName, p)
+	return true
+}
+
+func (t *Terminal) applyTheme(name string, palette syntax.Palette) {
+	t.mu.Lock()
+	t.themeShown = name
+	t.themeName, t.themePalette = name, &palette
+	if t.assistantStream != nil {
+		t.assistantStream.renderer.palette = palette
+	}
+	t.repaintThemeLocked()
+	t.mu.Unlock()
+}
+
+func (t *Terminal) repaintThemeLocked() {
+	if t.viewerOpen {
+		t.viewerThemeChanged = true
+	} else if t.raw && t.display.width > 0 && t.display.height > 1 {
+		t.repaintTranscriptLocked(t.display.width, t.display.height, strings.Count(t.frame, "\n")+1, nil)
+	}
 }

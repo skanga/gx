@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"gx/internal/model"
 )
@@ -32,7 +33,7 @@ func projectCallIDs(reply model.Message, history []model.Message) (model.Message
 	// later calls in this batch. A provider may itself emit gx_call_N IDs.
 	batch := make(map[string]bool, len(reply.Calls))
 	for _, call := range reply.Calls {
-		if strings.TrimSpace(call.ID) == "" {
+		if strings.Trim(call.ID, " \t\r\n") == "" {
 			return model.Message{}, errors.New("tool call ID is missing")
 		}
 		if batch[call.ID] {
@@ -43,7 +44,7 @@ func projectCallIDs(reply model.Message, history []model.Message) (model.Message
 	reply = reply.Clone()
 	next := 1
 	for i, call := range reply.Calls {
-		if !used[call.ID] && portableCallID(call.ID) {
+		if !used[call.ID] && len(call.ID) <= 256 && utf8.ValidString(call.ID) {
 			continue
 		}
 		for {
@@ -59,18 +60,4 @@ func projectCallIDs(reply model.Message, history []model.Message) (model.Message
 		}
 	}
 	return reply, nil
-}
-
-// Pinned fx tool_call_ids.zig uses this alphabet and size for portable IDs.
-func portableCallID(id string) bool {
-	if len(id) == 0 || len(id) > 64 {
-		return false
-	}
-	for _, b := range []byte(id) {
-		if b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-' || b == '_' {
-			continue
-		}
-		return false
-	}
-	return true
 }

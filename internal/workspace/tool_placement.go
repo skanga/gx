@@ -3,7 +3,7 @@ package workspace
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"slices"
 	"strings"
 
@@ -16,36 +16,44 @@ type ToolPlacement map[string]bool
 
 func (p *ToolPlacement) Set(raw string) error {
 	name, value, ok := strings.Cut(raw, "=")
-	name = strings.TrimSpace(name)
-	name = profile.CanonicalToolName(name)
-	if !ok || !movableTool(name) {
-		return fmt.Errorf("expected a known tool in tool placement %q", raw)
+	name = strings.Trim(name, " \t\r\n")
+	value = strings.ToLower(strings.Trim(value, " \t\r\n"))
+	if !ok || name == "" || value == "" {
+		return errors.New("--tool-placement takes <tool>=toolbox or <tool>=direct")
 	}
-	value = strings.ToLower(strings.TrimSpace(value))
+	if !profile.IsMovableTool(name) {
+		return errors.New("--tool-placement names a built-in tool that can move: " + strings.Join(profile.MovableTools(), ", "))
+	}
 	if value != "direct" && value != "toolbox" {
-		return fmt.Errorf("tool placement for %s must be direct or toolbox", name)
+		return errors.New("--tool-placement puts a tool in toolbox or direct")
 	}
 	if *p == nil {
 		*p = ToolPlacement{}
 	}
-	(*p)[name] = value == "toolbox"
+	(*p)[profile.CanonicalToolName(name)] = value == "toolbox"
 	return nil
 }
 
 func movableTool(name string) bool {
-	return name == "vision" || name == "ask_user_question" || name == "read_tool_result" || slices.ContainsFunc(specs, func(s toolSpec) bool { return s.name == name })
+	return name == "subagent" || name == "monitor" || name == "web_search" || name == "vision" || name == "ask_user_question" || name == "read_tool_result" || slices.ContainsFunc(specs, func(s toolSpec) bool { return s.name == name })
 }
 
 func (p ToolPlacement) behind(name string) bool {
 	if v, ok := p[profile.CanonicalToolName(name)]; ok {
 		return v
 	}
-	return name == "install_skill"
+	return profile.DefaultPlacement(name) == "toolbox"
 }
 
 func (w *Workspace) AllowsAgentTool(name string) bool {
 	rules := w.AgentTools
+	if w.ToolRules.HidesBuiltin(name) {
+		return false
+	}
 	name = profile.CanonicalToolName(name)
+	if name == "monitor" && (w.Monitors == nil || !w.AllowsAgentTool("shell")) {
+		return false
+	}
 	if rules.Allows(name) {
 		return true
 	}
@@ -56,16 +64,25 @@ func (w *Workspace) AllowsAgentTool(name string) bool {
 	case "skill", "mcp_select_tool", "capability_search":
 		return rules.Allows("toolbox")
 	case "toolbox":
-		if w.InspectImages != nil && w.Placement.behind("vision") && rules.Allows("vision") {
+		if w.SubagentTool != nil && w.Placement.behind("subagent") && w.AllowsAgentTool("subagent") {
+			return true
+		}
+		if w.Placement.behind("monitor") && w.AllowsAgentTool("monitor") {
+			return true
+		}
+		if w.Placement.behind("web_search") && w.AllowsAgentTool("web_search") {
+			return true
+		}
+		if w.InspectImages != nil && w.Placement.behind("vision") && w.AllowsAgentTool("vision") {
 			return true
 		}
 		for _, old := range []string{"skill", "mcp_select_tool", "capability_search"} {
-			if rules.Allows(old) {
+			if rules.Allows(old) && !w.ToolRules.HidesBuiltin(old) {
 				return true
 			}
 		}
 		for _, spec := range Tools() {
-			if w.Placement.behind(spec.Name) && rules.Allows(profile.CanonicalToolName(spec.Name)) {
+			if w.Placement.behind(spec.Name) && !w.ToolRules.HidesBuiltin(spec.Name) && rules.Allows(profile.CanonicalToolName(spec.Name)) {
 				return true
 			}
 		}
@@ -73,8 +90,32 @@ func (w *Workspace) AllowsAgentTool(name string) bool {
 	return false
 }
 
+var toolboxWebSearch = model.Tool{
+	Name:        "web_search",
+	Description: "Search the public web for information and sources.",
+	Parameters: map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"query":           map[string]any{"type": "string", "minLength": 2},
+			"allowed_domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"blocked_domains": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		},
+		"required":             []string{"query"},
+		"additionalProperties": false,
+	},
+}
+
 func (w *Workspace) ToolCatalog() (direct, behind []model.Tool) {
-	definitions := Tools()
+	definitions := tools(w.sandbox != nil || w.sandboxErr != nil)
+	if w.SubagentTool != nil {
+		definitions = append(definitions, *w.SubagentTool)
+	}
+	if w.Monitors != nil {
+		definitions = append(definitions, monitorTool)
+	}
+	if w.Placement.behind("web_search") {
+		definitions = append(definitions, toolboxWebSearch)
+	}
 	if w.InspectImages != nil {
 		definitions = append(definitions, VisionTool)
 	}
@@ -84,7 +125,8 @@ func (w *Workspace) ToolCatalog() (direct, behind []model.Tool) {
 		}
 		if w.Placement.behind(t.Name) {
 			behind = append(behind, t)
-		} else {
+		} else if t.Name != "list_files" && t.Name != "search" {
+			// Older sessions can still invoke these aliases by name.
 			direct = append(direct, t)
 		}
 	}
@@ -94,7 +136,7 @@ func (w *Workspace) ToolCatalog() (direct, behind []model.Tool) {
 // Keep the provider's toolbox call in history. All execution and permission
 // checks use the carried operation, with the same provider call ID.
 func CarriedTool(call model.Call) model.Call {
-	if call.Name != "toolbox" {
+	if call.Name != "toolbox" || call.ArgumentError != "" {
 		return call
 	}
 	var fields map[string]json.RawMessage

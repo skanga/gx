@@ -14,17 +14,28 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"gx/internal/gateway"
+	"gx/internal/googleauth"
+	"gx/internal/jsonwire"
 	"gx/internal/model"
+	"gx/internal/netdiag"
 	"gx/internal/profile"
+	"gx/internal/promptcache"
+	"gx/internal/reviewrecord"
 )
 
 type Client struct {
+	selectedModel                              atomic.Pointer[string]
+	runningModel                               atomic.Pointer[string]
+	GoogleCredentialSource                     string // Explicit choice for this conversation; empty uses the profile.
+	Routing                                    profile.GatewayRouting
 	configuredTransportOnce                    sync.Once
 	configuredTransport                        *http.Transport
 	helperMu                                   sync.Mutex
@@ -33,6 +44,7 @@ type Client struct {
 	Connection                                 *profile.ModProvider
 	imageLimits                                sync.Map // connection and model -> accepted request byte ceiling learned after a rejection.
 	capabilityCatalog                          atomic.Pointer[capabilityCatalog]
+	gatewayPickerCatalog                       atomic.Pointer[gatewayPickerCatalog]
 	noTokenPass                                atomic.Pointer[gatewayTeam]
 	gatewayChecks                              sync.WaitGroup
 	gatewayMu                                  sync.Mutex
@@ -59,7 +71,8 @@ func (c *Client) httpClient() *http.Client {
 
 type object = map[string]any
 
-func requestBody(codex bool, name, endpointHash string, history []model.Message, tools []model.Tool) (object, error) {
+func (c *Client) requestBody(name, endpointHash string, history []model.Message, tools []model.Tool) (object, error) {
+	codex := c.responses()
 	result := object{"model": name, "stream": true}
 	if !codex {
 		result["stream_options"] = object{"include_usage": true}
@@ -100,18 +113,22 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 			case "user":
 				items = append(items, object{"role": "user", "content": userContent(m, true)})
 			case "assistant":
-				if replay := m.Codex; replay != nil && replay.Model == name && replay.EndpointHash == endpointHash {
-					for _, r := range replay.Items {
-						item := object{"type": "reasoning", "encrypted_content": r.Encrypted, "summary": r.Summary}
-						if r.ID != "" {
-							item["id"] = r.ID
-						}
-						items = append(items, item)
+				replay := m.Codex
+				if replay != nil && (replay.Model != name || replay.EndpointHash != endpointHash) {
+					replay = nil
+				}
+				assistant, err := model.ResponsesAssistantInput(m.Content, replay)
+				if err != nil {
+					switch c.Protocol {
+					case "codex":
+						return nil, StreamDecodeError("InvalidOpenAICodexProviderState")
+					case "grok":
+						return nil, StreamDecodeError("InvalidXaiGrokProviderState")
+					default:
+						return nil, StreamDecodeError("InvalidProviderState")
 					}
 				}
-				if m.Content != "" {
-					items = append(items, object{"type": "message", "role": "assistant", "status": "completed", "content": []object{{"type": "output_text", "text": m.Content, "annotations": []string{}}}})
-				}
+				items = append(items, assistant...)
 				for _, call := range m.Calls {
 					items = append(items, object{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": call.Arguments})
 				}
@@ -119,7 +136,7 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 		} else {
 			item := object{"role": m.Role, "content": m.Content}
 			var protected []string
-			if m.Role == "assistant" && m.Chat != nil {
+			if m.Role == "assistant" && (m.Chat != nil || m.Codex != nil || m.Gemini != nil || m.Anthropic != nil || m.Gateway != nil) {
 				var retained bool
 				var err error
 				protected, retained, err = replayChat(item, m, endpointHash, name)
@@ -184,7 +201,12 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 		if prompt == "" {
 			prompt = "You are a helpful assistant."
 		}
-		result["input"] = append([]object{{"role": "developer", "content": []object{{"type": "input_text", "text": prompt}}}}, items...)
+		if c.grok() {
+			result["instructions"] = prompt
+			result["input"] = items
+		} else {
+			result["input"] = append([]object{{"role": "developer", "content": []object{{"type": "input_text", "text": prompt}}}}, items...)
+		}
 		result["store"] = false
 		result["include"] = []string{"reasoning.encrypted_content"}
 		if len(schemas) > 0 {
@@ -198,26 +220,92 @@ func requestBody(codex bool, name, endpointHash string, history []model.Message,
 	return result, nil
 }
 
-func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool) (object, error) {
-	var body object
-	if c.Protocol == "gateway" {
-		return gatewayBody(history, tools), nil
-	}
-	if c.anthropic() {
-		var err error
-		body, err = c.anthropicBody(name, history, tools)
-		if err != nil {
-			return nil, err
+// Validate saved calls before assigning wire aliases. An alias is always
+// short enough to send, even when the original ID exceeds the replay limit.
+func (c *Client) validateResponsesReplay(history []model.Message, name, binding string) error {
+	for _, m := range history {
+		if m.Role != "assistant" {
+			continue
 		}
-	} else {
-		if !c.responses() && c.Connection != nil {
+		if c.retainedReplay(m, name, binding) && len(m.Codex.Parts) > maxResponsesStateBytes {
+			return responsesLimitError(c.Protocol, "ProviderStateTooLarge")
+		}
+		if len(m.Calls) > maxResponsesToolCalls {
+			return responsesLimitError(c.Protocol, "ToolCallLimitExceeded")
+		}
+		for _, call := range m.Calls {
+			if call.ID == "" || len(call.ID) > maxResponsesIdentityBytes || call.Name == "" || len(call.Name) > maxResponsesIdentityBytes {
+				return responsesLimitError(c.Protocol, "ToolCallLimitExceeded")
+			}
+			if len(call.Arguments) > maxResponsesArgumentBytes {
+				return responsesLimitError(c.Protocol, "ToolArgumentsTooLarge")
+			}
+			if !call.ProviderExecuted && (!strings.HasPrefix(strings.TrimLeft(call.Arguments, " \t\r\n"), "{") || !jsonwire.Valid([]byte(call.Arguments)) || !jsonwire.ValidWithinDepth(call.Arguments, 256)) {
+				return StreamDecodeError("InvalidToolArguments")
+			}
+		}
+	}
+	return nil
+}
+
+func (c *Client) buildRequest(name, endpointHash, effort string, history []model.Message, tools []model.Tool, effortLevels []string) (object, error) {
+	return c.buildRequestWithIDs(name, endpointHash, effort, history, tools, effortLevels, nil, true)
+}
+
+func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history []model.Message, tools []model.Tool, effortLevels []string, requestIDs *map[string]string, cachePrompt bool) (object, error) {
+	projected := false
+	for i, m := range history {
+		if m.CompactionHandoff && (m.Gateway == nil || c.Protocol != "gateway" || m.Gateway.Model != name) {
+			if !projected {
+				history = slices.Clone(history)
+				projected = true
+			}
+			text := m.ReplayFallback
+			if text == "" {
+				text = "<compacted_conversation>\n" + m.Content + "\n</compacted_conversation>\n"
+			}
+			history[i] = model.Message{Role: "user", Content: text}
+		}
+	}
+	if c.Connection != nil {
+		if c.responses() {
+			endpointHash = c.SessionConnectionID()
+		} else {
 			endpointHash = c.connectionBinding()
 		}
-		var err error
-		body, err = requestBody(c.responses(), name, endpointHash, history, tools)
-		if err != nil {
+	}
+	if conn := c.replayConnection(); conn != nil {
+		history = conn.projectFXConnection(history, endpointHash)
+	}
+	history = projectRepeatedCalls(history, c.Protocol == "gateway")
+	if c.responses() {
+		if err := c.validateResponsesReplay(history, name, endpointHash); err != nil {
 			return nil, err
 		}
+	}
+	aliases, err := c.toolCallAliases(history, name, endpointHash)
+	if err != nil {
+		return nil, err
+	}
+	if requestIDs != nil {
+		*requestIDs = aliases
+	}
+	history = projectToolIDs(history, aliases)
+	history = carryContextNotes(history)
+	var body object
+	if c.google() {
+		return googleBody(name, effort, history, tools)
+	}
+	if c.Protocol == "gateway" {
+		return gatewayBody(name, history, tools, effortLevels, cachePrompt), nil
+	}
+	if c.anthropic() {
+		body, err = c.anthropicBody(name, history, tools)
+	} else {
+		body, err = c.requestBody(name, endpointHash, history, tools)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if c.Connection == nil {
 		return body, nil
@@ -243,11 +331,7 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 		} else if field == "" {
 			field = "max_tokens"
 		}
-		limit := meta.MaxOutputTokens
-		if meta.ContextWindow != 0 && limit >= meta.ContextWindow {
-			limit = min(32768, meta.ContextWindow/8)
-		}
-		body[field] = limit
+		body[field] = requestOutputLimit(meta.MaxOutputTokens, meta.ContextWindow)
 	}
 	if c.responses() && len(meta.Efforts) > 0 {
 		body["include"] = []string{"reasoning.encrypted_content"}
@@ -274,12 +358,78 @@ func (c *Client) buildRequest(name, endpointHash, effort string, history []model
 	return body, nil
 }
 
+// SelectModel updates the model for the next prompt. Model is the initial
+// value supplied by the caller before a selection is made.
+func (c *Client) SelectModel(id string) { c.selectedModel.Store(&id) }
+
+func (c *Client) SelectedModel() string {
+	if id := c.selectedModel.Load(); id != nil {
+		return *id
+	}
+	return c.Model
+}
+
+// TurnModel is also used by auxiliary calls that share this agent's turn,
+// including permission review and compaction.
+func (c *Client) TurnModel() string {
+	if id := c.runningModel.Load(); id != nil {
+		return *id
+	}
+	return c.SelectedModel()
+}
+
 func (c *Client) CallIdentity() (string, string) {
-	return safeCallText(c.Protocol, 256), safeCallText(c.Model, 1024)
+	return safeCallText(c.Protocol, 256), safeCallText(c.TurnModel(), 1024)
+}
+
+type turnSelectionKey struct{}
+type selectedTurn struct {
+	model   string
+	client  *Client
+	options model.TurnSelection
+}
+
+// BeginTurnSelection keeps the options of an admitted prompt through tool calls
+// and retries. A child or a later turn captures its own selection.
+func (c *Client) BeginTurnSelection(ctx context.Context) (context.Context, func()) {
+	id := c.SelectedModel()
+	selected := selectedTurn{client: c, model: id, options: c.liveSelection(id)}
+	c.runningModel.Store(&id)
+	finish := func() { c.runningModel.CompareAndSwap(&id, nil) }
+	return context.WithValue(ctx, turnSelectionKey{}, selected), finish
+}
+
+func (c *Client) requestModelID(ctx context.Context) string {
+	if selected, ok := ctx.Value(turnSelectionKey{}).(selectedTurn); ok && selected.client == c {
+		return selected.model
+	}
+	return c.TurnModel()
+}
+
+func (c *Client) TurnSelection(ctx context.Context) model.TurnSelection {
+	selected, ok := ctx.Value(turnSelectionKey{}).(selectedTurn)
+	var options model.TurnSelection
+	if ok && selected.client == c {
+		options = selected.options
+	} else {
+		options = c.liveSelection(c.TurnModel())
+	}
+	options.Fast = options.Fast && !model.FastDisabled(ctx)
+	return options
+}
+
+func (c *Client) liveSelection(id string) model.TurnSelection {
+	s := model.TurnSelection{Provider: safeCallText(c.Protocol, 256), Model: safeCallText(id, 1024)}
+	if c.ReasoningEffort != nil {
+		s.Effort = c.ReasoningEffort()
+	}
+	s.Ultrafast = c.UltrafastMode != nil && c.UltrafastMode()
+	s.Fast = !s.Ultrafast && c.FastMode != nil && c.FastMode()
+	return s
 }
 
 // BindsReasoning reports whether a local summary must fold every completed turn.
-func (c *Client) BindsReasoning() bool { return model.BindsReasoning(c.Model) }
+func (c *Client) BindsReasoning() bool { return model.BindsReasoning(c.TurnModel()) }
 
 func (c *Client) Turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string)) (model.Message, error) {
 	return c.conversationTurn(ctx, history, tools, emit, false)
@@ -294,10 +444,13 @@ func (c *Client) TurnAfterCompaction(ctx context.Context, history []model.Messag
 var ErrUltrafastUnavailable = errors.New("UltrafastUnavailable")
 
 func (c *Client) CheckUltrafast(ctx context.Context) error {
-	if c.Protocol != "gateway" || !strings.HasPrefix(c.Model, "openai/") {
+	if c.Protocol != "gateway" || !strings.HasPrefix(c.requestModelID(ctx), "openai/") {
 		return ErrUltrafastUnavailable
 	}
-	caps, err := c.modelCapabilities(ctx, c.Model)
+	if c.Routing.Strict != nil && *c.Routing.Strict && len(c.Routing.Order) > 0 && !slices.Contains(c.Routing.Order, "openai") {
+		return errors.New("ultrafast requires openai in the strict provider order")
+	}
+	caps, err := c.modelCapabilities(ctx, c.requestModelID(ctx))
 	if err != nil {
 		return err
 	}
@@ -308,26 +461,49 @@ func (c *Client) CheckUltrafast(ctx context.Context) error {
 }
 
 func (c *Client) ValidateTurnSpeed(ctx context.Context) error {
-	if c.UltrafastMode != nil && c.UltrafastMode() {
+	if c.TurnSelection(ctx).Ultrafast {
 		return c.CheckUltrafast(ctx)
 	}
 	return nil
 }
 
 func (c *Client) conversationTurn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), rebuilt bool) (model.Message, error) {
-	effort := ""
-	if c.ReasoningEffort != nil {
-		effort = c.ReasoningEffort()
-	}
-	ultra := c.UltrafastMode != nil && c.UltrafastMode()
-	return c.turnRequest(ctx, history, tools, emit, c.Model, effort, !ultra && !model.FastDisabled(ctx) && c.FastMode != nil && c.FastMode(), rebuilt, nil, false, ultra)
+	selection := c.TurnSelection(ctx)
+	return c.turnRequest(ctx, history, tools, emit, c.requestModelID(ctx), selection.Effort, selection.Fast, rebuilt, nil, conversationRequest, selection.Ultrafast)
 }
 
 func (c *Client) turn(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat) (model.Message, error) {
-	return c.turnRequest(ctx, history, tools, emit, name, effort, fast, rebuilt, format, false, false)
+	return c.turnRequest(ctx, history, tools, emit, name, effort, fast, rebuilt, format, auxiliaryRequest, false)
 }
 
-func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, title, ultra bool) (model.Message, error) {
+type requestPurpose int
+
+const (
+	auxiliaryRequest requestPurpose = iota
+	conversationRequest
+	checkpointRequest
+	reviewRequest
+	titleRequest
+)
+
+func (p requestPurpose) cachePrompt() bool {
+	return p == conversationRequest || p == checkpointRequest
+}
+
+func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools []model.Tool, emit func(string), name, effort string, fast, rebuilt bool, format *ResponseFormat, purpose requestPurpose, ultra bool) (reply model.Message, resultErr error) {
+	warm := promptcache.From(ctx)
+	var generation uint64
+	if warm.Cache != nil && purpose.cachePrompt() {
+		var usage *model.Usage
+		generation, usage = warm.Cache.Begin()
+		if usage != nil && warm.Record != nil {
+			if err := warm.Record(usage); err != nil {
+				promptcache.Trace(ctx, "event=usage_not_saved err=%T", err)
+			}
+		}
+	}
+	history = model.WithholdDroppedImages(history)
+	title := purpose == titleRequest
 	var zero model.Message
 	var passTeam gatewayTeam
 	if c.Protocol == "gateway" {
@@ -337,14 +513,16 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	if c.Connection != nil && !codex && !c.anthropic() && c.Connection.Protocol != "openai-chat-completions" {
 		return zero, fmt.Errorf("unsupported configured protocol %s", c.Connection.Protocol)
 	}
-	if c.Connection == nil && !codex && c.Protocol != "" && c.Protocol != "chat" && c.Protocol != "gateway" {
+	if c.Connection == nil && !codex && c.Protocol != "" && c.Protocol != "chat" && c.Protocol != "gateway" && !c.google() {
 		return zero, errors.New("unknown provider protocol")
 	}
 	if name == "" {
 		return zero, errors.New("select a provider model with -model or GX_MODEL")
 	}
 	suffix := "/chat/completions"
-	if c.Protocol == "gateway" {
+	if c.google() {
+		suffix = "/interactions"
+	} else if c.Protocol == "gateway" {
 		suffix = "/v4/ai/language-model"
 	} else if codex {
 		suffix = "/responses"
@@ -353,18 +531,14 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	}
 	// A configured URL can contain credentials. Persist only its fingerprint.
 	endpointHash := c.endpointHash()
-	if format == nil {
-		if c.Connection != nil && c.Connection.VisionModel != "" {
-			meta := c.Connection.ModelMetadata(name)
-			if meta.ID == "" && meta.Vision == nil && !c.Connection.HasDefaults && slices.ContainsFunc(history, func(m model.Message) bool { return m.Role == "user" && len(m.Images) > 0 }) {
-				return zero, errors.New("image input capability is unknown for the selected model")
-			}
-		}
-		history = c.projectVisionReferences(name, history)
+	current := len(history)
+	if purpose == conversationRequest {
+		current = currentPromptIndex(history)
 	}
 	var usable uint64
 	var supported *bool
-	if rebuilt || hasToolImages(history) {
+	catalogFast := fast && (c.Protocol == "gateway" || c.Protocol == "codex") && c.Connection == nil
+	if rebuilt || catalogFast || hasToolImages(history) || (format == nil && hasPromptImages(history)) {
 		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {
 			return zero, err
@@ -375,17 +549,45 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		supported = caps.ImageInput
 	}
 	if format == nil {
-		history = projectRequestImages(history, supported)
+		if c.textOnlyModel(name) {
+			history = c.projectVisionReferences(name, history)
+		} else if (supported == nil || !*supported) && hasPromptImages(history[current:]) {
+			if supported == nil {
+				if line := c.catalogConnectionLine(ctx); line != "" {
+					return zero, &model.ImageCatalogFailure{Diagnostic: line}
+				}
+				return zero, model.ImageCapabilityUnavailable
+			}
+			return zero, model.NativeImageUnavailable
+		}
+		if purpose == conversationRequest && supported == nil {
+			c.reportCatalogFallback(ctx, hasPromptImages(history[:current]), hasToolImages(history), catalogFast)
+		}
+		history = projectEarlierImages(history, current, supported)
+		history = projectToolImageRoute(history, supported, c.textOnlyModel(name))
+		history = projectRequestImages(history)
 	}
 	options := object{}
 	if ultra {
 		if err := c.CheckUltrafast(ctx); err != nil {
 			return zero, err
 		}
-		options["providerOptions"] = object{"gateway": object{"only": []string{"openai"}}, "openai": object{"serviceTier": "ultrafast"}}
 	}
+	updatesSupported := c.Protocol == "gateway" && model.GatewayCompactionVendor(name) == "openai"
+	if purpose == conversationRequest && updatesSupported {
+		// A recovered prompt keeps its saved effort, including across restarts.
+		for i := len(history) - 1; i >= 0; i-- {
+			if history[i].Role == "user" && history[i].TurnEffort != "" {
+				effort = history[i].TurnEffort
+				break
+			}
+		}
+	}
+	requestedEffort := effort
+	var anchor string
+	var effortLevels []string
 	recovery := model.RecoveryFrom(ctx)
-	if recovery.RaiseLimit || recovery.LowerEffort {
+	if purpose != checkpointRequest && (recovery.RaiseLimit || recovery.LowerEffort) {
 		caps, capErr := c.modelCapabilities(ctx, name)
 		if capErr != nil {
 			return zero, capErr
@@ -396,7 +598,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				effort = "low"
 			}
 		}
-		if recovery.RaiseLimit && (c.Connection != nil || !codex) {
+		if recovery.RaiseLimit && (c.Connection != nil || !codex || c.grok()) {
 			if limit := recoveryOutputLimit(caps); limit != 0 {
 				field := "max_tokens"
 				if codex {
@@ -408,44 +610,116 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			}
 		}
 	}
+	if updatesSupported {
+		first := model.GatewayEffortAnchor(history)
+		switch {
+		case purpose == checkpointRequest:
+			// The anchor comes from the full conversation, even if the
+			// archived prefix predates the first turn that saved an effort.
+			anchor = effort
+			if anchor == "" {
+				anchor = "auto"
+			}
+		case purpose == conversationRequest && effort == requestedEffort:
+			// Only a resend that actually lowers effort drops the updates.
+			anchor = first
+		}
+		if anchor != "" {
+			effort = anchor
+			if first != "" {
+				levels, err := c.GatewayEffortLevels(ctx)
+				if err != nil {
+					return zero, err
+				}
+				effortLevels = levels
+			}
+		}
+	}
+	var adaptiveReasoning bool
 	hasEffort := effort != "" && effort != "auto"
 	if c.Protocol == "gateway" {
 		if limit, ok := options["max_tokens"]; ok {
 			options["maxOutputTokens"] = limit
 			delete(options, "max_tokens")
 		}
-		if hasEffort || fast {
+		providerOptions := object{}
+		gatewayOptions := object{}
+		if purpose.cachePrompt() {
+			gatewayOptions["caching"] = "auto"
+		}
+		if ultra {
+			gatewayOptions["only"] = []string{"openai"}
+			providerOptions["openai"] = object{"serviceTier": "ultrafast"}
+		}
+		if purpose == reviewRequest && model.GatewayCacheFamily(name) == "openai" {
+			providerOptions["openai"] = object{"promptCacheOptions": object{"mode": "explicit"}}
+		}
+		if !ultra && len(c.Routing.Order) > 0 {
+			field := "order"
+			if c.Routing.Strict != nil && *c.Routing.Strict {
+				field = "only"
+			}
+			gatewayOptions[field] = c.Routing.Order
+		}
+		useCatalogLimit := purpose.cachePrompt() && (c.currentCatalog() != nil || c.turnCatalog(ctx) != nil)
+		if hasEffort || fast || useCatalogLimit {
 			caps, err := c.modelCapabilities(ctx, name)
 			if err != nil {
 				return zero, err
 			}
+			adaptiveReasoning = len(caps.Efforts) > 0
+			if _, overridden := options["maxOutputTokens"]; purpose.cachePrompt() && !overridden && caps.MaxOutputTokens != 0 {
+				options["maxOutputTokens"] = requestOutputLimit(caps.MaxOutputTokens, caps.ContextWindow)
+			}
 			if effective := model.EffectiveEffort(caps.Efforts, effort); hasEffort && effective != "auto" {
 				options["reasoning"] = effective
 			}
-			if fast && caps.Fast {
-				options["providerOptions"] = object{"gateway": object{"speed": "fast"}}
+			if fast && caps.Fast && !ultra {
+				gatewayOptions["speed"] = "fast"
 			}
 		}
+		if len(gatewayOptions) > 0 {
+			providerOptions["gateway"] = gatewayOptions
+		}
+		if vendor, ok := ctx.Value(gatewayCompactionKey{}).(string); ok {
+			opts, _ := providerOptions[vendor].(object)
+			if opts == nil {
+				opts = object{}
+				providerOptions[vendor] = opts
+			}
+			if vendor == "openai" {
+				opts["compactionTrigger"] = true
+			} else {
+				opts["compaction"] = object{"type": "summarize"}
+			}
+		}
+		if len(providerOptions) > 0 {
+			options["providerOptions"] = providerOptions
+		}
+	} else if c.grok() && fast && !hasEffort {
+		options["service_tier"] = "priority"
 	} else if c.Connection == nil && codex && (hasEffort || fast) {
 		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {
 			return zero, err
 		}
-		if fast && caps.Fast {
+		if fast && (caps.Fast || c.grok()) {
 			options["service_tier"] = "priority"
 		}
 		effort = model.EffectiveEffort(caps.Efforts, effort)
-		if effort == "minimal" {
+		if effort == "minimal" && !c.grok() {
 			effort = "low"
 		}
 		if effort != "auto" {
 			options["reasoning"] = object{"effort": effort, "summary": "auto"}
 		}
-	} else if c.Connection == nil && !codex && hasEffort {
+	} else if c.Connection == nil && !codex && !c.google() && hasEffort {
 		options["reasoning_effort"] = effort
 	}
+	var sentEffort string
+	var requestIDs map[string]string
 	build := func(messages []model.Message) ([]byte, error) {
-		request, err := c.buildRequest(name, endpointHash, effort, messages, tools)
+		request, err := c.buildRequestWithIDs(name, endpointHash, effort, messages, tools, effortLevels, &requestIDs, purpose.cachePrompt())
 		if err != nil {
 			return nil, err
 		}
@@ -471,6 +745,19 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 			request[field] = 128
 		}
 		maps.Copy(request, options)
+		if c.google() {
+			config := request["generation_config"].(object)
+			if limit, ok := request["max_tokens"]; ok {
+				config["max_output_tokens"] = limit
+				delete(request, "max_tokens")
+			}
+			if len(tools) > 0 && model.VisionRequired(ctx) {
+				config["tool_choice"] = "any"
+			}
+		}
+		if model.VisionRequired(ctx) && c.Protocol == "gateway" && len(tools) > 0 {
+			request["toolChoice"] = object{"type": "required"}
+		}
 		if model.VisionRequired(ctx) && c.Connection != nil && c.Connection.ToolChoice == "send" {
 			if c.anthropic() {
 				request["tool_choice"] = object{"type": "any"}
@@ -478,8 +765,72 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				request["tool_choice"] = "required"
 			}
 		}
+		if purpose == reviewRequest && len(tools) > 0 {
+			if c.Connection != nil || c.Protocol == "chat" || c.Protocol == "" || c.grok() {
+				field := "max_tokens"
+				limit := uint32(2048)
+				if c.Connection != nil {
+					meta := c.Connection.ModelMetadata(name)
+					if meta.MaxOutputTokens > 0 {
+						limit = min(limit, meta.MaxOutputTokens)
+					}
+					if meta.OutputField != "" {
+						field = meta.OutputField
+					}
+				}
+				if c.responses() {
+					field = "max_output_tokens"
+				}
+				request[field] = limit
+			}
+			switch {
+			case c.Protocol == "gateway":
+				request["toolChoice"] = object{"type": "required"}
+				request["maxOutputTokens"] = 2048
+			case c.google():
+				config := request["generation_config"].(object)
+				config["tool_choice"] = "any"
+			case c.Connection == nil && (codex || c.Protocol == "chat" || c.Protocol == ""):
+				request["tool_choice"] = "required"
+			case c.Connection != nil && c.Connection.ToolChoice == "send":
+				if c.anthropic() {
+					request["tool_choice"] = object{"type": "any"}
+				} else {
+					request["tool_choice"] = "required"
+				}
+			}
+		}
+		if model.ToolCallsDisabled(ctx) {
+			switch {
+			case c.Protocol == "gateway" && c.Connection == nil:
+				request["toolChoice"] = object{"type": "none"}
+			case c.Connection == nil && (c.Protocol == "codex" || c.grok()):
+				if len(tools) > 0 || c.Protocol == "codex" {
+					request["tool_choice"] = "none"
+				}
+			default:
+				delete(request, "tools")
+				delete(request, "tool_choice")
+				delete(request, "parallel_tool_calls")
+				if c.google() {
+					delete(request["generation_config"].(object), "tool_choice")
+				}
+			}
+		}
+		if c.Protocol == "gateway" && model.ToolRecoveryFrom(ctx) == model.ReconcileProviderTool {
+			request["toolChoice"] = object{"type": "none"}
+		}
 		if format != nil {
 			c.applyResponseFormat(request, *format)
+		}
+		sentEffort = ""
+		switch v := request["reasoning"].(type) {
+		case object:
+			sentEffort, _ = v["effort"].(string)
+		case string:
+			sentEffort = v
+		default:
+			sentEffort, _ = request["reasoning_effort"].(string)
 		}
 		return json.Marshal(request)
 	}
@@ -490,6 +841,13 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	var view []model.Message
 	var err error
 	var cost model.RequestEstimate
+	trace := modelTrace{template: netdiag.NewCall(ctx, time.Now(), "gateway", false), events: model.ModelEventsFrom(ctx)}
+	trace.template.Model = safeCallText(name, 64)
+	trace.template.Provider = safeCallText(c.Protocol, 64)
+	if trace.template.Provider == "" {
+		trace.template.Provider = "chat"
+	}
+	defer func() { trace.finish(reply, resultErr) }()
 	lastRefused := -1
 	for {
 		body, view, err = fitImageRequest(ctx, history, limit, build)
@@ -512,13 +870,34 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 				return zero, fmt.Errorf("compacted request exceeds the model context window (estimated %d input tokens, %d available)", cost.TextTokens, usable)
 			}
 		}
-		resp, err = c.requestModel(ctx, http.MethodPost, suffix, "text/event-stream", body, name, title)
+		trace.template.Effort = safeCallText(sentEffort, 64)
+		if purpose == reviewRequest {
+			reviewrecord.Capture(ctx, name, body)
+		}
+		resp, err = c.requestModel(ctx, http.MethodPost, suffix, "text/event-stream", body, name, title, &trace)
 		if err == nil {
 			break
 		}
 		var retry *model.RetryFailure
 		if errors.As(err, &retry) {
 			retry.Fast = options["service_tier"] == "priority"
+		}
+		trace.finish(zero, err)
+		if errors.Is(err, errGatewayUpdatesRefused) && ctx.Err() == nil && slices.ContainsFunc(view, func(m model.Message) bool {
+			return m.Role == "user" && m.EffortUpdate != "" && slices.Contains(effortLevels, m.EffortUpdate)
+		}) {
+			// A fallback can reject updates before any model runs. Retry this
+			// request once. Keep the saved updates for the next request.
+			if purpose == conversationRequest {
+				level := model.EffectiveEffort(effortLevels, requestedEffort)
+				delete(options, "reasoning")
+				if level != "auto" {
+					options["reasoning"] = level
+				}
+			}
+			effortLevels = nil
+			lastRefused = -1
+			continue
 		}
 		if !errors.Is(err, errRequestTooLarge) {
 			return zero, err
@@ -530,20 +909,57 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		limit = c.lowerImageLimit(key, len(body)/4*3)
 	}
 	defer resp.Body.Close()
+	forward := emit
+	emit = func(text string) {
+		if text != "" {
+			trace.output()
+		}
+		if forward != nil {
+			forward(text)
+		}
+	}
+	capture, _ := ctx.Value(visionCaptureKey{}).(*visionCapture)
 	var msg model.Message
-	if c.Protocol == "gateway" {
-		msg, err = readGatewayReply(resp.Body, emit, name)
+	if c.google() {
+		prior := newGatewayCallIDs(ctx, view)
+		msg, err = readGoogleReply(resp.Body, emit, name, len(tools) > 0, model.StreamProgressFrom(ctx), &prior, capture)
+	} else if c.Protocol == "gateway" {
+		var hostedSearch string
+		for _, tool := range tools {
+			if tool.GatewayID != "" {
+				hostedSearch = tool.Name
+				break
+			}
+		}
+		credential := strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer ")
+		msg, err = readGatewaySearchReply(ctx, resp.Body, emit, name, hostedSearch, credential, view...)
+		var failed *GatewayStreamFailure
+		if errors.As(err, &failed) {
+			failed.selected = safeCallText(c.requestModelID(ctx), 64)
+			failed.fast = fast
+		}
 		msg.UltrafastUnconfirmed = ultra && !msg.UltrafastServed
 	} else if c.anthropic() {
-		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format, name, model.StreamProgressFrom(ctx))
+		prior := newGatewayCallIDs(ctx, view)
+		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format, name, model.StreamProgressFrom(ctx), &prior, capture)
 		if msg.Anthropic != nil {
 			msg.Anthropic.Model = name
 			msg.Anthropic.Connection = c.connectionBinding()
+			msg.Anthropic.FXBinding = c.fxSessionConnectionID()
 		}
 	} else {
-		msg, err = readModelStream(resp.Body, codex, name, emit, model.StreamProgressFrom(ctx))
+		prior := newGatewayCallIDs(ctx, view)
+		protocol := c.Protocol
+		if c.Connection != nil {
+			protocol = c.Connection.Protocol
+		}
+		msg, err = readModelStream(resp.Body, protocol, name, emit, model.StreamProgressFrom(ctx), &prior, capture)
 	}
 
+	if model.ToolCallsDisabled(ctx) && (c.Connection != nil || c.google() || c.Protocol == "chat" || c.Protocol == "") && len(msg.Calls) > 0 {
+		return zero, errors.New("unexpected tool call while tool choice is none")
+	}
+	reserveReplyAliases(&msg, view, requestIDs)
 	if cause := finishResponse(resp.Body); cause != nil {
 		var timeout *phaseTimeout
 		if errors.As(cause, &timeout) && ctx.Err() == nil {
@@ -554,9 +970,19 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
+	if errors.Is(err, errStreamTooDeep) || errors.Is(err, errStreamDuplicateKey) {
+		return msg, c.invalidStreamCode(err)
+	}
 	var streamRetry *model.RetryFailure
 	if errors.As(err, &streamRetry) {
 		streamRetry.Fast = options["service_tier"] == "priority"
+		if streamRetry.Cause == "unreadable" {
+			code := c.malformedStreamCode()
+			if c.google() {
+				return msg, code
+			}
+			streamRetry.Err = code
+		}
 	}
 	if (err == nil || errors.Is(err, model.ErrOutputLimit)) && msg.Usage != nil && msg.Usage.Input != nil && *msg.Usage.Input > 0 {
 		if cost.Bytes == 0 {
@@ -572,21 +998,41 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	if strings.EqualFold(msg.ServedBy, "token-pass") && (err == nil || errors.Is(err, model.ErrOutputLimit)) {
 		c.observeGatewayPass(passTeam, true)
 	}
+	if warm.Cache != nil && purpose == conversationRequest && err == nil && c.Connection == nil && c.Protocol == "gateway" && strings.HasPrefix(name, "anthropic/") && resp.Request.Header.Get("Authorization") != "" {
+		// Budget-only thinking models can spend thousands of tokens even with
+		// a one-token reply cap. Only adaptive reasoning is eligible.
+		if sentEffort == "" || adaptiveReasoning {
+			snap, _ := resp.Request.Context().Value(gatewayPingAuthKey{}).(gatewayPingSnapshot)
+			if ping := c.gatewayCachePing(resp.Request, body, name); ping != nil && !snap.started.IsZero() {
+				warm.Cache.Arm(ctx, generation, snap.started, name, ping)
+			}
+		}
+	}
+	if purpose == checkpointRequest && msg.Gateway != nil {
+		msg.Gateway.ReasoningAnchor = anchor
+	}
 	if msg.Chat != nil {
 		msg.Chat.Binding = endpointHash
 		if c.Connection != nil {
 			msg.Chat.Binding = c.connectionBinding()
 		}
+		if conn := c.replayConnection(); conn != nil {
+			msg.Chat.FXBinding = conn.fxSessionConnectionID()
+		}
 		msg.Chat.Model = name
 	}
 	if msg.Codex != nil {
 		msg.Codex.EndpointHash = endpointHash
+		if c.Connection != nil {
+			msg.Codex.EndpointHash = c.SessionConnectionID()
+			msg.Codex.FXBinding = c.fxSessionConnectionID()
+		}
 		msg.Codex.Model = name
 	}
 	return msg, err
 }
 
-const codexBase = "https://chatgpt.com/backend-api/codex"
+const codexBase = model.CodexBaseURL
 const codexReviewer = "gpt-5.6-luna"
 
 func (c *Client) endpointHash() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(c.baseURL()))) }
@@ -605,8 +1051,10 @@ func (c *Client) EndpointOrigin() string {
 	return u.Scheme + "://" + u.Host
 }
 
+func (c *Client) grok() bool { return c.Protocol == "grok" && c.Connection == nil }
+
 func (c *Client) responses() bool {
-	return c.Protocol == "codex" || c.Connection != nil && c.Connection.Protocol == "openai-responses"
+	return c.Protocol == "codex" || c.grok() || c.Connection != nil && c.Connection.Protocol == "openai-responses"
 }
 
 func (c *Client) baseURL() string {
@@ -616,6 +1064,12 @@ func (c *Client) baseURL() string {
 	if c.Protocol == "gateway" {
 		base, _ := gateway.Origin()
 		return base
+	}
+	if c.Protocol == "google" {
+		return "https://generativelanguage.googleapis.com/v1beta"
+	}
+	if c.grok() {
+		return model.GrokBaseURL
 	}
 	if base := strings.TrimRight(c.BaseURL, "/"); base != "" {
 		return base
@@ -627,12 +1081,67 @@ func (c *Client) baseURL() string {
 }
 
 func (c *Client) request(ctx context.Context, method, suffix, accept string, body []byte) (*http.Response, error) {
-	return c.requestModel(ctx, method, suffix, accept, body, c.Model, false)
+	return c.requestModel(ctx, method, suffix, accept, body, c.requestModelID(ctx), false, nil)
 }
-func (c *Client) requestModel(ctx context.Context, method, suffix, accept string, body []byte, name string, title bool) (*http.Response, error) {
+func (c *Client) requestModel(ctx context.Context, method, suffix, accept string, body []byte, name string, title bool, trace *modelTrace) (*http.Response, error) {
 	codex := c.Protocol == "codex"
 	cred := credentials{AccessToken: c.APIKey}
+	var planAccess googleauth.Access
+	googlePlan := false
+	if c.google() {
+		usePlan, err := googleauth.UsePlan(c.GoogleCredentialSource)
+		if err != nil {
+			return nil, err
+		}
+		var key string
+		if usePlan {
+			planAccess, err = googleauth.PlanAccess(ctx, googleauth.Access{})
+			key = planAccess.Token
+			if key == "" && err == nil {
+				return nil, errors.New("Google plan sign-in changed; run gx login google")
+			}
+			googlePlan = true
+			if suffix != "/interactions" {
+				return nil, errors.New("unsupported Google plan endpoint")
+			}
+			suffix += ":createPerUserQuota"
+		} else {
+			key, _, err = gateway.GeminiCredential(ctx, c.APIKey)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if key == "" {
+			return nil, errors.New(googleAuthHelp)
+		}
+		cred.AccessToken = key
+	}
+	account, _ := ctx.Value(subscriptionAccountKey{}).(string)
+	modelTurn := !title && suffix == "/responses" && method == http.MethodPost
+	if c.grok() {
+		if !validModelID(name) || strings.Contains(name, " ") {
+			return nil, errors.New("invalid Grok model ID")
+		}
+		var access gateway.GrokAccess
+		var err error
+		if title {
+			access, err = gateway.LocalGrokCredential()
+		} else {
+			access, err = gateway.GrokCredential(ctx, "", account)
+		}
+		if err != nil {
+			if modelTurn && errors.Is(err, gateway.ErrGrokLoginRequired) {
+				if account == "" {
+					account = access.Account
+				}
+				return nil, subscriptionSignInExpired("grok", credentials{AccountID: account}, err)
+			}
+			return nil, err
+		}
+		cred.AccessToken, cred.AccountID = access.Token, access.Account
+	}
 	subscription := codex && c.APIKey == ""
+	codexTurn := subscription && modelTurn
 	if subscription {
 		if c.baseURL() != codexBase && c.issuer == "" {
 			return nil, errors.New("subscription credentials require the Codex endpoint")
@@ -644,6 +1153,12 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			cred, err = c.access(ctx, "")
 		}
 		if err != nil {
+			if codexTurn && (errors.Is(err, errRefreshRejected) || errors.Is(err, ErrLoginRequired)) {
+				if account == "" {
+					account = cred.AccountID
+				}
+				return nil, subscriptionSignInExpired("codex", credentials{AccountID: account}, err)
+			}
 			return nil, err
 		}
 	}
@@ -663,6 +1178,11 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		}
 		cred.AccessToken = gatewayAuth.Key
 		if err != nil {
+			if !title && suffix == "/v4/ai/language-model" && gateway.SignInRequired(err) {
+				if saved := gateway.LocalRequestAuth(); saved.Source == "Vercel login" {
+					return nil, &SignInExpired{httpFailure: httpFailure{status: 401, detail: err.Error()}, Provider: "gateway", Fingerprint: fmt.Sprintf("%x", saved.Fingerprint())}
+				}
+			}
 			return nil, err
 		}
 		requestTeam = gatewayTeam{c.ConnectionID(), gatewayAuth.Fingerprint()}
@@ -679,7 +1199,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			req.Header.Set("Content-Type", "application/json")
 		}
 		req.Header.Set("Accept", accept)
-		if cred.AccessToken != "" {
+		if c.google() && !googlePlan {
+			req.Header.Set("x-goog-api-key", cred.AccessToken)
+		} else if cred.AccessToken != "" {
 			req.Header.Set("Authorization", "Bearer "+cred.AccessToken)
 		}
 		if c.Protocol == "gateway" {
@@ -692,6 +1214,12 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			req.Header.Set("ai-language-model-streaming", "true")
 			req.Header.Set("x-vercel-gateway-extended-time", "true")
 			req.Header.Set("X-Title", "gx")
+			if method == http.MethodPost && !title {
+				setGatewaySessionHeaders(ctx, req.Header)
+				if promptcache.From(ctx).Cache != nil {
+					req = req.WithContext(context.WithValue(ctx, gatewayPingAuthKey{}, gatewayPingSnapshot{auth: gatewayAuth, started: time.Now()}))
+				}
+			}
 		}
 		var lease *helperCredential
 		if c.Connection != nil {
@@ -702,6 +1230,17 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		if c.anthropic() && req.Header.Get("anthropic-version") == "" {
 			req.Header.Set("anthropic-version", "2023-06-01")
 		}
+		if c.grok() {
+			req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
+			req.Header.Set("x-authenticateresponse", "authenticate-response")
+			req.Header.Set("x-grok-client-version", "1.0.92")
+			req.Header.Set("x-grok-client-identifier", "gx")
+			req.Header.Set("x-grok-model-override", name)
+			req.Header.Set("x-grok-user-id", cred.AccountID)
+			if id := model.ConversationID(ctx); id != "" {
+				req.Header.Set("x-grok-conv-id", id)
+			}
+		}
 		if codex {
 			req.Header.Set("OpenAI-Beta", "responses=experimental")
 			req.Header.Set("originator", "gx")
@@ -709,6 +1248,10 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				req.Header.Set("ChatGPT-Account-ID", cred.AccountID)
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		trace.begin()
 		resp, err := c.send(req)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -716,22 +1259,33 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			}
 			return nil, connectionFailure(err)
 		}
+		if resp.Request == nil {
+			// Custom transports can omit the request from the response.
+			resp.Request = req
+		}
+		if trace != nil {
+			trace.call.Status = resp.StatusCode
+			resp.Body = &tracedBody{resp.Body, trace}
+		}
 		if resp.StatusCode != http.StatusOK {
 			tooLarge := resp.StatusCode == http.StatusRequestEntityTooLarge
 			overflow := false
 			quota := false
-			var forbidden string
-			var noPass bool
-			if c.Protocol == "gateway" && resp.StatusCode == http.StatusForbidden {
-				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-				forbidden, noPass = gatewayForbidden(raw, cred.AccessToken)
+			var googleFailure error
+			var updatesRefused bool
+			var detail []byte
+			if c.Protocol == "gateway" || c.google() || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadRequest {
+				detail, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				if trace != nil {
+					trace.call.ResponseBytes = len(detail)
+				}
 			}
-			if resp.StatusCode == http.StatusTooManyRequests {
-				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+			if c.google() {
+				googleFailure = googleResponseFailure(resp, detail, name, cred.AccessToken, googlePlan)
+			} else if resp.StatusCode == http.StatusTooManyRequests {
 				quota = quotaExceeded(detail)
-			}
-			if resp.StatusCode == http.StatusBadRequest {
-				detail, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+			} else if resp.StatusCode == http.StatusBadRequest {
+				updatesRefused = c.Protocol == "gateway" && refusesGatewayEffortUpdates(detail)
 				overflow = isContextOverflow(string(detail))
 				msg := strings.ToLower(string(detail))
 				tooLarge = strings.Contains(msg, "request_too_large") || strings.Contains(msg, "payload_too_large") || strings.Contains(msg, "request body too large")
@@ -741,17 +1295,71 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			if cause != nil {
 				return nil, cause
 			}
-			if forbidden != "" {
-				if noPass {
-					c.observeGatewayPass(requestTeam, false)
+			if googlePlan && resp.StatusCode == http.StatusUnauthorized && attempt == 0 && !title {
+				trace.finish(model.Message{}, googleFailure)
+				next, err := googleauth.PlanAccess(ctx, planAccess)
+				if err != nil {
+					return nil, err
 				}
-				return nil, httpFailure{status: 403, detail: forbidden}
+				cred.AccessToken = next.Token
+				continue
+			}
+			if googleFailure != nil {
+				return nil, googleFailure
+			}
+			if updatesRefused {
+				return nil, errGatewayUpdatesRefused
+			}
+			if c.Protocol == "gateway" {
+				credits := namesOutOfCredits(detail) || quota
+				if credits || resp.StatusCode == http.StatusForbidden {
+					message, noPass := gatewayAccessDiagnostic(resp.StatusCode, detail, cred.AccessToken)
+					if noPass {
+						c.observeGatewayPass(requestTeam, false)
+					}
+					failure := httpFailure{status: resp.StatusCode, detail: message}
+					if credits {
+						return nil, gatewayCreditFailure{failure}
+					}
+					if reason, restricted := gatewayRejectionReason(detail, cred.AccessToken); restricted {
+						return nil, gatewayRequestRejected{failure, reason}
+					}
+					if message != "" {
+						return nil, failure
+					}
+				}
 			}
 			if tooLarge {
 				return nil, errRequestTooLarge
 			}
 			if overflow {
 				return nil, model.ErrContextOverflow
+			}
+			if c.Protocol == "gateway" && resp.StatusCode == http.StatusBadRequest {
+				message, _ := gatewayRejectionReason(detail, cred.AccessToken)
+				return nil, gatewayRequestRejected{httpFailure{status: resp.StatusCode}, message}
+			}
+			if resp.StatusCode == 401 {
+				trace.finish(model.Message{}, httpFailure{status: 401})
+			}
+			if resp.StatusCode == 401 && !title && c.Protocol == "gateway" && suffix == "/v4/ai/language-model" && gatewayAuth.Source == "Vercel login" {
+				if attempt > 0 {
+					return nil, &model.RetryFailure{Cause: "login_refused", Label: "Gateway refused the login", Err: httpFailure{status: 401}}
+				}
+				if next, ok := gatewayAuth.RenewRejectedLogin(ctx); ok {
+					gatewayAuth, cred.AccessToken = next, next.Key
+					requestTeam.credential = next.Fingerprint()
+					continue
+				}
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				reason, _ := gatewayRejectionReason(detail, cred.AccessToken)
+				message := "Vercel sign-in expired; run gx login vercel"
+				if reason != "" {
+					message += " (" + reason + ")"
+				}
+				return nil, &SignInExpired{httpFailure: httpFailure{status: 401, detail: message}, Provider: "gateway", Fingerprint: fmt.Sprintf("%x", gatewayAuth.Fingerprint())}
 			}
 			if resp.StatusCode == 401 && title && attempt == 0 {
 				switch {
@@ -760,6 +1368,11 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 						gatewayAuth = next
 						cred.AccessToken = next.Key
 						requestTeam.credential = next.Fingerprint()
+						continue
+					}
+				case c.grok():
+					if next, e := gateway.LocalGrokCredential(); e == nil && next.Account == cred.AccountID && next.Token != cred.AccessToken {
+						cred.AccountID, cred.AccessToken = next.Account, next.Token
 						continue
 					}
 				case subscription:
@@ -772,22 +1385,50 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 					continue
 				}
 			}
-			if resp.StatusCode == 401 && subscription && !title && attempt == 0 {
-				cred, err = c.access(ctx, cred.AccessToken)
+			if resp.StatusCode == 401 && c.grok() && modelTurn && attempt == 0 {
+				next, err := gateway.GrokCredential(ctx, cred.AccessToken, cred.AccountID)
 				if err != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					return nil, subscriptionSignInExpired("grok", cred, err)
+				}
+				cred.AccountID, cred.AccessToken = next.Account, next.Token
+				continue
+			}
+			if resp.StatusCode == 401 && subscription && !title && attempt == 0 {
+				next, err := c.access(WithSubscriptionAccount(ctx, cred.AccountID), cred.AccessToken)
+				if err != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					if codexTurn {
+						return nil, subscriptionSignInExpired("codex", cred, err)
+					}
 					return nil, err
 				}
+				cred = next
 				continue
 			}
 			if resp.StatusCode == 401 && c.Connection != nil && len(c.Connection.Command) > 0 {
 				c.rejectHelper(lease)
 			}
 			if resp.StatusCode == 401 {
+
 				if c.Protocol == "gateway" {
 					return nil, httpFailure{status: 401, detail: "gateway rejected its credential; check AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN"}
 				}
+				if c.grok() && modelTurn {
+					return nil, subscriptionSignInExpired("grok", cred, errors.New("Grok rejected the login; run gx login grok"))
+				}
+				if c.grok() {
+					return nil, httpFailure{status: 401, detail: "Grok rejected the login; run gx login grok"}
+				}
+				if codexTurn {
+					return nil, subscriptionSignInExpired("codex", cred, errors.New("Codex rejected the login; run gx login codex"))
+				}
 				if subscription {
-					return nil, httpFailure{status: 401, detail: "Codex rejected the login; run gx login"}
+					return nil, httpFailure{status: 401, detail: "Codex rejected the login; run gx login codex"}
 				}
 				if c.Connection != nil {
 					return nil, httpFailure{status: 401, detail: fmt.Sprintf("provider %s rejected its configured credentials", c.Protocol)}
@@ -806,13 +1447,43 @@ func (c *Client) ReviewTurn(ctx context.Context, history []model.Message) (model
 }
 
 func (c *Client) ReviewWithTools(ctx context.Context, history []model.Message, tools []model.Tool) (model.Message, error) {
-	name := c.Model
-	if c.Protocol == "codex" {
+	return c.ReviewWithModel(ctx, history, tools, "")
+}
+
+// ReplaysPendingReviewCall reports whether the reviewer accepts an unsigned
+// pending tool call in its conversation. Chat Completions uses textual evidence.
+func (c *Client) ReplaysPendingReviewCall() bool {
+	return c.Protocol == "gateway" || c.responses() || c.google() || c.anthropic()
+}
+
+// ReviewWithModel applies the workspace reviewer override to Gateway reviews.
+func (c *Client) ReviewWithModel(ctx context.Context, history []model.Message, tools []model.Tool, override string) (model.Message, error) {
+	return c.turnRequest(ctx, history, tools, nil, c.ReviewerModel(override), "", false, false, nil, reviewRequest, false)
+}
+
+func (c *Client) ReviewerModel(override string) string {
+	if c.UsesJevReviewer(override) {
+		return jevModel(os.Getenv("TYPESAFE_API_KEY"))
+	}
+	name := c.TurnModel()
+	if c.Protocol == "gateway" {
+		name = override
+		if name == "" {
+			name = "openai/gpt-5.6-luna"
+			if c.passCoversPair(c.TurnModel(), tokenPassDefaultModel) {
+				name = tokenPassDefaultModel
+			}
+		}
+	} else if c.Protocol == "codex" {
 		name = codexReviewer
+	} else if c.grok() {
+		name = "grok-4.5"
+	} else if c.google() {
+		name = "gemini-3.8-flash"
 	} else if c.Connection != nil && c.Connection.Reviewer != "" {
 		name = c.Connection.Reviewer
 	}
-	return c.turn(ctx, history, tools, nil, name, "", false, false, nil)
+	return name
 }
 
 func userContent(m model.Message, codex bool) []object {
@@ -833,6 +1504,13 @@ func userContent(m model.Message, codex bool) []object {
 		}
 	}
 	return parts
+}
+
+func requestOutputLimit(advertised, window uint32) uint32 {
+	if window > 0 && advertised >= window {
+		return min(32768, window/8)
+	}
+	return advertised
 }
 
 func recoveryOutputLimit(caps Capabilities) uint32 {

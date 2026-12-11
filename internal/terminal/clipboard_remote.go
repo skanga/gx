@@ -422,3 +422,19 @@ func discardClipboardSuffix(reader *bufio.Reader) error {
 	}
 	return nil
 }
+
+// Clipboard read requests can contain an opaque password supplied by the
+// terminal. Deliver them to the foreground device outside visual recordings.
+func (t *Terminal) writeClipboardControl(request string) error {
+	if t.instance == nil || t.instance.host.tape == nil {
+		return t.writeControl(request)
+	}
+	h := t.instance.host
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.active != t.instance || h.menu {
+		return nil
+	}
+	_, err := h.file.WriteString(request)
+	return err
+}

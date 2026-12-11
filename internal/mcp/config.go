@@ -25,6 +25,10 @@ import (
 )
 
 type Server struct {
+	folderTrusted          bool
+	oauth                  oauthConfig
+	oauthSecret            string
+	alwaysLoaded           bool
 	required               bool
 	admission              *string
 	endpoint               string
@@ -36,10 +40,11 @@ type Server struct {
 	Source                 string `json:"source"`
 	Mod                    string `json:"mod,omitempty"`
 	modDir                 string
-	File                   string     `json:"file"`
-	Transport              string     `json:"transport"`
-	Status                 string     `json:"status"`
-	Error                  *string    `json:"error"`
+	File                   string  `json:"file"`
+	Transport              string  `json:"transport"`
+	Status                 string  `json:"status"`
+	Error                  *string `json:"error"`
+	toolsUnavailable       int
 	ToolsError             *string    `json:"tools_error"`
 	ToolsLeftOut           *omissions `json:"tools_left_out"`
 	Tools                  []Tool     `json:"tools"`
@@ -159,6 +164,9 @@ func validateEndpoint(raw string) error {
 			return errors.New("invalid HTTP endpoint address")
 		}
 	}
+	if strings.HasSuffix(endpoint.Host, ":") {
+		return errors.New("invalid HTTP endpoint port")
+	}
 	if port := endpoint.Port(); port != "" {
 		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
 			return errors.New("invalid HTTP endpoint port")
@@ -170,12 +178,27 @@ func validateEndpoint(raw string) error {
 	return nil
 }
 
+func expandConfigValue(text string) string {
+	return variable.ReplaceAllStringFunc(text, func(token string) string {
+		parts := variable.FindStringSubmatch(token)
+		value, ok := os.LookupEnv(parts[1])
+		if (!ok || value == "") && parts[2] != "" {
+			return parts[3]
+		}
+		if !ok {
+			return token
+		}
+		return value
+	})
+}
+
 func loadServer(s *Server, data []byte, approved, rejected bool) error {
 	var cfg struct {
 		Required                  bool  `json:"required"`
 		OperationTimeout          int64 `json:"operation_timeout_ms"`
 		Timeout                   int64 `json:"startup_timeout_ms"`
 		Type, URL, Cwd            string
+		OAuth                     json.RawMessage `json:"oauth"`
 		Command                   json.RawMessage
 		Args                      []string
 		Enabled                   *bool
@@ -264,6 +287,11 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 		if cfg.Bearer != "" && seenHeaders["authorization"] {
 			return errors.New("conflicting bearer token and Authorization header")
 		}
+		oauth, err := parseOAuthConfig(cfg.OAuth)
+		if err != nil {
+			return err
+		}
+		s.oauth = oauth
 		s.Transport = cfg.Type
 		if s.Transport == "streamable-http" {
 			s.Transport = "http"
@@ -315,26 +343,16 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 				}
 			}
 		}
-		expand := func(text string) string {
-			return variable.ReplaceAllStringFunc(text, func(token string) string {
-				parts := variable.FindStringSubmatch(token)
-				value, ok := os.LookupEnv(parts[1])
-				if (!ok || value == "") && parts[2] != "" {
-					return parts[3]
-				}
-				return value
-			})
-		}
 		s.timeout = cfg.Timeout
 		s.operationTimeout = cfg.OperationTimeout
 		if s.Transport == "http" {
-			s.endpoint = expand(cfg.URL)
+			s.endpoint = expandConfigValue(cfg.URL)
 			if err := validateEndpoint(s.endpoint); err != nil {
 				return err
 			}
 			s.headers = map[string]string{}
 			for k, v := range cfg.Headers {
-				s.headers[k] = expand(v)
+				s.headers[k] = expandConfigValue(v)
 			}
 			setEnvHeader := func(header, variable, prefix string) bool {
 				value, ok := os.LookupEnv(variable)
@@ -358,6 +376,14 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 			if cfg.Bearer != "" && !setEnvHeader("Authorization", cfg.Bearer, "Bearer ") {
 				return nil
 			}
+			if s.oauth.ClientSecretEnv != "" {
+				secret, ok := os.LookupEnv(s.oauth.ClientSecretEnv)
+				if !ok {
+					s.Status, s.missing = "missing_env", s.oauth.ClientSecretEnv
+					return nil
+				}
+				s.oauthSecret = secret
+			}
 			for k, v := range s.headers {
 				if !validHTTPHeader(k, v) {
 					return errors.New("invalid expanded HTTP header")
@@ -367,7 +393,7 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 		if s.Transport == "stdio" {
 			s.argv = make([]string, len(args))
 			for i, arg := range args {
-				s.argv[i] = expand(arg)
+				s.argv[i] = expandConfigValue(arg)
 			}
 			s.env = map[string]string{}
 			maps.Copy(s.env, cfg.Environment)
@@ -376,12 +402,12 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 				if k == "" || strings.ContainsAny(k, "=\x00") {
 					return errors.New("invalid environment variable name")
 				}
-				s.env[k] = expand(v)
+				s.env[k] = expandConfigValue(v)
 			}
 			if err := check(cfg.Cwd, "cwd"); err != nil {
 				return err
 			}
-			s.cwd = expand(cfg.Cwd)
+			s.cwd = expandConfigValue(cfg.Cwd)
 			if s.Mod != "" {
 				s.cwd = s.modDir
 			}
@@ -401,6 +427,9 @@ func (s *Server) setIdentity(raw json.RawMessage) error {
 		return err
 	}
 	values := []any{definition, s.argv, s.env, s.cwd, s.endpoint, s.headers}
+	if s.oauth.ClientSecretEnv != "" {
+		values = append(values, s.oauthSecret)
+	}
 	if s.Mod != "" {
 		values = append(values, s.modDir)
 	}
@@ -419,10 +448,19 @@ func Inventory(storage, cwd string) ([]Server, []string, error) {
 }
 
 func inventory(storage, cwd string, mods []profile.PinnedMod) ([]Server, []string, error) {
+	return scopedInventory(storage, cwd, mods, false)
+}
+
+func scopedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceOnly bool) ([]Server, []string, error) {
 	cwd, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		return nil, nil, err
 	}
+	return resolvedInventory(storage, cwd, mods, workspaceOnly)
+}
+
+// cwd is the resolved workspace used to identify the live server catalog.
+func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceOnly bool) ([]Server, []string, error) {
 	layers, err := profile.SettingsLayers(storage, cwd)
 	if err != nil {
 		return nil, nil, err
@@ -437,7 +475,10 @@ func inventory(storage, cwd string, mods []profile.PinnedMod) ([]Server, []strin
 	var notes []string
 	seen := map[string]bool{}
 	for _, src := range []struct{ origin, path, label string }{{"profile", filepath.Join(storage, "mcp.json"), "$GX_HOME/mcp.json"}, {"project", filepath.Join(cwd, ".mcp.json"), ".mcp.json"}} {
-		if src.origin == "project" {
+		if workspaceOnly && src.origin == "profile" {
+			continue
+		}
+		if src.origin == "project" && !workspaceOnly {
 			added, issues := modInventory(storage, mods, seen)
 			servers = append(servers, added...)
 			notes = append(notes, issues...)
@@ -456,6 +497,7 @@ func inventory(storage, cwd string, mods []profile.PinnedMod) ([]Server, []strin
 			}
 			s := Server{Name: e.name, Source: src.origin, File: src.path, label: src.label}
 			project := src.origin == "project"
+			s.folderTrusted = project && trust.AllMCP
 			err := loadServer(&s, e.raw, project && (trust.AllMCP || slices.Contains(trust.EnabledMCP, e.name)), project && slices.Contains(trust.DisabledMCP, e.name))
 			if err != nil {
 				why := err.Error()
@@ -534,16 +576,12 @@ func List(out io.Writer, servers []Server, asJSON bool) error {
 	w := tabwriter.NewWriter(out, 0, 1, 2, ' ', 0)
 	fmt.Fprintln(w, "NAME\tSOURCE\tTRANSPORT\tSTATUS")
 	for _, s := range servers {
-		status := strings.ReplaceAll(s.Status, "_", " ")
-		if s.missing != "" {
-			status = "needs $" + safeText(s.missing)
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, s.label, s.Transport, status)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, s.label, s.Transport, s.statusText())
 	}
 	return w.Flush()
 }
 
-const Usage = "gx mcp list [--json] | show NAME [--json] | approve NAME | approve --all | reject NAME | add ... | remove [--global | --project] NAME | call list SERVER | call search QUERY... | call help TOOL | call TOOL [JSON|-]"
+const Usage = "gx mcp list [--json] | show NAME [--json] | login [--no-browser] NAME | logout NAME | approve NAME | approve --all | reject NAME | add ... | remove [--global | --project] NAME | call list SERVER | call search QUERY... | call help TOOL | call TOOL [JSON|-]"
 
 type UsageError struct{ Message string }
 
@@ -578,8 +616,22 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 			_, err := fmt.Fprintln(out, usage)
 			return err
 		}
-		if err := editConfig(ctx, storage, cwd, args[0], args[1:], out); err != nil {
+		edit, err := parseEdit(args[0], args[1:])
+		if err != nil {
 			return err
+		}
+		err = editConfig(ctx, storage, cwd, args[0], edit, out)
+		if args[0] == "remove" {
+			r.refreshAfterEdit(ctx, storage, cwd, notesOut)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if edit.checkLogin {
+			return r.withLoginContext(ctx, func(ctx context.Context) error {
+				return r.signInAfterAdd(ctx, storage, cwd, edit, out, notesOut)
+			})
 		}
 		r.refreshAfterEdit(ctx, storage, cwd, notesOut)
 		return nil
@@ -592,6 +644,10 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		usage := Usage
 		if len(args) > 0 {
 			switch args[0] {
+			case "login":
+				usage = LoginUsage
+			case "logout":
+				usage = "usage: gx mcp logout NAME"
 			case "list":
 				usage = "usage: gx mcp list [--json]"
 			case "show":
@@ -601,18 +657,24 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		_, err := fmt.Fprintln(out, usage)
 		return err
 	}
+	browser := true
 	var showName string
 	op := args[0]
 	args = args[1:]
 	switch op {
-	case "list", "show":
+	case "list", "show", "login", "logout":
 		var names []string
 		for _, arg := range args {
 			switch {
-			case arg == "--json":
+			case arg == "--no-browser" && op == "login":
+				browser = false
+			case arg == "--json" && (op == "list" || op == "show"):
 			case arg == "--":
 				return UsageError{"gx mcp " + op + " takes no command after --."}
 			case arg != "-" && strings.HasPrefix(arg, "-"):
+				if op == "logout" || op == "login" {
+					return UsageError{"gx mcp " + op + ": unknown flag " + safeText(arg)}
+				}
 				return UsageError{"unknown flag " + arg}
 			default:
 				names = append(names, arg)
@@ -621,9 +683,9 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		if op == "list" && len(names) > 0 {
 			return UsageError{"gx mcp list takes no server name."}
 		}
-		if op == "show" {
+		if op == "show" || op == "logout" || op == "login" {
 			if len(names) != 1 {
-				return UsageError{"gx mcp show needs one server NAME."}
+				return UsageError{"gx mcp " + op + " needs one server NAME."}
 			}
 			showName = names[0]
 		}
@@ -637,28 +699,51 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 	default:
 		return UsageError{Usage}
 	}
-	cwd, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		return err
-	}
 	notes, err := r.Refresh(ctx, storage, cwd)
 	servers := r.servers
 	if err != nil {
 		return err
 	}
+	cwd = r.cwd
 	for _, n := range notes {
 		fmt.Fprintln(notesOut, "note:", safeText(n))
 	}
 	if op == "list" {
 		display := slices.Clone(servers)
 		for i, s := range servers {
+			if r.challenges[s.Name].err != nil {
+				if err := r.load(&s); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					display[i].Status = "failed"
+					if needsHTTPLogin(err) {
+						display[i].Status = "needs_login"
+					}
+					continue
+				}
+			}
 			display[i] = r.display(s)
+			if display[i].Status == "not_started" {
+				grant, _, _ := readGrant(ctx, storage, cwd, s)
+				if grant.Access != "" && (!grant.expired() || grant.Refresh != "") {
+					display[i].Status = "saved_login"
+				}
+			}
 		}
 		return List(out, display, slices.Contains(args, "--json"))
 	}
-	if op == "show" {
+	if op == "show" || op == "logout" || op == "login" {
 		for _, server := range servers {
 			if server.Name == showName {
+				if op == "login" {
+					return r.withLoginContext(ctx, func(ctx context.Context) error {
+						return r.login(ctx, storage, cwd, server, out, browser)
+					})
+				}
+				if op == "logout" {
+					return r.logout(ctx, storage, cwd, server, out)
+				}
 				return r.show(ctx, server, out, slices.Contains(args, "--json"))
 			}
 		}

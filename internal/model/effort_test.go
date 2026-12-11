@@ -32,3 +32,20 @@ func TestEffectiveEffort(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayEffortUpdateUsesListedLevels(t *testing.T) {
+	for _, tc := range []struct{ listed, anchor, last, asked, want string }{
+		{"low medium high", "high", "", "low", "low"},
+		{"low medium high", "high", "low", "low", ""},
+		{"low medium high", "auto", "", "medium", ""},
+		{"low medium high", "auto", "high", "auto", "medium"},
+		{"low high", "high", "", "auto", ""},
+		{"low high", "low", "", "max", "high"},
+		{"low high", "high", "", "unknown-name", ""},
+		{"", "high", "", "low", ""},
+	} {
+		if got := GatewayEffortUpdate(strings.Fields(tc.listed), tc.anchor, tc.last, tc.asked); got != tc.want {
+			t.Errorf("%+v: got %q", tc, got)
+		}
+	}
+}

@@ -99,7 +99,7 @@ func TestCapturedShellSession(t *testing.T) {
 }
 
 func TestInteractiveShellInput(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires a local PTY")
 	}
 	w := testWorkspace(t)
@@ -119,7 +119,7 @@ func TestInteractiveShellInput(t *testing.T) {
 		Backend   string
 		Output    string
 	}
-	a := prepare(map[string]any{"command": "test -t 0 && test -t 1 && test -t 2 && printf 'Name? ' && read -r name && printf 'Hello, %s' \"$name\"", "tty": true, "yield_time_ms": 0})
+	a := prepare(map[string]any{"command": "test -t 0 && test -t 1 && test -t 2 && printf 'Name? ' && read -r name && printf 'Hello, %s' \"$name\"", "tty": true, "profile": "clean", "yield_time_ms": 0})
 	out, err := a.Execute(ctx)
 	if err != nil || json.Unmarshal([]byte(out), &started) != nil || started.SessionID == "" || started.Backend != "tty" {
 		t.Fatal(out, err)
@@ -140,13 +140,13 @@ func TestInteractiveShellInput(t *testing.T) {
 }
 
 func TestTTYTimeoutResult(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires a local PTY")
 	}
 	w := testWorkspace(t)
 	defer w.CloseShellJobs()
 	ctx := context.Background()
-	a, err := w.Prepare(ctx, model.Call{Name: "shell", Arguments: `{"command":"printf ready; exec sleep 30","tty":true,"timeout_ms":250}`})
+	a, err := w.Prepare(ctx, model.Call{Name: "shell", Arguments: `{"command":"printf ready; exec sleep 30","tty":true,"profile":"clean","timeout_ms":250}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,11 +160,16 @@ func TestTTYTimeoutResult(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &result) != nil || result.State != "completed" || result.Error != "TimeoutExpired" || result.Signal == 0 || result.ExitCode != nil || result.Duration < 200 || result.Output != "ready" {
 		t.Fatal(out, err)
 	}
+	meta := a.CommandResult
+	if !a.CommandFailed || meta == nil || !meta.TimedOut || meta.Signal == nil || *meta.Signal != result.Signal ||
+		meta.ExitCode != nil || meta.StdoutBytes != 5 || meta.StderrBytes != 0 || meta.DurationMS != result.Duration {
+		t.Fatalf("timeout metadata = %+v", meta)
+	}
 }
 
 // Ports fx's timeout test for a shell that starts its own foreground job group.
 func TestNestedTTYDeadline(t *testing.T) {
-	if !supportsShellTTY {
+	if !supportsShellProfiles {
 		t.Skip("requires a local PTY")
 	}
 	if _, err := exec.LookPath("bash"); err != nil {
@@ -172,7 +177,7 @@ func TestNestedTTYDeadline(t *testing.T) {
 	}
 	w := testWorkspace(t)
 	defer w.CloseShellJobs()
-	a, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: `{"command":"bash --norc --noprofile -i -c 'touch ready; sleep 1; touch finished'","tty":true,"timeout_ms":250}`})
+	a, err := w.Prepare(context.Background(), model.Call{Name: "shell", Arguments: `{"command":"bash --norc --noprofile -i -c 'touch ready; sleep 1; touch finished'","tty":true,"profile":"clean","timeout_ms":250}`})
 	if err != nil {
 		t.Fatal(err)
 	}
