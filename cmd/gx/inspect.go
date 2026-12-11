@@ -50,11 +50,10 @@ func sessionCommand(storage string, args []string, out io.Writer) error {
 	if err := session.CheckStorage(storage); err != nil {
 		return sessionLookupError(out, target.asJSON, "session", err)
 	}
-	dir, err := canonicalLaunchDirectory()
+	repo, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}
-	repo := repositoryRoot(dir)
 	if recovering {
 		return recoverSession(storage, repo, target, out)
 	}

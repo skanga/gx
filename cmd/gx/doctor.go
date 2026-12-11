@@ -238,7 +238,7 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	if deep {
 		scanCtx = parent
 	}
-	d.sessions(scanCtx, storage, repositoryRoot(cwd), deep)
+	d.sessions(scanCtx, storage, cwd, deep)
 	sweep, sweepErr := session.SweepOrphans(scanCtx, storage, slices.Contains(args, "--fix"))
 	if sweep.Removable > 0 {
 		d.add("Sessions", "session", "warn", fmt.Sprintf("%d old terminal or side folder(s) whose session is gone can be removed", sweep.Removable), "gx doctor --fix")

@@ -94,7 +94,7 @@ func (t *Terminal) reportResume() string {
 		return ""
 	}
 	folder := session.ResumeFolder(t.Storage, id)
-	if frame := t.ProgramResume.update(id, folder, t.Repo); frame != "" {
+	if frame := t.ProgramResume.update(id, folder, t.launchDirectory()); frame != "" {
 		if t.writeControl(frame) == nil && t.ProgramResume.reported && t.ProgramResume.namesFolder {
 			return folder
 		}

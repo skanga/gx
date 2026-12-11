@@ -58,7 +58,7 @@ type sessionPicker struct {
 
 func (t *Terminal) openResumePicker(allWorkspaces bool) *sessionPicker {
 	p := &sessionPicker{label: "Resume", localRows: []pickerItem{}}
-	rows, err := session.AllSummaries(t.Storage, t.Repo)
+	rows, err := session.AllSummaries(t.Storage, t.launchDirectory())
 	if err != nil {
 		t.print(err.Error() + "\n")
 		if t.Agent.Session.TranscriptPath() != "" {
@@ -71,7 +71,7 @@ func (t *Terminal) openResumePicker(allWorkspaces bool) *sessionPicker {
 			continue
 		}
 		item := pickerItem{text: s.Title, id: s.ID, savedSession: s}
-		if s.Workspace == t.Repo {
+		if s.Workspace == t.launchDirectory() {
 			p.localRows = append(p.localRows, item)
 		}
 		item.text += "  [" + filepath.Base(resumeWorkspace(s)) + "]"

@@ -1015,7 +1015,7 @@ func (t *Terminal) resume(id string) error {
 		return errors.New("no earlier session in this repository")
 	}
 	if id != t.Agent.Session.ID() {
-		next, err := session.OpenID(t.Storage, t.Repo, id)
+		next, err := session.OpenID(t.Storage, t.launchDirectory(), id)
 		if err != nil {
 			return err
 		}
@@ -1579,7 +1579,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			t.print("usage: " + fields[0] + "\n")
 			break
 		}
-		next, storeErr := session.OpenConversation(t.Storage, t.Repo)
+		next, storeErr := session.OpenConversation(t.Storage, t.launchDirectory())
 		err := next.SetAgentProfile(t.Agent.Session.AgentProfile())
 		if c, ok := t.Agent.Provider.(*provider.Client); ok && err == nil {
 			if id := c.SavedModel(t.Agent.Session); id != "" || c.Connection != nil || t.launchModel != "" {
@@ -2125,7 +2125,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if t.raw {
 			t.draw(prefix, &input)
 		}
-		hint := t.checkInterrupted && session.HasInterruptedTurn(t.Storage, t.Repo)
+		hint := t.checkInterrupted && session.HasInterruptedTurn(t.Storage, t.launchDirectory())
 		if hint {
 			t.hide()
 			t.print("Interrupted turn · /resume to continue\n")

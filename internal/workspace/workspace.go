@@ -53,7 +53,7 @@ type Workspace struct {
 	SettingsWarnings      []string
 	Placement             ToolPlacement
 	ContextLimits         ContextLimits
-	RepositoryRoot        string // Storage key for repository-scoped gx profiles and sessions.
+	RepositoryRoot        string // Root for repository-scoped settings.
 	Root                  string
 	OmitInstructions      bool
 	startupRulesLoaded    bool

@@ -562,11 +562,11 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	var s *session.Session
 	switch {
 	case o.noSave:
-		s = session.NewEphemeral(repo)
+		s = session.NewEphemeral(cwd)
 	case o.resume == "" || o.resume == "last":
-		s, err = session.Open(storage, repo, o.resume == "last")
+		s, err = session.Open(storage, cwd, o.resume == "last")
 	default:
-		s, err = session.OpenID(storage, repo, o.resume)
+		s, err = session.OpenID(storage, cwd, o.resume)
 	}
 	if err != nil {
 		var folder *session.InvalidSessionFolder

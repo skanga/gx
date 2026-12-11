@@ -289,3 +289,52 @@ func TestSessionListingDaylightSaving(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedWorkspaceSessionSelection(t *testing.T) {
+	storage, root := t.TempDir(), testutil.Workspace(t)
+	nested := filepath.Join(root, "src")
+	for _, dir := range []string{nested, filepath.Join(root, ".git")} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(dir string, dst any, args ...string) {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+storage, "GX_PROVIDER=chat", "GX_BASE_URL=http://fixture", "GX_MODEL=fixture", "GX_TEST_FINAL_REPLY=done")
+		raw, err := cmd.CombinedOutput()
+		if err != nil || json.Unmarshal(raw, dst) != nil {
+			t.Fatalf("%s %v: %v %s", dir, args, err, raw)
+		}
+	}
+	var inner, outer, resumed askResult
+	run(nested, &inner, "ask", "--json", "First nested turn")
+	run(root, &outer, "ask", "--json", "More recent root turn")
+	run(nested, &resumed, "ask", "--json", "--resume", "last", "Second nested turn")
+	if inner.Session == "" || inner.Session == outer.Session || resumed.Session != inner.Session {
+		t.Fatalf("inner=%s outer=%s resumed=%s", inner.Session, outer.Session, resumed.Session)
+	}
+	for dir, id := range map[string]string{root: outer.Session, nested: inner.Session} {
+		var page session.Page
+		run(dir, &page, "sessions", "--json")
+		if page.Count != 1 || page.Sessions[0].ID != id || page.Sessions[0].Workspace != dir {
+			t.Fatal(page)
+		}
+		var last session.Detail
+		run(dir, &last, "session", "last", "--tail", "1", "--json")
+		if last.ID != id || len(last.History) != 1 {
+			t.Fatal(last)
+		}
+	}
+	var detail session.Detail
+	run(nested, &detail, "session", "--id", outer.Session, "--json")
+	if detail.ID != outer.Session {
+		t.Fatal(detail)
+	}
+	var fork session.ForkResult
+	run(nested, &fork, "session", "fork", "last", "--json")
+	if fork.SourceID != inner.Session || fork.Repository != nested {
+		t.Fatal(fork)
+	}
+}

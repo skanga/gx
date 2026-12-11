@@ -52,7 +52,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-// repositoryRoot groups sessions and instructions by worktree, including linked
+// repositoryRoot locates the Git worktree, including linked
 // worktrees whose .git entry is a file. Plain directories remain valid workspaces.
 func repositoryRoot(start string) string {
 	for dir := start; ; dir = filepath.Dir(dir) {
@@ -924,21 +924,21 @@ func run() error {
 		maps.Copy(w.Placement, placement)
 		w.ContextLimits.Apply(limits)
 		if launch.remembered {
-			resumeID, err = session.RememberedSession(storage, w.RepositoryRoot)
+			resumeID, err = session.RememberedSession(storage, cwd)
 			if err != nil {
 				return nil, err
 			}
 		}
 		var s *session.Session
 		if launch.remembered {
-			s, err = session.OpenWorkspaceID(storage, repo, resumeID)
+			s, err = session.OpenWorkspaceID(storage, cwd, resumeID)
 		} else if resumeID != "" && resumeID != "last" {
-			s, err = session.OpenID(storage, repo, resumeID)
+			s, err = session.OpenID(storage, cwd, resumeID)
 		} else if launch.resume && !launch.pick {
-			s, err = session.Open(storage, repo, true)
+			s, err = session.Open(storage, cwd, true)
 		} else {
 			var storeErr error
-			s, storeErr = session.OpenConversation(storage, repo)
+			s, storeErr = session.OpenConversation(storage, cwd)
 			if storeErr != nil {
 				fmt.Fprintln(os.Stderr, "gx: this conversation will not be saved:", storeErr)
 			}

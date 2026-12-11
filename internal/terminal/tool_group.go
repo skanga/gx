@@ -693,7 +693,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		t.printWithLayoutLocked(clean(subagentMessageRow(name, result, t.Agent.Session.SubagentStarted(c.ID)))+"\n", nil)
 		return
 	}
-	t.group.linkFiles = t.raw && (live || t.Agent.Session.InOriginalWorkspace(t.Repo))
+	t.group.linkFiles = t.raw && (live || t.Agent.Session.InOriginalWorkspace(t.launchDirectory()))
 	if t.themePalette != nil {
 		t.group.palette = *t.themePalette
 	}
