@@ -1024,6 +1024,11 @@ func (t *Terminal) resume(id string) error {
 			return err
 		}
 	}
+	if t.raw {
+		if err := t.writeControl("\x1b[0m\x1b[2J\x1b[3J\x1b[H"); err != nil {
+			return err
+		}
+	}
 	t.print("Resumed " + id + "\n")
 	t.transcript()
 	return nil
@@ -1618,6 +1623,10 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			t.print("This conversation will not be saved: " + storeErr.Error() + "\n")
 		}
 	case "/resume":
+		if len(fields) > 2 {
+			t.print("Unknown command. Try /help.\n")
+			break
+		}
 		id := ""
 		if len(fields) > 1 {
 			id = fields[1]
