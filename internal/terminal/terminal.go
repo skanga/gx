@@ -636,7 +636,7 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 			rows = picker.modelRows(width-1, min(24, height-1), palette)
 		} else if picker != nil && picker.label == "Resume" {
 			picker.resumePageSize = resumePageLimit(height)
-			rows = picker.resumeRows(width-1, min(8, height-1), palette, time.Now())
+			rows = picker.resumeMenuRows(width, min(22, height-1), palette, time.Now())
 		} else if picker != nil {
 			rows = picker.skillRows(width-1, menuHeight, palette)
 		} else {
@@ -5224,7 +5224,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.print(err.Error() + "\n")
 				}
 				if !choose {
-					scopeChanged := picker.label == "Resume" && ev.key == '\t' && !ev.pasted
+					scopeChanged := picker.label == "Resume" && (ev.key == '\t' || ev.key == backTab) && !ev.pasted
 					if scopeChanged {
 						scope := "Current workspace"
 						if picker.allWorkspaces {

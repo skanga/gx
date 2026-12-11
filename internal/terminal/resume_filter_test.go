@@ -49,6 +49,15 @@ func TestResumePickerSearch(t *testing.T) {
 	}
 	check("rvw", "three")
 	check("omega", "three")
+	if _, err := p.input(inputEvent{key: backTab}); err != nil {
+		t.Fatal(err)
+	}
+	if p.allWorkspaces || p.query != "omega" || len(p.items) != 0 {
+		t.Fatalf("reverse tab lost the query or scope: %q", p.query)
+	}
+	if choose, err := p.input(inputEvent{key: '\r'}); err != nil || choose {
+		t.Fatalf("empty picker chose %v, %v", choose, err)
+	}
 }
 
 func TestResumeRowsAfterOpenFailure(t *testing.T) {
@@ -80,7 +89,7 @@ func TestResumeRowsAfterOpenFailure(t *testing.T) {
 	if p.resumeFailure != "" || p.selected != 1 {
 		t.Fatal(p.resumeFailure, p.selected)
 	}
-	if rows := p.resumeRows(20, 1, syntax.Palette{}, now); len(rows) != 1 || rows[0] != "Next session" {
+	if rows := p.resumeRows(20, 1, syntax.Palette{}, now); len(rows) != 1 || rows[0] != "  Next session" {
 		t.Fatal(rows)
 	}
 	p.resumeFailure = resumeFailureText(filelock.ErrBusy)
@@ -125,4 +134,27 @@ func TestResumePagesSearchEntireCatalog(t *testing.T) {
 	p.resumePageSize = resumePageLimit(28)
 	p.filter("")
 	check(21, 0, true)
+}
+
+func TestResumeMenuKeepsColumnsAcrossWindows(t *testing.T) {
+	now := time.Unix(120, 0)
+	p := sessionPicker{label: "Resume"}
+	for i, title := range []string{"A", "Longest title", "  multi\nword  ", "wide界\x1b"} {
+		s := &session.Summary{ID: strconv.Itoa(i), Workspace: "/tmp/" + []string{"alpha-worktree", "long-worktree", "x", "y"}[i], Updated: 60000}
+		s.Title, s.Turns = title, []int{1, 100, 0, 2}[i]
+		p.all = append(p.all, pickerItem{savedSession: s})
+	}
+	p.filter("")
+	for i, want := range []string{"  A                alpha-worktree · 1m · 1 turn", "  Longest title    long-worktree  · 1m · 100 turns", "  multi word       x              · 1m · 0 turns", "  wide界\\x1b       y              · 1m · 2 turns"} {
+		p.selected = i
+		rows := p.resumeMenuRows(100, 3, syntax.Palette{}, now)
+		if len(rows) != 3 || rows[0] != "Sessions 4  [Current workspace]  All workspaces" || rows[2] != want {
+			t.Errorf("row %d: %q, want %q", i, rows, want)
+		}
+	}
+	p.allWorkspaces = true
+	rows := p.resumeMenuRows(26, 2, syntax.Palette{}, now)
+	if rows[0] != "Sessions 4  [All workspace" || strings.Contains(rows[1], "turns") {
+		t.Fatal(rows)
+	}
 }

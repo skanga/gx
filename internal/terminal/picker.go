@@ -70,21 +70,17 @@ func (t *Terminal) openResumePicker(allWorkspaces bool) *sessionPicker {
 		if s.ID == t.Agent.Session.ID() {
 			continue
 		}
-		item := pickerItem{text: s.Title, id: s.ID, savedSession: s}
+		item := pickerItem{text: resumeLabel(s.Title), id: s.ID, savedSession: s}
 		if s.Workspace == t.launchDirectory() {
 			p.localRows = append(p.localRows, item)
 		}
-		item.text += "  [" + filepath.Base(resumeWorkspace(s)) + "]"
+		item.text += "  [" + resumeLabel(filepath.Base(resumeWorkspace(s))) + "]"
 		p.globalRows = append(p.globalRows, item)
 	}
 	p.allWorkspaces = allWorkspaces
 	p.all = p.localRows
 	if allWorkspaces {
 		p.all = p.globalRows
-	}
-	if !allWorkspaces && len(p.globalRows) == 0 && t.Agent.Session.TranscriptPath() != "" {
-		t.print("No earlier session in this repository.\n")
-		return nil
 	}
 	height := 0
 	if t.raw {
@@ -325,21 +321,17 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 	} else {
 		previous := p.selected
 		switch ev.key {
-		case backTab:
-			if p.label == "Model" {
-				p.cycleModelProvider(-1)
+		case backTab, '\t':
+			direction := 1
+			if ev.key == backTab {
+				direction = -1
 			}
-			if p.label == "Skills" {
-				p.cycleSkillSource(-1)
-			}
-		case '\t':
-			if p.label == "Model" {
-				p.cycleModelProvider(1)
-			}
-			if p.label == "Skills" {
-				p.cycleSkillSource(1)
-			}
-			if p.label == "Resume" {
+			switch p.label {
+			case "Model":
+				p.cycleModelProvider(direction)
+			case "Skills":
+				p.cycleSkillSource(direction)
+			case "Resume":
 				p.allWorkspaces = !p.allWorkspaces
 				p.all = p.localRows
 				if p.allWorkspaces {
@@ -348,6 +340,7 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 				p.filter(p.query)
 			}
 		case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
+			p.resumeFailure = ""
 			step := verticalDelta(ev.key, ev.pageRows)
 			if p.label == "Model" {
 				p.selected = wrapSelection(p.selected, step, len(p.items))
@@ -388,7 +381,7 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 		return false, nil
 	}
 	if len(p.items) == 0 {
-		if p.label == "Skills" && !ev.submit {
+		if p.label == "Resume" || p.label == "Skills" && !ev.submit {
 			return false, nil
 		}
 		return false, errors.New("no matching entries")

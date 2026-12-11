@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rivo/uniseg"
+	"gx/internal/displaywidth"
 	"gx/internal/filelock"
-	"gx/internal/gateway"
+	"gx/internal/model"
 	"gx/internal/provider"
 	"gx/internal/syntax"
 )
@@ -40,16 +40,67 @@ func resumeAge(elapsed time.Duration) string {
 	}
 }
 
+func resumeLabel(text string) string {
+	words := strings.FieldsFunc(text, func(r rune) bool { return r == ' ' || r >= '\t' && r <= '\r' })
+	return model.SafeCallText(strings.Join(words, " "), 4096)
+}
+
+func resumeCell(text string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if displaywidth.Width(text) <= width {
+		return text
+	}
+	return displaywidth.Prefix(text, width-1) + "…"
+}
+
+type resumeFields struct{ title, workspace, age, turns string }
+
+func (p *sessionPicker) resumeMenuRows(width, height int, palette syntax.Palette, now time.Time) []string {
+	if height <= 1 || width <= 0 {
+		return p.resumeRows(width, height, palette, now)
+	}
+	scopes := []string{"Current workspace", "All workspaces"}
+	active := 0
+	if p.allWorkspaces {
+		active = 1
+	}
+	scopes[active] = "[" + scopes[active] + "]"
+	heading := fmt.Sprintf("Sessions %d", len(p.items))
+	if displaywidth.Width(heading+"  "+strings.Join(scopes, "  ")) > width {
+		heading = palette.Paint("selected_completion", displaywidth.Prefix(heading+"  "+scopes[active], width))
+	} else {
+		heading = palette.Paint("selected_completion", heading)
+		for i, scope := range scopes {
+			style := "dim"
+			if i == active {
+				style = "selected_completion"
+			}
+			heading += "  " + palette.Paint(style, scope)
+		}
+	}
+	rows := []string{heading}
+	if height > 2 && p.resumeFailure == "" {
+		rows = append(rows, "")
+	}
+	return append(rows, p.resumeRows(width, height-len(rows), palette, now)...)
+}
+
 func (p *sessionPicker) resumeRows(width, height int, palette syntax.Palette, now time.Time) []string {
 	if width < 1 || height < 1 {
 		return nil
 	}
+	indent := ""
+	if width > 4 {
+		indent = "  "
+	}
 	if len(p.items) == 0 {
-		return []string{palette.Paint("dim", skillCell("No sessions found.", width))}
+		return []string{indent + palette.Paint("dim", resumeCell("No sessions found.", width-len(indent)))}
 	}
 	rows := make([]string, 0, height)
 	if height > 1 && p.resumeFailure != "" {
-		rows = append(rows, palette.Paint("tool_stderr", skillCell(p.resumeFailure, width)))
+		rows = append(rows, indent+palette.Paint("tool_stderr", resumeCell(p.resumeFailure, width-len(indent))))
 	}
 	available := height - len(rows)
 	showMore := p.hasMoreSessions() && available > 1
@@ -59,31 +110,52 @@ func (p *sessionPicker) resumeRows(width, height int, palette syntax.Palette, no
 	capacity := min(len(p.items), available)
 	p.resumeFirst = min(p.resumeFirst, p.selected, len(p.items)-capacity)
 	p.resumeFirst = max(p.resumeFirst, p.selected-capacity+1)
-	for i := p.resumeFirst; i < p.resumeFirst+capacity; i++ {
-		s := p.items[i].savedSession
-		title := gateway.SafeLine(s.Title)
+	// Measure all loaded matches so the metadata stays aligned as the window scrolls.
+	visible := make([]resumeFields, 0, capacity)
+	var titleWidth, workspaceWidth, ageWidth, turnsWidth int
+	for i, item := range p.items {
+		s := item.savedSession
 		unit := "turns"
 		if s.Turns == 1 {
 			unit = "turn"
 		}
-		meta := fmt.Sprintf("%s · %s · %d %s", gateway.SafeLine(filepath.Base(resumeWorkspace(s))), resumeAge(now.Sub(time.UnixMilli(s.Updated))), s.Turns, unit)
-		room := width - uniseg.StringWidth(meta) - 3
-		row := skillCell(title, width)
+		fields := resumeFields{
+			title:     resumeLabel(s.Title),
+			workspace: resumeLabel(filepath.Base(resumeWorkspace(s))),
+			age:       resumeAge(now.Sub(time.UnixMilli(s.Updated))),
+			turns:     fmt.Sprintf("%d %s", s.Turns, unit),
+		}
+		titleWidth = max(titleWidth, displaywidth.Width(fields.title))
+		workspaceWidth = max(workspaceWidth, displaywidth.Width(fields.workspace))
+		ageWidth = max(ageWidth, len(fields.age))
+		turnsWidth = max(turnsWidth, len(fields.turns))
+		if i >= p.resumeFirst && i < p.resumeFirst+capacity {
+			visible = append(visible, fields)
+		}
+	}
+	const gap = 4
+	room := width - 1 - len(indent) - gap - workspaceWidth - ageWidth - turnsWidth - 6
+	for index, fields := range visible {
+		i := p.resumeFirst + index
+		row := resumeCell(fields.title, width-len(indent))
 		if i == p.selected && height == 1 && p.resumeFailure != "" {
 			const suffix = " · retry"
-			row = skillCell(title, width-uniseg.StringWidth(suffix)) + skillCell(suffix, width)
+			row = resumeCell(fields.title, width-len(indent)-displaywidth.Width(suffix)) + resumeCell(suffix, width-len(indent))
 		} else if room >= 12 {
-			row = skillCell(title, room)
-			row += strings.Repeat(" ", room-uniseg.StringWidth(row)+3) + meta
+			col := min(60, titleWidth, room)
+			title := resumeCell(fields.title, col)
+			row = title + strings.Repeat(" ", col-displaywidth.Width(title)+gap) + fields.workspace +
+				strings.Repeat(" ", workspaceWidth-displaywidth.Width(fields.workspace)) + " · " +
+				strings.Repeat(" ", ageWidth-len(fields.age)) + fields.age + " · " + fields.turns
 		}
 		style := "dim"
 		if i == p.selected {
 			style = "selected_completion"
 		}
-		rows = append(rows, palette.Paint(style, row))
+		rows = append(rows, indent+palette.Paint(style, row))
 	}
 	if showMore {
-		rows = append(rows, palette.Paint("dim", skillCell("↓ Load more", width)))
+		rows = append(rows, indent+palette.Paint("dim", resumeCell("↓ Load more", width-len(indent))))
 	}
 	return rows
 }
