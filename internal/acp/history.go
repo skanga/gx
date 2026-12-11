@@ -80,9 +80,12 @@ func (s *server) sessionInfo(saved *session.Session) error {
 func (s *server) replay(saved *session.Session) error {
 	id := saved.ID()
 	messages, operations, interruptions := saved.EditorTranscript()
+	var earlier []session.Operation
+	byID := map[string][]session.Operation{}
 	ops := map[string]session.Operation{}
 	for _, op := range operations {
 		ops[op.Call.ID] = op
+		byID[op.Call.ID] = append(byID[op.Call.ID], op)
 	}
 	results := map[string]model.Message{}
 	for _, m := range messages {
@@ -93,6 +96,7 @@ func (s *server) replay(saved *session.Session) error {
 	tool := func(c model.Call) error {
 		update := func(status, result string) error {
 			card := toolUpdate(c, status, result)
+			nameOutputSource(card, earlier)
 			if name, started := card["name"].(string); started {
 				if op := ops[c.ID]; op.Call.MCPTool != "" && op.Call.MCPServer != "" {
 					setMCPCardIdentity(card, op.Call.MCPServer, op.Call.MCPTool, op.Call.MCPTitle)
@@ -171,6 +175,10 @@ func (s *server) replay(saved *session.Session) error {
 				}
 			}
 		case "tool":
+			if queue := byID[m.ToolCallID]; len(queue) > 0 {
+				earlier = append(earlier, queue[0])
+				byID[m.ToolCallID] = queue[1:]
+			}
 			if _, unmatched := results[m.ToolCallID]; unmatched && !m.InterruptedTool {
 				c := ops[m.ToolCallID].Call
 				if c.ID == "" {

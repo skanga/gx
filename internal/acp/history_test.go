@@ -201,3 +201,52 @@ func TestReplayInterruptedEdit(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestReadFirstCommandsOutputAfterSecondCommandAndReload(t *testing.T) {
+	store, repo := t.TempDir(), testutil.Workspace(t)
+	saved, err := session.Open(store, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := func(call model.Call, result string) {
+		t.Helper()
+		if err := saved.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := saved.Start(call, "allowed"); err != nil {
+			t.Fatal(err)
+		}
+		if err := saved.Finish(call.ID, "completed", result, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(model.Call{ID: "first", Name: "shell", Arguments: `{"action":"run","command":"go test ./..."}`}, `{"exit_code":1,"output":"first failed"}`)
+	record(model.Call{ID: "second", Name: "shell", Arguments: `{"action":"run","command":"go vet ./..."}`}, `{"exit_code":0,"output":"second passed"}`)
+	args, _ := json.Marshal(object{"request": object{"handle": session.ShellOutputHandle("first failed"), "query": "failed"}})
+	read := model.Call{ID: "read-first", Name: "read_tool_result", Arguments: string(args)}
+	want := `Searching go test ./... output for "failed"`
+	card := toolUpdate(read, "started", "")
+	nameOutputSource(card, saved.Operations())
+	if card["title"] != want {
+		t.Fatal(card)
+	}
+	record(read, "first failed")
+	id := saved.ID()
+	if err := saved.Close(); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = session.OpenID(store, repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saved.Close()
+	var wire bytes.Buffer
+	srv := server{out: json.NewEncoder(&wire)}
+	if err := srv.replay(saved); err != nil {
+		t.Fatal(err)
+	}
+	encoded, _ := json.Marshal(want)
+	if !bytes.Contains(wire.Bytes(), encoded) {
+		t.Fatalf("missing %s in %s", encoded, wire.Bytes())
+	}
+}
