@@ -3,25 +3,10 @@ package terminal
 import (
 	"context"
 	"fmt"
-	"os/exec"
-	"runtime"
 	"strings"
 
 	"gx/internal/mcp"
 )
-
-func openExternalURL(ctx context.Context, destination string) bool {
-	var name string
-	switch runtime.GOOS {
-	case "darwin":
-		name = "open"
-	case "linux":
-		name = "xdg-open"
-	default:
-		return false
-	}
-	return exec.CommandContext(ctx, name, destination).Run() == nil
-}
 
 func (p formPresenter) confirmURL(ctx context.Context, server string, target *mcp.BrowserRequest) (mcp.FormAnswer, error) {
 	details := fmt.Sprintf("MCP server %s requests an external browser action. Target host: %s\nComplete URL: %s", formLabel(server), formLabel(target.Host), formLabel(target.URL))

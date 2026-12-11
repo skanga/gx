@@ -31,6 +31,21 @@ export async function createGxTerminal(options = {}) {
     get cols() { return terminal.cols; },
     get rows() { return terminal.rows; },
     ready() { Promise.resolve().then(() => terminal.drain?.()).then(resolveReady, rejectReady); },
+    async copy(text) {
+      try {
+        const clipboard = options.clipboard === undefined ? globalThis.navigator?.clipboard : options.clipboard;
+        if (typeof clipboard?.writeText !== 'function' || await clipboard.writeText(text) === false) return false;
+        emit('clipboard.copy', {length:text.length});
+        return true;
+      } catch (error) {
+        emit('clipboard.copy_error', {error});
+        return false;
+      }
+    },
+    async openUrl(url) {
+      try { return typeof options.openUrl === 'function' && await options.openUrl(url) !== false; }
+      catch { return false; }
+    },
     endInput,
   };
   const subscriptions = [];

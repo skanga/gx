@@ -10,34 +10,14 @@ import (
 	"syscall/js"
 
 	"gx/internal/attachment"
+	"gx/internal/wasmhost"
 	"gx/sdk"
 )
 
 type transport struct{ host js.Value }
 
-func await(promise js.Value) (js.Value, error) {
-	type settlement struct {
-		value js.Value
-		err   error
-	}
-	done := make(chan settlement, 1)
-	resolve := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		done <- settlement{value: args[0]}
-		return nil
-	})
-	reject := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		done <- settlement{err: errors.New(js.Global().Get("String").Invoke(args[0]).String())}
-		return nil
-	})
-	defer resolve.Release()
-	defer reject.Release()
-	promise.Call("then", resolve, reject)
-	result := <-done
-	return result.value, result.err
-}
-
 func (t transport) Read(p []byte) (int, error) {
-	data, err := await(t.host.Call("read", len(p)))
+	data, err := wasmhost.Await(t.host.Call("read", len(p)))
 	if err != nil {
 		return 0, err
 	}
@@ -50,14 +30,14 @@ func (t transport) Read(p []byte) (int, error) {
 func (t transport) Write(p []byte) (int, error) {
 	data := js.Global().Get("Uint8Array").New(len(p))
 	js.CopyBytesToJS(data, p)
-	if _, err := await(t.host.Call("write", data)); err != nil {
+	if _, err := wasmhost.Await(t.host.Call("write", data)); err != nil {
 		return 0, err
 	}
 	return len(p), nil
 }
 
 func (t transport) readImage(name string) ([]byte, error) {
-	data, err := await(t.host.Call("readImage", name))
+	data, err := wasmhost.Await(t.host.Call("readImage", name))
 	if err != nil || data.IsNull() {
 		return nil, err
 	}

@@ -26,16 +26,20 @@ export async function runWasm({wasm, workspace, stateDir, model, provider, baseU
   const abort = () => cancel.abort(signal.reason);
   signal?.addEventListener('abort', abort, {once: true});
   writer.closed.catch(error => cancel.abort(error));
-  function interruptible(operation) {
+  function interruptible(operation, signal = cancel.signal) {
     return new Promise((resolve, reject) => {
-      const interrupted = () => reject(cancel.signal.reason);
-      if (cancel.signal.aborted) interrupted();
-      else cancel.signal.addEventListener('abort', interrupted, {once: true});
-      operation.then(resolve, reject).finally(() => cancel.signal.removeEventListener('abort', interrupted));
+      const interrupted = () => reject(signal.reason);
+      if (signal.aborted) interrupted();
+      else signal.addEventListener('abort', interrupted, {once: true});
+      operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', interrupted));
     });
   }
   globalThis[key] = {
     config, terminal,
+    ...(terminal && {terminalEffect(method, value, requestSignal) {
+      const signal = requestSignal ? AbortSignal.any([requestSignal, cancel.signal]) : cancel.signal;
+      return interruptible(terminal[method](value), signal);
+    }}),
     ...(readCheckpointImage && {async readImage(digest) {
       const value = await interruptible(Promise.resolve().then(() => readCheckpointImage(digest)));
       if (value == null) return null;

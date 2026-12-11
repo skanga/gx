@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -202,26 +201,6 @@ func copyClipboardFile(ctx context.Context, path string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", script, path).Run() == nil
-}
-
-func writeClipboard(text string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.CommandContext(ctx, "pbcopy")
-	case "linux":
-		cmd = exec.CommandContext(ctx, "xclip", "-selection", "clipboard")
-	default:
-		return false
-	}
-	input := strings.NewReader(text)
-	cmd.Stdin = input
-	cmd.WaitDelay = 250 * time.Millisecond
-	// os/exec ignores a broken stdin pipe when the helper exits successfully.
-	// strings.Reader.WriteTo advances only by the bytes the pipe accepted.
-	return cmd.Run() == nil && input.Len() == 0
 }
 
 func (t *Terminal) copyReply(target string, replies []string) {
