@@ -3653,26 +3653,41 @@ def check_long_resume():
     env = {"GX_HOME": str(state)}
     history = [f"saved-row-{i:04d}" for i in range(3000)]
     original_steps, original_requests = steps[:], requests[:]
-    try:
-        steps[:] = ["\n".join(row + " " + "x" * 38 for row in history)]
+    def seed_history(filler):
+        steps[:] = ["\n".join(row + " " + filler for row in history)]
         requests.clear()
         seed = Terminal(extra_env=env)
         seed.send(b"Prepare the saved history.")
-        seed.expect(history[-1].encode())
+        for i in range(499, len(history), 500):
+            seed.expect(history[i].encode())
         seed.expect(b"gx> ")
         seed.close()
         record, = state.glob("sessions/*/*.json")
+        return record
+
+    try:
+        record = seed_history("x" * 38)
         for source, prompt in (("launch", "Continue at launch."),
                                ("typed", "Continue while history loads."),
-                               ("picker", "Continue from the session picker.")):
+                               ("picker", "Continue from the session picker."),
+                               ("storm", "Run the progress fixture.")):
+            if source == "storm":
+                state = tmp / "long-resume-storm-profile"
+                env = {"GX_HOME": str(state), "GX_MODE": "full-access"}
+                history = [f"saved-row-{i:04d}" for i in range(6000)]
+                record = seed_history("alpha beta gamma delta " * 5)
+                steps[:] = ["Session continued."] * len(requests) + [("shell", {
+                    "command": "i=0; while [ $i -lt 300 ]; do i=$((i+1)); echo storm-$i; sleep 0.005; done",
+                    "yield_time_ms": 10000,
+                }), "Storm completed."]
             if source == "picker":
                 resumed = Terminal(pick=True, extra_env=env, first_output=b"Resume [1/1]> ")
                 resumed.send(b"")
                 resumed.expect(b"Resumed " + record.stem.encode())
             else:
-                flags = ("--resume", record.stem) + ((prompt,) if source == "launch" else ())
+                flags = ("--resume", record.stem) + ((prompt,) if source in ("launch", "storm") else ())
                 resumed = Terminal(flags=flags, extra_env=env, first_output=b"/help for commands")
-            if source != "launch":
+            if source in ("typed", "picker"):
                 resumed.expect(history[0].encode())
                 resumed.expect(b"gx> ")
                 if source == "typed":
@@ -3687,27 +3702,37 @@ def check_long_resume():
                 assert history[-1].encode() not in main, "submit waited for scrollback"
             # Leave the PTY unread while the provider receives the prompt.
             # Waiting for the terminal to drain here would deadlock.
+            def sent_prompt(request):
+                content = request["messages"][-1].get("content")
+                return isinstance(content, str) and content.partition("\n\n<fx-context-update>")[0] == prompt
             deadline = time.monotonic() + 8
-            while not any(req["messages"][-1].get("content") == prompt for req in requests):
+            while not any(sent_prompt(req) for req in requests):
                 if time.monotonic() >= deadline:
                     raise AssertionError(("provider still waiting for scrollback", prompt))
                 time.sleep(.01)
-            if source == "launch":
+            if source in ("launch", "storm"):
                 resumed.expect(history[0].encode())
                 resumed.expect(prompt.encode())
-            fcntl.ioctl(resumed.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 72, 0, 0))
-            resumed.expect(history[-1].encode())
-            resumed.expect(b"Session continued.")
+            if source == "storm":
+                for i in range(499, len(history), 500):
+                    resumed.expect(history[i].encode())
+            else:
+                fcntl.ioctl(resumed.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 72, 0, 0))
+                resumed.expect(history[-1].encode())
+            resumed.expect(b"Storm completed." if source == "storm" else b"Session continued.")
             resumed.close()
             main = re.sub(rb"\x1b\[\?1049h.*?\x1b\[\?1049l", b"", resumed.output, flags=re.S)
             frames = [f for f in re.findall(rb"\x1b\[\?2026h(.*?)\x1b\[\?2026l", main, re.S)
                       if b"saved-row-" in f]
             shown = next(i for i, frame in enumerate(frames) if prompt.encode() in frame)
             assert all(prompt.encode() in frame for frame in frames[shown:])
+            if source == "storm":
+                updates = [int(n) for f in frames for n in re.findall(rb"\xe2\x97\x8f storm-(\d+)", f)]
+                assert len(set(updates)) >= 2 and updates == sorted(updates), updates
             assert max(map(len, frames)) <= 160 * 1024
             rows = re.findall(rb"saved-row-\d{4}", main)
             assert rows == [row.encode() for row in history], (len(rows), rows[-10:])
-            assert sum(req["messages"][-1].get("content") == prompt for req in requests) == 1
+            assert sum(sent_prompt(req) for req in requests) == 1
     finally:
         steps[:], requests[:] = original_steps, original_requests
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -17,7 +18,9 @@ type resumeOutput struct {
 	capturing     bool
 	history, live bytes.Buffer
 	timer         *time.Ticker
-	preview       bool
+	erase         string
+	progress      string
+	shell         atomic.Pointer[resumeShellOutput]
 	partial       bool
 	alternate     bool
 	prompt        string
@@ -77,6 +80,7 @@ func (w *resumeOutput) end() {
 		w.finishLocked()
 		return
 	}
+	w.shell.Store(&resumeShellOutput{})
 	w.timer = time.NewTicker(resumeFrameInterval)
 }
 
@@ -93,13 +97,13 @@ func (w *resumeOutput) tick() <-chan time.Time {
 }
 
 func (w *resumeOutput) erasePreview() {
-	if w.preview {
-		w.write([]byte("\r\x1b[K"))
-		w.preview = false
+	if w.erase != "" {
+		w.write([]byte(w.erase))
+		w.erase = ""
 	}
 }
 
-func (w *resumeOutput) advance(draft string, width int) {
+func (w *resumeOutput) advance(draft string, width int, showActivity bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.timer == nil || w.alternate {
@@ -119,9 +123,8 @@ func (w *resumeOutput) advance(draft string, width int) {
 	if synchronized {
 		frame.WriteString("\x1b[?2026h")
 	}
-	if w.preview {
-		frame.WriteString("\r\x1b[K")
-	}
+	frame.WriteString(w.erase)
+	w.erase = ""
 	frame.Write(slice)
 	row := ""
 	if complete && width > 1 {
@@ -130,12 +133,25 @@ func (w *resumeOutput) advance(draft string, width int) {
 		}
 		row = clipPanelText(draft, width-1)
 		frame.WriteString(row)
+		if row != "" {
+			w.erase = "\r\x1b[K"
+		}
+		activity := w.progress
+		if shell := w.shell.Load(); showActivity && shell != nil {
+			if line := shell.line(); line != "" {
+				activity = "● " + line
+			}
+		}
+		if showActivity && activity != "" {
+			frame.WriteString("\r\n" + clipPanelText(activity, width-1) + "\r\x1b[A")
+			w.erase = "\r\x1b[J"
+		}
 	}
 	if synchronized {
 		frame.WriteString("\x1b[?2026l")
 	}
 	w.write(frame.Bytes())
-	w.partial, w.preview = !complete, row != ""
+	w.partial = !complete
 	// A slow write may span several ticks. Give input a fresh interval
 	// before starting the next slice.
 	w.timer.Reset(resumeFrameInterval)
@@ -185,6 +201,21 @@ func (w *resumeOutput) submitted(prompt string) {
 	}
 }
 
+// Temporary progress paints replace one another. Keep only the current
+// label while scrollback is filling, including when a tool clears its row.
+func (w *resumeOutput) deferProgress(label string) bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.timer == nil || w.alternate {
+		return false
+	}
+	w.progress = label
+	return true
+}
+
 func (w *resumeOutput) finishLocked() {
 	w.erasePreview()
 	for _, buf := range []*bytes.Buffer{&w.history, &w.live} {
@@ -196,6 +227,13 @@ func (w *resumeOutput) finishLocked() {
 	if w.timer != nil {
 		w.timer.Stop()
 		w.timer = nil
+	}
+	if w.progress != "" {
+		w.write([]byte(progressPaint(w.progress)))
+		w.progress = ""
+	}
+	if shell := w.shell.Swap(nil); shell != nil {
+		shell.Close()
 	}
 	w.prompt = ""
 	w.partial = false

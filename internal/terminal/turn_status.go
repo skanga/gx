@@ -132,8 +132,14 @@ func (t *Terminal) paintTurnProgressLocked() {
 	if label == t.progress.painted {
 		return
 	}
-	fmt.Fprint(t.Out, "\x1bD\x1b7\r\x1b[2K", label, "\x1b8\x1b[A")
+	if !t.resumeWrites.deferProgress(label) {
+		fmt.Fprint(t.Out, progressPaint(label))
+	}
 	t.progress.painted = label
+}
+
+func progressPaint(label string) string {
+	return "\x1bD\x1b7\r\x1b[2K" + label + "\x1b8\x1b[A"
 }
 
 func (p turnStatus) label(now time.Time) string {
@@ -165,7 +171,9 @@ func (p turnStatus) label(now time.Time) string {
 
 func (t *Terminal) clearProgressLocked() {
 	if t.progress.painted != "" {
-		fmt.Fprint(t.Out, "\x1b7\x1b[B\r\x1b[2K\x1b8")
+		if !t.resumeWrites.deferProgress("") {
+			fmt.Fprint(t.Out, "\x1b7\x1b[B\r\x1b[2K\x1b8")
+		}
 		t.progress.painted = ""
 	}
 }

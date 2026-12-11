@@ -906,7 +906,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	turnWorkspace.ShellSteering = &workspace.ShellSteering{Watch: a.Session.WatchSteering}
 	if a.NewShellOutput != nil {
 		turnWorkspace.ShellSteering.Output = a.NewShellOutput()
-		defer turnWorkspace.ShellSteering.Output.Close()
+		if turnWorkspace.ShellSteering.Output != nil {
+			defer turnWorkspace.ShellSteering.Output.Close()
+		}
 	}
 	defer func() {
 		if ctx.Err() != nil {

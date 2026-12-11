@@ -1817,6 +1817,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.print("Collapse tool calls: " + runErr.Error() + "\n")
 		runErr = nil
 	}
+	if t.resumeWrites != nil && t.Agent.NewShellOutput == nil {
+		t.Agent.NewShellOutput = t.resumeWrites.newShellOutput
+		defer func() { t.Agent.NewShellOutput = nil }()
+	}
 	t.Agent.GroupToolOutput = t.groupsTool
 	reportShellNotice := func() {
 		if notice := workspace.TakeShellStartupNotice(); notice != "" {
@@ -3374,12 +3378,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 			}
 		case <-t.resumeWrites.tick():
-			width, _, _ := t.size()
+			width, height, _ := t.size()
 			draft := ""
 			if prefix == "gx> " && loginPaste == nil && waiting == nil && picker == nil && pager == nil && statusOffset < 0 {
 				draft = prefix + statusLine(string(input.text[:min(len(input.text), 180)]), 180)
 			}
-			t.resumeWrites.advance(draft, width)
+			t.resumeWrites.advance(draft, width, height >= 2 && !t.collapseTools)
 		case <-titleDone:
 		// Refresh the tab and status line on the next pass.
 		case <-retryTick:

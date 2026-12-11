@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"gx/internal/agent"
 	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/workspace"
 )
 
 type resumeTape struct {
@@ -64,21 +66,21 @@ func TestResumeOutputPausesInViewer(t *testing.T) {
 	}
 	out.submitted("gx> continue")
 	fmt.Fprint(&out, "gx> continue\r\nassistant> next\r\n")
-	out.advance("", 20)
+	out.advance("", 20, true)
 	if !strings.HasPrefix(tape.data.String(), "\x1b[?2026h") || !strings.HasSuffix(tape.data.String(), "gx> continue\x1b[?2026l") || strings.Contains(tape.data.String(), "assistant>") {
 		t.Fatal("live prompt missing from first history slice")
 	}
 	out.alternateScreen(true)
 	fmt.Fprint(&out, enterTranscriptScreen, "transcript viewer")
 	before := tape.data.String()
-	out.advance("", 20)
+	out.advance("", 20, true)
 	if out.tick() != nil || before != tape.data.String() || !strings.HasSuffix(before, "transcript viewer") {
 		t.Fatal("viewer output was delayed or overwritten")
 	}
 	fmt.Fprint(&out, leaveTranscriptScreen)
 	out.alternateScreen(false)
 	for out.tick() != nil {
-		out.advance("", 20)
+		out.advance("", 20, true)
 	}
 	main := strings.NewReplacer("\x1b[?2026h", "", "\x1b[?2026l", "").Replace(tape.data.String())
 	main = strings.ReplaceAll(main, "gx> continue\r\x1b[K", "")
@@ -101,5 +103,63 @@ func TestResumeOutputFlushPreservesCharacterBoundaries(t *testing.T) {
 	}
 	if tape.brokenUTF8 || tape.largest > resumeSliceBytes || tape.data.String() != history+history {
 		t.Fatal("early flush split or lost text")
+	}
+}
+
+func TestResumeToolProgressReplacesOldPaints(t *testing.T) {
+	var tape resumeTape
+	out := resumeOutput{out: &tape}
+	term := Terminal{Out: &out, resumeWrites: &out, Host: &HostTerminal{Size: func() (int, int) { return 80, 24 }}}
+	history := strings.Repeat("saved row\r\n", 16000)
+	out.begin()
+	fmt.Fprint(&out, history)
+	out.end()
+	defer out.finish()
+	out.submitted("gx> run tests")
+	for i := 0; i < 10000; i++ {
+		term.progress.phase = fmt.Sprintf("Reading record %d", i)
+		term.paintTurnProgress()
+	}
+	if out.live.Len() != 0 || tape.data.Len() != 0 {
+		t.Fatal("temporary progress updates forced scrollback to drain")
+	}
+	out.advance("", 80, true)
+	if !strings.Contains(tape.data.String(), "gx> run tests\r\n• Reading record 9999") {
+		t.Fatal("latest tool progress missing from replay frame")
+	}
+	// A blocked device write holds this lock until the terminal drains.
+	// The agent installs its shell observer before contacting the provider.
+	out.mu.Lock()
+	ready := make(chan workspace.ShellOutputObserver, 1)
+	go func() { ready <- out.newShellOutput() }()
+	var shell workspace.ShellOutputObserver
+	select {
+	case shell = <-ready:
+		out.mu.Unlock()
+	case <-time.After(2 * time.Second):
+		out.mu.Unlock()
+		t.Fatal("turn startup blocked on replay output")
+	}
+	shell.WriteOutput("one", false, []byte("first line\ncheck "))
+	shell.WriteOutput("one", true, []byte("stderr"))
+	shell.WriteOutput("one", false, []byte{0xe7})
+	shell.WriteOutput("one", false, []byte{0x95, 0x8c, '\n'})
+	start := tape.data.Len()
+	out.advance("", 80, true)
+	if !strings.Contains(tape.data.String()[start:], "gx> run tests\r\n● check 界") {
+		t.Fatal("fragmented shell output or stream identity lost")
+	}
+	shell.FinishOutput("one")
+	term.clearProgressLocked()
+	start = tape.data.Len()
+	for out.tick() != nil {
+		out.advance("", 80, true)
+	}
+	if strings.Contains(tape.data.String()[start:], "check 界") || strings.Contains(tape.data.String()[start:], "Reading record") {
+		t.Fatal("finished tool left a stale progress row")
+	}
+	shell.WriteOutput("detached", true, []byte("later"))
+	if out.newShellOutput() != nil || strings.Count(tape.data.String(), "saved row\r\n") != 16000 {
+		t.Fatal("shell progress outlived replay or displaced history")
 	}
 }
