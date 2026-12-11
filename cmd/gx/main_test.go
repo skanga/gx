@@ -170,6 +170,7 @@ func TestAccountCommandsWithDamagedSettings(t *testing.T) {
 		code           int
 		stdout, stderr string
 	}{
+		{[]string{"teams"}, 1, "", "gx teams: run gx login first\n"},
 		{[]string{"login", "invalid"}, 2, "", "usage: " + loginUsage + "\n"},
 		{[]string{"login", "--api-ke"}, 2, "", "gx login: unknown flag --api-ke (did you mean --api-key?)\nusage: " + loginUsage + "\n"},
 		{[]string{"login", "grok", "--api-key"}, 2, "", "gx login: --api-key works only with vercel or google\n"},

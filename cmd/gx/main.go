@@ -708,6 +708,18 @@ func run() error {
 	if !isAsk && !launch.resume && (verb == "login" || verb == "logout") {
 		return loginCommand(command, storage, defaultProvider(*base), newClient)
 	}
+	if !isAsk && !launch.resume && verb == "teams" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err := watchLoginTerminal(ctx, func(ctx context.Context) error {
+			return teamCommand(ctx, storage, newClient("gateway").ConnectionID(), defaultProvider(*base))
+		})
+		if err != nil && !errors.Is(err, errTerminalHangup) {
+			fmt.Fprintln(os.Stderr, "gx teams:", err)
+			return errReported
+		}
+		return err
+	}
 	var connections []profile.ModProvider
 	if storage != "" {
 		var notes []string
@@ -777,57 +789,6 @@ func run() error {
 	}
 
 	client := newClient(*protocol)
-	if verb == "teams" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
-		defer stop()
-		teams, err := gateway.LoadTeams(ctx)
-		if errors.Is(err, gateway.ErrNoVercelLogin) {
-			fmt.Fprintln(os.Stderr, "gx teams: run gx login first")
-			return errReported
-		}
-		if err != nil {
-			return err
-		}
-		idx := teams.Current
-		if len(teams.Teams) > 1 {
-			idx, err = pickLoginTeam(ctx, teams.Teams, idx)
-			if err != nil {
-				return err
-			}
-		}
-		target := newClient("gateway")
-		preferred, err := profile.Model(storage, target.ConnectionID())
-		if err != nil {
-			return err
-		}
-		current, err := profile.SelectedProvider(storage)
-		if err != nil {
-			return err
-		}
-		if current == "" {
-			current = defaultProvider(*base)
-		}
-		team, err := teams.Apply(ctx, teams.Teams[idx].ID, preferred, current == "gateway", nil)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("Selected Vercel team: %s (%s).\n", team.Name, team.Slug)
-		if team.Warning != "" {
-			fmt.Fprintln(os.Stderr, team.Warning)
-			return nil
-		}
-		selection, err := gateway.ActivateVercelTeam(ctx, storage, target.ConnectionID())
-		if err != nil {
-			return err
-		}
-		if selection.PassNotice != "" {
-			fmt.Println(selection.PassNotice)
-		}
-		if switched := providerSwitchNotice(current, "gateway", selection.Model); switched != "" {
-			fmt.Println(switched)
-		}
-		return nil
-	}
 	if verb == "doctor" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

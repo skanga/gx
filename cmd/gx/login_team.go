@@ -13,9 +13,77 @@ import (
 	"github.com/charmbracelet/x/term"
 	"gx/internal/displaywidth"
 	"gx/internal/gateway"
+	"gx/internal/profile"
 )
 
+func teamCommand(ctx context.Context, storage, connectionID, fallback string) error {
+	teams, err := gateway.LoadTeams(ctx)
+	if errors.Is(err, gateway.ErrNoVercelLogin) {
+		return errors.New("run gx login first")
+	}
+	if errors.Is(err, gateway.ErrTeamListUnavailable) {
+		return errors.New("failed to list Vercel teams")
+	}
+	if err != nil {
+		return err
+	}
+	idx := teams.Current
+	if len(teams.Teams) > 1 {
+		idx, err = pickLoginTeam(ctx, teams.Teams, idx)
+		if errors.Is(err, errLoginSelectionCancelled) {
+			return errors.New("no team selected")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	selected := teams.Teams[idx]
+	if selected.Limited {
+		return errors.New("the selected team needs its own sign-in, such as SAML single sign-on; choose it with /login in gx")
+	}
+	if selected.Refused() {
+		return errors.New("selected team could not access AI Gateway")
+	}
+	preferred, err := profile.Model(storage, connectionID)
+	if err != nil {
+		return err
+	}
+	current, err := profile.SelectedProvider(storage)
+	if err != nil {
+		return err
+	}
+	if current == "" {
+		current = fallback
+	}
+	team, err := teams.Apply(ctx, selected.ID, preferred, current == "gateway", nil)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Selected Vercel team: %s (%s).\n", team.Name, team.Slug)
+	if team.Warning != "" {
+		fmt.Fprintln(os.Stderr, team.Warning)
+		return nil
+	}
+	selection, err := team.PrepareActivation(ctx)
+	if err != nil {
+		return err
+	}
+	if err := selection.Save(ctx, storage, connectionID); err != nil {
+		return err
+	}
+	if selection.PassNotice != "" {
+		fmt.Println(selection.PassNotice)
+	}
+	if switched := providerSwitchNotice(current, "gateway", selection.Model); switched != "" {
+		fmt.Println(switched)
+	}
+	return nil
+}
+
 func pickLoginTeam(ctx context.Context, teams []gateway.LoginTeam, selected int) (int, error) {
+	if loginTerminalGone() {
+		return 0, errTerminalHangup
+	}
 	const heading = "\nSelect a Vercel team for AI Gateway:\nModel requests will use the selected team. Gateway access may require billing or API setup.\n"
 	interactive := term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
 	rows := make([]string, len(teams))
@@ -46,6 +114,10 @@ func pickLoginTeam(ctx context.Context, teams []gateway.LoginTeam, selected int)
 	done := make(chan answer, 1)
 	go func() {
 		for {
+			if loginTerminalGone() {
+				done <- answer{err: errTerminalHangup}
+				return
+			}
 			fmt.Printf("Team [%d]: ", selected+1)
 			if !lines.Scan() {
 				if loginTerminalGone() {

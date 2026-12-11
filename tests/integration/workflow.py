@@ -271,6 +271,7 @@ usage_queries = []
 usage_week_started = threading.Event()
 usage_week_release = threading.Event()
 team_step_up = False
+team_catalog_queries = []
 team_list_status = 200
 team_credits_body = b'{"token_pass":{}}'
 team_grant_limited = False
@@ -448,6 +449,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.mcp_reply(200, b'{"data":[{"id":"openai/fixture","owned_by":"openai","pricing":{"fast":{},"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}},{"id":"openai/plain"}]}')
                 return
             if self.headers.get("Authorization") in ("Bearer device-native","Bearer team-grant"):
+                team_catalog_queries.append(self.path.partition("?")[2])
                 if self.path.endswith("?teamId=team_denied"):
                     self.mcp_reply(403, b"{}")
                     return
@@ -13301,12 +13303,39 @@ if sys.platform.startswith("linux"):
     assert (old["team_id"], old["team_slug"]) == ("team_two", "second")
     state.write_text(json.dumps(dict(old, expires_at=1)))
     (state.parent / "api-key").write_text("lower-priority-key")
-    choose = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="unused-environment-key"), flags=("teams",), first_output="  › 2. second".encode())
+    team_catalog_queries.clear()
+    choose = Terminal(extra_env=dict(gateway_env, GX_PROVIDER="removed-provider", AI_GATEWAY_API_KEY="unused-environment-key"), flags=("teams",), first_output="  › 2. second".encode())
     os.write(choose.fd,b"1")
     choose.expect(b"Selected Vercel team: first (first).")
     choose.expect(b"Vercel Token Pass is active.")
     choose.close(finished=True)
     assert json.loads(state.read_text())["team_id"] == "team_one"
+
+    assert sorted(team_catalog_queries) == ["teamId=team_denied", "teamId=team_one", "teamId=team_two"]
+    prior_state, prior_settings = state.read_bytes(), settings.read_bytes()
+    team_step_up = True
+    try:
+        for key, reason in [(b"2", b"the selected team needs its own sign-in"),
+                            (b"3", b"selected team could not access AI Gateway"),
+                            (b"\x1b", b"no team selected")]:
+            picker = Terminal(extra_env=gateway_env, flags=("teams",), first_output="  › 1. first".encode())
+            os.write(picker.fd, key)
+            picker.expect(b"gx teams: " + reason)
+            assert os.waitstatus_to_exitcode(os.waitpid(picker.pid, 0)[1]) == 1
+            assert termios.tcgetattr(picker.fd) == picker.original_mode
+            os.close(picker.fd)
+            assert (state.read_bytes(), settings.read_bytes()) == (prior_state, prior_settings)
+    finally:
+        team_step_up = False
+
+    team_list_status = 503
+    try:
+        listing = Terminal(extra_env=gateway_env, flags=("teams",), first_output=b"gx teams: failed to list Vercel teams")
+        assert os.waitstatus_to_exitcode(os.waitpid(listing.pid, 0)[1]) == 1
+        os.close(listing.fd)
+        assert (state.read_bytes(), settings.read_bytes()) == (prior_state, prior_settings)
+    finally:
+        team_list_status = 200
 
     busy_home = tmp / "teams-busy-profile"
     busy_home.mkdir()

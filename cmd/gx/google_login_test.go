@@ -43,20 +43,21 @@ func TestGoogleDisconnectCLI(t *testing.T) {
 	}
 }
 
-func TestGoogleLoginDetachedTerminal(t *testing.T) {
+func TestAccountCommandsDetachedTerminal(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("uses Linux detached PTY semantics")
 	}
 	const fixture = `import os, pty, subprocess, sys
-master, slave = pty.openpty()
-os.close(master)
-try:
-    p = subprocess.run([sys.argv[1], "-test.run=^TestAskProcess$", "--", "login", "google"],
-                       stdin=slave, capture_output=True, timeout=5)
-finally:
-    os.close(slave)
-if p.returncode != 129 or p.stdout or p.stderr:
-    sys.exit(f"exit={p.returncode} stdout={p.stdout!r} stderr={p.stderr!r}")
+for args in (["login", "google"], ["teams"]):
+    master, slave = pty.openpty()
+    os.close(master)
+    try:
+        p = subprocess.run([sys.argv[1], "-test.run=^TestAskProcess$", "--", *args],
+                           stdin=slave, capture_output=True, timeout=5)
+    finally:
+        os.close(slave)
+    if p.returncode != 129 or p.stdout or p.stderr:
+        sys.exit(f"{args}: exit={p.returncode} stdout={p.stdout!r} stderr={p.stderr!r}")
 `
 	cmd := exec.Command("python3", "-c", fixture, os.Args[0])
 	cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1")
