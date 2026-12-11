@@ -93,6 +93,7 @@ func (t *Terminal) resizeTranscriptLocked(width, height, nextFrameRows int) {
 	if !t.raw || width < 1 || height < 2 || width == t.display.width && height == t.display.height {
 		return
 	}
+	t.frameTrace.Line("resize", "viewport previous_cols=%d previous_rows=%d cols=%d rows=%d", t.display.width, t.display.height, width, height)
 	t.counters.resizes.Add(1)
 	t.repaintTranscriptLocked(width, height, nextFrameRows, nil)
 }

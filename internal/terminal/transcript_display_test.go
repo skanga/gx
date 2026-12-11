@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gx/internal/debugtrace"
 )
 
 func TestViewportUsesOnlyVisibleHistory(t *testing.T) {
@@ -52,5 +54,14 @@ func TestResizeReplaysPlainTranscriptAtNewWidth(t *testing.T) {
 		if !strings.HasSuffix(out.String(), tc.want) {
 			t.Fatalf("width %d: got %q, want suffix %q", tc.width, out.String(), tc.want)
 		}
+	}
+}
+
+func TestFrameTraceReportsShortWrite(t *testing.T) {
+	var log bytes.Buffer
+	term := Terminal{Out: partialTerminalOutput{}, frameTrace: debugtrace.Trace{Out: &log}}
+	term.paintFrame("private draft", 0, 80, 24)
+	if !strings.Contains(log.String(), "accepted_bytes=2 complete=false") || strings.Contains(log.String(), "private draft") {
+		t.Fatalf("unexpected frame trace: %q", log.String())
 	}
 }

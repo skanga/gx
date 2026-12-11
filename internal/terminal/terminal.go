@@ -25,6 +25,7 @@ import (
 
 	"gx/internal/agent"
 	"gx/internal/attachment"
+	"gx/internal/debugtrace"
 	"gx/internal/gateway"
 	"gx/internal/googleauth"
 	"gx/internal/mcp"
@@ -219,6 +220,7 @@ type Terminal struct {
 	compactionFeedback  string
 	escapeHint          string
 	exitDeadline        time.Time
+	frameTrace          debugtrace.Trace
 	frameAbove          int
 	frame               string
 	tail                strings.Builder
@@ -736,7 +738,13 @@ func (t *Terminal) paintFrame(frame string, above, width, height int) {
 		return
 	}
 	t.clearProgressLocked()
-	t.resizeTranscriptLocked(width, height, strings.Count(frame, "\n")+1)
+	rows := strings.Count(frame, "\n") + 1
+	if t.frameTrace.Out != nil {
+		t.frameTrace.Line("frame_plan", "build cols=%d rows=%d resize=%t", width, height, width != t.display.width || height != t.display.height)
+		t.frameTrace.Line("frame_layout", "footer_layout rows=%d cursor_row_offset=%d", rows, above)
+		t.frameTrace.Line("frame_diff", "footer changed=%t previous_bytes=%d next_bytes=%d", t.frame != frame || t.frameAbove != above, len(t.frame), len(frame))
+	}
+	t.resizeTranscriptLocked(width, height, rows)
 	var update strings.Builder
 	sync := syncUpdatesEnabled()
 	if sync {
@@ -756,7 +764,10 @@ func (t *Terminal) paintFrame(frame string, above, width, height int) {
 	update.WriteString("\x1b[?25h")
 	t.frameAbove = above
 	t.frame = frame
-	io.WriteString(t.Out, update.String())
+	n, err := io.WriteString(t.Out, update.String())
+	if t.frameTrace.Out != nil {
+		t.frameTrace.Line("frame_commit", "wire_frame bytes=%d accepted_bytes=%d complete=%t", update.Len(), n, n == update.Len() && err == nil)
+	}
 }
 
 // Called under t.mu with the cursor on the active frame row.
@@ -1825,6 +1836,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}()
 	}
 	if t.raw {
+		t.frameTrace = debugtrace.Open(t.Storage, nil)
+		defer t.frameTrace.Close()
 		dst := t.Out
 		t.resumeWrites = &resumeOutput{out: dst}
 		t.Out = t.resumeWrites

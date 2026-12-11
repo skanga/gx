@@ -8518,6 +8518,30 @@ def check_terminal_tapes():
     assert os.waitstatus_to_exitcode(status) == 1 and not path.exists()
     assert b"\x1b[" not in t.output
 
+    trace_path = tmp / "resize-frame.log"
+    resize_tape = tmp / "resize-frame.fxtape"
+    frame_scopes = {"frame_plan", "frame_layout", "frame_diff", "frame_commit", "resize"}
+    t = Terminal(extra_env={"GX_TRACE_LOG": str(trace_path), "GX_RECORD": str(resize_tape),
+                            "GX_TRACE_SCOPES": ",".join(sorted(frame_scopes))})
+    secret = b"trace_secret_prompt_token_6179"
+    os.write(t.fd, secret)
+    t.expect(b"gx> " + secret)
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 72, 0, 0))
+    t.expect(b"gx> " + secret)
+    os.write(t.fd, b"\x15")
+    t.close()
+    trace = trace_path.read_bytes()
+    assert secret not in trace and b"gx>" not in trace
+    assert not re.search(rb"\b(row_text|row_preview|terminal_row|full_row)=", trace)
+    assert {scope.decode() for scope in re.findall(rb"^\d+ \[(\w+)\]", trace, re.M)} == frame_scopes
+    assert b"[frame_layout] footer_layout" in trace and b"cols=72 rows=24" in trace
+    commits = re.findall(rb"\[frame_commit\] wire_frame bytes=(\d+) accepted_bytes=(\d+) complete=true", trace)
+    assert commits and all(size == accepted and int(size) > 0 for size, accepted in commits)
+    visible_frames = [data for kind, data in read_terminal_tape(resize_tape)
+                      if kind == 1 and data.startswith(b"\x1b[?2026h\x1b[?25l")]
+    assert [int(size) for size, _ in commits] == [len(frame) for frame in visible_frames]
+    assert any(secret in frame for frame in visible_frames)
+
     fifo = tmp / "tape-fifo"
     os.mkfifo(fifo)
     t = Terminal(extra_env={"GX_RECORD": str(fifo)})

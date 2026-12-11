@@ -37,6 +37,8 @@ The interactive terminal redraws the prompt in a single write and restores the c
 
 Set `GX_RECORD=/path/to/session.fxtape` to capture the interactive terminal, or `GX_DEBUG_RECORD=1` to create a private tape under `$GX_HOME/recordings/`. The tape includes visible terminal content and resizes across session switches. `GX_RECORD_INPUT=1` also records raw keystrokes, including hidden input. Run `gx replay session.fxtape` to see its final screen. Add `--frames` to see each update, `--json` for frame metadata, or `--frames-dir DIR` to export per-frame grids and cursor positions. `--golden PATH` saves the final grid. The reader also accepts fx recordings.
 
+To investigate a prompt redraw, set `GX_TRACE_LOG=/path/to/trace.log` and `GX_TRACE_SCOPES=resize,frame_plan,frame_layout,frame_diff,frame_commit`. These scopes report viewport dimensions, footer layout, whether the prompt changed, and how many bytes the output writer accepted. Prompt and transcript text stay out of these records.
+
 Set `GX_DEBUG_REVIEW_RECORD=1` to save permission reviewer requests and answers under `$GX_HOME/review-records/`. Each JSONL entry includes the exact request body and may contain private workspace content. Recording is off by default. To diagnose missing records, set `GX_TRACE_STDERR=1` and `GX_TRACE_SCOPES=review_record`. If a record cannot be saved, gx reports the call ID, attempt, and filesystem error and continues the review.
 
 For a local OpenAI-compatible server, supply its API base URL and the name of a model it serves. For example, with a tool-capable model installed in Ollama:
