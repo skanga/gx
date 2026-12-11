@@ -99,3 +99,93 @@ func (t *InspectTurn) finishLegacyStep(s *InspectStep) {
 	t.Execution.Steps = append(t.Execution.Steps, *s)
 	*s = InspectStep{}
 }
+
+// Legacy event files store a tool result as one typed record. Fields such as
+// inline_output used by recovered checkpoints are absent from that format.
+func normalizeLegacyToolResult(raw json.RawMessage) (json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	if !jsonwire.Valid(raw) || !jsonwire.ValidWithinDepth(string(raw), 256) || json.Unmarshal(raw, &fields) != nil {
+		return nil, false
+	}
+	for _, name := range []string{"call_id", "tool_name", "artifact_ref", "status", "stored_bytes", "completeness"} {
+		if fields[name] == nil {
+			return nil, false
+		}
+	}
+	var native, review bool
+	for key, v := range fields {
+		isNull := string(v) == "null"
+		switch key {
+		case "call_id", "tool_name", "artifact_ref", "tool_image_handle", "command_replay_ref":
+			if isNull && (key == "tool_image_handle" || key == "command_replay_ref") {
+				continue
+			}
+			var id string
+			if json.Unmarshal(v, &id) != nil || !validConversationIdentity(id) {
+				return nil, false
+			}
+		case "status", "completeness":
+			names := []string{"success", "failure"}
+			if key == "completeness" {
+				names = []string{"complete", "partial", "unknown"}
+			}
+			name, ok := legacyEnumName(v, names...)
+			if !ok {
+				return nil, false
+			}
+			fields[key], _ = json.Marshal(name)
+		case "stored_bytes", "output_bytes", "command_replay_bytes":
+			if isNull && key != "stored_bytes" {
+				continue
+			}
+			n, err := legacyInteger(v, true)
+			if err != nil {
+				return nil, false
+			}
+			fields[key], _ = json.Marshal(n)
+		case "created_at_ms":
+			n, err := legacyTimestamp(v)
+			if err != nil || n < 0 {
+				return nil, false
+			}
+			fields[key], _ = json.Marshal(n)
+		case "preview":
+			var preview string
+			if !isNull && (json.Unmarshal(v, &preview) != nil || len(preview) > 4096) {
+				return nil, false
+			}
+		case "provider_native", "review_feedback":
+			var flag bool
+			if isNull || json.Unmarshal(v, &flag) != nil {
+				return nil, false
+			}
+			if key == "provider_native" {
+				native = flag
+			} else {
+				review = flag
+			}
+		case "permission_feedback":
+			var notes []*string
+			if json.Unmarshal(v, &notes) != nil || notes == nil {
+				return nil, false
+			}
+			for _, note := range notes {
+				if note == nil || len(*note) > 64<<20 {
+					return nil, false
+				}
+			}
+		case "committed_file_presentation", "command_process_presentation", "terminal_action_presentation":
+			if !isNull && v[0] != '{' {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+	}
+	present := func(key string) bool { v := fields[key]; return v != nil && string(v) != "null" }
+	if present("command_replay_ref") != present("command_replay_bytes") || review && (native || string(fields["status"]) != `"failure"`) {
+		return nil, false
+	}
+	data, err := json.Marshal(fields)
+	return data, err == nil
+}

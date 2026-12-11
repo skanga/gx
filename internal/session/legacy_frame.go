@@ -84,7 +84,13 @@ func decodeLegacyFrame(line []byte, number int, ordered bool) (legacyFrame, erro
 		if !ok {
 			return fail("is not a valid event")
 		}
-	case "tool_result", "context_checkpoint":
+	case "tool_result":
+		var ok bool
+		frame.data, ok = normalizeLegacyToolResult(frame.data)
+		if !ok {
+			return fail("is not a valid event")
+		}
+	case "context_checkpoint":
 	default:
 		return fail("is not a valid event")
 	}

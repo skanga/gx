@@ -60,7 +60,10 @@ func TestResumeLegacyToolBatch(t *testing.T) {
 		if call == "left" {
 			data["tool_image_handle"] = imageHandle
 			data["command_replay_ref"] = replayHandle
-			data["completeness"] = "partial"
+			data["command_replay_bytes"] = fmt.Sprint(replay.Len())
+			data["completeness"] = 1
+			data["status"] = "00"
+			data["stored_bytes"] = fmt.Sprint(len(body))
 		}
 		event("tool_result", data)
 	}
@@ -137,7 +140,7 @@ func TestResumeLegacyToolBatch(t *testing.T) {
 	d, err := Inspect(root, repo, id, 0)
 	requireOK(t, err)
 	results := d.History[0].Execution.Steps[0].Results
-	if len(results) != 2 || results[0].ID != "right" || results[1].ID != "left" || results[0].Output != "body" || !results[1].Truncated {
+	if len(results) != 2 || results[0].ID != "right" || results[1].ID != "left" || results[0].Output != "body" || !results[1].Truncated || results[1].Output != msgs[3].Content {
 		t.Fatalf("inspected results: %+v", results)
 	}
 }
@@ -156,6 +159,20 @@ func TestLegacyDamagedResultBody(t *testing.T) {
 		requireOK(t, err)
 		if op.Legacy.HasBody || !strings.Contains(msg.Content, "could not be restored") {
 			t.Fatalf("damaged sidecar used: %+v", msg)
+		}
+	}
+}
+
+func TestLegacyResultFrameRefusesMalformedResults(t *testing.T) {
+	const required = `"call_id":"c","tool_name":"shell","artifact_ref":"saved.txt","status":"success","stored_bytes":0,"completeness":"complete"`
+	for _, field := range []string{
+		`"command_replay_ref":"log"`, `"command_replay_bytes":0`, `"inline_output":"overridden"`,
+		`"permission_feedback":[null]`, `"review_feedback":true`, `"provider_native":null`,
+		`"preview":"` + strings.Repeat("é", 2049) + `"`, `"output_bytes":-1`,
+	} {
+		line := fmt.Sprintf(`{"seq":3,"timestamp_ms":0,"event":{"tool_result":{%s,%s}}}`, required, field)
+		if _, err := decodeLegacyFrame([]byte(line), 3, true); err == nil || err.Error() != "events.jsonl line 3 is not a valid event" {
+			t.Errorf("field %.80s: %v", field, err)
 		}
 	}
 }

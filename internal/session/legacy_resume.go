@@ -345,7 +345,11 @@ func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, 
 					return err
 				}
 			}
-			if err := emit(frame.stamp, kind, data); err != nil {
+			emitKind := kind
+			if kind == "tool_result" {
+				emitKind = "legacy_journal_result"
+			}
+			if err := emit(frame.stamp, emitKind, data); err != nil {
 				return err
 			}
 			coverage.observe(kind, data)
@@ -387,6 +391,10 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 		reply = nil
 	}
 	err := read(func(stamp int64, kind string, data json.RawMessage) error {
+		journalResult := kind == "legacy_journal_result"
+		if journalResult {
+			kind = "tool_result"
+		}
 		stopped := kind == "fx_interrupted"
 		fxPieceEnd := kind == "fx_interruption_piece"
 		openBatch := kind == "legacy_end_of_log" && len(step.Calls) > 1
@@ -706,6 +714,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			if err != nil {
 				return err
 			}
+			op.Legacy.ShowPreviewHandle = journalResult && result.Truncated
 			msg.ReviewFeedback = extra.Review
 			if kind == "legacy_archived_result" {
 				if body != nil {

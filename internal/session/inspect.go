@@ -489,7 +489,11 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 					if op.Legacy != nil {
 						turn.Execution.Files = append(turn.Execution.Files, op.Legacy.Files...)
 						step.Calls[len(step.Calls)-1].ProviderResult = op.Legacy.ProviderResult
-						step.Results = append(step.Results, op.Legacy.InspectResult)
+						result := op.Legacy.InspectResult
+						if op.Legacy.ShowPreviewHandle {
+							result.Output = op.modelOutput()
+						}
+						step.Results = append(step.Results, result)
 						continue
 					}
 					if !hasSavedFiles {
