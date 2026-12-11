@@ -170,6 +170,9 @@ func NewMemorySession(repo string) (*Session, error) {
 }
 
 type Session struct {
+	titleCancel        context.CancelFunc
+	titleDone          <-chan struct{}
+	closing            bool
 	titleGeneration    TitleGeneration     // Last attempt during this open session.
 	memoryChildren     map[string]*Session // Child histories that have no disk snapshot.
 	imageWindow        ImageWindow
@@ -1109,6 +1112,14 @@ func (s *Session) RecordCacheUsage(usage *model.Usage) error {
 }
 
 func (s *Session) Close() error {
+	s.mu.Lock()
+	s.closing = true
+	cancel, done := s.titleCancel, s.titleDone
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
 	s.PromptCache.Close()
 	s.mu.Lock()
 	defer s.mu.Unlock()

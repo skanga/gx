@@ -173,3 +173,68 @@ func TestConfiguredSessionTitle(t *testing.T) {
 		})
 	}
 }
+
+func TestInteractiveTitleBelongsToOpenSession(t *testing.T) {
+	for _, end := range []string{"close", "rename"} {
+		t.Run(end, func(t *testing.T) {
+			a, _ := newTestAgent(t, "auto")
+			a.HookSurface = "interactive"
+			started, release := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			client := &provider.Client{Model: "main", Connection: &profile.ModProvider{Name: "local", Protocol: "openai-chat-completions", BaseURL: "http://localhost/v1", TitleModel: "title"}}
+			client.HTTP = &http.Client{Transport: visionTransport(func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				close(started)
+				select {
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				case <-release:
+					return chatReply("Generated title", nil), nil
+				}
+			})}
+			a.Provider = client
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if finish := a.startTitle(ctx, "First prompt", false); finish != nil {
+				t.Fatal("interactive turn owns the title task")
+			}
+			select {
+			case <-started:
+			case <-time.After(3 * time.Second):
+				t.Fatal("title request did not start")
+			}
+			cancel()
+			client.BaseURL = "http://changed.invalid"
+			if end == "close" {
+				if err := a.Session.Close(); err != nil {
+					t.Fatal(err)
+				}
+				got := a.Session.TitleReport(true)
+				if got.Generation.Reason != "cancelled" || got.Title != "" {
+					t.Fatal(got)
+				}
+			} else {
+				if _, _, err := a.Session.Rename("Manual title"); err != nil {
+					t.Fatal(err)
+				}
+				close(release)
+				for deadline := time.Now().Add(3 * time.Second); ; {
+					got := a.Session.TitleReport(true)
+					if got.Generation.Status != "running" {
+						if got.Generation.Reason != "user_title_present" || got.Title != "Manual title" {
+							t.Fatal(got)
+						}
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("title task did not finish")
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}
+			if calls.Load() != 1 {
+				t.Fatal(calls.Load())
+			}
+		})
+	}
+}

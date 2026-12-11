@@ -224,6 +224,7 @@ gateway_attempts = []
 termination_requests = []
 other_requests, other_replies, other_choices = [], [], []
 title_trace_refused = threading.Event()
+late_title_started, late_title_release = threading.Event(), threading.Event()
 credit_turns = []
 signin_refreshes = []
 signin_requests = []
@@ -948,6 +949,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             return
         # Return an unusable title in workflows that assert the derived session title.
         if "Generate a short title for a conversation" in json.dumps(request) and not request.get("tools"):
+            if "Hold the generated title until the reply finishes." in json.dumps(request):
+                late_title_started.set()
+                assert late_title_release.wait(10)
+                self.mcp_reply(200,b'data: {"type":"text-delta","delta":"Late interactive title"}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n',"text/event-stream")
+                return
             self.mcp_reply(403,b"")
             if "Read the fixture for the title trace." in json.dumps(request):
                 title_trace_refused.set()
@@ -10843,6 +10849,23 @@ def check_title_trace():
     assert (generation["status"],generation["reason"],generation["detail"])==("failed","provider_failure","forbidden"),generation
     assert failure["reason"]==generation["reason"] and failure["detail"]=="forbidden"
     t.close()
+    t=Terminal(model="native-model",extra_env=env,second_http=True)
+    other_replies.append([{"type":"text-delta","delta":"Finished before title."},{"type":"finish","finishReason":{"unified":"stop"}}])
+    try:
+        t.send(b"Hold the generated title until the reply finishes.")
+        t.expect(b"Finished before title.")
+        assert late_title_started.wait(5)
+        running,=[r for r in snapshot() if r["type"]=="session_title"]
+        assert running["generation"]["status"]=="running"
+        late_title_release.set()
+        t.expect(b"gx / Late interactive title\x1b\\")
+        saved,=state.glob("sessions/*/"+running["generation"]["session"]+".json")
+        t.wait_for(lambda: json.loads(saved.read_text()).get("Title")=="Late interactive title","late title installation")
+        installed,=[r for r in snapshot() if r["type"]=="session_title"]
+        assert installed["generation"]["status"]=="installed" and installed["title"]=="Late interactive title"
+    finally:
+        late_title_release.set()
+        t.close()
     del other_requests[start:], other_choices[start:]
 
 check_title_trace()

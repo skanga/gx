@@ -6,6 +6,16 @@ import (
 	"gx/internal/model"
 )
 
+// TitleConnection freezes the connection settings used by a background title
+// request. The interactive provider can be reconfigured while it runs.
+func (c *Client) TitleConnection() *Client {
+	title := &Client{Protocol: c.Protocol, BaseURL: c.BaseURL, Model: c.TurnModel(), AuthPath: c.AuthPath, APIKey: c.APIKey,
+		HTTP: c.HTTP, Connection: c.Connection, GoogleCredentialSource: c.GoogleCredentialSource, Routing: c.Routing, issuer: c.issuer}
+	title.capabilityCatalog.Store(c.capabilityCatalog.Load())
+	title.noTokenPass.Store(c.noTokenPass.Load())
+	return title
+}
+
 // TitleModel selects the built-in side model or the one declared by a connection.
 func (c *Client) TitleModel() string {
 	if c.Connection != nil {

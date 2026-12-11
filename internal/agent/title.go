@@ -52,9 +52,21 @@ func (a *Agent) startTitle(ctx context.Context, prompt string, hasImages bool) f
 		}
 	}
 	s := a.Session
-	titleCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	background := a.HookSurface == "interactive" && a.parentAgent == nil
+	owner := ctx
+	if background {
+		// Turn-scoped stream callbacks and cancellation end with the main reply.
+		owner = context.Background()
+		if client, ok := p.(*provider.Client); ok {
+			p = client.TitleConnection()
+		}
+	}
+	titleCtx, cancel := context.WithTimeout(owner, 15*time.Second)
 	done := make(chan struct{})
-	s.BeginTitleGeneration(name)
+	if !s.BeginTitleGeneration(name, cancel, done) {
+		cancel()
+		return nil
+	}
 	go func() {
 		defer close(done)
 		defer cancel()
@@ -62,6 +74,9 @@ func (a *Agent) startTitle(ctx context.Context, prompt string, hasImages bool) f
 		reason, detail := titleFailure(err, titleCtx.Err())
 		s.FinishTitleGeneration(raw, reason, detail)
 	}()
+	if background {
+		return nil
+	}
 	return func() {
 		// ACP sends the session metadata after the turn. Give a pending title
 		// the same short grace as fx, unless the editor already cancelled.

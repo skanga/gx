@@ -2937,8 +2937,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			default:
 			}
 		}
+		var titleDone <-chan struct{}
 		if t.raw {
-			if title := observed.CurrentTitle(); title != lastTitle {
+			title, pending := observed.TitleAndPendingGeneration()
+			titleDone = pending
+			if title != lastTitle {
 				lastTitle = title
 				tab.base = tabBase(title, fallbackTab)
 				if renamer != nil && t.rexSessionRename {
@@ -3332,6 +3335,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					redraw()
 				}
 			}
+		case <-titleDone:
+		// Refresh the tab and status line on the next pass.
 		case <-retryTick:
 			t.Agent.MCP.RetryHTTP(turns, httpChanged)
 			redraw()

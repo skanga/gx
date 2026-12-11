@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -69,10 +70,15 @@ func (s *Session) TitleReport(enabled bool) TitleReport {
 	return TitleReport{Setting: enabled, Title: s.state.Title, Generation: g}
 }
 
-func (s *Session) BeginTitleGeneration(model string) {
+func (s *Session) BeginTitleGeneration(model string, cancel context.CancelFunc, done <-chan struct{}) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closing || s.titleGeneration.Status != "" {
+		return false
+	}
+	s.titleCancel, s.titleDone = cancel, done
 	s.titleGeneration = TitleGeneration{Status: "running", Session: s.id, Model: model, started: time.Now()}
+	return true
 }
 
 // FinishTitleGeneration records only a classified failure. Provider response
@@ -80,6 +86,7 @@ func (s *Session) BeginTitleGeneration(model string) {
 func (s *Session) FinishTitleGeneration(raw, reason, detail string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.titleCancel, s.titleDone = nil, nil
 	g := &s.titleGeneration
 	ms := time.Since(g.started).Milliseconds()
 	g.ElapsedMS = &ms
@@ -93,6 +100,8 @@ func (s *Session) FinishTitleGeneration(raw, reason, detail string) {
 		g.Status, g.Reason = "failed", "empty_content"
 	case title == "":
 		g.Status, g.Reason = "failed", "unsanitizable"
+	case s.closing:
+		g.Status, g.Reason = "dropped", "no_active_session"
 	case s.state.Title != "":
 		g.Status, g.Reason = "dropped", "user_title_present"
 	default:
@@ -144,9 +153,16 @@ func (s *Session) saveTitle(title string) error {
 
 // CurrentTitle returns a pinned or derived chat title once one is available.
 func (s *Session) CurrentTitle() string {
+	title, _ := s.TitleAndPendingGeneration()
+	return title
+}
+
+// TitleAndPendingGeneration lets an idle terminal wake when the current title
+// request finishes. Read both under one lock to avoid missing its completion.
+func (s *Session) TitleAndPendingGeneration() (string, <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state.currentTitle()
+	return s.state.currentTitle(), s.titleDone
 }
 
 // DisplayMetadata reads the title and its saved timestamp from one snapshot.
