@@ -13,11 +13,8 @@ func Try(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err = TryExclusive(f); err != nil {
 		f.Close()
-		if err == syscall.EWOULDBLOCK {
-			return nil, ErrBusy
-		}
 		return nil, err
 	}
 	return f, nil
@@ -56,7 +53,13 @@ func Held(path string) (bool, error) {
 
 // TryShared pins an already opened file until the caller closes it.
 func TryShared(f *os.File) error {
-	err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	return tryLock(f, syscall.LOCK_SH)
+}
+
+func TryExclusive(f *os.File) error { return tryLock(f, syscall.LOCK_EX) }
+
+func tryLock(f *os.File, mode int) error {
+	err := syscall.Flock(int(f.Fd()), mode|syscall.LOCK_NB)
 	if err == syscall.EWOULDBLOCK {
 		return ErrBusy
 	}

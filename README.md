@@ -73,7 +73,7 @@ For shell commands, gx keeps the exit status and shows the beginning and end of 
 
 To cap model requests per turn, run `gx config set max_agent_steps 5`, set `max_agent_steps` in the project settings, or use `GX_MAX_AGENT_STEPS` for one launch. The environment overrides the profile, which overrides the project. The default is zero (unlimited). gx finishes the last permitted batch of tool calls and saves the results for a follow-up prompt.
 
-Up and Down recall recent interactive input from the current repository across launches. Run `gx config set prompt_history.enabled false` to disable recall and history recording on the next launch. `gx config unset prompt_history.enabled` restores the default. Session transcripts are stored separately and remain available for resume.
+Up and Down recall the last 100 interactive inputs from the launch directory across sessions. gx reads and writes the fx-compatible `history.jsonl` in its profile and can still recall older gx history saved for that directory. Run `gx config set prompt_history.enabled false` to disable recall and history recording on the next launch. `gx config unset prompt_history.enabled` restores the default. Session transcripts are stored separately and remain available for resume.
 
 With `gx` on your PATH, run `gx completion --help` for the Bash, Zsh and Fish setup commands. Tab completes gx commands, flags and fixed values such as provider names.
 

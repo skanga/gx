@@ -29,7 +29,7 @@ func Try(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tryBrowserLock(f, false); err != nil {
+	if err := TryExclusive(f); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -67,3 +67,5 @@ func SyncDir(path string) error {
 	defer dir.Close()
 	return dir.Sync()
 }
+
+func TryExclusive(f *os.File) error { return tryBrowserLock(f, false) }

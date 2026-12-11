@@ -2053,11 +2053,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	if err != nil {
 		t.print("Prompt history disabled: " + err.Error() + "\n")
 	}
+	historyLoaded := false
 	loadHistory := func() {
-		rows, err := profile.RecentPrompts(t.Storage, t.Repo)
+		rows, err := profile.RecentPrompts(t.Storage, t.launchDirectory())
 		if err != nil {
 			t.print("Could not load prompt history: " + err.Error() + "\n")
 		} else {
+			historyLoaded = true
 			for _, row := range rows {
 				input.remember(row)
 			}
@@ -2100,7 +2102,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	rememberInput := func(line string) {
 		if historyEnabled {
 			input.remember(line)
-			if err := profile.RememberPrompt(t.Storage, t.Repo, line); err != nil {
+			if err := profile.RememberPrompt(t.Storage, t.launchDirectory(), line); err != nil {
 				t.print("Could not save prompt history: " + err.Error() + "\n")
 			}
 		} else {
@@ -5023,11 +5025,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								return err
 							}
 							historyEnabled = v
-							input.history = nil
-							input.historyImageBytes = 0
-							input.index = 0
-							input.draft = draftSnapshot{}
-							if v {
+							if v && !historyLoaded {
 								loadHistory()
 							}
 							return nil

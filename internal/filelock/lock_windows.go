@@ -22,7 +22,7 @@ func Try(path string) (*os.File, error) {
 		return nil, err
 	}
 	f := os.NewFile(uintptr(h), path)
-	if err := tryLock(f, windows.LOCKFILE_EXCLUSIVE_LOCK); err != nil {
+	if err := TryExclusive(f); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -57,3 +57,5 @@ func tryLock(f *os.File, flags uint32) error {
 	}
 	return err
 }
+
+func TryExclusive(f *os.File) error { return tryLock(f, windows.LOCKFILE_EXCLUSIVE_LOCK) }
