@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"strings"
 
@@ -63,18 +64,23 @@ parse:
 	}
 	paths, err := profile.SavedDirectories(storage, primary)
 	if errors.Is(err, profile.ErrInvalidDirectories) {
-		fmt.Fprintln(os.Stderr, "gx: config user:", err)
+		fmt.Fprintln(os.Stderr, "gx: config user: invalid_additional_directories; key=additional_directories;", err)
 		err = nil
 	}
-	before := len(paths)
+	launch, _ := (profile.DirectoryLaunch{}).Canonical(primary)
+	before, rowsErr := launch.Rows(paths)
+	if err == nil {
+		err = rowsErr
+	}
 	changed := false
 	if err == nil && action != "list" {
-		paths, changed, err = profile.ChangeDirectories(storage, primary, action, path)
+		paths, changed, err = launch.Change(storage, primary, action, path)
 	}
-	runtimeChanged := changed && (action != "clear" || before > 0)
+
 	if err != nil {
 		if !asJSON {
-			return fmt.Errorf("workspace: %w", err)
+			fmt.Fprintln(os.Stderr, "gx workspace:", err)
+			return errors.Join(errReported, err)
 		}
 		code := "WorkspaceSettingsError"
 		var e *profile.DirectoryError
@@ -86,10 +92,11 @@ parse:
 		}
 		return errReported
 	}
-	rows, err := (profile.DirectoryLaunch{}).Rows(paths)
+	rows, err := launch.Rows(paths)
 	if err != nil {
 		return err
 	}
+	runtimeChanged := !slices.Equal(before, rows)
 	if asJSON {
 		result := map[string]any{"kind": "workspace", "action": action, "changed": changed, "primary_directory": primary, "limit": profile.DirectoryLimit, "saved_suppressed": false, "additional_directories": rows}
 		if action != "list" {
@@ -102,10 +109,12 @@ parse:
 		}
 		return json.NewEncoder(out).Encode(result)
 	}
+
 	fmt.Fprintf(out, "[workspace] primary=%s\n[workspace] saved_suppressed=false limit=%d\n", tableText(primary), profile.DirectoryLimit)
 	if action != "list" {
 		fmt.Fprintf(out, "[workspace] %s saved_changed=%t runtime_changed=%t launch_flag_can_restore=false\n", strings.TrimSpace(action+" "+tableText(path)), changed, runtimeChanged)
 	}
+
 	if len(rows) == 0 {
 		_, err = fmt.Fprintln(out, "[workspace] additional directories: (none)")
 		return err

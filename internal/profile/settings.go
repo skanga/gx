@@ -735,6 +735,13 @@ func editSettings(root string, keys []string, create bool, edit func(map[string]
 	if err != nil || !changed {
 		return false, err
 	}
+	if len(node) == 0 && len(keys) == 2 && keys[0] == "workspaces" {
+		workspaces := obj["workspaces"].(map[string]any)
+		delete(workspaces, WorkspaceKey(workspaces, keys[1]))
+		if len(workspaces) == 0 {
+			delete(obj, "workspaces")
+		}
+	}
 	data, err := encodeSettings(original, obj)
 	if err != nil {
 		return false, err

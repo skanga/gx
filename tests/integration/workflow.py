@@ -8964,6 +8964,8 @@ os.write(t.fd, b"\x15")
 t.send(b"/workspace list")
 t.expect(b"saved=false command_line=true available=true active=true")
 t.send(b"/workspace remove ../launch project")
+t.expect(b"path is invalid")
+t.send(("/workspace remove " + str(launch_dir)).encode())
 t.expect(b"saved_changed=false runtime_changed=true launch_flag_can_restore=true")
 t.send(b"List the remaining directories.")
 t.expect(b"Session continued.")
@@ -9009,7 +9011,7 @@ for args in [("--add-dir=",), ("--no-additional-dirs=false",), ("--add-dir", "")
 extra.rename(repo.parent / "moved")
 assert not workspace_cmd()["additional_directories"][0]["active"]
 assert workspace_cmd("remove", str(extra))["changed"]
-assert workspace_cmd("remove", str(extra), code=1)["code"] == "InvalidPath"
+assert workspace_cmd("remove", str(extra), code=1)["code"] == "UnknownAdditionalDirectory"
 assert not workspace_cmd("clear")["changed"]
 for i in range(16):
     (extra.parent / str(i)).mkdir()
@@ -9026,6 +9028,17 @@ directory_failure(["--no-additional-dirs", "--add-dir", "../moved", "ask", "--js
 assert workspace_cmd("clear")["additional_directories"] == []
 settings_path = Path(env["GX_HOME"]) / "settings.json"
 settings = json.loads(settings_path.read_text())
+scope = settings.setdefault("workspaces", {}).setdefault(str(repo), {})
+scope["additional_directories"] = [str(launch_alias), str(launch_dir)]
+settings_path.write_text(json.dumps(settings))
+assert workspace_cmd()["additional_directories"] == [
+    dict(path=str(launch_dir), saved=True, command_line=False, available=True, active=True)
+]
+normalized = workspace_cmd("add", str(launch_dir))
+assert normalized["saved_changed"] and not normalized["runtime_changed"]
+on_disk = json.loads(settings_path.read_text())["workspaces"][str(repo)]
+assert on_disk["additional_directories"] == [str(launch_dir)]
+assert not workspace_cmd("remove", str(launch_alias))["additional_directories"]
 expected_settings = dict(settings["workspaces"][str(repo)], effort="low")
 expected_settings.pop("additional_directories", None)
 settings["workspaces"][str(repo)].update(additional_directories="broken", effort="low")
