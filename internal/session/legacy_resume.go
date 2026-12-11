@@ -385,7 +385,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			reply = &model.Message{Role: "assistant"}
 		}
 		for _, c := range step.Calls {
-			reply.Calls = append(reply.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
+			reply.Calls = append(reply.Calls, c.modelCall())
 		}
 		messages = append(messages, *reply)
 		reply = nil
@@ -815,7 +815,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 					return ErrInvalidSessionFormat
 				}
 				c := step.Calls[0]
-				call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
+				call := c.modelCall()
 				op, result, err := s.importInterruptedTool(artifacts, call, end.Replay)
 				if err != nil {
 					return err

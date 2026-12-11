@@ -363,7 +363,7 @@ func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []mode
 			reply = &model.Message{Role: "assistant"}
 		}
 		for _, c := range step.Calls {
-			reply.Calls = append(reply.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
+			reply.Calls = append(reply.Calls, c.modelCall())
 		}
 		messages = append(messages, *reply)
 		reply = nil
@@ -408,7 +408,7 @@ func appendFXRunningMessages(state *snapshot, messages []model.Message, running 
 		batch.Content = *running.Assistant
 	}
 	for _, c := range running.Calls {
-		batch.Calls = append(batch.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
+		batch.Calls = append(batch.Calls, c.modelCall())
 	}
 	if len(batch.Calls) > 0 {
 		messages = append(messages, batch)
@@ -421,7 +421,7 @@ func appendFXRunningMessages(state *snapshot, messages []model.Message, running 
 
 func appendFXUncertainResult(state *snapshot, messages []model.Message, c InspectCall, wasRunning bool) []model.Message {
 	result := fxUnfinishedResult(c)
-	call := model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
+	call := c.modelCall()
 	state.Operations = append(state.Operations, Operation{Call: call, Status: "uncertain", Result: result.Output, Legacy: &legacyToolResult{RunningAtInterruption: wasRunning, InspectResult: result, ProviderResult: c.ProviderResult}})
 	return append(messages, model.Message{Role: "tool", ToolCallID: c.ID, Content: result.Output, ToolFailed: true})
 }

@@ -60,7 +60,7 @@ func legacyInlineHandle(id, name, body string) string {
 }
 
 func importLegacyResult(artifacts fxArtifacts, c InspectCall, r InspectResult, order int, replay string, body *string) (Operation, model.Message, error) {
-	op := Operation{Call: model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments}, Status: "completed", Legacy: &legacyToolResult{InspectResult: r, Order: order, Replay: replay, ProviderResult: c.ProviderResult}}
+	op := Operation{Call: c.modelCall(), Status: "completed", Legacy: &legacyToolResult{InspectResult: r, Order: order, Replay: replay, ProviderResult: c.ProviderResult}}
 	msg := model.Message{Role: "tool", ToolCallID: c.ID, ToolFailed: r.Status == "failure", Content: r.Output}
 	if msg.ToolFailed {
 		op.Status = "error"

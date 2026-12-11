@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"gx/internal/jsonwire"
+	"gx/internal/model"
 )
 
 type legacyToolCall struct {
@@ -16,6 +17,10 @@ type legacyToolCall struct {
 	ProviderResult *string `json:"provider_result"`
 	FinalIdentity  *string `json:"final_identity"`
 	Provenance     *string `json:"provenance"`
+}
+
+func (c InspectCall) modelCall() model.Call {
+	return model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments, ProviderExecuted: c.providerExecuted}
 }
 
 func (s *InspectStep) addLegacyCall(data json.RawMessage) bool {
@@ -32,7 +37,7 @@ func (s *InspectStep) addLegacyCall(data json.RawMessage) bool {
 		saved.Args = "{}"
 	}
 	provider, _ := json.Marshal(saved.ProviderResult)
-	s.Calls = append(s.Calls, InspectCall{ID: saved.ID, Name: saved.Name, Arguments: saved.Args, ProviderResult: provider})
+	s.Calls = append(s.Calls, InspectCall{ID: saved.ID, Name: saved.Name, Arguments: saved.Args, ProviderResult: provider, providerExecuted: saved.Provenance != nil && *saved.Provenance == "provider_executed"})
 	return true
 }
 

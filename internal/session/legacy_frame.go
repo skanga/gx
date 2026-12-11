@@ -75,7 +75,9 @@ func decodeLegacyFrame(line []byte, number int, ordered bool) (legacyFrame, erro
 			return fail("is not a valid event")
 		}
 	case "tool_call":
-		if !validLegacyToolCall(frame.data) {
+		var ok bool
+		frame.data, ok = normalizeLegacyToolCall(frame.data)
+		if !ok {
 			return fail("is not a valid event")
 		}
 	case "interrupted", "turn_completed":
@@ -280,19 +282,37 @@ func legacyImagePathLimit() int {
 	}
 }
 
-func validLegacyToolCall(data json.RawMessage) bool {
-	// These enum fields default only when absent. An explicit null is invalid.
-	integrity, identity, provenance := "valid", "valid", "fx_local"
-	call := legacyToolCall{Integrity: &integrity, FinalIdentity: &identity, Provenance: &provenance}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if !jsonwire.Valid(data) || decoder.Decode(&call) != nil || call.Integrity == nil || call.FinalIdentity == nil || call.Provenance == nil {
-		return false
+func normalizeLegacyToolCall(raw json.RawMessage) (json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	if !jsonwire.Valid(raw) || !jsonwire.ValidWithinDepth(string(raw), 256) || json.Unmarshal(raw, &fields) != nil {
+		return nil, false
 	}
-	return validConversationIdentity(call.ID) && validConversationIdentity(call.Name) &&
+	for key, value := range fields {
+		var tags []string
+		switch key {
+		case "argument_integrity":
+			tags = []string{"valid", "malformed_json", "non_object_json"}
+		case "final_identity":
+			tags = []string{"valid", "absent", "empty", "wrong_type"}
+		case "provenance":
+			tags = []string{"fx_local", "provider_executed"}
+		case "call_id", "tool_name", "arguments_json", "provider_result", "provisional_id":
+			continue
+		default:
+			return nil, false
+		}
+		tag, ok := legacyEnumName(value, tags...)
+		if !ok {
+			return nil, false
+		}
+		fields[key], _ = json.Marshal(tag)
+	}
+	data, err := json.Marshal(fields)
+	var call legacyToolCall
+	if err != nil || json.Unmarshal(data, &call) != nil {
+		return nil, false
+	}
+	return data, validConversationIdentity(call.ID) && validConversationIdentity(call.Name) &&
 		(call.Provisional == nil || validConversationIdentity(*call.Provisional)) &&
-		len(call.Args) > 0 && len(call.Args) <= 64<<20 && (call.ProviderResult == nil || len(*call.ProviderResult) <= 64<<20) &&
-		slices.Contains([]string{"valid", "malformed_json", "non_object_json"}, integrity) &&
-		slices.Contains([]string{"valid", "absent", "empty", "wrong_type"}, identity) &&
-		(provenance == "fx_local" || provenance == "provider_executed")
+		len(call.Args) > 0 && len(call.Args) <= 64<<20 && (call.ProviderResult == nil || len(*call.ProviderResult) <= 64<<20)
 }

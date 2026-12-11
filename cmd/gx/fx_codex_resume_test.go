@@ -31,11 +31,11 @@ func (codexResumeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	var req struct {
 		Input []struct {
-			Type, Phase string
-			CallID      string `json:"call_id"`
-			Sealed      string `json:"encrypted_content"`
-			Sequence    json.Number
-			Content     json.RawMessage
+			Type, Phase, Arguments string
+			CallID                 string `json:"call_id"`
+			Sealed                 string `json:"encrypted_content"`
+			Sequence               json.Number
+			Content                json.RawMessage
 		}
 	}
 	if err = json.Unmarshal(raw, &req); err != nil {
@@ -56,6 +56,9 @@ func (codexResumeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		for _, item := range req.Input {
 			switch item.Type {
 			case "function_call":
+				if item.Arguments != "[]" {
+					return nil, fmt.Errorf("provider call arguments changed: %q", item.Arguments)
+				}
 				calls = append(calls, item.CallID)
 			case "function_call_output":
 				results = append(results, item.CallID)
@@ -196,5 +199,43 @@ func TestCodexResumeToolHistory(t *testing.T) {
 				t.Fatal(err, string(raw))
 			}
 		})
+	}
+}
+
+func TestCodexResumeImportedProviderExecutedCall(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "hostedFx1234"
+	dir := filepath.Join(root, "sessions", id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ws, _ := json.Marshal(repo)
+	meta := fmt.Sprintf(`{"schema_version":4,"id":%q,"origin_workspace_root":%s,"workspace_root":%s,"created_at_ms":1,"updated_at_ms":1,"conversation_language":"en","provider":"codex","model":"fixture","effort":"auto","fast_mode":false,"title":"Imported call","subagent_child":false}`, id, ws, ws)
+	if err := os.WriteFile(filepath.Join(dir, "session.json"), []byte(meta), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var journal strings.Builder
+	for i, event := range []string{
+		`{"user":{"text":"check status"}}`,
+		`{"tool_call":{"call_id":"native:0","tool_name":"read_file","arguments_json":"[]","argument_integrity":2,"final_identity":"00","provenance":1}}`,
+		`{"tool_result":{"call_id":"native:0","tool_name":"read_file","status":"success","artifact_ref":"result-read_file-0000000000000000-0000000000000000.txt","stored_bytes":4,"completeness":"complete","preview":"done"}}`,
+		`{"turn_completed":{}}`,
+	} {
+		fmt.Fprintf(&journal, `{"seq":%d,"timestamp_ms":1,"event":%s}`+"\n", i+1, event)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(journal.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"import", "reopen"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--provider", "codex", "--model", "fixture", "--json", "continue")
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+root, "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture.invalid", "GX_TEST_CODEX_REPLAY=native-ids")
+		out, err := cmd.CombinedOutput()
+		cancel()
+		var result askResult
+		if err != nil || json.Unmarshal(out, &result) != nil || result.Final != "Resumed." || len(result.Calls) != 0 {
+			t.Fatalf("%s: %s (%v)", action, out, err)
+		}
 	}
 }

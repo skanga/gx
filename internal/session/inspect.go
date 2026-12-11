@@ -55,10 +55,11 @@ func (u *TurnUser) UnmarshalJSON(raw []byte) error {
 }
 
 type InspectCall struct {
-	ID             string          `json:"id"`
-	Name           string          `json:"name"`
-	Arguments      string          `json:"arguments_json"`
-	ProviderResult json.RawMessage `json:"provider_result,omitempty"`
+	providerExecuted bool
+	ID               string          `json:"id"`
+	Name             string          `json:"name"`
+	Arguments        string          `json:"arguments_json"`
+	ProviderResult   json.RawMessage `json:"provider_result,omitempty"`
 }
 type ResultMetadata struct {
 	Handle         string          `json:"output_handle,omitempty"`
