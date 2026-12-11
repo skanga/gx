@@ -1478,7 +1478,6 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 		CacheWarming:         a.CacheWarming,
 		SystemPrompt:         a.SystemPrompt,
 		RetryBudget:          a.RetryBudget,
-		ShellTimeout:         a.ShellTimeout,
 		Print:                func(string) {},
 	}}
 	if report := a.ReportChildUsage; report != nil {

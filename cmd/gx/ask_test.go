@@ -146,10 +146,14 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("unexpected prompt")
 		}
 		reason = "tool_calls"
-		delta = map[string]any{"content": "Checking.\n", "tool_calls": []any{map[string]any{"id": "c1", "index": 0, "type": "function", "function": map[string]string{"name": "read_file", "arguments": `{"path":"sample.txt"}`}}}}
+		function := map[string]string{"name": "read_file", "arguments": `{"path":"sample.txt"}`}
+		if args := os.Getenv("GX_TEST_SHELL_ARGUMENTS"); args != "" {
+			function = map[string]string{"name": "shell", "arguments": args}
+		}
+		delta = map[string]any{"content": "Checking.\n", "tool_calls": []any{map[string]any{"id": "c1", "index": 0, "type": "function", "function": function}}}
 	case 2:
 		last := in.Messages[len(in.Messages)-1]
-		if last.Role != "tool" || last.Content != "<path>sample.txt</path>\n<content>\n1\tfrom fixture\n</content>" {
+		if last.Role != "tool" || os.Getenv("GX_TEST_SHELL_ARGUMENTS") == "" && last.Content != "<path>sample.txt</path>\n<content>\n1\tfrom fixture\n</content>" {
 			return nil, fmt.Errorf("missing read result")
 		}
 		reply := "Verified."
@@ -707,5 +711,39 @@ func TestAskNoticeLogLimits(t *testing.T) {
 	}
 	if result.Notices[0] != (askNotice{"hooks", "warning", prefix}) || result.Notices[99] != (askNotice{"system", "neutral", "again"}) {
 		t.Fatal("notice order, metadata, or UTF-8 truncation changed")
+	}
+}
+
+func TestAskShellDeadline(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell commands")
+	}
+	for _, tc := range []struct {
+		name, seconds      string
+		explicit, finished bool
+	}{
+		{"command default", "+01", false, false}, {"tool override", "1", true, true}, {"immediate", "-0", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			args := map[string]any{"command": "sleep 2 && touch completed", "profile": "clean"}
+			if tc.explicit {
+				args["timeout_ms"] = 8000
+			}
+			raw, _ := json.Marshal(args)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--timeout", tc.seconds, "--no-save", "--full-access", "--json", "inspect file")
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_BASE_URL=http://fixture", "GX_API_KEY=fixture", "GX_HOME="+t.TempDir(), "GX_TEST_SHELL_ARGUMENTS="+string(raw))
+			out, err := cmd.Output()
+			var result askResult
+			if err != nil || json.Unmarshal(out, &result) != nil || result.Final != "Verified." || len(result.Calls) != 1 {
+				t.Fatalf("run: %s (%v)", out, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "completed")); tc.finished && err != nil || !tc.finished && !os.IsNotExist(err) {
+				t.Fatalf("command completion: %v; result %s", err, out)
+			}
+		})
 	}
 }

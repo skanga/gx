@@ -207,7 +207,6 @@ type Agent struct {
 	SystemPrompt            string
 	HostInstructions        *string
 	HostTools               *HostTools
-	ShellTimeout            time.Duration
 	grantMu                 sync.Mutex
 	grants                  []permissions.Grant
 	Confirm                 func(context.Context, ApprovalPrompt) (string, error)
@@ -2273,11 +2272,6 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 		return a.readToolResult(ctx, action, lifecycle)
 	}
 	execCtx := ctx
-	if action.Call.Name == "shell" && a.ShellTimeout > 0 {
-		var stop context.CancelFunc
-		execCtx, stop = context.WithTimeout(ctx, a.ShellTimeout)
-		defer stop()
-	}
 	if report := a.MCPProgress; report != nil && strings.HasPrefix(call.Name, "mcp_") {
 		execCtx = mcp.WithProgress(execCtx, func(text string) { report(call.ID, text) })
 	}

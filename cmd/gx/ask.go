@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"os/signal"
 	"slices"
@@ -219,7 +220,7 @@ type askOptions struct {
 	imagePaths                                              []string
 	json, events, quiet, noSave, promptPermissions, noColor bool
 	resume, system                                          string
-	timeout                                                 uint
+	timeout                                                 *time.Duration
 }
 
 func (o *askOptions) flags(f *flag.FlagSet) {
@@ -243,7 +244,22 @@ func (o *askOptions) flags(f *flag.FlagSet) {
 		return nil
 	})
 	f.StringVar(&o.system, "system", "", "replace the base system prompt")
-	f.UintVar(&o.timeout, "timeout", 0, "per-shell-command time limit in seconds")
+	f.Func("timeout", "default time limit for captured shell commands in seconds", func(raw string) error {
+		digits := raw
+		if len(digits) > 0 && (digits[0] == '+' || digits[0] == '-') {
+			digits = digits[1:]
+		}
+		seconds, err := strconv.ParseUint(strings.ReplaceAll(digits, "_", ""), 10, strconv.IntSize)
+		if err != nil || strings.HasPrefix(digits, "_") || strings.HasSuffix(digits, "_") || strings.HasPrefix(raw, "-") && seconds != 0 || seconds > uint64(^uint(0))/1000 {
+			return fmt.Errorf("invalid value for --timeout: %s", printableSetting(raw))
+		}
+		timeout := time.Duration(math.MaxInt64)
+		if seconds <= uint64(math.MaxInt64/int64(time.Second)) {
+			timeout = time.Duration(seconds) * time.Second
+		}
+		o.timeout = &timeout
+		return nil
+	})
 	f.BoolVar(&o.noColor, "no-color", false, "disable terminal colors")
 }
 
@@ -523,9 +539,6 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		return &askFailure{code, err}
 	}
-	if uint64(o.timeout) > uint64((1<<63-1)/int64(time.Second)) {
-		return o.inputFailure(2, "InvalidAskArgs", "shell timeout out of range")
-	}
 	stdinTTY := term.IsTerminal(os.Stdin.Fd())
 	prompt := strings.Join(args, " ")
 	if len(args) == 0 {
@@ -585,6 +598,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		return fail(1, "WorkspaceError", err)
 	}
+	w.DefaultShellTimeout = o.timeout
 	o.overrides.apply(w)
 	warnSettings("gx ask:", storage)
 	for _, warning := range w.SettingsWarnings {
@@ -771,7 +785,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			}
 		}()
 	}
-	a := agent.Agent{CacheWarming: o.overrides.cacheWarming, SessionTitles: o.overrides.sessionTitles, HookActivation: profile.HookActivation{Override: o.overrides.hooks}, HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}
+	a := agent.Agent{CacheWarming: o.overrides.cacheWarming, SessionTitles: o.overrides.sessionTitles, HookActivation: profile.HookActivation{Override: o.overrides.hooks}, HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, Print: func(string) {}}
 	var sessionHooks agent.SessionHooks
 	defer sessionHooks.End(&a, "exit")
 	defer sessionHooks.Close()

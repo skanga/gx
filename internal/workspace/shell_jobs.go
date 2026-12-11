@@ -273,7 +273,7 @@ func (s *shellJobs) launch(ctx context.Context, a *Action, monitoring bool) (*sh
 	// any configured outer deadline for the lifetime of the child.
 	parent := context.WithoutCancel(ctx)
 	deadline, hasDeadline := ctx.Deadline()
-	if timeout := a.shell.Timeout; timeout > 0 {
+	if timeout := a.shell.Timeout; timeout > 0 || (!monitoring && !a.shell.TTY && a.workspace.DefaultShellTimeout != nil) {
 		if d := time.Now().Add(timeout); !hasDeadline || d.Before(deadline) {
 			deadline, hasDeadline = d, true
 		}

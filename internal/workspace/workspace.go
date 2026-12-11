@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gx/internal/filelock"
@@ -22,7 +23,8 @@ import (
 )
 
 type Workspace struct {
-	SubagentTool          *model.Tool // Supplied by the host when the session can delegate.
+	DefaultShellTimeout   *time.Duration // Used for captured runs that omit timeout_ms.
+	SubagentTool          *model.Tool    // Supplied by the host when the session can delegate.
 	Monitors              *Monitors
 	sandbox               *runner.Config
 	sandboxErr            error
@@ -606,6 +608,10 @@ func (w *Workspace) Prepare(ctx context.Context, call model.Call) (*Action, erro
 }
 
 func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, catalog []Skill) (*Action, error) {
+	return w.prepare(ctx, call, catalog, w.DefaultShellTimeout)
+}
+
+func (w *Workspace) prepare(ctx context.Context, call model.Call, catalog []Skill, shellTimeout *time.Duration) (*Action, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -675,6 +681,9 @@ func (w *Workspace) PrepareWithSkills(ctx context.Context, call model.Call, cata
 		}
 		if run.Runner != "" && w.sandbox == nil && w.sandboxErr == nil {
 			return nil, shellProblem("Field \"runner\" is not accepted for run.", nil)
+		}
+		if run.Action == "run" && !run.TTY && run.Timeout == 0 && shellTimeout != nil {
+			run.Timeout = *shellTimeout
 		}
 		args = map[string]string{"command": run.Command, "cwd": run.Cwd}
 		if run.Action != "run" {

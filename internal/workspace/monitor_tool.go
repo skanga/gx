@@ -68,7 +68,7 @@ func (w *Workspace) PrepareMonitorPermission(ctx context.Context, call model.Cal
 		}
 		// Review the effective shell command, including placement, using the
 		// same action that will launch it. The session records the monitor call.
-		shell, err := w.Prepare(ctx, model.Call{ID: call.ID, Name: "shell", Arguments: string(args)})
+		shell, err := w.prepare(ctx, model.Call{ID: call.ID, Name: "shell", Arguments: string(args)}, nil, nil)
 		if err != nil {
 			return nil, err
 		}
