@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"gx/internal/gateway"
 	"gx/internal/profile"
 	"gx/internal/provider"
 )
@@ -41,23 +42,32 @@ func selectProvider(ctx context.Context, storage string, client *provider.Client
 	return nil
 }
 
-// A newly signed-in account can have a different catalog even on the same provider.
-func selectSubscriptionLogin(ctx context.Context, storage string, client *provider.Client) error {
-	model, _, err := client.PrepareSelection(ctx, storage, false, nil)
+// A new account may have a different catalog even when its provider stays selected.
+func activateLogin(ctx context.Context, storage, fallback string, client *provider.Client) (string, error) {
+	previous, err := profile.SelectedProvider(storage)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return profile.SelectProvider(storage, client.Protocol, client.ConnectionID(), model)
-}
-
-func selectGatewayLogin(ctx context.Context, storage string, client *provider.Client) error {
-	model, err := client.PrepareGatewaySource(ctx, storage, "fx_login")
-	if err != nil {
-		return err
+	if previous == "" {
+		previous = fallback
 	}
-	if err := profile.SelectGatewaySource(storage, client.ConnectionID(), model, "fx_login"); err != nil {
-		return err
+	var model string
+	if client.Protocol == "gateway" {
+		model, err = client.PrepareGatewaySource(ctx, storage, "fx_login")
+		if err == nil {
+			err = profile.SelectGatewaySource(storage, client.ConnectionID(), model, "fx_login")
+		}
+	} else {
+		model, _, err = client.PrepareSelection(ctx, storage, false, nil)
+		if err == nil && client.Protocol == "google" && client.Connection == nil {
+			err = profile.SelectGoogleSource(storage, client.ConnectionID(), model, profile.GoogleSubscription)
+		} else if err == nil {
+			err = profile.SelectProvider(storage, client.Protocol, client.ConnectionID(), model)
+		}
 	}
-	fmt.Printf("Provider set to gateway. Model: %s.\n", model)
-	return nil
+	if err != nil || previous == client.Protocol {
+		return "", err
+	}
+	names := map[string]string{"codex": "Codex", "grok": "Grok", "google": "Google", "gateway": "Vercel AI Gateway"}
+	return fmt.Sprintf("New chats now use %s with %s. To go back, run gx provider %s.", names[client.Protocol], gateway.SafeLine(model), gateway.SafeLine(previous)), nil
 }

@@ -811,17 +811,24 @@ func run() error {
 	switch {
 	case launch.resume:
 	case verb == "login" || verb == "logout":
-		handled, err := gatewayLogin(command, func(ctx context.Context, protocol string) error {
-			client := newClient(protocol)
-			if protocol == "grok" {
-				return selectSubscriptionLogin(ctx, storage, client)
+		var notice string
+		activate := func(ctx context.Context, protocol string) error {
+			target := newClient(protocol)
+			if protocol == "codex" {
+				target.BaseURL, target.APIKey = "", ""
 			}
-			if protocol == "gateway" && client.Connection == nil {
-				return selectGatewayLogin(ctx, storage, client)
+			if protocol == "google" {
+				target.GoogleCredentialSource = profile.GoogleSubscription
 			}
-			return selectProvider(ctx, storage, client)
-		})
+			var err error
+			notice, err = activateLogin(ctx, storage, defaultProvider(*base), target)
+			return err
+		}
+		handled, err := gatewayLogin(command, activate)
 		if handled || err != nil {
+			if err == nil && notice != "" {
+				fmt.Println(notice)
+			}
 			return err
 		}
 		client = newClient("codex")
@@ -832,15 +839,16 @@ func run() error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		// Activate the account just authenticated, even when chat has a custom endpoint.
-		client.BaseURL, client.APIKey = "", ""
 		if err := client.Login(ctx, func(s string) { fmt.Fprintln(os.Stdout, s) }); err != nil {
 			return err
 		}
-		if err := selectSubscriptionLogin(ctx, storage, client); err != nil {
+		if err := activate(ctx, "codex"); err != nil {
 			return err
 		}
 		fmt.Println("Signed in with Codex.")
+		if notice != "" {
+			fmt.Println(notice)
+		}
 		return nil
 	case verb == "":
 	default:

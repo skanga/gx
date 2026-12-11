@@ -13191,6 +13191,8 @@ if sys.platform.startswith("linux"):
     assert os.waitstatus_to_exitcode(os.waitpid(refused.pid, 0)[1]) == 1
     os.close(refused.fd)
     assert (settings.read_bytes() if settings.exists() else None) == previous
+    prefs = json.loads(settings.read_text()) if settings.exists() else {}
+    settings.write_text(json.dumps(dict(prefs, provider="chat")))
     device = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="public-picker-fixture"), flags=("login",), first_output=b"Provider [1]: vercel")
     os.write(device.fd, b"1")
     device.expect(b"verify code ABCD-EFGH.")
@@ -13199,11 +13201,12 @@ if sys.platform.startswith("linux"):
     device.expect(b"Team [2]: second")
     os.write(device.fd, b"\r")
     device.expect(b"Signed in to Vercel.")
+    selected_model = json.loads(settings.read_text())["models"]["gateway"]
+    device.expect(f"New chats now use Vercel AI Gateway with {selected_model}. To go back, run gx provider chat.".encode())
     device.close(finished=True)
     assert all(secret not in device.output for secret in (b"device-fixture", b"refresh-fixture", b"device-native"))
     state = Path(gateway_env["GX_HOME"]) / "vercel-auth.json"
     assert state.stat().st_mode & 0o777 == 0o600
-    assert b"Provider set to gateway" in device.output
     assert json.loads((state.parent / "settings.json").read_text())["credential_source"] == "fx_login"
     old = json.loads(state.read_text())
     assert (old["team_id"], old["team_slug"]) == ("team_two", "second")

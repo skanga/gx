@@ -7,13 +7,11 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
 
 	"gx/internal/gateway"
-	"gx/internal/profile"
 )
 
 // Desktop app credentials belong to the distributor and are supplied at build time.
@@ -48,7 +46,7 @@ func Login(ctx context.Context, ui LoginUI) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	email, err := loginWithConsent(ctx, ui, func(force bool) (string, error) {
+	return loginWithConsent(ctx, ui, func(force bool) (string, error) {
 		if err := checkSignInStorage(ctx, path); err != nil {
 			return "", fmt.Errorf("Google sign-in credential storage is unavailable: %w", err)
 		}
@@ -60,10 +58,6 @@ func Login(ctx context.Context, ui LoginUI) (string, error) {
 		defer cancel()
 		return serveLogin(ctx, listener, desktopClientID, desktopClientSecret, http.DefaultClient, tokenEndpoint, path, ui, force)
 	})
-	if err == nil {
-		_, err = profile.SetGoogleCredentialSource(filepath.Dir(path), "")
-	}
-	return email, err
 }
 
 func loginWithConsent(ctx context.Context, ui LoginUI, attempt func(bool) (string, error)) (string, error) {

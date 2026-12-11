@@ -218,6 +218,15 @@ func SelectProvider(root, protocol, connection, id string) error {
 	return saveModelChoice(root, connection, id, modelChoiceOptions{protocol: protocol})
 }
 
+// SelectGoogleSource commits the validated model and credential choice together.
+// Plan sign-in restores automatic Google credential selection.
+func SelectGoogleSource(root, connection, id, source string) error {
+	if source != GoogleSubscription && source != GeminiAPIKey {
+		return errors.New("unrecognized Google credential source")
+	}
+	return saveModelChoice(root, connection, id, modelChoiceOptions{protocol: "google", source: source})
+}
+
 // SelectGatewaySource commits the provider, model and credential choice together.
 func SelectGatewaySource(root, connection, id, source string) error {
 	if !IsGatewayCredentialSource(source) {
@@ -282,7 +291,12 @@ func saveModelChoice(root, connection, id string, opts modelChoiceOptions) error
 			doc["provider"] = opts.protocol
 			changed = true
 		}
-		if opts.source != "" && doc[CredentialSource] != opts.source {
+		if opts.source == GoogleSubscription {
+			if old := doc[CredentialSource]; old == GeminiAPIKey || old == GoogleSubscription {
+				delete(doc, CredentialSource)
+				changed = true
+			}
+		} else if opts.source != "" && doc[CredentialSource] != opts.source {
 			doc[CredentialSource] = opts.source
 			changed = true
 		}

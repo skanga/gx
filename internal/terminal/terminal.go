@@ -1160,7 +1160,12 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 func (t *Terminal) activateProvider(next *provider.Client, gatewaySource string) error {
 	next.Routing = t.Agent.Workspace.Routing.With(next.Routing)
 	connection, id := next.ConnectionID(), next.SelectedModel()
-	if gatewaySource != "" {
+	explicitGoogle := next.Protocol == "google" && next.Connection == nil && next.GoogleCredentialSource != ""
+	if explicitGoogle {
+		if err := profile.SelectGoogleSource(t.Storage, connection, id, next.GoogleCredentialSource); err != nil {
+			return err
+		}
+	} else if gatewaySource != "" {
 		if err := profile.SelectGatewaySource(t.Storage, connection, id, gatewaySource); err != nil {
 			return err
 		}
@@ -1176,7 +1181,7 @@ func (t *Terminal) activateProvider(next *provider.Client, gatewaySource string)
 	t.FastOverride = nil
 	t.bindRequestSpeed(next, t.Agent.Session)
 	t.Agent.ClearGrants()
-	if gatewaySource == "" {
+	if gatewaySource == "" && !explicitGoogle {
 		if err := profile.SelectProvider(t.Storage, next.Protocol, connection, id); err != nil {
 			t.print("Could not save the default provider: " + err.Error() + "\n")
 		}
@@ -2516,6 +2521,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		return false
 	}
 	var switching *provider.Client
+	var googleLoginNotice string
 	var gatewaySource string
 	var keySetupDraft *composer
 	var restoreEcho func()
@@ -2527,6 +2533,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var switchCtx context.Context
 	startSwitch := func(protocol string, login bool, source string) {
 		target := t.NewProvider(protocol)
+		googleLoginNotice = ""
 		gatewaySource = ""
 		if target.Protocol == "gateway" && target.Connection == nil {
 			gatewaySource = source
@@ -2566,6 +2573,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			wireClipboard.abandon()
 			t.draw(prefix, &input)
 		} else if login && target.Protocol == "google" && target.Connection == nil {
+			target.GoogleCredentialSource = profile.GoogleSubscription
 			loginPaste = &loginInput{lines: make(chan string, 4)}
 			prefix = "Callback URL> "
 			if t.raw {
@@ -2626,7 +2634,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					result <- err
 					return
 				}
-				t.print(googleauth.ConnectedNotice(email) + "\n")
+				googleLoginNotice = googleauth.ConnectedNotice(email)
 				_ = googleauth.RetryDisconnect(ctx)
 			}
 			id, _, err := target.PrepareSelection(ctx, t.Storage, false, func(s string) { t.print(s + "\n") })
@@ -4013,13 +4021,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					err = t.activateProvider(switching, gatewaySource)
 					if err == nil {
 						client = switching
-						if source := client.GoogleCredentialSource; source != "" {
-							if source == profile.GoogleSubscription {
-								source = ""
-							}
-							if _, saveErr := profile.SetGoogleCredentialSource(t.Storage, source); saveErr != nil {
-								t.print("Could not save the Google credential preference: " + saveErr.Error() + "\n")
-							}
+						if googleLoginNotice != "" {
+							t.print(googleLoginNotice + "\n")
 						}
 						catalog = nil
 					}

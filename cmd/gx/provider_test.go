@@ -123,7 +123,7 @@ func TestSubscriptionLoginActivatesOnlyVerifiedModel(t *testing.T) {
 	if err := profile.SelectProvider(root, "chat", "chat:test", "before"); err != nil {
 		t.Fatal(err)
 	}
-	if err := selectSubscriptionLogin(context.Background(), root, client); err == nil {
+	if notice, err := activateLogin(context.Background(), root, "gateway", client); err == nil || notice != "" {
 		t.Fatal("accepted an empty catalog")
 	}
 	if got, err := profile.SelectedProvider(root); err != nil || got != "chat" {
@@ -131,8 +131,16 @@ func TestSubscriptionLoginActivatesOnlyVerifiedModel(t *testing.T) {
 	}
 	for _, id := range []string{"first", "replacement"} {
 		body = fmt.Sprintf(`{"models":[{"slug":%q,"visibility":"list","supported_in_api":true},{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}]}`, id)
-		if err := selectSubscriptionLogin(context.Background(), root, client); err != nil {
+		notice, err := activateLogin(context.Background(), root, "gateway", client)
+		if err != nil {
 			t.Fatal(err)
+		}
+		wantNotice := ""
+		if id == "first" {
+			wantNotice = "New chats now use Codex with first. To go back, run gx provider chat."
+		}
+		if notice != wantNotice {
+			t.Fatalf("switch notice = %q, want %q", notice, wantNotice)
 		}
 		if got, err := profile.SelectedProvider(root); err != nil || got != "codex" {
 			t.Fatalf("provider = %q, %v", got, err)
