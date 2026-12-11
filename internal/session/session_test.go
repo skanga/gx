@@ -504,10 +504,12 @@ func TestBrowsingKeepsSessionTimeAndOrder(t *testing.T) {
 	root, repo, other := t.TempDir(), t.TempDir(), t.TempDir()
 	older := newSession(t, root, repo)
 	requireOK(t, older.Append(model.Message{Role: "user", Content: "earlier"}))
+	requireOK(t, older.saveAt(older.state, 1_000_000))
 	when := older.state.ActiveAt
 	requireOK(t, older.Close())
 	newer := newSession(t, root, repo)
 	requireOK(t, newer.Append(model.Message{Role: "user", Content: "later"}))
+	requireOK(t, newer.saveAt(newer.state, 2_000_000))
 	requireOK(t, newer.Close())
 	for _, workspace := range []string{repo, other, repo} {
 		browsed, err := OpenID(root, workspace, older.ID())

@@ -3130,7 +3130,8 @@ class Terminal:
                 raise AssertionError((needle, self.output[-4000:]))
             self.buf = plain_file_links(self.buf + chunk)
             self.output += chunk
-        _, self.buf = self.buf.split(needle, 1)
+        before, self.buf = self.buf.split(needle, 1)
+        return before
 
     def wait_for(self, predicate, description):
         deadline = time.monotonic() + 10
@@ -3156,9 +3157,7 @@ class Terminal:
     def status(self, turns, saved):
         self.send(b"/status")
         self.expect(b"Status\r\n")
-        start = self.output.rfind(b"Status\r\n")
-        self.expect(b"esc close")
-        panel = self.output[start:]
+        panel = self.expect(b"esc close")
         match = re.search(rb"Session  ([A-Za-z0-9_][A-Za-z0-9_-]{11}) .*? (saved|not saved yet)\r\n", panel)
         assert match and match[2] == (b"saved" if saved else b"not saved yet"), panel
         assert b"Turns  " + str(turns).encode() + b"\r\n" in panel, panel
