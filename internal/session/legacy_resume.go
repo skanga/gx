@@ -44,7 +44,7 @@ func openV1Conversation(root, repo, id, source string, rebind bool, report *Conv
 	if err := checkLegacyMemberDir(source); err != nil {
 		return nil, false, err
 	}
-	meta, err := readLegacyHeader(source, id)
+	meta, err := legacyDiscoveryHeader(source, id)
 	if err != nil {
 		return nil, false, err
 	}

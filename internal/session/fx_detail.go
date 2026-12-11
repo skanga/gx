@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,7 +23,11 @@ func fxPiece(dir string, data json.RawMessage) (json.RawMessage, error) {
 		return nil, ErrInvalidSessionFormat
 	}
 	id := string(data[len(prefix) : len(data)-2])
-	return readFXBlob(dir, id, 512<<20)
+	raw, err := readFXBlob(dir, id, 512<<20)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrInvalidSessionFormat
+	}
+	return raw, err
 }
 
 func readFXBlob(dir, id string, limit int64) ([]byte, error) {

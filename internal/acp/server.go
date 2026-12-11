@@ -678,11 +678,18 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				if errors.Is(err, session.ErrInvalidClientPrompt) {
 					return nil, &rpcError{-32603, session.ErrInvalidClientPrompt.Error()}
 				}
+				if id != "" && errors.Is(err, session.ErrChildSession) {
+					return nil, &rpcError{-32602, session.ErrChildSession.Error()}
+				}
 				if id != "" && errors.Is(err, filelock.ErrBusy) {
 					return nil, &rpcError{-32603, "Session is busy"}
 				}
 				if id != "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, session.ErrInvalidSessionID)) {
 					return nil, &rpcError{-32602, "Session not found"}
+				}
+				var load *session.LoadError
+				if errors.As(err, &load) {
+					return nil, &rpcError{-32603, load.Error()}
 				}
 				return nil, &rpcError{-32602, err.Error()}
 			}

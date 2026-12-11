@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"os"
@@ -813,6 +814,83 @@ func TestEditorOpensEachWorkspaceWithItsOwnModel(t *testing.T) {
 		a.Session.Close()
 		if c.Protocol != tc.name || c.Model != tc.id {
 			t.Fatalf("workspace %s got %s %s", tc.dir, c.Protocol, c.Model)
+		}
+	}
+}
+
+func TestEditorReportsSessionLoadFailures(t *testing.T) {
+	type obj = map[string]any
+	storage, repo := t.TempDir(), testutil.Workspace(t)
+	base := filepath.Join(storage, "sessions")
+	for _, id := range []string{"broken", "legacychild"} {
+		dir := filepath.Join(base, id)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		data := "{"
+		if id == "legacychild" {
+			data = `{"schema_version":4,"subagent_child":true}`
+		}
+		if err := os.WriteFile(filepath.Join(dir, "session.json"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"fxchild", "badsetting", "missinglog", "missinglock", "missingprefs"} {
+		dir := filepath.Join(base, "v2", id)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if id != "missinglock" {
+			if err := os.WriteFile(filepath.Join(dir, "lock"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if id == "missinglog" {
+			continue
+		}
+		role := "root"
+		if id == "fxchild" {
+			role = "child"
+		}
+		frame := func(prefix string) string {
+			return fmt.Sprintf("%s,\"crc\":\"%08x\"}\n", prefix, crc32.Checksum([]byte(prefix), crc32.MakeTable(crc32.Castagnoli)))
+		}
+		log := frame(fmt.Sprintf(`{"v":1,"seq":1,"ts":1,"kind":"session_created","id":%q,"workspace":%q,"role":%q,"host":"app"`, id, repo, role))
+		if id == "badsetting" {
+			log += frame(`{"v":1,"seq":2,"ts":2,"kind":"set","key":"future","value":{}`)
+		}
+		if id == "missingprefs" {
+			log += frame(fmt.Sprintf(`{"v":1,"seq":2,"ts":2,"kind":"set","key":"prefs","value":{"$blob":"%064d"}`, 0))
+		}
+		if err := os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(log), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	factory := func(name string) *provider.Client { return &provider.Client{Protocol: name, Model: "fixture"} }
+	opts := editorOptions(storage, "auto", true, "", nil, nil, "chat", "", []string{"chat"}, factory, editorLaunch{})
+	var replay []string
+	call, stop := openEditorTest(t, opts, &replay)
+	defer stop()
+	call("initialize", obj{"protocolVersion": 1})
+	for _, method := range []string{"session/load", "session/resume"} {
+		for _, tc := range []struct {
+			id, message string
+			code        float64
+		}{
+			{"broken", "Session could not be loaded (InvalidSessionFormat): session.json is not valid JSON", -32603},
+			{"fxchild", "Subagent child sessions cannot be resumed directly", -32602},
+			{"badsetting", "Session could not be loaded", -32603},
+			{"missinglog", "Session could not be loaded", -32603},
+			{"missinglock", "Session could not be loaded", -32603},
+			{"missingprefs", "Session could not be loaded", -32603},
+			{"legacychild", "Session not found", -32602},
+			{"absent", "Session not found", -32602},
+		} {
+			response := call(method, obj{"sessionId": tc.id, "cwd": repo})
+			issue, ok := response["error"].(obj)
+			if !ok || issue["code"] != tc.code || issue["message"] != tc.message {
+				t.Errorf("%s %s: %v", method, tc.id, response)
+			}
 		}
 	}
 }

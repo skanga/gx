@@ -43,11 +43,17 @@ func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session
 		if err != nil {
 			return nil, err
 		}
-		if info.Mode()&os.ModeSymlink != 0 || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, errors.Join(ErrUnsafeRecoveryPath, os.ErrPermission)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0 {
 			return nil, ErrUnsafeRecoveryPath
 		}
 	}
 	lock, err := openSnapshotFile(filepath.Join(dir, "lock"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrInvalidSessionFormat
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -63,10 +69,19 @@ func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session
 		}
 		return family.observeForImport(dir, r)
 	})
+	if errors.Is(err, os.ErrNotExist) {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && pathErr.Path == filepath.Join(dir, "log.jsonl") {
+			return nil, ErrInvalidSessionFormat
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	if isRoot != (parent == nil) || parent != nil && family.parent != parent.id || !rebind && !sameWorkspace(summary.Workspace, repo) {
+	if parent == nil && !isRoot {
+		return nil, ErrChildSession
+	}
+	if parent != nil && (isRoot || family.parent != parent.id) || !rebind && !sameWorkspace(summary.Workspace, repo) {
 		return nil, os.ErrNotExist
 	}
 	if !filepath.IsAbs(summary.Workspace) {

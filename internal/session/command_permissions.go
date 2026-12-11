@@ -103,7 +103,7 @@ func readLegacyPermissionFile(path string, migrate bool) (*savedPermissionState,
 		return nil, err
 	}
 	if len(data) == 0 || len(data) > limit {
-		return nil, errors.New("permissions.json can't be read (PermissionStateTooLarge)")
+		return nil, legacyFormatError("permissions.json can't be read (PermissionStateTooLarge)")
 	}
 	var wire struct {
 		Version *uint8                `json:"schema_version"`
@@ -111,14 +111,14 @@ func readLegacyPermissionFile(path string, migrate bool) (*savedPermissionState,
 		Rules   []savedPermissionRule `json:"rules"`
 	}
 	if !decodePermissionJSON(data, &wire) || wire.Version == nil {
-		return nil, errors.New("permissions.json can't be read (InvalidPermissionState)")
+		return nil, legacyFormatError("permissions.json can't be read (InvalidPermissionState)")
 	}
 	p := savedPermissionState{Version: 2, Next: wire.Next, Rules: wire.Rules}
 	if !p.valid() {
-		return nil, errors.New("permissions.json can't be read (InvalidPermissionState)")
+		return nil, legacyFormatError("permissions.json can't be read (InvalidPermissionState)")
 	}
 	if migrate && *wire.Version != 2 && (*wire.Version != 1 || !p.migrateLegacyRules()) {
-		return nil, errors.New("permissions.json can't be migrated (InvalidPermissionState)")
+		return nil, legacyFormatError("permissions.json can't be migrated (InvalidPermissionState)")
 	}
 	if !migrate {
 		p.Version = int(*wire.Version)

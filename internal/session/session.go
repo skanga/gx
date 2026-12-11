@@ -498,6 +498,7 @@ func OpenWorkspaceID(root, repo, id string) (*Session, error) {
 }
 
 var ErrInvalidSessionID = errors.New("invalid session id")
+var ErrChildSession = errors.New("Subagent child sessions cannot be resumed directly")
 
 func open(root, repo, id string, rebind bool) (*Session, error) {
 	if !validID(id) {
@@ -703,18 +704,41 @@ type SaveError struct{ Cause error }
 
 func (e *SaveError) Unwrap() error { return e.Cause }
 func (e *SaveError) Error() string {
-	reason := e.Cause.Error()
-	switch {
-	case errors.Is(e.Cause, os.ErrPermission):
-		reason = "permission denied"
-	case errors.Is(e.Cause, syscall.EROFS):
-		reason = "the disk is read-only"
-	case errors.Is(e.Cause, syscall.ENOSPC):
-		reason = "the disk is full"
-	case errors.Is(e.Cause, syscall.EFBIG):
-		reason = "a file-size limit was reached"
+	if reason := storageFault(e.Cause); reason != "" {
+		return "Session could not be saved: " + reason
 	}
-	return "Session could not be saved: " + reason
+	return "Session could not be saved: " + e.Cause.Error()
+}
+
+// LoadError identifies a failure opening saved session data, independently
+// of any later failure selecting its model or configuring its workspace.
+type LoadError struct{ Cause error }
+
+func (e *LoadError) Unwrap() error { return e.Cause }
+func (e *LoadError) Error() string {
+	const prefix = "Session could not be loaded"
+	var problem legacyFormatError
+	if errors.As(e.Cause, &problem) {
+		return prefix + " (InvalidSessionFormat): " + problem.Error()
+	}
+	if reason := storageFault(e.Cause); reason != "" {
+		return prefix + ": " + reason
+	}
+	return prefix
+}
+
+func storageFault(err error) string {
+	switch {
+	case errors.Is(err, os.ErrPermission):
+		return "permission denied"
+	case errors.Is(err, syscall.EROFS):
+		return "the disk is read-only"
+	case errors.Is(err, syscall.ENOSPC):
+		return "the disk is full"
+	case errors.Is(err, syscall.EFBIG):
+		return "a file-size limit was reached"
+	}
+	return ""
 }
 
 func (s *Session) saveAt(next snapshot, activity int64) error {

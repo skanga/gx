@@ -151,6 +151,9 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 			s, err = session.Open(storage, w.Root, false)
 		} else {
 			s, err = session.OpenStoredID(storage, w.Root, id)
+			if err != nil {
+				return nil, &session.LoadError{Cause: err}
+			}
 		}
 		if err != nil {
 			return nil, err
