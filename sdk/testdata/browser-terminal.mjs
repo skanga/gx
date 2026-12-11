@@ -23,7 +23,7 @@ export async function checkBrowserTerminal(wasm) {
     onKeyData: cb => subscribe('key', cb),
     onResize: cb => subscribe('resize', cb),
   };
-  const savedFetch = globalThis.fetch;
+
   let prompt, answerSeen, undoSeen, resumedHistory;
   let partialSeen, stopped, resumedSeen;
   const resumed = new Promise(resolve => { resumedSeen = resolve; });
@@ -31,7 +31,7 @@ export async function checkBrowserTerminal(wasm) {
   const interrupted = new Promise(resolve => { stopped = resolve; });
   const undone = new Promise(resolve => { undoSeen = resolve; });
   const answer = new Promise(resolve => { answerSeen = resolve; });
-  globalThis.fetch = async (url, init) => {
+  const fetch = async (url, init) => {
     if (String(url).endsWith('/models')) return Response.json({data:[{id:'fixture'}]});
     const body = JSON.parse(await new Response(init.body).text());
     prompt = body.messages.filter(m => m.role === 'user').at(-1)?.content;
@@ -53,7 +53,7 @@ export async function checkBrowserTerminal(wasm) {
       {headers:{'content-type':'text/event-stream'}});
   };
   const copies = [], urls = [], events = [];
-  const options = {wasm, terminal, workspace:'/project', stateDir:'/profile', model:'fixture', apiKey:'fixture', permissionMode:'full-access',
+  const options = {wasm, terminal, fetch, workspace:'/project', stateDir:'/profile', model:'fixture', apiKey:'fixture', permissionMode:'full-access',
     env:{NO_COLOR:'1'},
     clipboard:{async writeText(text) {
       copies.push(text);
@@ -131,5 +131,5 @@ export async function checkBrowserTerminal(wasm) {
     if (await ephemeral.exited !== 0 || Object.keys(globalThis.fs.snapshot()).length !== 1) {
       throw new Error('read-only workspace could not run an ephemeral session');
     }
-  } finally { term.abort(); globalThis.fetch = savedFetch; }
+  } finally { term.abort(); }
 }

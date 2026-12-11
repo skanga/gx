@@ -94,6 +94,9 @@ func main() {
 	err := json.Unmarshal([]byte(host.Get("config").String()), &opts)
 	if err == nil {
 		opts.HTTPClient = &http.Client{Transport: browserTransport{}}
+		if host.Get("fetchResponse").Type() == js.TypeFunction {
+			opts.HTTPClient.Transport = hostTransport{host}
+		}
 		stream := transport{host}
 		if host.Get("readImage").Type() == js.TypeFunction {
 			opts.ReadCheckpointImage = stream.readImage

@@ -1,3 +1,4 @@
+import { createHostFetch } from './wasm-fetch.mjs';
 import { coreProviderOptions } from './custom-provider.mjs';
 
 // Run one Go instance per ACP connection. Each instance receives only its own
@@ -7,9 +8,10 @@ export function serveACP(options, input, output) {
 }
 
 export async function runWasm({wasm, workspace, stateDir, model, provider, baseURL, apiKey,
-  instructions, effort, fast, ultrafast, permissionMode, signal, readCheckpointImage}, input, output, terminal) {
+  fetch: hostFetch, instructions, effort, fast, ultrafast, permissionMode, signal, readCheckpointImage}, input, output, terminal) {
   if (typeof globalThis.Go !== 'function') throw new Error('load the matching Go wasm_exec.js before serveACP');
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
+  if (hostFetch !== undefined && typeof hostFetch !== 'function') throw new TypeError('fetch must be a function');
   signal?.throwIfAborted();
   const providerOptions = coreProviderOptions(provider, model);
   const go = new globalThis.Go();
@@ -45,6 +47,7 @@ export async function runWasm({wasm, workspace, stateDir, model, provider, baseU
   }
   globalThis[key] = {
     config, terminal,
+    ...(hostFetch && {fetchResponse:createHostFetch(hostFetch, cancel.signal, interruptible)}),
     ...(terminal && {terminalEffect(method, value, requestSignal) {
       const signal = requestSignal ? AbortSignal.any([requestSignal, cancel.signal]) : cancel.signal;
       return interruptible(terminal[method](value), signal);

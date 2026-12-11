@@ -49,6 +49,8 @@ export async function checkBrowserTurn(wasm) {
     } finally { await agent.close(); }
     await checkToolHandoff(options);
     await checkWorkspaceEdit(options);
+    await checkConcurrentFetch(options);
+    await checkPendingFetchCancellation(options);
   } finally {
     await engine?.close();
     globalThis.fetch = originalFetch;
@@ -140,4 +142,58 @@ async function checkWorkspaceEdit(options) {
       throw new Error('host could not review the edited workspace');
     }
   } finally { await engine.close(); }
+}
+
+async function checkConcurrentFetch(options) {
+  let arrived;
+  const bothStarted = new Promise(resolve => { arrived = resolve; });
+  const requests = [];
+  async function run(label) {
+    const engine = await createGxEngine({...options, apiKey:label, async fetch(url, init) {
+      if (url.endsWith('/models')) return Response.json({data:[{id:'fixture'}]});
+      const body = JSON.parse(await new Response(init.body).text());
+      requests.push({label, token:init.headers.get('Authorization'), prompt:body.messages.at(-1).content,
+        redirect:init.redirect, credentials:init.credentials});
+      if (requests.length === 2) arrived();
+      await bothStarted;
+      const frame = {choices:[{delta:{content:label}, finish_reason:'stop'}]};
+      return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n',
+        {headers:{'content-type':'text/event-stream'}});
+    }});
+    try {
+      const turn = engine.prompt(label);
+      let reply = '';
+      for await (const event of turn) if (event.type === 'text_delta') reply += event.delta;
+      if (reply !== label || (await turn.result).stopReason !== 'end_turn') throw new Error('misrouted browser response');
+    } finally { await engine.close(); }
+  }
+  await Promise.all([run('first'), run('second')]);
+  if (requests.length !== 2 || requests.some(r => r.token !== 'Bearer ' + r.label ||
+      !JSON.stringify(r.prompt).includes(r.label) || r.redirect !== 'error' || r.credentials !== 'omit')) {
+    throw new Error('browser engines did not isolate their fetch requests');
+  }
+}
+
+async function checkPendingFetchCancellation(options) {
+  let notifyRequest, releaseResponse, notifyDiscard;
+  const requested = new Promise(resolve => { notifyRequest = resolve; });
+  const pending = new Promise(resolve => { releaseResponse = resolve; });
+  const discarded = new Promise(resolve => { notifyDiscard = resolve; });
+  const engine = await createGxEngine({...options, fetch(url, init) {
+    if (url.endsWith('/models')) return Promise.resolve(Response.json({data:[{id:'fixture'}]}));
+    notifyRequest(init.signal);
+    return pending;
+  }});
+  try {
+    const turn = engine.prompt('Wait for headers.');
+    const signal = await requested;
+    turn.cancel();
+    if ((await turn.result).stopReason !== 'cancelled' || !signal.aborted) {
+      throw new Error('request awaiting headers did not cancel');
+    }
+  } finally {
+    releaseResponse(new Response(new ReadableStream({cancel: notifyDiscard})));
+    await engine.close();
+  }
+  await discarded;
 }
