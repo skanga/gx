@@ -163,6 +163,21 @@ func (client *Client) TrackGatewayProfile(storage string) {
 	}
 }
 
+// ApplyVercelSelection installs the chosen team and carries its credits result
+// into model discovery on this client.
+func (client *Client) ApplyVercelSelection(ctx context.Context, storage string, selection gateway.VercelActivation) error {
+	connection := client.ConnectionID()
+	if err := selection.Save(ctx, storage, connection); err != nil {
+		return err
+	}
+	auth := gateway.LocalRequestAuth()
+	if selection.DeniesPassFor(auth) {
+		client.noTokenPass.Store(&gatewayTeam{connection, auth.Fingerprint()})
+	}
+	client.TrackGatewayProfile(storage)
+	return nil
+}
+
 // PrepareGatewaySource checks the selected account before changing the active credential.
 func (client *Client) PrepareGatewaySource(ctx context.Context, storage, source string) (string, error) {
 	saved, err := profile.Model(storage, client.ConnectionID())

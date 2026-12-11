@@ -19,6 +19,7 @@ var ErrNoVercelTeams = errors.New("No Vercel teams are available for this accoun
 type TeamSwitch struct {
 	LoginTeam
 	Model, Warning string
+	loginID        string
 }
 
 // TeamSelection pins the login and team shown to the user. A concurrent
@@ -154,5 +155,28 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, ac
 	if _, err := profile.SetGatewayCredentialSource(filepath.Dir(path), "fx_login"); err != nil {
 		warning = strings.TrimSpace(warning + "\nCould not save the Gateway credential preference: " + err.Error())
 	}
-	return TeamSwitch{selected, model, warning}, nil
+	selected.check = check
+	return TeamSwitch{LoginTeam: selected, Model: model, Warning: warning, loginID: latest.ID}, nil
+}
+
+// PrepareActivation reuses the model list already checked by the terminal team picker.
+func (s TeamSwitch) PrepareActivation(ctx context.Context) (VercelActivation, error) {
+	auth, err := catalogCredentialForSource(ctx, "fx_login")
+	if err != nil {
+		return VercelActivation{}, err
+	}
+	if auth.loginID != s.loginID || auth.Team != s.ID {
+		return VercelActivation{}, errors.New("Vercel login or team changed during activation")
+	}
+	origin, err := Origin()
+	if err != nil {
+		return VercelActivation{}, err
+	}
+	check, cancel := context.WithTimeout(ctx, teamCreditsWait)
+	defer cancel()
+	credits, _ := fetchCredits(check, origin, auth.Key, auth.Team)
+	if err := ctx.Err(); err != nil {
+		return VercelActivation{}, err
+	}
+	return vercelActivation(s.Model, origin, auth, credits, s.check.passMarks), nil
 }

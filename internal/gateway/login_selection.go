@@ -12,14 +12,30 @@ import (
 	"gx/internal/profile"
 )
 
+const teamCreditsWait = 1500 * time.Millisecond
+
 type VercelActivation struct {
-	Model, PassNotice string
-	PassActive        bool
+	Model, PassNotice         string
+	PassActive                bool
+	passKnown                 bool
+	loginID, teamID, cacheKey string
 }
 
 // ActivateVercelTeam checks the selected Vercel team's private catalog and credits
 // with the same login, even if a different credential is the current default.
 func ActivateVercelTeam(ctx context.Context, storage, connection string) (VercelActivation, error) {
+	selection, err := PrepareVercelTeam(ctx, storage, connection)
+	if err == nil {
+		err = selection.Save(ctx, storage, connection)
+	}
+	if err != nil {
+		return VercelActivation{}, err
+	}
+	return selection, nil
+}
+
+// PrepareVercelTeam validates the signed-in team's catalog before activation.
+func PrepareVercelTeam(ctx context.Context, storage, connection string) (VercelActivation, error) {
 	preferred, err := profile.Model(storage, connection)
 	if err != nil {
 		return VercelActivation{}, err
@@ -54,7 +70,7 @@ func ActivateVercelTeam(ctx context.Context, storage, connection string) (Vercel
 		return VercelActivation{}, err
 	}
 	var credits Credits
-	timer := time.NewTimer(1500 * time.Millisecond)
+	timer := time.NewTimer(teamCreditsWait)
 	defer timer.Stop()
 	select {
 	case credits = <-result:
@@ -64,34 +80,67 @@ func ActivateVercelTeam(ctx context.Context, storage, connection string) (Vercel
 	if err := ctx.Err(); err != nil {
 		return VercelActivation{}, err
 	}
+	return vercelActivation(model, origin, auth, credits, catalog.hasPassMarks()), nil
+}
+
+func (catalog Catalog) hasPassMarks() bool {
+	for _, entry := range catalog.Entries {
+		if entry.TokenPass {
+			return true
+		}
+	}
+	return false
+}
+
+func vercelActivation(model, origin string, auth RequestAuth, credits Credits, marked bool) VercelActivation {
+	active := credits.TokenPass != nil || marked && !credits.NoTokenPass
+	return VercelActivation{
+		Model: model, PassActive: active, PassNotice: passNotice(credits, active),
+		passKnown: active || credits.NoTokenPass, loginID: auth.loginID, teamID: auth.Team, cacheKey: teamLookup(origin, auth).ID,
+	}
+}
+
+// Save checks that the login still owns the selected team before publishing its model and pass.
+func (v VercelActivation) Save(ctx context.Context, storage, connection string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	path, err := loginPath()
 	if err != nil {
-		return VercelActivation{}, err
+		return err
 	}
 	lock, err := filelock.ForPath(ctx, path)
 	if err != nil {
-		return VercelActivation{}, err
+		return err
 	}
 	defer lock.Close()
 	latest, err := readLogin(path)
-	if err != nil || latest.ID != auth.loginID || latest.TeamID != auth.Team {
-		return VercelActivation{}, errors.New("Vercel login or team changed during activation")
+	if err != nil || latest.ID != v.loginID || latest.TeamID != v.teamID {
+		return errors.New("Vercel login or team changed during activation")
 	}
-	if err := profile.SelectGatewaySource(storage, connection, model, "fx_login"); err != nil {
-		return VercelActivation{}, err
+	if err := profile.SelectGatewaySource(storage, connection, v.Model, "fx_login"); err != nil {
+		return err
 	}
-	marked := false
-	for _, entry := range catalog.Entries {
-		if entry.TokenPass {
-			marked = true
-			break
-		}
+	if v.passKnown {
+		_ = profile.SaveTokenPass(storage, v.cacheKey, v.PassActive)
 	}
-	active := credits.TokenPass != nil || marked && !credits.NoTokenPass
-	if active || credits.NoTokenPass {
-		_ = profile.SaveTokenPass(storage, teamLookup(origin, auth).ID, active)
+	return nil
+}
+
+// DeniesPassFor reports a fresh negative credits result for this login and team.
+func (v VercelActivation) DeniesPassFor(auth RequestAuth) bool {
+	return v.passKnown && !v.PassActive && auth.loginID == v.loginID && auth.Team == v.teamID
+}
+
+const passURL = "https://vercel.com/get/token-pass"
+const passOffer = "Get $150 of tokens for $30 with Vercel Token Pass (" + passURL + ")."
+
+// TerminalPassNotice renders the fixed purchase link for the interactive picker.
+func (v VercelActivation) TerminalPassNotice() string {
+	if v.PassNotice == passOffer {
+		return "Get $150 of tokens for $30 with \x1b]8;;" + passURL + "\x1b\\Vercel Token Pass\x1b]8;;\x1b\\."
 	}
-	return VercelActivation{Model: model, PassActive: active, PassNotice: passNotice(credits, active)}, nil
+	return v.PassNotice
 }
 
 func passNotice(credits Credits, active bool) string {
@@ -107,7 +156,7 @@ func passNotice(credits Credits, active bool) string {
 		return "Vercel Token Pass is active."
 	}
 	if credits.NoTokenPass {
-		return "Get $150 of tokens for $30 with Vercel Token Pass (https://vercel.com/get/token-pass)."
+		return passOffer
 	}
 	return ""
 }

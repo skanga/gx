@@ -1157,7 +1157,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	return nil
 }
 
-func (t *Terminal) activateProvider(next *provider.Client, gatewaySource string) error {
+func (t *Terminal) activateProvider(next *provider.Client, gatewaySource string, vercel *gateway.VercelActivation) error {
 	next.Routing = t.Agent.Workspace.Routing.With(next.Routing)
 	connection, id := next.ConnectionID(), next.SelectedModel()
 	explicitGoogle := next.Protocol == "google" && next.Connection == nil && next.GoogleCredentialSource != ""
@@ -1165,7 +1165,7 @@ func (t *Terminal) activateProvider(next *provider.Client, gatewaySource string)
 		if err := profile.SelectGoogleSource(t.Storage, connection, id, next.GoogleCredentialSource); err != nil {
 			return err
 		}
-	} else if gatewaySource != "" {
+	} else if gatewaySource != "" && vercel == nil {
 		if err := profile.SelectGatewaySource(t.Storage, connection, id, gatewaySource); err != nil {
 			return err
 		}
@@ -1181,7 +1181,7 @@ func (t *Terminal) activateProvider(next *provider.Client, gatewaySource string)
 	t.FastOverride = nil
 	t.bindRequestSpeed(next, t.Agent.Session)
 	t.Agent.ClearGrants()
-	if gatewaySource == "" && !explicitGoogle {
+	if gatewaySource == "" && !explicitGoogle && vercel == nil {
 		if err := profile.SelectProvider(t.Storage, next.Protocol, connection, id); err != nil {
 			t.print("Could not save the default provider: " + err.Error() + "\n")
 		}
@@ -1190,6 +1190,13 @@ func (t *Terminal) activateProvider(next *provider.Client, gatewaySource string)
 		t.print(err.Error() + "\n")
 	}
 	t.print("Provider: " + next.Protocol + " · Model: " + id + "\n")
+	if vercel != nil && vercel.PassNotice != "" {
+		if t.raw {
+			t.printRendered(vercel.TerminalPassNotice() + "\n")
+		} else {
+			t.print(vercel.PassNotice + "\n")
+		}
+	}
 	return nil
 }
 
@@ -2521,6 +2528,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		return false
 	}
 	var switching *provider.Client
+	var pendingVercel *gateway.VercelActivation
 	var googleLoginNotice string
 	var gatewaySource string
 	var keySetupDraft *composer
@@ -2534,6 +2542,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	startSwitch := func(protocol string, login bool, source string) {
 		target := t.NewProvider(protocol)
 		googleLoginNotice = ""
+		pendingVercel = nil
 		gatewaySource = ""
 		if target.Protocol == "gateway" && target.Connection == nil {
 			gatewaySource = source
@@ -2602,6 +2611,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					result <- err
 					return
 				}
+				selected, err := gateway.PrepareVercelTeam(ctx, t.Storage, target.ConnectionID())
+				if err == nil {
+					target.SelectModel(selected.Model)
+					pendingVercel = &selected
+				}
+				result <- err
+				return
 			}
 			if grokInput != nil {
 				err := gateway.GrokLogin(ctx, func(link string) {
@@ -2648,7 +2664,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var teamTarget *provider.Client
 	startTeams := func(teamID string, oauth bool) {
 		ctx, stop := context.WithCancel(turns)
-		cancel = stop
+		cancel, switchCtx = stop, ctx
+		pendingVercel = nil
 		done = make(chan error, 1)
 		teamAction = "list"
 		if oauth {
@@ -2675,6 +2692,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				if err == nil {
 					chosenTeam, err = teamChoices.Apply(ctx, teamID, preferred, client.Protocol == "gateway", func(page, code string) { t.print("Open " + page + " and verify code " + code + ".\n") })
+					if err == nil {
+						var selected gateway.VercelActivation
+						selected, err = chosenTeam.PrepareActivation(ctx)
+						if err == nil {
+							pendingVercel = &selected
+						}
+					}
 				}
 			}
 			result <- err
@@ -4013,12 +4037,23 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			disarmEscape()
 			manualCompaction = false
 			workingTurn = false
+			var vercel *gateway.VercelActivation
+			if pendingVercel != nil {
+				vercel, pendingVercel = pendingVercel, nil
+				target := switching
+				if target == nil {
+					target = teamTarget
+				}
+				if err == nil {
+					err = target.ApplyVercelSelection(switchCtx, t.Storage, *vercel)
+				}
+			}
 			if switching != nil {
 				if err == nil {
 					err = switchCtx.Err()
 				}
 				if err == nil {
-					err = t.activateProvider(switching, gatewaySource)
+					err = t.activateProvider(switching, gatewaySource, vercel)
 					if err == nil {
 						client = switching
 						if googleLoginNotice != "" {
@@ -4173,7 +4208,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						creditsReply = nil
 						teamTarget.SelectModel(chosenTeam.Model)
 						teamTarget.TrackGatewayProfile(t.Storage)
-						if e := t.activateProvider(teamTarget, ""); e != nil {
+						if e := t.activateProvider(teamTarget, "", vercel); e != nil {
 							t.print("Error: " + e.Error() + "\n")
 						} else {
 							client = teamTarget

@@ -272,6 +272,7 @@ usage_week_started = threading.Event()
 usage_week_release = threading.Event()
 team_step_up = False
 team_list_status = 200
+team_credits_body = b'{"token_pass":{}}'
 team_grant_limited = False
 credits_queries = []
 credits_release = threading.Event()
@@ -460,9 +461,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/coding-agent/v1/credits") and self.headers.get("Authorization", "").startswith("Bearer signin-"):
             self.mcp_reply(200, b'{"token_pass":null}')
             return
+        if self.path == "/coding-agent/v1/credits?teamId=team_denied":
+            self.mcp_reply(403, b"{}")
+            return
         if self.path in ("/coding-agent/v1/credits?teamId=team_two", "/coding-agent/v1/credits?teamId=team_one"):
             assert self.headers["Authorization"] in ("Bearer device-native","Bearer team-grant")
-            self.mcp_reply(200, b'{"token_pass":{}}')
+            self.mcp_reply(200, team_credits_body)
             return
         if self.path == "/coding-agent/v1/credits":
             if self.headers.get("Authorization") in ("Bearer refresh-picker-fixture","Bearer public-picker-fixture","Bearer ultra-fixture","Bearer search-fixture","Bearer other-fixture","Bearer termination-fixture","Bearer checkpoint-fixture","Bearer warming-fixture","Bearer recover-credit-fixture","Bearer child-credit-fixture","Bearer sibling-credit-fixture", "Bearer rejected-fixture", "Bearer repeat-wait"):
@@ -13168,6 +13172,7 @@ if sys.platform.startswith("linux"):
     inline.expect(b"[2] second")
     os.write(inline.fd, b"2")
     inline.expect(b"Provider: gateway")
+    inline.expect(b"Vercel Token Pass is active.")
     inline.expect(b"gx> ")
     assert json.loads((inline_home / "settings.json").read_text())["credential_source"] == "fx_login"
     assert json.loads((inline_home / "vercel-auth.json").read_text())["team_id"] == "team_two"
@@ -13180,6 +13185,24 @@ if sys.platform.startswith("linux"):
         assert json.loads((inline_home / "vercel-auth.json").read_text())["team_id"] == "team_two"
     finally:
         team_list_status = 200
+    try:
+        team_credits_body = b'{"token_pass":null}'
+        inline.send(b"/login gateway oauth")
+        inline.expect(b"Team [2/3]> ")
+        inline.send(b"first")
+        inline.expect(b"Selected Vercel team: first (first).")
+        inline.expect(b"Provider: gateway")
+        inline.expect(b"Get $150 of tokens for $30 with \x1b]8;;https://vercel.com/get/token-pass\x1b\\Vercel Token Pass\x1b]8;;\x1b\\.")
+        inline.expect(b"gx> ")
+        before = len(inline.output)
+        inline.send(b"/model")
+        inline.expect(b"Model [1/1]> ")
+        rows = inline.output[before:]
+        assert b"native-model" in rows and b"Token Pass" not in rows, rows
+        os.write(inline.fd, b"\x1b")
+        inline.expect(b"gx> ")
+    finally:
+        team_credits_body = b'{"token_pass":{}}'
     inline.close(terminate=True)
     settings = Path(gateway_env["GX_HOME"]) / "settings.json"
     previous = settings.read_bytes() if settings.exists() else None
@@ -13273,6 +13296,7 @@ if sys.platform.startswith("linux"):
     t.expect(b"verify?team_id=team_two and verify code ABCD-EFGH.")
     t.expect(b"Selected Vercel team: second (second).")
     t.expect(b"Provider: gateway")
+    t.expect(b"Vercel Token Pass is active.")
     t.expect(b"gx> ")
 t.send(b"/model")
 t.expect(b"Token Pass")

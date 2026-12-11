@@ -11,10 +11,11 @@ import (
 )
 
 type teamCheck struct {
-	models []string
-	err    error
-	busy   bool
-	status int
+	models    []string
+	passMarks bool
+	err       error
+	busy      bool
+	status    int
 }
 
 func (t LoginTeam) AccessLabel() string {
@@ -53,7 +54,7 @@ func checkTeam(ctx context.Context, token, id string) teamCheck {
 			for _, m := range catalog.PickerEntries() {
 				ids = append(ids, m.ID)
 			}
-			return teamCheck{models: ids}
+			return teamCheck{models: ids, passMarks: catalog.hasPassMarks()}
 		}
 		var httpFailure catalogHTTPError
 		errors.As(err, &httpFailure)
