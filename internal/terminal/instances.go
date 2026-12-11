@@ -117,13 +117,24 @@ type instanceExit struct {
 }
 
 func (i *terminalInstance) Write(p []byte) (int, error) {
+	n, shown, err := i.writeForeground(p)
+	if !shown {
+		return len(p), nil
+	}
+	return n, err
+}
+
+// A pending main-screen reset must survive a write suppressed by the picker
+// or a foreground change. Ordinary background output remains in its transcript.
+func (i *terminalInstance) writeForeground(p []byte) (int, bool, error) {
 	h := i.host
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.active != i || h.menu {
-		return len(p), nil
+		return 0, false, nil
 	}
-	return (renderWriter{h.out, i.rendered}).Write(p)
+	n, err := (renderWriter{h.out, i.rendered}).Write(p)
+	return n, true, err
 }
 
 func (i *terminalInstance) command(command, argument string) error {

@@ -3104,6 +3104,8 @@ class Terminal:
         assert b"Turns  " + str(turns).encode() + b"\r\n" in panel, panel
         assert b"Auth  API key" in panel and b"Permissions  " in panel, panel
         os.write(self.fd, b"\x1b")
+        # A resize may replay an earlier prompt above the still-open panel.
+        self.expect(b"\r\x1b[J")
         self.expect(b"gx> ")
         return match[1].decode()
 
@@ -3724,14 +3726,15 @@ def check_long_resume():
             resumed.close()
             main = re.sub(rb"\x1b\[\?1049h.*?\x1b\[\?1049l", b"", resumed.output, flags=re.S)
             frames = [f for f in re.findall(rb"\x1b\[\?2026h(.*?)\x1b\[\?2026l", main, re.S)
-                      if b"saved-row-" in f]
+                      if b"saved-row-" in f and b"\x1b[3J" not in f]
             shown = next(i for i, frame in enumerate(frames) if prompt.encode() in frame)
             assert all(prompt.encode() in frame for frame in frames[shown:])
             if source == "storm":
                 updates = [int(n) for f in frames for n in re.findall(rb"\xe2\x97\x8f storm-(\d+)", f)]
                 assert len(set(updates)) >= 2 and updates == sorted(updates), updates
             assert max(map(len, frames)) <= 160 * 1024
-            rows = re.findall(rb"saved-row-\d{4}", main)
+            # A settled resize reconstructs the complete session scrollback.
+            rows = re.findall(rb"saved-row-\d{4}", main.rsplit(b"\x1b[3J", 1)[-1])
             assert rows == [row.encode() for row in history], (len(rows), rows[-10:])
             assert sum(sent_prompt(req) for req in requests) == 1
         first, second = "Hold this resumed turn.", "Answer the replacement prompt."
@@ -6914,7 +6917,7 @@ requests.clear()
 # The emulator reports the caret's absolute row when gx queries it. Input
 # typed before that reply must reach the composer after the click.
 t = Terminal(extra_env={"GX_HOME": str(tmp / "pointer-profile")})
-steps = []
+steps = ["Click one.", "Click two.", "Click three.", "Click four."]
 try:
     os.write(t.fd, b"alpha\x1b[97;9u")
     t.expect(b"gx> ")
@@ -6922,7 +6925,7 @@ try:
     os.write(t.fd, b"\x1b[<0;16;9M\x1b[<32;18;9M\x1b[<0;18;9mX")
     t.expect(b"\x1b[6n")
     os.write(t.fd, b"\x1b[9;19R\r")
-    t.expect(b"Session continued.")
+    t.expect(b"Click one.")
     assert requests[-1]["messages"][-1]["content"] == "alXpha"
     t.expect(b"gx> ")
     # Click on the second cell of a wide glyph one row above the caret.
@@ -6931,7 +6934,7 @@ try:
     os.write(t.fd, b"\x1b[<0;7;13M")
     t.expect(b"\x1b[6n")
     os.write(t.fd, b"\x1b[14;7R!\r")
-    t.expect(b"Session continued.")
+    t.expect(b"Click two.")
     assert requests[-1]["messages"][-1]["content"] == "one!🇺🇸two\nnext"
     t.expect(b"gx> ")
     # At a soft wrap, a click past the right edge stays on the clicked row.
@@ -6941,15 +6944,16 @@ try:
     os.write(t.fd, b"\x1b[<0;14;8M")
     t.expect(b"\x1b[6n")
     os.write(t.fd, b"\x1b[9;7RX\r")
-    t.expect(b"Session continued.")
+    t.expect(b"Click three.")
     assert requests[-1]["messages"][-1]["content"] == "abcdefghijkXlmnop"
     t.expect(b"gx> ")
     # A terminal that omits the position report still delivers later keys.
     os.write(t.fd, b"z\x1b[<0;1;1Mqueued\r")
-    t.expect(b"Session continued.")
+    t.expect(b"Click four.")
     assert requests[-1]["messages"][-1]["content"] == "zqueued"
 finally:
     t.close(terminate=True)
+    steps = []
 
 # Replace the native clipboard helper to verify the bytes delivered by the CLI.
 if sys.platform.startswith("linux") or sys.platform == "darwin":
@@ -8517,6 +8521,48 @@ def check_terminal_tapes():
     os.close(t.fd)
     assert os.waitstatus_to_exitcode(status) == 1 and not path.exists()
     assert b"\x1b[" not in t.output
+
+    reset = b"\x1b[0m\x1b[2J\x1b[3J\x1b[H"
+    path = tmp / "settled-resize.fxtape"
+    t = Terminal(extra_env={"GX_RECORD": str(path)}, prior_output=b"pre-gx-shell-marker\n")
+    t.send(b"/stats")
+    t.expect(b"* stats:")
+    t.expect(b"gx> ")
+    os.write(t.fd, b"resize_input_tail")
+    t.expect(b"gx> resize_input_tail")
+    sizes = [(64, 24), (116, 36), (88, 30)]
+    for cols, rows in sizes:
+        fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        t.expect(reset)
+        t.expect(b"gx> resize_input_tail")
+    # Resizing the transcript viewer must restore the main buffer on return.
+    os.write(t.fd, b"\x0f")
+    t.expect(b"Full transcript")
+    sizes.append((73, 28))
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 73, 0, 0))
+    t.expect(b"Full transcript")
+    time.sleep(.15)
+    os.write(t.fd, b"\x1b")
+    t.expect(b"\x1b[?1049l")
+    t.expect(reset)
+    t.expect(b"gx> resize_input_tail")
+    os.write(t.fd, b"\x15")
+    t.expect(b"gx> ")
+    t.close()
+    frames = read_terminal_tape(path)
+    assert [struct.unpack("<HH", data) for kind, data in frames if kind == 3] == sizes
+    resets = [i for i, (kind, data) in enumerate(frames) if kind == 1 and reset in data]
+    assert len(resets) == len(sizes)
+    last = 0
+    for index, size in zip(resets, sizes):
+        assert (3, struct.pack("<HH", *size)) in frames[last:index]
+        update = frames[index][1]
+        assert update.startswith(b"\x1b[?2026h\x1b[?25l" + reset)
+        assert update.endswith(b"\x1b[?2026l\x1b[?25h")
+        assert update.count(b"/help for commands") == update.count(b"gx> resize_input_tail") == 1
+        assert update.count(b"* stats:") == 1
+        assert b"pre-gx-shell-marker" not in update
+        last = index + 1
 
     trace_path = tmp / "resize-frame.log"
     resize_tape = tmp / "resize-frame.fxtape"

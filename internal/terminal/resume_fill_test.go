@@ -73,8 +73,21 @@ func TestResizeLongResumedScrollback(t *testing.T) {
 	if out.live.Len() != 0 {
 		t.Fatalf("resize queued %d bytes of history for a second paint", out.live.Len())
 	}
-	if err := out.finish(); err != nil {
-		t.Fatal(err)
+	// A settled reset replaces the unfinished fill. Live control messages
+	// survive and pending history appears exactly once in the reset frame.
+	if out.tick() == nil {
+		t.Fatal("expected an active history fill")
+	}
+	const control = "\x1b]0;session title\x1b\\"
+	fmt.Fprint(&out, control)
+	done, err := term.settleResize(100, 32)
+	if err != nil || !done || out.tick() != nil {
+		t.Fatalf("settled resize left the fill active: done=%v err=%v", done, err)
+	}
+	prior, restored, found := strings.Cut(tape.data.String(), "\x1b[3J")
+	if !found || !strings.Contains(prior, control) || strings.Contains(prior, "history line") ||
+		strings.Count(restored, "history line") != 3000 || strings.Contains(restored, control) {
+		t.Fatal("settled resize lost live output or replayed stale history")
 	}
 	before := tape.data.Len()
 	for _, size := range [][2]int{{50, 22}, {130, 40}, {68, 25}, {100, 32}} {

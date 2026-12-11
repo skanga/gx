@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 )
@@ -96,6 +97,99 @@ func (t *Terminal) resizeTranscriptLocked(width, height, nextFrameRows int) {
 	t.frameTrace.Line("resize", "viewport previous_cols=%d previous_rows=%d cols=%d rows=%d", t.display.width, t.display.height, width, height)
 	t.counters.resizes.Add(1)
 	t.repaintTranscriptLocked(width, height, nextFrameRows, nil)
+}
+
+// Restore the session's scrollback and footer together after the terminal has
+// finished resizing. Alternate screens retain ownership until they close.
+func (t *Terminal) settleResize(width, height int) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.viewerOpen {
+		return false, nil
+	}
+	if t.instance != nil {
+		t.instance.host.mu.Lock()
+		visible := t.instance.host.active == t.instance && !t.instance.host.menu
+		t.instance.host.mu.Unlock()
+		if !visible {
+			return false, nil
+		}
+	}
+	d := &t.display
+	if width < 1 || height < 2 || d.width != width || d.height != height {
+		return false, nil
+	}
+	if err := t.resumeWrites.finishForResize(); err != nil {
+		return false, err
+	}
+	var body strings.Builder
+	for _, entry := range d.entries {
+		if entry.render != nil {
+			body.WriteString(entry.render(width))
+		} else {
+			body.WriteString(entry.shown)
+		}
+	}
+	text := body.String()
+	visible := text
+	if t.frame != "" {
+		cut := strings.LastIndexByte(text, '\n') + 1
+		t.tail.Reset()
+		t.tail.WriteString(text[cut:])
+		visible = text[:cut]
+	}
+	var frame strings.Builder
+	sync := syncUpdatesEnabled()
+	if sync {
+		frame.WriteString("\x1b[?2026h")
+	}
+	frame.WriteString("\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H")
+	frame.WriteString(strings.ReplaceAll(visible, "\n", "\r\n"))
+	frame.WriteString(t.frame)
+	if t.progress.painted != "" {
+		frame.WriteString(progressPaint(t.progress.painted))
+	}
+	if sync {
+		frame.WriteString("\x1b[?2026l")
+	}
+	frame.WriteString("\x1b[?25h")
+	var n int
+	var err error
+	if t.instance == nil {
+		n, err = io.WriteString(t.Out, frame.String())
+	} else {
+		var shown bool
+		n, shown, err = t.instance.writeForeground([]byte(frame.String()))
+		if !shown {
+			return false, nil
+		}
+	}
+	t.frameTrace.Line("frame_commit", "wire_frame bytes=%d accepted_bytes=%d complete=%t", frame.Len(), n, n == frame.Len() && err == nil)
+	if err == nil && n != frame.Len() {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return false, err
+	}
+	d.next = len(d.entries)
+	// Only the viewport suffix is needed by the next incremental repaint.
+	suffix := text
+	for end, rows := len(text), 0; end > 0; rows++ {
+		i := strings.LastIndexByte(text[:end], '\n')
+		if i < 0 {
+			break
+		}
+		if rows == height {
+			suffix = text[i+1:]
+			break
+		}
+		end = i
+	}
+	d.painted = strings.Clone(suffix)
+	t.lineOpen = t.frame == "" && visible != "" && !strings.HasSuffix(visible, "\n")
+	t.counters.redraws.Add(1)
+	t.frameTrace.Line("resize", "settled_reset_committed")
+	return true, nil
 }
 
 // Project from the rows currently on screen to the updated source entries.

@@ -279,6 +279,21 @@ func (w *resumeOutput) finishLocked() {
 	w.partial = false
 }
 
+// The settled reset will redraw every transcript entry. Release pending live
+// output (including host protocol messages) before replacing the main screen.
+func (w *resumeOutput) finishForResize() error {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.timer != nil {
+		w.history.Reset()
+		w.finishLocked()
+	}
+	return w.err
+}
+
 func (w *resumeOutput) finish() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

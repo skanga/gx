@@ -2089,6 +2089,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.draw(prefix, &input)
 		}
 	}
+	var resizeSettle <-chan time.Time
+	resizeWidth, resizeHeight := t.display.width, t.display.height
+	resetDue := false
+	observeResize := func() {
+		if !t.raw {
+			return
+		}
+		w, h, err := t.size()
+		if err == nil && w > 0 && h > 1 && (w != resizeWidth || h != resizeHeight) {
+			resizeWidth, resizeHeight = w, h
+			resetDue = false
+			resizeSettle = time.After(100 * time.Millisecond)
+		}
+	}
 	var hostResize <-chan struct{}
 	if t.Host != nil {
 		hostResize = t.Host.Resized
@@ -3349,6 +3363,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 			}
 		}
+		if resetDue {
+			finished, err := t.settleResize(resizeWidth, resizeHeight)
+			if err != nil {
+				return err
+			}
+			resetDue = !finished
+		}
 		if monitor.ready && picker == nil && monitor.apply(t) {
 			if pager != nil {
 				pager.cache = nil
@@ -3696,10 +3717,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 				}
 			}
+		case <-resizeSettle:
+			resizeSettle = nil
+			resetDue = true
+			observeResize()
 		case <-hostResize:
+			observeResize()
 			redraw()
 		case s := <-signals:
 			if resized(s) {
+				observeResize()
 				if t.instance != nil && t.instance.host.tape != nil {
 					t.instance.host.tape.recordSize(t.instance.host.file)
 				}
