@@ -17,7 +17,7 @@ import (
 	"gx/internal/safepath"
 )
 
-// RestoredDraft holds accepted input until the interactive composer claims it.
+// RestoredDraft holds accepted input until the terminal or editor claims it.
 type RestoredDraft struct {
 	Prompts                   []model.Message
 	Unreadable, MissingImages int
@@ -26,12 +26,20 @@ type RestoredDraft struct {
 func (s *Session) TakeRestoredDraft() (*RestoredDraft, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	draft := s.state.RestoredDraft
-	if draft == nil {
+	next := s.state
+	if next.RestoredDraft == nil && len(next.PendingEditorInputs) == 0 {
 		return nil, nil
 	}
-	next := s.state
+	draft := new(RestoredDraft)
+	if next.RestoredDraft != nil {
+		*draft = *next.RestoredDraft
+		draft.Prompts = slices.Clip(draft.Prompts)
+	}
+	for _, text := range next.PendingEditorInputs {
+		draft.Prompts = append(draft.Prompts, model.Message{Role: "user", Content: text})
+	}
 	next.RestoredDraft = nil
+	next.PendingEditorInputs = nil
 	if err := s.saveMetadata(next); err != nil {
 		return nil, err
 	}

@@ -106,9 +106,13 @@ func (q *editorSteering) persist(next []steer) *rpcError {
 }
 
 func (s *server) reportUndelivered(saved *session.Session) error {
-	texts, err := saved.ReplaceEditorInputs(nil)
-	if err != nil || len(texts) == 0 {
+	draft, err := saved.TakeRestoredDraft()
+	if err != nil || draft == nil || len(draft.Prompts) == 0 {
 		return err
+	}
+	texts := make([]string, len(draft.Prompts))
+	for i, prompt := range draft.Prompts {
+		texts[i] = prompt.Content
 	}
 	prefix := "1 prompt you sent before gx stopped was not delivered"
 	if len(texts) > 1 {

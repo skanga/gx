@@ -153,20 +153,6 @@ func (s *Session) WatchSteering() (bool, <-chan struct{}) {
 	return false, s.steeringQueued
 }
 
-// ReplaceEditorInputs records accepted but unplaced ACP messages. It returns
-// the previous queue so recovery can consume and report it once.
-func (s *Session) ReplaceEditorInputs(texts []string) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := s.state
-	previous := next.PendingEditorInputs
-	if slices.Equal(previous, texts) {
-		return previous, nil
-	}
-	next.PendingEditorInputs = slices.Clone(texts)
-	return previous, s.saveMetadata(next)
-}
-
 type HostSteer struct {
 	TurnID, ID, Text string
 }

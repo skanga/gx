@@ -101,12 +101,14 @@ func TestFXResumeWaitsForWriterAndRestoresQueuedInput(t *testing.T) {
 	if s.HasPendingForegroundWork() || s.HasPendingTurn() {
 		t.Fatal("import submitted queued prompts")
 	}
+	// A later editor can accept more input before a terminal claims the draft.
+	requireOK(t, s.SaveEditorSteering([]string{"from editor"}, nil))
 	requireOK(t, s.Close())
 	s, err = open()
 	requireOK(t, err)
 	draft, err := s.TakeRestoredDraft()
 	requireOK(t, err)
-	if draft == nil || len(draft.Prompts) != 2 || draft.Prompts[0].Content != "still waiting" || draft.Prompts[1].Content != "and another" {
+	if draft == nil || len(draft.Prompts) != 3 || draft.Prompts[0].Content != "still waiting" || draft.Prompts[1].Content != "and another" || draft.Prompts[2].Content != "from editor" {
 		t.Fatalf("draft %+v", draft)
 	}
 	requireOK(t, s.Close())
