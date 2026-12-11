@@ -15,6 +15,8 @@ type transcriptDisplay struct {
 	// appended since the repaint. Older rows may only exist in scrollback.
 	painted string
 	next    int
+	// Restored history is in native scrollback and is rewrapped by the emulator.
+	resumedScrollback bool
 }
 
 type displayEntry struct {
@@ -99,10 +101,11 @@ func (t *Terminal) resizeTranscriptLocked(width, height, nextFrameRows int) {
 func (t *Terminal) repaintTranscriptLocked(width, height, nextFrameRows int, replace func()) bool {
 	d := &t.display
 	t.clearProgressLocked()
-	// A terminal may clip existing rows when its width changes. Measure the
-	// painted rows at their last width so clipped text gets replayed.
+	// For a resumed transcript the emulator has already rewrapped scrollback
+	// at the new width. Measuring at the old width can rewind to a different
+	// logical line and append a second copy of the transcript suffix.
 	paintedWidth := d.width
-	if paintedWidth < 1 {
+	if paintedWidth < 1 || d.resumedScrollback {
 		paintedWidth = width
 	}
 	d.width, d.height = width, height

@@ -784,6 +784,7 @@ func (t *Terminal) awaitQuestion(q question) (string, error) {
 func (t *Terminal) transcript() {
 	t.mu.Lock()
 	t.group = toolGroup{}
+	t.display.resumedScrollback = t.raw
 	t.mu.Unlock()
 	if t.resumeWrites != nil {
 		t.resumeWrites.begin()

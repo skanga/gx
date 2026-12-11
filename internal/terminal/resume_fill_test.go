@@ -53,6 +53,45 @@ func TestResumeLargeAssistantTranscript(t *testing.T) {
 	}
 }
 
+func TestResizeLongResumedScrollback(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	s := session.NewEphemeral(t.TempDir())
+	var history strings.Builder
+	for i := 0; i < 3000; i++ {
+		fmt.Fprintf(&history, "history line %05d %s\n", i, strings.Repeat("ab", 80))
+	}
+	if err := s.Append(model.Message{Role: "assistant", Content: strings.TrimSuffix(history.String(), "\n")}); err != nil {
+		t.Fatal(err)
+	}
+	var tape resumeTape
+	out := resumeOutput{out: &tape}
+	term := Terminal{Out: &out, resumeWrites: &out, raw: true, Host: &HostTerminal{Size: func() (int, int) { return 100, 40 }}, Agent: &agent.Agent{Session: s}}
+	term.transcript()
+	for _, width := range []int{72, 120, 100} {
+		term.resizeTranscriptLocked(width, 32, 1)
+	}
+	if out.live.Len() != 0 {
+		t.Fatalf("resize queued %d bytes of history for a second paint", out.live.Len())
+	}
+	if err := out.finish(); err != nil {
+		t.Fatal(err)
+	}
+	before := tape.data.Len()
+	for _, size := range [][2]int{{50, 22}, {130, 40}, {68, 25}, {100, 32}} {
+		term.resizeTranscriptLocked(size[0], size[1], 1)
+	}
+	if extra := tape.data.Len() - before; extra != 0 {
+		t.Fatalf("resize rewrote %d bytes after replay", extra)
+	}
+	// Quotes have explicit continuation markers that must be laid out
+	// again even when the underlying terminal rewraps ordinary prose.
+	term.replayAssistant("> one two three four five six")
+	term.resizeTranscriptLocked(12, 32, 1)
+	if !strings.Contains(tape.data.String()[before:], "│ three four\r\n│ five six") {
+		t.Fatalf("width-dependent Markdown after resume: %q", tape.data.String()[max(before, tape.data.Len()-350):])
+	}
+}
+
 func TestResumeOutputPausesInViewer(t *testing.T) {
 	var tape resumeTape
 	out := resumeOutput{out: &tape}
