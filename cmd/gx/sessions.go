@@ -15,9 +15,8 @@ import (
 	"unicode"
 
 	"github.com/charmbracelet/x/term"
-	"github.com/rivo/uniseg"
 
-	"gx/internal/gateway"
+	"gx/internal/displaywidth"
 	"gx/internal/localtime"
 	"gx/internal/session"
 )
@@ -78,14 +77,16 @@ func listStyle(out io.Writer) sessionListStyle {
 	var style sessionListStyle
 	style.home, _ = os.UserHomeDir()
 	if f, ok := out.(*os.File); ok && term.IsTerminal(f.Fd()) {
-		style.width, _, _ = term.GetSize(f.Fd())
 		style.color = os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+		if style.color {
+			style.width, _, _ = term.GetSize(f.Fd())
+		}
 	}
 	return style
 }
 
 func (s sessionListStyle) paint(text, code string) string {
-	if s.color && code != "" && text != "" {
+	if s.color && code != "" {
 		return "\x1b[" + code + "m" + text + "\x1b[0m"
 	}
 	return text
@@ -102,7 +103,7 @@ func (s sessionListStyle) workspace(path string) string {
 			}
 		}
 	}
-	return gateway.SafeLine(path)
+	return transcriptLabel(path)
 }
 
 func pluralSessions(count int) string {
@@ -141,13 +142,13 @@ func writeSavedSessions(w io.Writer, page session.Page, all bool) error {
 		if all {
 			cols = append(cols, "WORKSPACE")
 		}
-		var rows [][]string
+		var rows []sessionTableRow
 		for _, r := range page.Sessions {
-			row := []string{gateway.SafeLine(r.Title), strconv.Itoa(r.Turns), sessionAge(time.UnixMilli(r.Updated)), gateway.SafeLine(r.ID)}
+			row := []string{transcriptLabel(r.Title), strconv.Itoa(r.Turns), sessionAge(time.UnixMilli(r.Updated)), transcriptLabel(r.ID)}
 			if all {
 				row = append(row, style.workspace(r.Workspace))
 			}
-			rows = append(rows, row)
+			rows = append(rows, sessionTableRow{cells: row})
 		}
 		style.table(&out, cols, rows)
 		out.WriteByte('\n')
@@ -179,27 +180,27 @@ func stateColor(state string) string {
 }
 
 func fitSessionTitle(text string, width int) string {
-	if uniseg.StringWidth(text) <= width {
+	if displaywidth.Width(text) <= width {
 		return text
 	}
-	var b strings.Builder
-	g := uniseg.NewGraphemes(text)
-	for g.Next() {
-		width -= g.Width()
-		if width < 1 {
-			break
-		}
-		b.WriteString(g.Str())
-	}
-	return b.String() + "…"
+	return displaywidth.Prefix(text, width-1) + "…"
 }
 
-func (s sessionListStyle) table(out *strings.Builder, columns []string, rows [][]string) {
+type sessionTableRow struct {
+	cells []string
+	tree  string
+}
+
+func (s sessionListStyle) table(out *strings.Builder, columns []string, rows []sessionTableRow) {
 	widths := make([]int, len(columns))
-	all := append([][]string{columns}, rows...)
+	all := append([]sessionTableRow{{cells: columns}}, rows...)
 	for _, row := range all {
-		for i, v := range row {
-			widths[i] = max(widths[i], uniseg.StringWidth(v))
+		for i, v := range row.cells {
+			w := displaywidth.Width(v)
+			if i == 0 {
+				w += displaywidth.Width(row.tree)
+			}
+			widths[i] = max(widths[i], w)
 		}
 	}
 	if s.width > 0 {
@@ -210,28 +211,33 @@ func (s sessionListStyle) table(out *strings.Builder, columns []string, rows [][
 		widths[0] = min(widths[0], max(20, room))
 	}
 	for n, row := range all {
-		if len(row) == 0 {
+		if len(row.cells) == 0 {
 			out.WriteByte('\n')
 			continue
 		}
-		last := len(row) - 1
-		for last > 0 && row[last] == "" {
+		last := len(row.cells) - 1
+		for last > 0 && row.cells[last] == "" {
 			last--
 		}
-		for i, v := range row[:last+1] {
+		for i, v := range row.cells[:last+1] {
 			if i > 0 {
 				out.WriteString("  ")
 			}
+			room := widths[i]
 			if i == 0 {
-				v = fitSessionTitle(v, widths[0])
+				out.WriteString(s.paint(row.tree, "2"))
+				room -= displaywidth.Width(row.tree)
+				v = fitSessionTitle(v, room)
 			}
-			pad := strings.Repeat(" ", max(0, widths[i]-uniseg.StringWidth(v)))
+			pad := strings.Repeat(" ", max(0, room-displaywidth.Width(v)))
 			right := columns[i] == "TURNS"
 			if right {
 				out.WriteString(pad)
 			}
 			code := ""
 			switch {
+			case i == 0 && row.tree != "" && row.cells[1] != "working":
+				code = "2"
 			case n == 0 || columns[i] == "UPDATED" || columns[i] == "WORKSPACE" || columns[i] == "MODEL":
 				code = "2"
 			case columns[i] == "STATUS":
@@ -323,7 +329,7 @@ func writeLiveSessions(out io.Writer, rows []session.LiveSession, all, asJSON bo
 	}
 	buf.WriteByte('\n')
 	if common != "" {
-		line := "Model " + gateway.SafeLine(common)
+		line := "Model " + transcriptLabel(common)
 		if len(models) > 1 {
 			line += ", unless the MODEL column names another"
 		}
@@ -337,19 +343,19 @@ func writeLiveSessions(out io.Writer, rows []session.LiveSession, all, asJSON bo
 	if len(models) > 1 {
 		cols = append(cols, "MODEL")
 	}
-	var cells [][]string
+	var cells []sessionTableRow
 	for i, r := range rows {
 		if i > 0 && rows[i-1].State == "working" && r.State != "working" {
-			cells = append(cells, nil)
+			cells = append(cells, sessionTableRow{})
 		}
-		row := []string{gateway.SafeLine(r.Title), gateway.SafeLine(r.State), sessionAge(time.UnixMilli(r.Updated)), gateway.SafeLine(r.ID)}
+		row := []string{transcriptLabel(r.Title), transcriptLabel(r.State), sessionAge(time.UnixMilli(r.Updated)), transcriptLabel(r.ID)}
 		if all {
 			row = append(row, style.workspace(r.Workspace))
 		}
 		if len(models) > 1 && r.Model != nil && *r.Model != common {
-			row = append(row, gateway.SafeLine(*r.Model))
+			row = append(row, transcriptLabel(*r.Model))
 		}
-		cells = append(cells, row)
+		cells = append(cells, sessionTableRow{cells: row})
 		cells = appendLiveAgents(cells, r.Agents, "")
 	}
 	style.table(&buf, cols, cells)
@@ -365,13 +371,13 @@ func writeLiveSessions(out io.Writer, rows []session.LiveSession, all, asJSON bo
 	return err
 }
 
-func appendLiveAgents(rows [][]string, agents []session.LiveAgent, indent string) [][]string {
+func appendLiveAgents(rows []sessionTableRow, agents []session.LiveAgent, indent string) []sessionTableRow {
 	for i, agent := range agents {
 		branch, nested := "├─ ", "│  "
 		if i == len(agents)-1 {
 			branch, nested = "└─ ", "   "
 		}
-		rows = append(rows, []string{indent + branch + gateway.SafeLine(agent.Name), gateway.SafeLine(agent.State)})
+		rows = append(rows, sessionTableRow{tree: indent + branch, cells: []string{transcriptLabel(agent.Name), transcriptLabel(agent.State)}})
 		rows = appendLiveAgents(rows, agent.Agents, indent+nested)
 	}
 	return rows

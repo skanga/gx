@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/creack/pty"
 
 	"gx/internal/model"
 	"gx/internal/session"
@@ -99,7 +102,7 @@ func TestSavedSessionsCLI(t *testing.T) {
 
 func TestSessionListTitleWidth(t *testing.T) {
 	title := strings.Repeat("界", 15)
-	rows := [][]string{{title, "3", "session-123"}}
+	rows := []sessionTableRow{{cells: []string{title, "3", "session-123"}}}
 	for _, tc := range []struct {
 		width int
 		want  string
@@ -109,6 +112,44 @@ func TestSessionListTitleWidth(t *testing.T) {
 		style.table(&out, []string{"TITLE", "TURNS", "SESSION ID"}, rows)
 		if got := out.String(); !strings.Contains(got, tc.want) || !strings.Contains(got, "    3  session-123") {
 			t.Fatal(got)
+		}
+	}
+}
+
+func TestSessionListTerminalStyle(t *testing.T) {
+	master, slave, err := pty.Open()
+	if errors.Is(err, pty.ErrUnsupported) {
+		t.Skip("pseudoterminals unavailable")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	defer slave.Close()
+	if err := pty.Setsize(slave, &pty.Winsize{Rows: 24, Cols: 60}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		term, noColor string
+		columns       int
+	}{{"xterm", "", 60}, {"xterm", "1", 0}, {"dumb", "", 0}} {
+		t.Setenv("TERM", tc.term)
+		t.Setenv("NO_COLOR", tc.noColor)
+		got := listStyle(slave)
+		if got.width != tc.columns || got.color != (tc.columns > 0) {
+			t.Errorf("%q NO_COLOR=%q: %+v", tc.term, tc.noColor, got)
+		}
+	}
+}
+
+func TestLiveSessionTreeTitleClipping(t *testing.T) {
+	rows := appendLiveAgents(nil, []session.LiveAgent{{Name: "supervisor", State: "idle", Agents: []session.LiveAgent{{Name: "working-on-a-long-task", State: "working"}}}}, "")
+	style := sessionListStyle{width: 25, color: true}
+	var out strings.Builder
+	style.table(&out, []string{"TITLE", "STATUS"}, rows)
+	for _, want := range []string{"\x1b[2m└─ \x1b[0m\x1b[2msupervisor\x1b[0m", "\x1b[2m   └─ \x1b[0mworking-on-a-…", "\x1b[32mworking\x1b[0m"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("expected %q in %q", want, out.String())
 		}
 	}
 }
