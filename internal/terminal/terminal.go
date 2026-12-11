@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 	"unicode"
+	"unicode/utf8"
 
 	"gx/internal/agent"
 	"gx/internal/attachment"
@@ -341,7 +342,23 @@ func (t *Terminal) printLocked(s string) {
 		s = line
 		t.eraseFrame()
 	}
-	fmt.Fprint(t.Out, strings.ReplaceAll(s, "\n", "\r\n"), t.frame)
+	// Bound device writes even when one rendered row or table exceeds a
+	// replay batch. Keep UTF-8 intact for hosts decoding each write.
+	const maxWrite = 160 * 1024
+	wire := strings.ReplaceAll(s, "\n", "\r\n") + t.frame
+	for len(wire) > maxWrite {
+		end := maxWrite
+		for end > maxWrite-utf8.UTFMax+1 && !utf8.RuneStart(wire[end]) {
+			end--
+		}
+		if _, err := io.WriteString(t.Out, wire[:end]); err != nil {
+			return
+		}
+		wire = wire[end:]
+	}
+	if len(wire) > 0 {
+		io.WriteString(t.Out, wire)
+	}
 	if s != "" {
 		t.lineOpen = !strings.HasSuffix(s, "\n")
 	}

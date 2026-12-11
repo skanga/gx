@@ -107,6 +107,21 @@ func (t *Terminal) replayAssistant(text string) {
 	}
 	t.print("assistant> ")
 	s := t.newReplyStream()
+	// Feed complete lines to the same parser across batches. Fences, lists,
+	// and tables may span a batch boundary.
+	const batch = 64 * 1024
+	for len(text) > batch {
+		end := strings.LastIndexByte(text[:batch], '\n')
+		if end < 0 {
+			end = strings.IndexByte(text[batch:], '\n')
+			if end < 0 {
+				break
+			}
+			end += batch
+		}
+		s.push(text[:end+1])
+		text = text[end+1:]
+	}
 	s.push(text)
 	s.finish()
 }

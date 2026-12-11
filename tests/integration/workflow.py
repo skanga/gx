@@ -3648,6 +3648,35 @@ repo = tmp / "history" / "repo"
 repo.mkdir(parents=True)
 subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
 env = dict(os.environ, GX_HOME=str(repo.parent / "state"))
+def check_long_resume():
+    state = tmp / "long-resume-profile"
+    env = {"GX_HOME": str(state)}
+    history = [f"saved-row-{i:04d}" for i in range(3000)]
+    original_steps, original_requests = steps[:], requests[:]
+    try:
+        steps[:] = ["\n".join(history)]
+        requests.clear()
+        seed = Terminal(extra_env=env)
+        seed.send(b"Prepare the saved history.")
+        seed.expect(history[-1].encode())
+        seed.expect(b"gx> ")
+        seed.close()
+        record, = state.glob("sessions/*/*.json")
+        resumed = Terminal(flags=("--resume", record.stem), extra_env=env,
+                           first_output=history[0].encode())
+        fcntl.ioctl(resumed.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 72, 0, 0))
+        prompt = "Continue while history loads."
+        resumed.send(prompt.encode())
+        resumed.expect(b"Session continued.")
+        resumed.close()
+        rows = re.findall(rb"saved-row-\d{4}", resumed.output)
+        assert rows == [row.encode() for row in history], (len(rows), rows[-10:])
+        assert sum(req["messages"][-1].get("content") == prompt for req in requests) == 1
+    finally:
+        steps[:], requests[:] = original_steps, original_requests
+
+check_long_resume()
+
 # A scoped instruction hold reaches the provider before the shell can run.
 # Delivery survives restart and a changed file replaces its earlier version.
 scope_root = tmp / "scoped-instructions"
