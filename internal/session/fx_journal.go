@@ -195,13 +195,12 @@ type fxRecord struct {
 		Seq uint64
 		ID  string
 	} `json:"forked_from"`
-	Text   string
-	Blobs  []string
-	Images []legacyPromptImage
-	State  *struct {
-		Title, Language, Workspace string
-		Committed, Interrupted     *int
-	}
+	Text      string
+	Blobs     []string
+	Images    []legacyPromptImage
+	State     json.RawMessage
+	CoversSeq *uint64 `json:"covers_seq"`
+	offset    int64
 }
 
 func readFXJournal(path, id string, visit func(fxRecord) error) (Summary, bool, error) {
@@ -229,12 +228,15 @@ func scanFXJournal(f io.Reader, size int64, id string, goodBytes *int64, visit f
 func scanFXJournalRecords(f io.Reader, size int64, id string, goodBytes *int64, visit func(fxRecord) error) (Summary, bool, error) {
 	var s Summary
 	var seq uint64
+	var offset int64
 	var role, original string
 	err := readFXFrames(f, size, false, func(line []byte) error {
 		var rec fxRecord
 		if json.Unmarshal(line, &rec) != nil || rec.V == 0 || rec.Seq != seq+1 || rec.TS == nil || *rec.TS < 0 || rec.Kind == "" {
 			return ErrInvalidSessionFormat
 		}
+		rec.offset = offset
+		offset += int64(len(line))
 		seq++
 		if goodBytes != nil {
 			*goodBytes += int64(len(line))
@@ -282,8 +284,11 @@ func scanFXJournalRecords(f io.Reader, size int64, id string, goodBytes *int64, 
 				}
 			}
 		case "snapshot":
-			v := rec.State
-			if v == nil || v.Committed == nil || v.Interrupted == nil || *v.Committed < 0 || *v.Interrupted < 0 {
+			var v struct {
+				Title, Language, Workspace string
+				Committed, Interrupted     *int
+			}
+			if json.Unmarshal(rec.State, &v) != nil || v.Committed == nil || v.Interrupted == nil || *v.Committed < 0 || *v.Interrupted < 0 {
 				return ErrInvalidSessionFormat
 			}
 			s.Turns = *v.Committed + *v.Interrupted

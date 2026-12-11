@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -94,5 +96,82 @@ func TestDoctorFXBlobChecks(t *testing.T) {
 				t.Fatalf("data %q deep %t: %v", tc.data, deep, err)
 			}
 		}
+	}
+}
+
+func TestDoctorSnapshotMatchesJournalPrefix(t *testing.T) {
+	const id = "SnapshotRoot"
+	root, repo := t.TempDir(), t.TempDir()
+	dir := filepath.Join(root, "sessions", "v2", id)
+	writer := fxFamilyFixture(t, root, repo)
+	records := []string{
+		`"kind":"turn_started","turn":1`,
+		`"kind":"turn_interrupted","turn":1,"reason":"cancel"`,
+		`"kind":"child_spawned","child":"kid","work_id":"one","data":{"agent":"helper"}`,
+		`"kind":"child_finished","child":"kid","work_id":"one","outcome":"ok","data":{"note":"done"}`,
+		`"kind":"child_spawned","child":"kid","work_id":"two"`,
+		`"kind":"child_finished","child":"kid","work_id":"one","outcome":"failed"`,
+		`"kind":"set","key":"client_prompt","value":null`,
+	}
+	writer(id, "root", "", records...)
+	info, err := os.Stat(filepath.Join(dir, "log.jsonl"))
+	requireOK(t, err)
+	records = append(records, `"kind":"compacted","data":{}`, `"kind":"turn_started","turn":2`)
+	child := map[string]any{"id": "kid", "work_id": "two", "open": true, "seq": 7, "outcome": "ok", "finish_data": map[string]string{"note": "done"}}
+	base := map[string]any{"children": []any{child}, "prefs": json.RawMessage(`{"model":"openai/gpt-5","effort":"auto","fast_mode":false}`), "client_prompt": nil, "last_turn": 2, "open_turn": 2, "committed": 0, "interrupted": 1, "last_interrupted": map[string]any{"turn": 1, "reason": "cancel"}, "last_compaction_seq": 10, "compaction_offset": info.Size()}
+	for _, tc := range []struct {
+		name string
+		edit func(map[string]any)
+	}{
+		{"valid", nil},
+		{"compaction points at another byte", func(s map[string]any) { s["compaction_offset"] = info.Size() + 1 }},
+		{"missing explicit null", func(s map[string]any) { delete(s, "client_prompt") }},
+		{"forged child", func(s map[string]any) { s["children"] = []any{} }},
+		{"wrong open turn", func(s map[string]any) { s["open_turn"] = 1 }},
+		{"missing counter", func(s map[string]any) { delete(s, "committed") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := maps.Clone(base)
+			if tc.edit != nil {
+				tc.edit(s)
+			}
+			raw, err := json.Marshal(s)
+			requireOK(t, err)
+			writer(id, "root", "", append(slices.Clone(records), `"kind":"snapshot","covers_seq":11,"state":`+string(raw))...)
+			for _, deep := range []bool{false, true} {
+				err := checkFXJournal(context.Background(), dir, id, deep)
+				if (err != nil) != (tc.edit != nil) {
+					t.Fatalf("deep %t: %v", deep, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDoctorSnapshotOfFork(t *testing.T) {
+	const id = "SnapshotFork"
+	root, repo := t.TempDir(), t.TempDir()
+	write := fxFamilyFixture(t, root, repo)
+	const spawn = `"kind":"child_spawned","child":"inherited","work_id":"work"`
+	const child = `{"id":"inherited","work_id":"work","open":true,"seq":3}`
+	snapshot := func(seq, children string) string {
+		return `"kind":"snapshot","covers_seq":` + seq + `,"state":{"children":[` + children + `],"last_turn":0,"committed":0,"interrupted":0,"prefs":{"model":"openai/gpt-5","effort":"auto","fast_mode":false}}`
+	}
+	for _, tc := range []struct {
+		name, inherited, local string
+		valid                  bool
+	}{
+		{"fork drops inherited child", child, "", true},
+		{"malformed inherited child", `{"open":true}`, "", false},
+		{"child leaked into fork", child, child, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(id, "root", `,"forked_from":{"id":"source","seq":4}`, spawn, snapshot("3", tc.inherited), snapshot("4", tc.local))
+			dir := filepath.Join(root, "sessions", "v2", id)
+			err := checkFXJournal(context.Background(), dir, id, false)
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid %t: %v", tc.valid, err)
+			}
+		})
 	}
 }

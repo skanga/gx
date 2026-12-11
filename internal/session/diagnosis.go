@@ -157,8 +157,12 @@ func checkFXJournal(ctx context.Context, dir, id string, deep bool) error {
 		return err
 	}
 	seen := make(map[string]bool)
+	var folded fxSnapshotFold
 	reader := diagnosticReader{ctx, io.LimitReader(f, info.Size())}
 	_, _, err = scanFXJournalRecords(reader, info.Size(), id, nil, func(r fxRecord) error {
+		if err := folded.observe(r); err != nil {
+			return err
+		}
 		if deep {
 			return verifyFXRecordBlobs(dir, r, seen)
 		}
