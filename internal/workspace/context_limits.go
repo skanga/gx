@@ -65,7 +65,12 @@ func (limits *ContextLimits) set(key, value, source string) error {
 	n := uint64(emergencyContextBytes)
 	if !strings.EqualFold(value, "off") {
 		var err error
-		n, err = strconv.ParseUint(value, 10, 64)
+		digits := value
+		// fx accepts runs of underscores between decimal digits.
+		if !strings.HasPrefix(value, "_") && !strings.HasSuffix(value, "_") {
+			digits = strings.ReplaceAll(value, "_", "")
+		}
+		n, err = strconv.ParseUint(digits, 10, 64)
 		if err != nil {
 			return fmt.Errorf("invalid context limit %q", value)
 		}
