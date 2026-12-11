@@ -38,6 +38,13 @@ import (
 	"gx/internal/workspace"
 )
 
+func defaultProvider(baseURL string) string {
+	if baseURL != "" || os.Getenv("GX_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
+		return "chat"
+	}
+	return "gateway"
+}
+
 func env(key, fallback string) string {
 	if value := os.Getenv(key); value != "" {
 		return value
@@ -674,7 +681,7 @@ func run() error {
 		*protocol = saved
 	}
 	if *protocol == "" {
-		*protocol = "chat"
+		*protocol = defaultProvider(*base)
 	}
 	if !slices.Contains(names, *protocol) {
 		return fmt.Errorf("unknown provider %q", *protocol)

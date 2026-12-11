@@ -79,3 +79,25 @@ func TestSelectConfiguredProviderWithWorkspaceModel(t *testing.T) {
 		t.Fatalf("saved %s (%v)", raw, err)
 	}
 }
+
+func TestFreshProfileProvider(t *testing.T) {
+	for _, key := range []string{"GX_PROVIDER", "GX_BASE_URL", "GX_API_KEY", "OPENAI_API_KEY", "VERCEL_OIDC_TOKEN", "AI_GATEWAY_API_KEY"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("GX_ASK_CHILD", "1")
+	t.Setenv("GX_HOME", t.TempDir())
+	for _, tc := range []struct{ key, value, provider string }{
+		{"GX_API_KEY", "", "gateway"},
+		{"GX_BASE_URL", "http://localhost/v1", "chat"},
+		{"OPENAI_API_KEY", "fixture", "chat"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			t.Setenv(tc.key, tc.value)
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "config", "get", "provider")
+			out, err := cmd.CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != tc.provider {
+				t.Fatalf("provider = %q, %v", out, err)
+			}
+		})
+	}
+}

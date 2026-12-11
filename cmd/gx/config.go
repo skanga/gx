@@ -735,7 +735,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					entry := configEntry{"provider", selected, "global", filepath.Join(root, profile.ModelsFile), "", ""}
 					entries = append([]configEntry{entry}, entries...)
 				} else if key == "provider" && !global && !slices.ContainsFunc(entries, hasProvider) {
-					entries = append(entries, configEntry{"provider", "chat", "default", "", "", ""})
+					entries = append(entries, configEntry{"provider", defaultProvider(os.Getenv("GX_BASE_URL")), "default", "", "", ""})
 				}
 			}
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
@@ -124,7 +125,13 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		if err := c.CheckStartupModel(storage); err != nil {
 			return err
 		}
-		return c.CheckSelectionAuth(ctx)
+		if err := c.CheckSelectionAuth(ctx); err != nil {
+			if help := c.MissingCredentialHelp(storage); help != "" {
+				return errors.New(help)
+			}
+			return err
+		}
+		return nil
 	}
 	opts.StartingMode = func(hostMode, cwd string) (string, error) {
 		if modeOverride {

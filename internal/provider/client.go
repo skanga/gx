@@ -1425,10 +1425,10 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 					return nil, httpFailure{status: 401, detail: "Grok rejected the login; run gx login grok"}
 				}
 				if codexTurn {
-					return nil, subscriptionSignInExpired("codex", cred, errors.New("Codex rejected the login; run gx login"))
+					return nil, subscriptionSignInExpired("codex", cred, errors.New("Codex rejected the login; run gx login codex"))
 				}
 				if subscription {
-					return nil, httpFailure{status: 401, detail: "Codex rejected the login; run gx login"}
+					return nil, httpFailure{status: 401, detail: "Codex rejected the login; run gx login codex"}
 				}
 				if c.Connection != nil {
 					return nil, httpFailure{status: 401, detail: fmt.Sprintf("provider %s rejected its configured credentials", c.Protocol)}

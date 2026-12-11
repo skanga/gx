@@ -26,7 +26,7 @@ func TestCustomSessionConnectionAcrossClients(t *testing.T) {
 		if def != "" {
 			providers["local"] = json.RawMessage(def)
 		}
-		raw, err := json.Marshal(map[string]any{"providers": providers})
+		raw, err := json.Marshal(map[string]any{"providers": providers, "provider": "other"})
 		if err != nil {
 			t.Fatal(err)
 		}

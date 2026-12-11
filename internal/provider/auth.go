@@ -28,9 +28,9 @@ import (
 // The pinned fx checkout uses this public client ID for the Codex browser flow.
 const clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
 
-var ErrLoginRequired = errors.New("Codex credentials are missing; run gx login")
+var ErrLoginRequired = errors.New("Codex credentials are missing; run gx login codex")
 
-var errRefreshRejected = errors.New("Codex refresh token was rejected; run gx login")
+var errRefreshRejected = errors.New("Codex refresh token was rejected; run gx login codex")
 
 type credentials struct {
 	AccessToken  string    `json:"access_token"`
@@ -200,7 +200,7 @@ func (c *Client) LocalAuth() AuthStatus {
 	}
 	cred, err := c.load()
 	if errors.Is(err, ErrLoginRequired) {
-		return AuthStatus{Source: "missing", Help: "run gx login"}
+		return AuthStatus{Source: "missing", Help: "run gx login codex"}
 	}
 	if err != nil {
 		return AuthStatus{Source: "unavailable"}

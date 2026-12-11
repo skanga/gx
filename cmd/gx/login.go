@@ -47,7 +47,7 @@ func loginGoogle(ctx context.Context, activate func(context.Context, string) err
 	return err
 }
 
-// Bare login and logout keep their original Codex behavior.
+// Login and logout use the Gateway account when no provider is named.
 func gatewayLogin(command []string, activate func(context.Context, string) error) (bool, error) {
 	verb, args := command[0], command[1:]
 	usage := "gx login [codex | grok | vercel [--api-key] | google [--api-key]]"
@@ -58,7 +58,10 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 		fmt.Println(usage)
 		return true, nil
 	}
-	if len(args) == 0 || len(args) == 1 && args[0] == "codex" {
+	if len(args) == 0 {
+		args = []string{"vercel"}
+	}
+	if len(args) == 1 && args[0] == "codex" {
 		return false, nil
 	}
 	if verb == "logout" && slices.Contains(args, "--disconnect") {

@@ -178,7 +178,7 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	case c.Protocol == "chat":
 		d.add("Auth and model", "auth", "ok", "configured endpoint uses "+auth.Source, "")
 	case auth.Source == "missing" || auth.Source == "unavailable":
-		d.add("Auth and model", "auth", "fail", "Codex credentials are "+auth.Source, "gx login")
+		d.add("Auth and model", "auth", "fail", "Codex credentials are "+auth.Source, "gx login codex")
 	default:
 		models, err := c.Models(ctx)
 		if err != nil {
