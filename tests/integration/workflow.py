@@ -8575,7 +8575,16 @@ def check_terminal_tapes():
         t = Terminal(extra_env=env)
         fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 72, 0, 0))
         t.expect(reset)
+        # A terminal can forward a clipboard offer even when tmux owns
+        # paste mode negotiation. The read password goes only to the device.
+        offer = b"\x1b]5522;type=read:status="
+        os.write(t.fd, offer + b"OK:pw=c2VjcmV0\x1b\\" + offer + b"DATA:mime=Lg==;dGV4dC9wbGFpbg==\x1b\\" + offer + b"DONE\x1b\\")
+        t.expect(b":pw=c2VjcmV0")
+        os.write(t.fd, offer + b"OK\x1b\\" + offer + b"DATA:mime=dGV4dC9wbGFpbg==;dG11eC1wYXN0ZQ==\x1b\\" + offer + b"DONE\x1b\\")
+        t.expect(b"gx> tmux-paste")
+        os.write(t.fd, b"\x15")
         t.close()
+        assert b"c2VjcmV0" not in Path(env["GX_RECORD"]).read_bytes()
         update, = [data for kind, data in read_terminal_tape(Path(env["GX_RECORD"])) if kind == 1 and reset in data]
         if tmux:
             assert b"\x1b[>4;2m\x1b[?2004h" in t.output and b"\x1b[?2004l\x1b[>4;0m" in t.output

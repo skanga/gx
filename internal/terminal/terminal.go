@@ -2823,7 +2823,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	var checkedSession *session.Session
-	pasteEvents, terminalClipboardProven := t.raw && !inTmux(), false
+	pasteEvents, terminalClipboardProven := t.raw, false
 	var pastePicker *sessionPicker
 	httpChanged := make(chan struct{}, 1)
 	var authMenu *mcpMenu
@@ -2878,7 +2878,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				return
 			}
 			wireClipboard.start()
-			if err := t.writeControl(clipboardImageRequest); err != nil {
+			if err := t.writeClipboardControl(clipboardImageRequest); err != nil {
 				wireClipboard.reset()
 				t.print("could not request the clipboard image\n")
 			}
@@ -4638,7 +4638,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				result := wireClipboard.receive(*ev.wire)
 				if result.disableEvents {
 					pasteEvents = false
-					if err := t.writeControl("\x1b[?5522l"); err != nil {
+					if err := t.writeClipboardControl("\x1b[?5522l"); err != nil {
 						t.print("couldn't turn off paste events; restart gx if pastes stop working\n")
 					}
 				}
@@ -4660,7 +4660,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pastePicker = picker
 					wireClipboard.eventMIME = mime
 					wireClipboard.wait(time.Minute)
-					if err := t.writeControl(request); err != nil {
+					if err := t.writeClipboardControl(request); err != nil {
 						wireClipboard.reset()
 						t.print("failed to read clipboard paste; paste again\n")
 					}
