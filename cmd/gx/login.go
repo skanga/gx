@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -260,32 +261,46 @@ func reportSubscriptionLogout(name string, result gateway.LogoutResult, err erro
 }
 
 func pasteLoginKey(name string) error {
+	command := "gx login"
 	store, prompt := gateway.StoreKey, "Paste AI Gateway API key (input hidden): "
 	if name == "google" {
+		command = "gx login google"
 		store, prompt = gateway.StoreGeminiKey, "Paste Gemini API key (input hidden): "
+	} else if gateway.KeychainDisabled() {
+		fmt.Fprintln(os.Stderr, command+": stored API keys are disabled by GX_DISABLE_KEYCHAIN")
+		return errReported
 	}
-	if name == "google" || !gateway.KeychainDisabled() {
-		if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stderr.Fd()) {
-			return errors.New("an interactive terminal is required to paste an API key")
-		}
-	}
-	dest, err := store(func() ([]byte, error) { return promptKey(prompt) })
 	if loginTerminalGone() {
 		return errTerminalHangup
 	}
-	if err == nil {
-		if name == "google" {
-			fmt.Printf("Saved Gemini API key to %s.\n", dest)
-		} else {
-			fmt.Printf("Saved API key to %s.\n", dest)
-		}
+	if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stderr.Fd()) {
+		fmt.Fprintln(os.Stderr, command+": an interactive terminal is required to paste an API key")
+		return errReported
 	}
-	return err
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var dest string
+	err := watchLoginTerminal(ctx, func(ctx context.Context) error {
+		var err error
+		dest, err = store(ctx, func() ([]byte, error) { return promptKey(ctx, prompt) })
+		return err
+	})
+	if errors.Is(err, errTerminalHangup) {
+		return err
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, command+": API key was not saved")
+		return errReported
+	}
+	if name == "google" {
+		fmt.Printf("Saved Gemini API key to %s.\n", dest)
+	} else {
+		fmt.Printf("Saved API key to %s.\n", dest)
+	}
+	return nil
 }
 
-func promptKey(prompt string) ([]byte, error) {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
-	defer cancel()
+func promptKey(ctx context.Context, prompt string) ([]byte, error) {
 	fd := os.Stdin.Fd()
 	old, err := term.MakeRaw(fd)
 	if err != nil {
@@ -303,41 +318,13 @@ func promptKey(prompt string) ([]byte, error) {
 		key []byte
 		err error
 	}
-	done := make(chan result, 1)
+	done := make(chan result)
 	go func() {
-		key := make([]byte, 0, gateway.MaxKeyBytes)
-		overflow := false
-		var buf [1]byte
-		for {
-			if _, err := os.Stdin.Read(buf[:]); err != nil {
-				clear(key)
-				done <- result{nil, err}
-				return
-			}
-			switch buf[0] {
-			case 3, 4, 27:
-				clear(key)
-				done <- result{nil, context.Canceled}
-				return
-			case '\r', '\n':
-				if overflow {
-					clear(key)
-					key = nil
-				}
-				done <- result{key, nil}
-				return
-			case 8, 127:
-				if len(key) > 0 {
-					key[len(key)-1] = 0
-					key = key[:len(key)-1]
-				}
-			default:
-				if len(key) < cap(key) {
-					key = append(key, buf[0])
-				} else {
-					overflow = true
-				}
-			}
+		key, err := readMaskedKey(os.Stdin, os.Stderr)
+		select {
+		case done <- result{key, err}:
+		case <-ctx.Done():
+			clear(key)
 		}
 	}()
 	select {
@@ -346,4 +333,44 @@ func promptKey(prompt string) ([]byte, error) {
 	case r := <-done:
 		return r.key, r.err
 	}
+}
+
+func readMaskedKey(input io.Reader, mask io.Writer) ([]byte, error) {
+	key := make([]byte, 0, gateway.MaxKeyBytes)
+	var b [1]byte
+	for len(key) < cap(key) {
+		if _, err := io.ReadFull(input, b[:]); err != nil {
+			clear(key)
+			return nil, err
+		}
+		var feedback string
+		switch b[0] {
+		case 3, 4, 27:
+			clear(key)
+			return nil, context.Canceled
+		case '\r', '\n':
+			if len(key) > 0 {
+				return key, nil
+			}
+		case 8, 127:
+			if len(key) > 0 {
+				key[len(key)-1] = 0
+				key = key[:len(key)-1]
+				feedback = "\b \b"
+			}
+		default:
+			if b[0] >= ' ' && b[0] <= '~' {
+				key = append(key, b[0])
+				feedback = "•"
+			}
+		}
+		if feedback != "" {
+			if _, err := io.WriteString(mask, feedback); err != nil {
+				clear(key)
+				return nil, err
+			}
+		}
+	}
+	clear(key)
+	return nil, errors.New("API key is too long")
 }

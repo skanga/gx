@@ -27,7 +27,7 @@ func TestGoogleToolRoundTrip(t *testing.T) {
 	}
 	t.Setenv("GX_HOME", root)
 	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
-	if _, err := gateway.StoreGeminiKey(func() ([]byte, error) { return []byte("fixture"), nil }); err != nil {
+	if _, err := gateway.StoreGeminiKey(context.Background(), func() ([]byte, error) { return []byte("fixture"), nil }); err != nil {
 		t.Fatal(err)
 	}
 	count := 0

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"gx/internal/gateway"
 )
 
 func TestGoogleLoginWithoutDesktopClient(t *testing.T) {
@@ -48,7 +51,7 @@ func TestAccountCommandsDetachedTerminal(t *testing.T) {
 		t.Skip("uses Linux detached PTY semantics")
 	}
 	const fixture = `import os, pty, subprocess, sys
-for args in (["login", "google"], ["teams"]):
+for args in (["login", "google"], ["teams"], ["login", "vercel", "--api-key"], ["login", "google", "--api-key"]):
     master, slave = pty.openpty()
     os.close(master)
     try:
@@ -63,5 +66,19 @@ for args in (["login", "google"], ["teams"]):
 	cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, output)
+	}
+}
+
+func TestMaskedKeyLimit(t *testing.T) {
+	for _, size := range []int{gateway.MaxKeyBytes - 1, gateway.MaxKeyBytes} {
+		payload := strings.Repeat("k", size)
+		key, err := readMaskedKey(strings.NewReader(payload+"\r"), io.Discard)
+		if size == gateway.MaxKeyBytes {
+			if err == nil || key != nil {
+				t.Fatal("accepted a key at the masked-input limit")
+			}
+		} else if err != nil || string(key) != payload {
+			t.Fatalf("could not submit a key below the masked-input limit: %v", err)
+		}
 	}
 }

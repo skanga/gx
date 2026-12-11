@@ -395,12 +395,14 @@ func readPrivateHandle(f *os.File, limit int64) ([]byte, error) {
 	return decodeKey(data)
 }
 
-func validKey(key []byte) bool {
+func validKey(key []byte) bool { return printableKey(key, 0x21) }
+
+func printableKey(key []byte, minimum byte) bool {
 	if len(key) == 0 || len(key) > MaxKeyBytes {
 		return false
 	}
 	for _, b := range key {
-		if b < 0x21 || b > 0x7e {
+		if b < minimum || b > 0x7e {
 			return false
 		}
 	}
@@ -411,15 +413,15 @@ func validProfileKey(filename string, key []byte) bool {
 	if filename == GeminiKeyFile {
 		return len(key) > 0 && len(key) <= MaxKeyBytes
 	}
-	return validKey(key)
+	return printableKey(key, 0x20)
 }
 
 // StoreKey delegates masked input to the native Keychain on macOS.
-func StoreKey(prompt func() ([]byte, error)) (string, error) {
-	return storeProfileKey(KeyFile, prompt)
+func StoreKey(ctx context.Context, prompt func() ([]byte, error)) (string, error) {
+	return storeProfileKey(ctx, KeyFile, prompt)
 }
-func StoreGeminiKey(prompt func() ([]byte, error)) (string, error) {
-	return storeProfileKey(GeminiKeyFile, prompt)
+func StoreGeminiKey(ctx context.Context, prompt func() ([]byte, error)) (string, error) {
+	return storeProfileKey(ctx, GeminiKeyFile, prompt)
 }
 
 // SaveGeminiKey stores a key supplied by the terminal's hidden input field.
@@ -503,7 +505,7 @@ function run(args) {
 	return nil
 }
 
-func storeProfileKey(filename string, prompt func() ([]byte, error)) (string, error) {
+func storeProfileKey(ctx context.Context, filename string, prompt func() ([]byte, error)) (string, error) {
 	if filename == KeyFile && KeychainDisabled() {
 		return "", errors.New("stored API keys are disabled by GX_DISABLE_KEYCHAIN")
 	}
@@ -512,7 +514,14 @@ func storeProfileKey(filename string, prompt func() ([]byte, error)) (string, er
 		return "", err
 	}
 	if useKeychain(filename) {
-		cmd := exec.Command("/usr/bin/security", "add-generic-password", "-a", "gx", "-s", keyService(path), "-U", "-w")
+		label := "AI Gateway"
+		if filename == GeminiKeyFile {
+			label = "Gemini"
+		}
+		if _, err := fmt.Fprintf(os.Stderr, "Paste %s API key (input hidden): ", label); err != nil {
+			return "", err
+		}
+		cmd := exec.CommandContext(ctx, "/usr/bin/security", "add-generic-password", "-a", "gx", "-s", keyService(path), "-U", "-w")
 		cmd.Stdin, cmd.Stderr = os.Stdin, os.Stderr
 		if cmd.Run() != nil {
 			return "", errors.New("API key was not saved")
@@ -526,6 +535,9 @@ func storeProfileKey(filename string, prompt func() ([]byte, error)) (string, er
 	}
 	if err != nil || !validProfileKey(filename, key) {
 		return "", errors.New("API key was not saved")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	return "profile file", WritePrivateFile(path, key)
 }

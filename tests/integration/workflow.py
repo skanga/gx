@@ -1720,10 +1720,11 @@ subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/g
 
 def check_key_prompt_hangup():
     state = tmp / "key-hangup"
-    for args, marker, key_file in (
-        (["login", "vercel", "--api-key"], b"(input hidden): ", "api-key"),
-        (["login", "google", "--api-key"], b"(input hidden): ", "gemini-api-key"),
-        (["login"], "  › 1. vercel".encode(), None),
+    for args, marker, key_file, lose_stderr in (
+        (["login", "vercel", "--api-key"], b"(input hidden): ", "api-key", False),
+        (["login", "vercel", "--api-key"], b"(input hidden): ", "api-key", True),
+        (["login", "google", "--api-key"], b"(input hidden): ", "gemini-api-key", False),
+        (["login"], "  › 1. vercel".encode(), None, False),
     ):
         master, slave = pty.openpty()
         err_master, err_slave = pty.openpty()
@@ -1738,21 +1739,32 @@ def check_key_prompt_hangup():
                         assert select.select([prompt_fd], [], [], 5)[0], prompt
                         prompt += os.read(prompt_fd, 4096)
                     if key_file:
-                        os.write(master, b"unfinished-fixture-key")
-                    os.close(master)
-                    master = None
+                        partial = b"unfinished-fixture-key"
+                        os.write(master, partial)
+                        masked = b""
+                        while len(masked) < len(partial) * len("•".encode()):
+                            assert select.select([err_master], [], [], 5)[0], "missing key mask"
+                            masked += os.read(err_master, 4096)
+                        assert masked == "•".encode() * len(partial)
+                    if lose_stderr:
+                        os.close(err_master)
+                        err_master = None
+                        remaining = master
+                    else:
+                        os.close(master)
+                        master = None
+                        remaining = err_master
                     assert proc.wait(timeout=5) == 129
-                    assert not select.select([err_master], [], [], 0)[0], "extra output after hangup"
+                    assert not select.select([remaining], [], [], 0)[0], "extra output after hangup"
                     if key_file:
                         assert not (state / key_file).exists()
                 finally:
                     if proc.poll() is None:
                         proc.kill()
         finally:
-            if master is not None:
-                os.close(master)
-            for fd in (slave, err_master, err_slave):
-                os.close(fd)
+            for fd in (master, slave, err_master, err_slave):
+                if fd is not None:
+                    os.close(fd)
 
 
 if sys.platform.startswith("linux"):
@@ -13108,12 +13120,24 @@ if sys.platform.startswith("linux"):
     gemini_env = {"GX_HOME": str(gemini_home), "GX_DISABLE_KEYCHAIN": "1", "GEMINI_API_KEY": ""}
     login = Terminal(extra_env=gemini_env, flags=("login", "google", "--api-key"),
                      first_output=b"Paste Gemini API key (input hidden): ")
+    # Empty Enter keeps the prompt open. Delete erases a mask and controls add no bytes.
+    os.write(login.fd, b"\rX\x7f\t\x01")
+    login.expect("•\b \b".encode())
     login.send(b"  gemini-paste-fixture  ")
     login.expect(b"Saved Gemini API key to profile file.")
     login.close(finished=True)
     gemini_key = gemini_home / "gemini-api-key"
     assert b"gemini-paste-fixture" not in login.output
     assert gemini_key.read_bytes() == b"gemini-paste-fixture" and gemini_key.stat().st_mode & 0o777 == 0o600
+    cancelled = Terminal(extra_env=gemini_env, flags=("login", "google", "--api-key"),
+                         first_output=b"Paste Gemini API key (input hidden): ")
+    os.write(cancelled.fd, b"do-not-save\x1b")
+    cancelled.expect("•".encode() * len(b"do-not-save"))
+    cancelled.expect(b"gx login google: API key was not saved")
+    assert os.waitstatus_to_exitcode(os.waitpid(cancelled.pid, 0)[1]) == 1
+    assert termios.tcgetattr(cancelled.fd) == cancelled.original_mode
+    os.close(cancelled.fd)
+    assert b"do-not-save" not in cancelled.output and gemini_key.read_bytes() == b"gemini-paste-fixture"
     picker = Terminal(extra_env=gemini_env)
     os.write(picker.fd, b"/login google api-key")
     picker.expect(b"gx> /login google api-key")

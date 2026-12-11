@@ -27,10 +27,10 @@ func TestStoredKeyResolution(t *testing.T) {
 		}
 	}
 	check("")
-	if _, err := StoreKey(func() ([]byte, error) { return []byte("stored-fixture"), nil }); err != nil {
+	if _, err := StoreKey(context.Background(), func() ([]byte, error) { return []byte("stored fixture"), nil }); err != nil {
 		t.Fatal(err)
 	}
-	check("stored-fixture")
+	check("stored fixture")
 	t.Setenv("AI_GATEWAY_API_KEY", "environment-fixture")
 	check("environment-fixture")
 	t.Setenv("VERCEL_OIDC_TOKEN", "oidc-fixture")
@@ -41,7 +41,7 @@ func TestStoredKeyResolution(t *testing.T) {
 	if err := os.WriteFile(login, []byte("invalid fixture record"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	check("stored-fixture")
+	check("stored fixture")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := RequestCredential(ctx); err != context.Canceled {
@@ -84,7 +84,7 @@ func TestGeminiKeyResolutionAndLogout(t *testing.T) {
 	t.Setenv("GX_HOME", root)
 	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
 	ctx := context.Background()
-	dest, err := StoreGeminiKey(func() ([]byte, error) { return []byte("  gemini-fixture  "), nil })
+	dest, err := StoreGeminiKey(context.Background(), func() ([]byte, error) { return []byte("  gemini-fixture  "), nil })
 	if err != nil || dest != "profile file" {
 		t.Fatalf("save: %s %v", dest, err)
 	}
