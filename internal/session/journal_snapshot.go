@@ -186,7 +186,7 @@ func decodeJournalOpenTurn(envelope journalEnvelope, version byte, images *check
 	if envelope.Crashes != nil && (string(envelope.Crashes) == "null" || json.Unmarshal(envelope.Crashes, &open.crashes) != nil) {
 		return nil, invalidJournalSnapshot
 	}
-	saved, err := parseLegacyRecovery(envelope.Progress)
+	saved, err := parseLegacyRecovery(envelope.Progress, recoveryValidatedSnapshot)
 	if err != nil || saved.historyOnly {
 		return nil, invalidJournalSnapshot
 	}

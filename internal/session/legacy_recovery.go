@@ -95,7 +95,7 @@ func readLegacyRecovery(dir string, seq uint64) (*legacyRecovery, error) {
 	if uint64(saved) < seq {
 		return nil, nil
 	}
-	checkpoint, err := parseLegacyRecovery(fields["checkpoint"])
+	checkpoint, err := parseLegacyRecovery(fields["checkpoint"], recoveryHistoryFile)
 	if err != nil {
 		return nil, legacyCheckpointReadError{"InvalidRecoveryCheckpoint", err}
 	}
@@ -124,7 +124,30 @@ func recoveryText(raw json.RawMessage) (string, error) {
 	return string(value), nil
 }
 
-func parseLegacyRecovery(raw json.RawMessage) (*legacyRecovery, error) {
+// Standalone recovery.json contributes history only. fx validates its saved
+// fields but discards its retry budget and authority when importing the turn.
+type recoveryDecodeMode uint8
+
+const (
+	recoveryHistoryFile recoveryDecodeMode = iota
+	recoveryValidatedSnapshot
+)
+
+func (mode recoveryDecodeMode) text(raw json.RawMessage) (string, error) {
+	if mode == recoveryHistoryFile {
+		var text jsonwire.DurableText
+		err := json.Unmarshal(raw, &text)
+		return string(text), err
+	}
+	return recoveryText(raw)
+}
+
+func (mode recoveryDecodeMode) validModel(raw json.RawMessage) bool {
+	name, err := mode.text(raw)
+	return err == nil && (mode == recoveryHistoryFile || model.ValidModelID(name))
+}
+
+func parseLegacyRecovery(raw json.RawMessage, mode recoveryDecodeMode) (*legacyRecovery, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil {
 		return nil, ErrInvalidSessionFormat
@@ -139,7 +162,10 @@ func parseLegacyRecovery(raw json.RawMessage) (*legacyRecovery, error) {
 		Consumed *uint64 `json:"consumed_provider_attempts"`
 		Reserved bool    `json:"outstanding_reservation"`
 	}
-	if json.Unmarshal(raw, &budget) != nil || budget.Turn == nil || *budget.Turn == 0 || budget.Max == nil || *budget.Max == 0 || budget.Consumed == nil || *budget.Consumed > *budget.Max || budget.Reserved && *budget.Consumed == *budget.Max {
+	if json.Unmarshal(raw, &budget) != nil || budget.Turn == nil || budget.Max == nil || budget.Consumed == nil {
+		return nil, ErrInvalidSessionFormat
+	}
+	if mode == recoveryValidatedSnapshot && (*budget.Turn == 0 || *budget.Max == 0 || *budget.Consumed > *budget.Max || budget.Reserved && *budget.Consumed == *budget.Max) {
 		return nil, ErrInvalidSessionFormat
 	}
 	keys := "version turn_id user assistant_source execution cause action tool_state requested_fast_mode fast_mode max_provider_attempts consumed_provider_attempts outstanding_reservation"
@@ -149,6 +175,9 @@ func parseLegacyRecovery(raw json.RawMessage) (*legacyRecovery, error) {
 		}
 	}
 	if fields["ultrafast_mode"] != nil || fields["requested_ultrafast_mode"] != nil {
+		if version != 2 || fields["route_identity"] != nil {
+			return nil, ErrInvalidSessionFormat
+		}
 		keys += " ultrafast_mode requested_ultrafast_mode"
 		for _, key := range []string{"ultrafast_mode", "requested_ultrafast_mode"} {
 			if v := string(fields[key]); v != "true" && v != "false" {
@@ -170,18 +199,18 @@ func parseLegacyRecovery(raw json.RawMessage) (*legacyRecovery, error) {
 		if !validLegacyRoute(fields["route_identity"], version) || (string(fields["delivery"]) != `"possibly_sent"` && string(fields["delivery"]) != `"definitely_unsent"`) {
 			return nil, ErrInvalidSessionFormat
 		}
-		if name, err := recoveryText(fields["route_model"]); err != nil || !model.ValidModelID(name) {
+		if !mode.validModel(fields["route_model"]) {
 			return nil, ErrInvalidSessionFormat
 		}
 	case version == 1:
 		keys += " route_model"
-		if name, err := recoveryText(fields["route_model"]); err != nil || !model.ValidModelID(name) {
+		if !mode.validModel(fields["route_model"]) {
 			return nil, ErrInvalidSessionFormat
 		}
 		if raw := fields["route_provider"]; raw != nil {
 			keys += " route_provider"
-			var p legacyProvider
-			if json.Unmarshal(raw, &p) != nil {
+			var name string
+			if json.Unmarshal(raw, &name) != nil || !legacyProviderName.MatchString(name) {
 				return nil, ErrInvalidSessionFormat
 			}
 		}
@@ -192,17 +221,17 @@ func parseLegacyRecovery(raw json.RawMessage) (*legacyRecovery, error) {
 			return nil, ErrInvalidSessionFormat
 		}
 		var provider legacyProvider
-		if json.Unmarshal(auth["provider"], &provider) != nil {
+		if json.Unmarshal(auth["provider"], &provider) != nil || mode == recoveryHistoryFile && provider == "chat" {
 			return nil, ErrInvalidSessionFormat
 		}
-		if name, err := recoveryText(auth["model"]); err != nil || !model.ValidModelID(name) {
+		if !mode.validModel(auth["model"]) {
 			return nil, ErrInvalidSessionFormat
 		}
 		var source, identity *string
 		if json.Unmarshal(auth["credential_source"], &source) != nil || json.Unmarshal(auth["credential_identity"], &identity) != nil {
 			return nil, ErrInvalidSessionFormat
 		}
-		if source != nil && !provider.acceptsRecoverySource(*source) {
+		if source != nil && !provider.acceptsRecoverySource(*source, mode) {
 			return nil, ErrInvalidSessionFormat
 		}
 		if identity != nil {
@@ -218,9 +247,9 @@ func parseLegacyRecovery(raw json.RawMessage) (*legacyRecovery, error) {
 		return nil, ErrInvalidSessionFormat
 	}
 	r := legacyRecovery{historyOnly: fields["route_identity"] != nil}
-	partial, err := recoveryText(fields["assistant_source"])
+	partial, err := mode.text(fields["assistant_source"])
 	if err != nil {
-		return nil, err
+		return nil, ErrInvalidSessionFormat
 	}
 	r.partial = partial
 	if json.Unmarshal(fields["user"], &r.user) != nil {
@@ -348,20 +377,21 @@ func validLegacyRoute(raw json.RawMessage, version uint64) bool {
 	return text["connection_id"] == "vercel" && text["adapter_kind"] == "vercel_ai_gateway" && (version != 4 || text["protocol"] == "vercel_ai_gateway")
 }
 
-func (p legacyProvider) acceptsRecoverySource(source string) bool {
-	if source == "host_managed" {
+func (p legacyProvider) acceptsRecoverySource(source string, mode recoveryDecodeMode) bool {
+	switch source {
+	case "host_managed":
 		return true
-	}
-	switch p {
-	case "gateway":
-		return slices.Contains([]string{"vercel_oidc_token", "ai_gateway_api_key", "fx_login", "stored_key"}, source)
-	case "codex":
-		return source == "chatgpt_subscription"
-	case "google":
-		return source == "google_subscription" || source == "gemini_api_key"
-	case "grok":
-		return source == "grok_subscription"
+	case "vercel_oidc_token", "ai_gateway_api_key", "fx_login", "stored_key":
+		return mode == recoveryHistoryFile || p == "gateway"
+	case "chatgpt_subscription":
+		return mode == recoveryHistoryFile || p == "codex"
+	case "google_subscription", "gemini_api_key":
+		return mode == recoveryHistoryFile || p == "google"
+	case "grok_subscription":
+		return mode == recoveryHistoryFile || p == "grok"
+	case "configured":
+		return mode == recoveryHistoryFile || (p != "gateway" && p != "codex" && p != "google" && p != "grok")
 	default:
-		return source == "configured"
+		return false
 	}
 }

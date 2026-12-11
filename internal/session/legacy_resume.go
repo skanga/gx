@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gx/internal/filelock"
 	"gx/internal/jsonwire"
@@ -295,6 +296,11 @@ func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, 
 					return recovery.replay(lastStamp, "", func(int64, string, json.RawMessage) error { return nil })
 				}
 				if recovery != nil {
+					// A validated base64 user text contains non-UTF-8 bytes.
+					// The conversation event requires UTF-8 in both text fields.
+					if recovery.user["text"][0] != '"' || !utf8.ValidString(recovery.partial) {
+						return legacyFormatError("the conversion failed (InvalidConversationEvent)")
+					}
 					// The checkpoint describes the whole open turn. Only the
 					// operations and compactions from prior turns survive as-is.
 					for _, cut := range state.Checkpoints[firstCut:] {

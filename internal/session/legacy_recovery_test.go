@@ -62,6 +62,10 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 		{"malformed", 5, "tool_state", "undeclared", true, false}, {"unknown field", 5, "extra", "unexpected", true, false},
 		{"stale body ignored", 4, "action", "unknown", false, false},
 		{"closed valid", 6, "", "", false, false},
+		{"spent retry budget", 5, "", "", false, true},
+		{"empty retired model", 5, "", "", false, true},
+		{"base64 UTF-8 partial", 5, "", "", true, false},
+		{"closed binary partial", 6, "", "", false, false},
 		{"closed malformed step", 6, "", "", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,6 +102,17 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 			checkpoint := map[string]any{"version": 2, "turn_id": 1, "user": map[string]any{"text": "recovered prompt", "images": []any{}}, "assistant_source": "recovered partial", "execution": map[string]any{"schema_version": 10, "tool_steps": []any{step}, "files": []any{}, "steering": []any{map[string]any{"text": "note", "assistant_prefix": nil, "after_tool_step_count": 1}}, "turn_summary": nil}, "cause": "response_interrupted", "action": "continuing_response", "tool_state": "confirmed", "authority": map[string]any{"provider": "gateway", "model": "old-model", "credential_source": nil, "credential_identity": nil}, "requested_fast_mode": false, "fast_mode": false, "max_provider_attempts": 4, "consumed_provider_attempts": 2, "outstanding_reservation": false}
 			if tc.name == "closed malformed step" {
 				step["assistant"] = 42
+			}
+			switch tc.name {
+			case "spent retry budget":
+				checkpoint["consumed_provider_attempts"] = 4
+				checkpoint["outstanding_reservation"] = true
+			case "empty retired model":
+				checkpoint["authority"].(map[string]any)["model"] = ""
+			case "base64 UTF-8 partial":
+				checkpoint["assistant_source"] = json.RawMessage(`{"encoding":"base64","data":"YWJj"}`)
+			case "closed binary partial":
+				checkpoint["assistant_source"] = json.RawMessage(`{"encoding":"base64","data":"/w=="}`)
 			}
 			if tc.key != "" {
 				checkpoint[tc.key] = tc.value

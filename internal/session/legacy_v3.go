@@ -326,7 +326,7 @@ func (h *legacyHeader) setV3Recovery(raw json.RawMessage) error {
 	if raw == nil || string(raw) == "null" {
 		return nil
 	}
-	r, err := parseLegacyRecovery(raw)
+	r, err := parseLegacyRecovery(raw, recoveryValidatedSnapshot)
 	if err != nil {
 		return err
 	}
