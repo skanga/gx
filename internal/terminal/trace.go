@@ -25,7 +25,8 @@ func (t *Terminal) saveTrace(ctx context.Context) {
 		if err == nil {
 			var path string
 			counts, recent, held := t.Agent.ReviewTraces()
-			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held, t.Agent.Session.Operations())
+			operations, unavailable := t.Agent.Session.TraceOperations()
+			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held, operations, unavailable)
 			if err == nil {
 				t.print(traceNotice(ctx, runtime.GOOS, path) + "\n")
 				return
@@ -47,7 +48,7 @@ func traceNotice(ctx context.Context, platform, path string) string {
 	return "Clipboard copy failed. " + saved
 }
 
-func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace, operations []session.Operation) (string, error) {
+func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace, operations []session.TraceOperation, unavailable int) (string, error) {
 	now := time.Now().UTC()
 	events, dropped := mcp.SignInEvents()
 	latest := make(map[string]string)
@@ -57,7 +58,7 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 		}
 	}
 	network, problems := networkTraceRows()
-	toolCalls, toolProblems := toolTraceRows(operations)
+	toolCalls, toolProblems := toolTraceRows(operations, unavailable)
 	problems = append(problems, toolProblems...)
 	for _, server := range servers {
 		if server.Issue == "" {
@@ -131,24 +132,27 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 }
 
 type traceCall struct {
-	At            string `json:"at,omitempty"`
-	AtMS          int64  `json:"at_ms,omitempty"`
-	DurationMS    *int64 `json:"duration_ms,omitempty"`
-	Args          string `json:"args,omitempty"`
-	ArgsTail      string `json:"args_tail,omitempty"`
-	ArgsBytes     int    `json:"args_bytes,omitempty"`
-	ArgsOmitted   int    `json:"args_omitted_bytes,omitempty"`
-	Result        string `json:"result,omitempty"`
-	ResultPreview string `json:"result_preview,omitempty"`
-	ResultTail    string `json:"result_tail,omitempty"`
-	ResultBytes   int    `json:"result_bytes,omitempty"`
-	ResultOmitted int    `json:"result_omitted_bytes,omitempty"`
-	Type          string `json:"type,omitempty"`
-	Name          string `json:"name"`
-	ID            string `json:"call_id,omitempty"`
-	Outcome       string `json:"outcome"`
-	Cause         string `json:"cause,omitempty"`
-	FailureKept   bool   `json:"failure_kept,omitempty"`
+	Source          string `json:"source"`
+	SubagentID      int    `json:"subagent_id,omitempty"`
+	SubagentSession string `json:"subagent_session,omitempty"`
+	At              string `json:"at,omitempty"`
+	AtMS            int64  `json:"at_ms,omitempty"`
+	DurationMS      *int64 `json:"duration_ms,omitempty"`
+	Args            string `json:"args,omitempty"`
+	ArgsTail        string `json:"args_tail,omitempty"`
+	ArgsBytes       int    `json:"args_bytes,omitempty"`
+	ArgsOmitted     int    `json:"args_omitted_bytes,omitempty"`
+	Result          string `json:"result,omitempty"`
+	ResultPreview   string `json:"result_preview,omitempty"`
+	ResultTail      string `json:"result_tail,omitempty"`
+	ResultBytes     int    `json:"result_bytes,omitempty"`
+	ResultOmitted   int    `json:"result_omitted_bytes,omitempty"`
+	Type            string `json:"type,omitempty"`
+	Name            string `json:"name"`
+	ID              string `json:"call_id,omitempty"`
+	Outcome         string `json:"outcome"`
+	Cause           string `json:"cause,omitempty"`
+	FailureKept     bool   `json:"failure_kept,omitempty"`
 }
 
 func traceOutcome(op *session.Operation) string {
@@ -178,7 +182,7 @@ func traceOutcomeCounts() map[string]int {
 
 // fx keeps independent windows for calls and failures. Count older calls
 // without retaining their rows so the summary describes the entire session.
-func toolTraceRows(operations []session.Operation) (rows, problems []any) {
+func toolTraceRows(operations []session.TraceOperation, unavailable int) (rows, problems []any) {
 	const recentLimit, failureLimit, problemLimit = 64, 32, 5
 	var recent, failed []traceCall
 	window, lifetime := traceOutcomeCounts(), traceOutcomeCounts()
@@ -186,7 +190,8 @@ func toolTraceRows(operations []session.Operation) (rows, problems []any) {
 	var windowMS, totalMS int64
 	windowTimed, sessionTimed := true, true
 	for i := len(operations) - 1; i >= 0; i-- {
-		op := &operations[i]
+		record := &operations[i]
+		op := &record.Operation
 		outcome := traceOutcome(op)
 		if outcome == "" {
 			continue
@@ -207,7 +212,12 @@ func toolTraceRows(operations []session.Operation) (rows, problems []any) {
 		if len(recent) >= recentLimit && !keepFailure {
 			continue
 		}
-		row := traceCall{Name: model.RedactDiagnostic(op.Call.Name), ID: model.RedactDiagnostic(op.Call.ID), Outcome: outcome}
+		row := traceCall{Source: "parent", Name: model.RedactDiagnostic(op.Call.Name), ID: model.RedactDiagnostic(op.Call.ID), Outcome: outcome}
+		if record.SubagentID != 0 {
+			row.Source = "subagent"
+			row.SubagentID = record.SubagentID
+			row.SubagentSession = record.SubagentSession
+		}
 		if validStart {
 			row.AtMS = op.StartedAtMS
 			row.At = time.UnixMilli(row.AtMS).UTC().Format("2006-01-02T15:04:05.000Z")
@@ -238,10 +248,15 @@ func toolTraceRows(operations []session.Operation) (rows, problems []any) {
 	summary := map[string]any{"type": "tool_calls", "retained": len(recent), "outcomes": window,
 		"session": sessionTotals, "complete": total == len(recent),
 		"failed_retained": len(failed), "failed_complete": total-lifetime["succeeded"] == len(failed)}
-	if windowTimed {
+	if unavailable != 0 {
+		summary["unavailable_child_histories"] = unavailable
+		summary["complete"] = false
+		summary["failed_complete"] = false
+	}
+	if windowTimed && unavailable == 0 {
 		summary["total_ms"] = windowMS
 	}
-	if sessionTimed {
+	if sessionTimed && unavailable == 0 {
 		sessionTotals["total_ms"] = totalMS
 	}
 	rows = append(rows, summary)

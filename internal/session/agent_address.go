@@ -201,6 +201,10 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 		if s.state.Children == nil {
 			s.state.Children = make(map[string]string)
 		}
+		if s.memoryChildren == nil {
+			s.memoryChildren = make(map[string]*Session)
+		}
+		s.memoryChildren[child.id] = child
 		s.state.Children[name] = child.id
 		s.state.ChildOrder = append(s.state.ChildOrder, name)
 		delete(s.state.ClosedChildren, name)
