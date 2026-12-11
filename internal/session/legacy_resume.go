@@ -153,22 +153,24 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			continue
 		}
 		if info.Mode()&os.ModeSymlink != 0 || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
+			if m.Version == 4 && e.Name() == "recovery.json" {
+				return legacyCheckpointReadError{"SessionPathUnsafe", ErrUnsafeRecoveryPath}
+			}
 			return ErrUnsafeRecoveryPath
 		}
-		if m.Version == 3 {
-			switch e.Name() {
-			case "events.jsonl", "authority.json", "commit.lock", "commit." + m.generation + ".json", "checkpoint.json", "display.json":
-				continue
-			}
-		}
+		// Only named session files participate in import. The cleanup
+		// fingerprint keeps the source directory when it has unrelated files.
 		switch e.Name() {
 		case "terminal":
 			hasTerminal = info.IsDir()
-		case "events.jsonl", "recovery.json":
-			if m.Version < 4 {
+		case "events.jsonl":
+			if m.Version < 3 {
 				return ErrUnsupportedVersion
 			}
-		case "history-cache.bin", "session.json", "session.lock", "owner.live", "tool-results", "logs", "images", "artifacts":
+		case "recovery.json":
+			if m.Version != 4 {
+				return ErrUnsupportedVersion
+			}
 		case "subagent":
 			children, err = readLegacyChildren(filepath.Join(dir, e.Name()), id)
 			if err != nil {
@@ -183,8 +185,6 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			if err != nil {
 				return err
 			}
-		default:
-			return fmt.Errorf("legacy session contains %s, which gx cannot import yet", e.Name())
 		}
 	}
 	var journal io.Reader

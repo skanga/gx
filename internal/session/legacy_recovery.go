@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -50,10 +51,23 @@ type recoveryExecution struct {
 	EffortUpdate *string         `json:"effort_update"`
 }
 
+type legacyCheckpointReadError struct {
+	code string
+	err  error
+}
+
+func (e legacyCheckpointReadError) Error() string {
+	return "recovery.json can't be read (" + e.code + ")"
+}
+func (e legacyCheckpointReadError) Unwrap() error { return e.err }
+
 func readLegacyRecovery(dir string, seq uint64) (*legacyRecovery, error) {
 	f, err := openSnapshotFile(filepath.Join(dir, "recovery.json"))
 	if os.IsNotExist(err) {
 		return nil, nil
+	}
+	if errors.Is(err, ErrUnsafeRecoveryPath) {
+		return nil, legacyCheckpointReadError{"SessionPathUnsafe", err}
 	}
 	if err != nil {
 		return nil, err
@@ -64,22 +78,28 @@ func readLegacyRecovery(dir string, seq uint64) (*legacyRecovery, error) {
 	if err != nil {
 		return nil, err
 	}
-	var envelope struct {
-		Seq        *uint64         `json:"conversation_seq"`
-		Checkpoint json.RawMessage `json:"checkpoint"`
+	if len(data) > limit {
+		return nil, legacyCheckpointReadError{"InvalidSessionFormat", ErrInvalidSessionFormat}
 	}
-	if len(data) > limit || !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 256) {
-		return nil, ErrInvalidSessionFormat
+	invalid := legacyCheckpointReadError{"InvalidRecoveryCheckpoint", ErrInvalidSessionFormat}
+	var fields map[string]json.RawMessage
+	if !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 256) || json.Unmarshal(data, &fields) != nil || len(fields) != 2 || fields["checkpoint"] == nil {
+		return nil, invalid
 	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if d.Decode(&envelope) != nil || envelope.Seq == nil || envelope.Checkpoint == nil || *envelope.Seq > seq {
-		return nil, ErrInvalidSessionFormat
+	// The journal sequence fits in an int64. fx also accepts quoted and
+	// whole-valued decimal numbers here, as it does in the session header.
+	saved, err := legacyTimestamp(fields["conversation_seq"])
+	if err != nil || saved < 0 || uint64(saved) > seq {
+		return nil, invalid
 	}
-	if *envelope.Seq < seq {
+	if uint64(saved) < seq {
 		return nil, nil
 	}
-	return parseLegacyRecovery(envelope.Checkpoint)
+	checkpoint, err := parseLegacyRecovery(fields["checkpoint"])
+	if err != nil {
+		return nil, legacyCheckpointReadError{"InvalidRecoveryCheckpoint", err}
+	}
+	return checkpoint, nil
 }
 
 func recoveryText(raw json.RawMessage) (string, error) {

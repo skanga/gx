@@ -13,6 +13,43 @@ import (
 	"gx/internal/model"
 )
 
+func TestConvertLegacyRecoveryEnvelope(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	const id = "RecoveryRoot"
+	dir := filepath.Join(home, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	header, err := json.Marshal(legacyFixtureHeader(id, repo))
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), header, 0600))
+	log := `{"schema_version":3,"seq":1,"timestamp_ms":10,"event":{"user":{"text":"keep this turn","images":[]}}}` + "\n"
+	requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(log), 0600))
+	path := filepath.Join(dir, "recovery.json")
+	for _, body := range []string{
+		`{"Conversation_Seq":0,"checkpoint":null}`,
+		`{"conversation_seq":0,"Checkpoint":null}`,
+		`{"conversation_seq":1,"checkpoint":null}`,
+	} {
+		requireOK(t, os.WriteFile(path, []byte(body), 0600))
+		report, err := ConvertLegacySessions(home)
+		requireOK(t, err)
+		if report.Converted != 0 || len(report.Skipped) != 1 || report.Skipped[0].Reason != "recovery.json can't be read (InvalidRecoveryCheckpoint)" {
+			t.Fatal(report)
+		}
+		saved, err := os.ReadFile(path)
+		requireOK(t, err)
+		if string(saved) != body {
+			t.Fatalf("failed conversion changed the checkpoint to %q", saved)
+		}
+	}
+	// An older checkpoint can be dropped even when its body is unusable.
+	requireOK(t, os.WriteFile(path, []byte(`{"conversation_seq":"0.0","checkpoint":null}`), 0600))
+	report, err := ConvertLegacySessions(home)
+	requireOK(t, err)
+	if report.Converted != 1 || len(report.Skipped) != 0 {
+		t.Fatal(report)
+	}
+}
+
 func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 	const id = "RecoveryRoot"
 	for _, tc := range []struct {

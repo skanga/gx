@@ -20,6 +20,30 @@ func legacyFixtureHeader(id, repo string) legacyHeader {
 	}
 }
 
+func TestConvertLegacySessionWithUnrelatedFile(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	const id = "LegacyExtra1"
+	dir := filepath.Join(home, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	header, err := json.Marshal(legacyFixtureHeader(id, repo))
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), header, 0600))
+	note := filepath.Join(dir, "notes.txt")
+	requireOK(t, os.WriteFile(note, []byte("keep me"), 0600))
+	for _, count := range []int{1, 0} {
+		report, err := ConvertLegacySessions(home)
+		requireOK(t, err)
+		if report.Converted != count || len(report.Skipped) != 0 {
+			t.Fatal(report)
+		}
+		bytes, err := os.ReadFile(note)
+		requireOK(t, err)
+		if string(bytes) != "keep me" {
+			t.Fatalf("unexpected contents after conversion: %q", bytes)
+		}
+	}
+}
+
 func TestConvertStandaloneFileEvidence(t *testing.T) {
 	for _, version := range []int{1, 2} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {
