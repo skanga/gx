@@ -196,6 +196,39 @@ func (c *Client) loadModels(ctx context.Context, browse bool) ([]CatalogModel, e
 	return rows, nil
 }
 
+// ListCodexModels projects the subscription catalog onto the standalone CLI format.
+func (c *Client) ListCodexModels(ctx context.Context) ([]CatalogModel, error) {
+	rows, err := c.Models(ctx)
+	if err == nil {
+		for i := range rows {
+			rows[i].Source = "Codex subscription"
+			rows[i].Capabilities = nil
+		}
+		return rows, nil
+	}
+	var status interface{ HTTPStatus() int }
+	switch {
+	case errors.Is(err, context.Canceled):
+		return nil, gateway.CatalogError("Cancelled")
+	case errors.Is(err, ErrLoginRequired), errors.Is(err, errRefreshRejected):
+		return nil, gateway.CatalogError("AuthenticationRejected")
+	case errors.As(err, &status):
+		switch code := status.HTTPStatus(); {
+		case code == http.StatusUnauthorized || code == http.StatusForbidden:
+			return nil, gateway.CatalogError("AuthenticationRejected")
+		case code == http.StatusTooManyRequests:
+			return nil, gateway.CatalogError("RateLimited")
+		case code >= 500 && code < 600:
+			return nil, gateway.CatalogError("GatewayUnavailable")
+		}
+	case errors.Is(err, errMalformedModelCatalog):
+		return nil, gateway.CatalogError("MalformedResponse")
+	case catalogTransportFailed(err), errors.Is(err, context.DeadlineExceeded):
+		return nil, gateway.CatalogError("TransportFailure")
+	}
+	return nil, gateway.CatalogError("Unavailable")
+}
+
 func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 	if c.Protocol == "grok" {
 		entries, err := gateway.FetchGrokCatalog(ctx)
@@ -236,6 +269,9 @@ func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 	var rows []CatalogModel
 	if c.Protocol == "codex" {
 		rows, err = codexModels(b)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errMalformedModelCatalog, err)
+		}
 	} else {
 		rows, err = chatModels(b)
 	}

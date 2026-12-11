@@ -63,6 +63,8 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 			if hidden {
 				notice = gateway.PublicCatalogNotice
 			}
+		} else if client.Protocol == "codex" {
+			rows, err = client.ListCodexModels(ctx)
 		} else {
 			rows, err = client.Models(ctx)
 		}
@@ -88,16 +90,19 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 		}
 	}
 	if err != nil {
-		if !asJSON {
-			fmt.Fprintln(os.Stderr, "gx models:", err)
-			return errReported
-		}
-		code := "ModelCatalogUnavailable"
+		code, message := "ModelCatalogUnavailable", err.Error()
 		var failure gateway.CatalogError
 		if errors.As(err, &failure) {
 			code = string(failure)
+			if client.Protocol == "codex" && client.Connection == nil {
+				message = failure.Message("the model provider")
+			}
 		}
-		if err := json.NewEncoder(out).Encode(map[string]string{"kind": "models", "error": err.Error(), "code": code}); err != nil {
+		if !asJSON {
+			fmt.Fprintln(os.Stderr, "gx models:", message)
+			return errReported
+		}
+		if err := json.NewEncoder(out).Encode(map[string]string{"kind": "models", "error": message, "code": code}); err != nil {
 			return err
 		}
 		return errReported

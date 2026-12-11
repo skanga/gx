@@ -63,12 +63,16 @@ func (c Catalog) PickerNotice() string {
 type CatalogError string
 
 func (e CatalogError) Error() string {
+	return e.Message("AI Gateway")
+}
+
+func (e CatalogError) Message(service string) string {
 	detail := "Unavailable"
 	switch e {
 	case "MalformedResponse", "AuthenticationRejected":
 		detail = string(e)
 	case "TransportFailure":
-		detail = "couldn't connect to AI Gateway; check your network connection or firewall"
+		detail = "couldn't connect to " + service + "; check your network connection or firewall"
 	case "Cancelled":
 		detail = "the request was cancelled"
 	}

@@ -32,6 +32,14 @@ func (catalogFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			body = `[{"id":"server-b"},{"id":"declared"},7,{"id":" server "},{"id":null},{"id":"server-a"},{"id":"server-b"}]`
 		case "empty":
 			body = `{"data":[null,{},{"id":7}]}`
+		case "offline":
+			return nil, fmt.Errorf("fixture offline")
+		case "forbidden":
+			status = 403
+		case "rate-limited":
+			status = 429
+		case "not-found":
+			status = 404
 		case "refused":
 			status = 401
 		case "unavailable":
@@ -148,11 +156,38 @@ func TestModelsCLI(t *testing.T) {
 			if result.Kind != "models" || result.Count != len(want) || !slices.Equal(result.IDs, want) || len(result.Models) != len(want) {
 				t.Fatal(string(raw))
 			}
-			if protocol == "codex" && (!result.Models[0].Fast || !slices.Equal(result.Models[0].Efforts, []string{"low", "high"})) {
+			if protocol == "codex" && (result.Models[0].Capabilities != nil || result.Models[0].Source != "Codex subscription") {
 				t.Fatal(string(raw))
 			}
 			if _, err = os.Stat(profile); !os.IsNotExist(err) {
 				t.Fatal("catalog lookup created profile", err)
+			}
+		})
+	}
+}
+
+func TestCodexCatalogFailureCLI(t *testing.T) {
+	for _, tc := range []struct{ response, code, detail string }{
+		{"missing", "AuthenticationRejected", "AuthenticationRejected"},
+		{"refused", "AuthenticationRejected", "AuthenticationRejected"},
+		{"forbidden", "AuthenticationRejected", "AuthenticationRejected"},
+		{"offline", "TransportFailure", "couldn't connect to the model provider; check your network connection or firewall"},
+		{"rate-limited", "RateLimited", "Unavailable"},
+		{"not-found", "Unavailable", "Unavailable"},
+		{"unavailable", "GatewayUnavailable", "Unavailable"},
+		{"malformed", "MalformedResponse", "MalformedResponse"},
+	} {
+		t.Run(tc.response, func(t *testing.T) {
+			home := t.TempDir()
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "models", "--json")
+			cmd.Env = append(os.Environ(), "HOME="+home, "GX_HOME="+filepath.Join(home, "profile"), "GX_PROVIDER=codex", "GX_MODEL=test-model", "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_CATALOG_RESPONSE="+tc.response, "GX_API_KEY=fixture", "GX_BASE_URL=http://model-list.invalid/v1")
+			if tc.response == "missing" {
+				cmd.Env = append(cmd.Env, "GX_API_KEY=", "GX_BASE_URL=")
+			}
+			raw, err := cmd.Output()
+			var result struct{ Kind, Code, Error string }
+			if err == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal(raw, &result) != nil || result.Kind != "models" || result.Code != tc.code || result.Error != "could not list models: "+tc.detail {
+				t.Fatalf("exit %v, output %s", err, raw)
 			}
 		})
 	}
