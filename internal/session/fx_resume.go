@@ -248,6 +248,15 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 				cut.seq = r.Seq
 				cut.recordMap = recordMap
 				cuts = append(cuts, cut)
+				if !betweenTurns && len(starts) > 0 && cut.From != nil {
+					open := starts[len(starts)-1].number
+					var covered uint64
+					if open == *cut.From {
+						covered = cut.Steps
+					}
+					steps, _ := json.Marshal(covered)
+					return emit(*r.TS, "fx_compacted_open", steps)
+				}
 			}
 			return emit(*r.TS, kind, data)
 		})

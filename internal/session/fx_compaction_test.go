@@ -191,15 +191,31 @@ func TestFXCompactedChildFork(t *testing.T) {
 }
 
 func TestFXCheckpointRefoldsOnlyRetainedReasoning(t *testing.T) {
-	for signedTurn, name := range []string{"covered step", "archived reply", "retained reply", "later reply"} {
-		t.Run(name, func(t *testing.T) {
+	const payload = "fx-compactor-v1\n" + `{"earlier":"saved work"}`
+	for _, tc := range []struct {
+		name, summary           string
+		signedTurn              int
+		openCut, keptStep, want bool
+	}{
+		{name: "covered step", summary: payload},
+		{name: "archived reply", summary: payload, signedTurn: 1},
+		{name: "retained reply", summary: payload, signedTurn: 2, want: true},
+		{name: "later reply", summary: payload, signedTurn: 3},
+		{name: "open turn retained", summary: payload, signedTurn: 2, openCut: true, keptStep: true, want: true},
+		{name: "open turn fully covered", summary: payload, signedTurn: 2, openCut: true},
+		{name: "later turn after open cut", summary: payload, signedTurn: 3, openCut: true, keptStep: true},
+		{name: "plain summary", summary: "plain notes", signedTurn: 2, openCut: true, keptStep: true},
+		{name: "legacy handoff", summary: "<context_handoff>Earlier work</context_handoff>", signedTurn: 2, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			root, repo := t.TempDir(), t.TempDir()
 			const id = "refoldSource"
 			const reasoning = `,"provider_replay":{"source":{"provider":"gateway","model":"openai/gpt-6"},"parts_json":"[{\"type\":\"reasoning\",\"text\":\"signed thought\"}]"}`
+			cut := fmt.Sprintf(`{"summary":%q,"removed_turn_count":1,"compaction_count":1,"keep_from_turn":2,"keep_tool_steps":1}`, tc.summary)
 			var records []string
 			for turn := 1; turn <= 3; turn++ {
 				replay := ""
-				if turn == signedTurn {
+				if turn == tc.signedTurn {
 					replay = reasoning
 				}
 				records = append(records,
@@ -207,17 +223,23 @@ func TestFXCheckpointRefoldsOnlyRetainedReasoning(t *testing.T) {
 					fmt.Sprintf(`"kind":"item","turn":%d,"type":"user","data":{"text":"prompt %d","images":[]}`, turn, turn))
 				if turn == 2 {
 					coveredReplay := ""
-					if signedTurn == 0 {
+					if tc.signedTurn == 0 {
 						coveredReplay = reasoning
 					}
 					records = append(records, fmt.Sprintf(`"kind":"item","turn":2,"type":"assistant","data":{"text":"covered step","standalone_response":true%s}`, coveredReplay))
+					if tc.keptStep {
+						records = append(records, `"kind":"item","turn":2,"type":"assistant","data":{"text":"kept step","standalone_response":true}`)
+					}
+					if tc.openCut {
+						records = append(records, `"kind":"compacted","data":`+cut)
+					}
 				}
 				records = append(records,
 					fmt.Sprintf(`"kind":"item","turn":%d,"type":"assistant","data":{"text":"done"%s}`, turn, replay),
 					fmt.Sprintf(`"kind":"item","turn":%d,"type":"turn_end","data":{"files":[]}`, turn),
 					fmt.Sprintf(`"kind":"turn_committed","turn":%d`, turn))
-				if turn == 2 {
-					records = append(records, `"kind":"compacted","data":{"summary":"fx-compactor-v1\n{\"earlier\":\"saved work\"}","removed_turn_count":1,"compaction_count":1,"keep_from_turn":2,"keep_tool_steps":1}`)
+				if turn == 2 && !tc.openCut {
+					records = append(records, `"kind":"compacted","data":`+cut)
 				}
 			}
 			fxFamilyFixture(t, root, repo)(id, "root", "", records...)
@@ -226,8 +248,8 @@ func TestFXCheckpointRefoldsOnlyRetainedReasoning(t *testing.T) {
 				requireOK(t, err)
 				got := s.NeedsReasoningRefold()
 				requireOK(t, s.Close())
-				if got != (signedTurn == 2) {
-					t.Fatalf("signed reasoning in %s triggered refold = %v", name, got)
+				if got != tc.want {
+					t.Fatalf("signed reasoning in %s triggered refold = %v", tc.name, got)
 				}
 			}
 		})

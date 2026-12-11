@@ -657,6 +657,9 @@ func (s *Session) NeedsReasoningRefold() bool {
 	cut := s.state.Checkpoints[n-1]
 	retained := s.state.Messages[cut.End:]
 	if cut.FX != nil {
+		if !strings.HasPrefix(cut.Notes, "fx-compactor-v1\n") && !strings.HasPrefix(cut.Notes, "<context_handoff>") {
+			return false
+		}
 		retained = cut.FX.retained(retained)
 	}
 	for _, m := range retained {

@@ -369,6 +369,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 	var prompt, reply *model.Message
 	var pendingReplay *fxReplay
 	var checkpoints, replyRevision int
+	var retainedAcrossCut bool
 	var step, running InspectStep
 	var messages []model.Message
 	var runtimeText string
@@ -465,8 +466,26 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			}
 			state.Checkpoints = append(state.Checkpoints, cut)
 			checkpoints++
-		case "fx_compacted":
+		case "fx_compacted", "fx_compacted_open":
 			checkpoints++
+			retainedAcrossCut = false
+			if kind == "fx_compacted_open" && prompt != nil {
+				var covered uint64
+				if err := json.Unmarshal(data, &covered); err != nil {
+					return err
+				}
+				var steps uint64
+				for _, m := range messages {
+					if m.StandaloneResponse || len(m.Calls) != 0 {
+						steps++
+					}
+				}
+				openStep := pendingReplay != nil || len(step.Calls) > 0 || running.Assistant != nil || len(running.Calls) > 0
+				if openStep && len(step.Results) == 0 {
+					steps++
+				}
+				retainedAcrossCut = steps > covered
+			}
 		case "fx_resume_turn", "fx_resume_closed", "fx_resume_yielded":
 			if prompt == nil {
 				return ErrInvalidSessionFormat
@@ -531,6 +550,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				}
 			}
 		case "user":
+			retainedAcrossCut = false
 			cancelledCommand, cancelledWait = "", fxCallNote{}
 			state.TurnCrashes = 0
 			if state.SuspendedSystem != nil {
@@ -645,6 +665,11 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				return ErrInvalidSessionFormat
 			}
 			pendingReplay, replyRevision = answer.Replay, checkpoints
+			// fx counts the whole open turn as retained when the cut left
+			// a step in it, including a signed reply written after the cut.
+			if retainedAcrossCut {
+				replyRevision--
+			}
 			reply = &model.Message{Role: "assistant", Content: *answer.Text}
 			if answer.Standalone {
 				if pendingReplay != nil {
