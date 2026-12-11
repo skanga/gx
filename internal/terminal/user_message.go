@@ -93,6 +93,9 @@ func userSkillText(text string, spans []model.SkillSpan, palette syntax.Palette,
 // Retain the unstyled prompt for theme changes, preference changes and resizes.
 func (t *Terminal) printUserMessage(prefix, text string, spans []model.SkillSpan) {
 	plain := clean(prefix) + clean(text) + "\n"
+	if t.resumeWrites != nil {
+		t.resumeWrites.submitted(plain)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	render := func(width int) string {

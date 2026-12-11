@@ -3654,7 +3654,7 @@ def check_long_resume():
     history = [f"saved-row-{i:04d}" for i in range(3000)]
     original_steps, original_requests = steps[:], requests[:]
     try:
-        steps[:] = ["\n".join(history)]
+        steps[:] = ["\n".join(row + " " + "x" * 38 for row in history)]
         requests.clear()
         seed = Terminal(extra_env=env)
         seed.send(b"Prepare the saved history.")
@@ -3662,16 +3662,52 @@ def check_long_resume():
         seed.expect(b"gx> ")
         seed.close()
         record, = state.glob("sessions/*/*.json")
-        resumed = Terminal(flags=("--resume", record.stem), extra_env=env,
-                           first_output=history[0].encode())
-        fcntl.ioctl(resumed.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 72, 0, 0))
-        prompt = "Continue while history loads."
-        resumed.send(prompt.encode())
-        resumed.expect(b"Session continued.")
-        resumed.close()
-        rows = re.findall(rb"saved-row-\d{4}", resumed.output)
-        assert rows == [row.encode() for row in history], (len(rows), rows[-10:])
-        assert sum(req["messages"][-1].get("content") == prompt for req in requests) == 1
+        for source, prompt in (("launch", "Continue at launch."),
+                               ("typed", "Continue while history loads."),
+                               ("picker", "Continue from the session picker.")):
+            if source == "picker":
+                resumed = Terminal(pick=True, extra_env=env, first_output=b"Resume [1/1]> ")
+                resumed.send(b"")
+                resumed.expect(b"Resumed " + record.stem.encode())
+            else:
+                flags = ("--resume", record.stem) + ((prompt,) if source == "launch" else ())
+                resumed = Terminal(flags=flags, extra_env=env, first_output=b"/help for commands")
+            if source != "launch":
+                resumed.expect(history[0].encode())
+                resumed.expect(b"gx> ")
+                if source == "typed":
+                    os.write(resumed.fd, b"\x0f")
+                    resumed.expect(b"Full transcript")
+                    os.write(resumed.fd, b"\x0f")
+                    resumed.expect(b"\x1b[?1049l")
+                resumed.send(prompt.encode())
+                # The temporary row is painted from the submitted turn.
+                resumed.expect(prompt.encode())
+                main = re.sub(rb"\x1b\[\?1049h.*?\x1b\[\?1049l", b"", resumed.output, flags=re.S)
+                assert history[-1].encode() not in main, "submit waited for scrollback"
+            # Leave the PTY unread while the provider receives the prompt.
+            # Waiting for the terminal to drain here would deadlock.
+            deadline = time.monotonic() + 8
+            while not any(req["messages"][-1].get("content") == prompt for req in requests):
+                if time.monotonic() >= deadline:
+                    raise AssertionError(("provider still waiting for scrollback", prompt))
+                time.sleep(.01)
+            if source == "launch":
+                resumed.expect(history[0].encode())
+                resumed.expect(prompt.encode())
+            fcntl.ioctl(resumed.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 72, 0, 0))
+            resumed.expect(history[-1].encode())
+            resumed.expect(b"Session continued.")
+            resumed.close()
+            main = re.sub(rb"\x1b\[\?1049h.*?\x1b\[\?1049l", b"", resumed.output, flags=re.S)
+            frames = [f for f in re.findall(rb"\x1b\[\?2026h(.*?)\x1b\[\?2026l", main, re.S)
+                      if b"saved-row-" in f]
+            shown = next(i for i, frame in enumerate(frames) if prompt.encode() in frame)
+            assert all(prompt.encode() in frame for frame in frames[shown:])
+            assert max(map(len, frames)) <= 160 * 1024
+            rows = re.findall(rb"saved-row-\d{4}", main)
+            assert rows == [row.encode() for row in history], (len(rows), rows[-10:])
+            assert sum(req["messages"][-1].get("content") == prompt for req in requests) == 1
     finally:
         steps[:], requests[:] = original_steps, original_requests
 

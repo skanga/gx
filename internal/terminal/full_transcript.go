@@ -691,6 +691,7 @@ func (t *Terminal) openTranscript() {
 	t.approvalScreenOpen = false
 	if !t.viewerOpen {
 		t.viewerOpen = true
+		t.resumeWrites.alternateScreen(true)
 		fmt.Fprint(t.Out, enterTranscriptScreen)
 	}
 }
@@ -705,6 +706,7 @@ func (t *Terminal) closeTranscript() {
 	t.viewerOpen = false
 	t.approvalScreenOpen = false
 	fmt.Fprint(t.Out, leaveTranscriptScreen)
+	t.resumeWrites.alternateScreen(false)
 	t.printLocked(t.viewerOutput.String())
 	t.viewerOutput.Reset()
 	if t.viewerThemeChanged {

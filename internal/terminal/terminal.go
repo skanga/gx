@@ -231,6 +231,7 @@ type Terminal struct {
 	themeShown          string
 	assistantStream     *replyStream
 
+	resumeWrites       *resumeOutput
 	display            transcriptDisplay
 	progress           turnStatus
 	activeReply        *replyStream
@@ -371,8 +372,14 @@ func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteE
 	t.clearProgressLocked()
 	if t.viewerOpen {
 		fmt.Fprint(t.Out, leaveTranscriptScreen)
+		t.resumeWrites.alternateScreen(false)
 	} else if t.frame != "" {
 		t.eraseFrame()
+	}
+	if t.resumeWrites != nil {
+		if err := t.resumeWrites.finish(); err != nil {
+			return err
+		}
 	}
 	fmt.Fprint(t.Out, clear, "\x1b[?5522l\x1b[?2004l")
 	if err := term.Restore(fd, *cooked); err != nil {
@@ -401,6 +408,7 @@ func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteE
 		t.viewerOutput.Reset()
 	}
 	if t.viewerOpen {
+		t.resumeWrites.alternateScreen(true)
 		fmt.Fprint(t.Out, enterTranscriptScreen)
 	}
 	return nil
@@ -777,6 +785,10 @@ func (t *Terminal) transcript() {
 	t.mu.Lock()
 	t.group = toolGroup{}
 	t.mu.Unlock()
+	if t.resumeWrites != nil {
+		t.resumeWrites.begin()
+		defer t.resumeWrites.end()
+	}
 	messages := t.Agent.Session.Messages()
 	ops := t.Agent.Session.Operations()
 	byID := map[string]session.Operation{}
@@ -1776,6 +1788,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		defer func() {
 			fmt.Fprint(t.Out, "\x1b[?5522l\x1b[?2004l")
 			runErr = errors.Join(runErr, term.Restore(inputFile.Fd(), cooked))
+		}()
+	}
+	if t.raw {
+		dst := t.Out
+		t.resumeWrites = &resumeOutput{out: dst}
+		t.Out = t.resumeWrites
+		defer func() {
+			runErr = errors.Join(runErr, t.resumeWrites.finish())
+			t.Out, t.resumeWrites = dst, nil
 		}()
 	}
 	t.sound, runErr = profile.SoundPreferences(t.Storage, t.launchDirectory())
@@ -3352,6 +3373,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					redraw()
 				}
 			}
+		case <-t.resumeWrites.tick():
+			width, _, _ := t.size()
+			draft := ""
+			if prefix == "gx> " && loginPaste == nil && waiting == nil && picker == nil && pager == nil && statusOffset < 0 {
+				draft = prefix + statusLine(string(input.text[:min(len(input.text), 180)]), 180)
+			}
+			t.resumeWrites.advance(draft, width)
 		case <-titleDone:
 		// Refresh the tab and status line on the next pass.
 		case <-retryTick:
