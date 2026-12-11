@@ -1013,7 +1013,17 @@ func (t *Terminal) transcript() {
 
 func (t *Terminal) showResumeNotice() {
 	title, _ := t.Agent.Session.DisplayMetadata()
-	t.print("* session resumed: " + gateway.SafeLine(title) + "\n")
+	var notice strings.Builder
+	notice.WriteString("* session resumed: ")
+	for _, r := range title {
+		if unicode.IsControl(r) {
+			notice.WriteString(gateway.SafeLine(string(r)))
+		} else {
+			notice.WriteRune(r)
+		}
+	}
+	notice.WriteByte('\n')
+	t.print(notice.String())
 }
 
 func (t *Terminal) resume(id string) error {

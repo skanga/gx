@@ -14974,7 +14974,7 @@ seen=requests[-1]["messages"][-1]["content"]
 assert seen.startswith("MCP protocol error -32602: validating") and "; data=" in seen and "fixture-detail-only" in seen
 assert "data truncated:" in seen and len(seen)<16384
 cause = "Couldn't use Fixture to echo · arguments rejected: limit is a string, the schema wants a number".encode()
-assert cause in t.output and b"fixture-detail-only" not in t.output
+assert cause in re.sub(rb"\x1b\[[0-9;:]*m", b"", t.output) and b"fixture-detail-only" not in t.output
 def check_cause_trace(t):
     before=set(reports.glob("gx-trace-*.jsonl"))
     t.send(b"/trace")
@@ -14997,7 +14997,7 @@ def check_cause_trace(t):
 live_timing=check_cause_trace(t)
 t.close()
 t=Terminal(resume=True, extra_env=trace_env)
-assert cause in t.output and b"fixture-detail-only" not in t.output
+assert cause in re.sub(rb"\x1b\[[0-9;:]*m", b"", t.output) and b"fixture-detail-only" not in t.output
 assert check_cause_trace(t)==live_timing
 t.close()
 steps=[]

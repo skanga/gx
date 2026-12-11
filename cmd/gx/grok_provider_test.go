@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/gateway"
 	"gx/internal/profile"
 )
 
@@ -35,7 +36,7 @@ func TestGrokProviderCLI(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.credential != "" {
-				if err := os.WriteFile(filepath.Join(home, "grok-auth.json"), []byte(tc.credential), 0600); err != nil {
+				if err := gateway.WritePrivateFile(filepath.Join(home, "grok-auth.json"), []byte(tc.credential)); err != nil {
 					t.Fatal(err)
 				}
 			}
