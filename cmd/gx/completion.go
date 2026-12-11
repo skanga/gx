@@ -219,7 +219,7 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 		}
 		switch path {
 		case "", "session resume", "session resume last", "ask":
-			if path == "" && len(words) == 1 {
+			if path == "" && !positional {
 				candidates = append(candidates, "--version", "-v")
 			}
 			cli.VisitAll(func(f *flag.Flag) {

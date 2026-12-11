@@ -37,6 +37,12 @@ func directoryFlagError(key, value string, assigned bool, rest []string) error {
 	return nil
 }
 
+const globalLaunchUsage = "usage: gx [--context-limit <spec>] [--add-dir <path>] [--no-additional-dirs] [--tool-placement <spec>] [--provider <name>] [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--permission-mode <mode>] [--ask] [--auto] [--full-access] [--yolo] [--profile <name>] [--instances <n>] <command>"
+
+func launchOverrideError(message string) error {
+	return &usageError{message + "\n" + globalLaunchUsage}
+}
+
 // parseLaunch leaves command-specific arguments for the command, but accepts
 // launch flags on either side of a single interactive prompt.
 func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, error) {
@@ -51,6 +57,13 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 			continue
 		}
 		if !literal && strings.HasPrefix(word, "-") && word != "-" {
+			if word == "--version" || word == "-v" {
+				if launch.resume || launch.prompt != "" || len(command) != 0 {
+					return launch, nil, unknownFlag(word, nil)
+				}
+				command = args[i:]
+				break
+			}
 			if word == "--help" || word == "-h" || word == "-help" {
 				if len(command) > 0 {
 					launch.helpText = sessionGuide
@@ -75,6 +88,24 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 				return launch, nil, err
 			}
 			switch key {
+			case "context-limit", "tool-placement":
+				start := i
+				if !assigned {
+					if i+1 == len(args) {
+						return launch, nil, launchOverrideError("--" + key + " needs a value")
+					}
+					i++
+					value = args[i]
+				}
+				if err := cli.Set(key, value); err != nil {
+					message := err.Error()
+					if key == "context-limit" {
+						message = "invalid global launch option: " + message
+					}
+					return launch, nil, launchOverrideError(message)
+				}
+				launch.restartFlags = append(launch.restartFlags, args[start:i+1]...)
+				continue
 			case "r", "resume", "c", "continue":
 				if launch.resume || len(command) > 0 {
 					return launch, nil, unknownFlag(word, nil)

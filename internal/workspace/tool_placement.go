@@ -3,7 +3,7 @@ package workspace
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"slices"
 	"strings"
 
@@ -16,13 +16,16 @@ type ToolPlacement map[string]bool
 
 func (p *ToolPlacement) Set(raw string) error {
 	name, value, ok := strings.Cut(raw, "=")
-	name = strings.TrimSpace(name)
-	if !ok || !profile.IsMovableTool(name) {
-		return fmt.Errorf("expected a known tool in tool placement %q", raw)
+	name = strings.Trim(name, " \t\r\n")
+	value = strings.ToLower(strings.Trim(value, " \t\r\n"))
+	if !ok || name == "" || value == "" {
+		return errors.New("--tool-placement takes <tool>=toolbox or <tool>=direct")
 	}
-	value = strings.ToLower(strings.TrimSpace(value))
+	if !profile.IsMovableTool(name) {
+		return errors.New("--tool-placement names a built-in tool that can move: " + strings.Join(profile.MovableTools(), ", "))
+	}
 	if value != "direct" && value != "toolbox" {
-		return fmt.Errorf("tool placement for %s must be direct or toolbox", name)
+		return errors.New("--tool-placement puts a tool in toolbox or direct")
 	}
 	if *p == nil {
 		*p = ToolPlacement{}

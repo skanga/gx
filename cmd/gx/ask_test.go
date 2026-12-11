@@ -304,9 +304,9 @@ func TestAskCLI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("from fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	invoke := func(input string, code int, args ...string) string {
+	invokeCLI := func(input string, code int, args ...string) string {
 		t.Helper()
-		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "ask"}, args...)...)
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
 		cmd.Dir = repo
 		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_MODEL=fixture", "GX_PROVIDER=chat", "GX_BASE_URL=http://fixture", "GX_MODE=auto")
 		cmd.Stdin = strings.NewReader(input)
@@ -318,6 +318,10 @@ func TestAskCLI(t *testing.T) {
 			t.Fatalf("expected exit %d, stdout %s stderr %s", code, &out, &diag)
 		}
 		return out.String()
+	}
+	invoke := func(input string, code int, args ...string) string {
+		t.Helper()
+		return invokeCLI(input, code, append([]string{"ask"}, args...)...)
 	}
 	var result askResult
 	check := func(raw string) {
@@ -433,7 +437,7 @@ func TestAskCLI(t *testing.T) {
 		t.Fatal(result)
 	}
 	t.Setenv("GX_TEST_CONTEXT", "off")
-	check(invoke("inspect file", 0, "--context-limit", "project_instruction_file_bytes=0", "--no-save", "--json"))
+	check(invokeCLI("inspect file", 0, "--context-limit", "project_instruction_file_bytes=0", "ask", "--no-save", "--json"))
 	if len(result.Notices) != 1 || result.Notices[0].Topic != "system" || result.Notices[0].Tone != "neutral" || !strings.Contains(result.Notices[0].Text, "AGENTS.md") || !strings.Contains(result.Notices[0].Text, "effective=0 bytes") {
 		t.Fatal(result.Notices)
 	}

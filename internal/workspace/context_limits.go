@@ -49,9 +49,9 @@ func (limits *ContextLimits) Apply(overrides ContextLimits) {
 
 func (limits *ContextLimits) Set(spec string) error {
 	key, value, ok := strings.Cut(spec, "=")
-	key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+	key, value = strings.Trim(key, " \t\r\n"), strings.Trim(value, " \t\r\n")
 	if !ok || key == "" || value == "" {
-		return errors.New("expected context limit name=bytes|off")
+		return errors.New("InvalidContextLimitOverride")
 	}
 	return limits.set(key, value, "command line")
 }
@@ -60,7 +60,7 @@ func (limits *ContextLimits) set(key, value, source string) error {
 	switch key {
 	case instructionFile, instructionTotal, skillDescription, skillCatalog, skillChunk, skillFile, "mcp_server_instructions_bytes", "mcp_selected_schema_bytes", "mcp_search_result_bytes", "mcp_description_bytes", "image_adapter_output_bytes":
 	default:
-		return fmt.Errorf("unknown context limit %q", key)
+		return errors.New("UnknownContextLimit")
 	}
 	n := uint64(emergencyContextBytes)
 	if !strings.EqualFold(value, "off") {
@@ -70,9 +70,9 @@ func (limits *ContextLimits) set(key, value, source string) error {
 		if !strings.HasPrefix(value, "_") && !strings.HasSuffix(value, "_") {
 			digits = strings.ReplaceAll(value, "_", "")
 		}
-		n, err = strconv.ParseUint(digits, 10, 64)
+		n, err = strconv.ParseUint(digits, 10, strconv.IntSize)
 		if err != nil {
-			return fmt.Errorf("invalid context limit %q", value)
+			return errors.New("InvalidContextLimitValue")
 		}
 	}
 	if *limits == nil {

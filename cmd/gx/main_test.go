@@ -115,3 +115,28 @@ func TestProfileHomeBeforeDispatch(t *testing.T) {
 		t.Fatalf("version created a profile: %v", err)
 	}
 }
+
+func TestGlobalLaunchOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		args   []string
+		code   int
+		prefix string
+	}{
+		{[]string{"--context-limit"}, 2, "gx: --context-limit needs a value"},
+		{[]string{"--context-limit", "unknown=1", "ask", "--help"}, 2, "gx: invalid global launch option: UnknownContextLimit"},
+		{[]string{"session", "resume", "last", "--context-limit=skill_chunk_bytes="}, 2, "gx: invalid global launch option: InvalidContextLimitOverride"},
+		{[]string{"--context-limit", "skill_chunk_bytes=-1", "--version"}, 2, "gx: invalid global launch option: InvalidContextLimitValue"},
+		{[]string{"ask", "hello", "--context-limit=skill_chunk_bytes=1"}, 2, "gx ask: unknown flag --context-limit; it goes before the command: gx --context-limit <spec> ask"},
+		{[]string{"ask", "--tool-placement", "shell=direct"}, 2, "gx ask: unknown flag --tool-placement; it goes before the command: gx --tool-placement <spec> ask"},
+		{[]string{"--tool-placement=shell=bad", "config", "schema"}, 2, "gx: --tool-placement puts a tool in toolbox or direct"},
+		{[]string{"--context-limit", "skill_chunk_bytes=1_024", "--tool-placement=shell=direct", "-v"}, 0, buildVersion()},
+		{[]string{"--fast", "--version"}, 2, "gx: agent-run flags such as --fast"},
+	} {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, tc.args...)...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir())
+		out, _ := cmd.CombinedOutput()
+		if cmd.ProcessState.ExitCode() != tc.code || !strings.HasPrefix(string(out), tc.prefix) {
+			t.Errorf("%q: exit %d, output %q", tc.args, cmd.ProcessState.ExitCode(), out)
+		}
+	}
+}

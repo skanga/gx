@@ -145,13 +145,6 @@ func run() error {
 	if err := prepareProfileHome(storage); err != nil {
 		return err
 	}
-	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v") {
-		if len(os.Args) != 2 {
-			return &usageError{"usage: gx --version"}
-		}
-		_, err := fmt.Fprintln(os.Stdout, buildVersion())
-		return err
-	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
 	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, google, grok, or a configured connection name")
 	var route profile.GatewayRouting
@@ -267,7 +260,10 @@ func run() error {
 	isAsk := askIndex >= 0
 	var ask askOptions
 	if isAsk {
-		args = append(append([]string(nil), args[:askIndex]...), args[askIndex+1:]...)
+		if _, _, err := parseLaunch(cli, args[:askIndex]); err != nil {
+			return err
+		}
+		args = args[askIndex+1:]
 		ask.flags(cli)
 	} else {
 		cli.Bool("resume", false, "resume a saved session (last, session ID or absolute session folder)")
@@ -279,7 +275,7 @@ func run() error {
 	var parseErr error
 	var command []string
 	if isAsk {
-		parseErr = ask.parseFlags(cli, args, askIndex)
+		parseErr = ask.parseFlags(cli, args)
 	} else {
 		launch, command, parseErr = parseLaunch(cli, args)
 	}
@@ -344,6 +340,17 @@ func run() error {
 	}
 	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && verb != "acp" && !workflow && !(verb == "session" && subcommand == "resume") {
 		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, ask, ACP, PR, and issue launches"}
+	}
+	if verb == "--version" || verb == "-v" {
+		if err := permissionLaunchFlags(cli, fast, ultra, route.Strict); err != nil {
+			return err
+		}
+		if len(command) != 1 {
+			fmt.Fprintln(os.Stderr, "usage: gx --version")
+			return errors.Join(errReported, &usageError{"usage: gx --version"})
+		}
+		_, err := fmt.Fprintln(os.Stdout, buildVersion())
+		return err
 	}
 	if verb == "teams" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") || verb == "help" && subcommand == "teams" {
 		fmt.Println("gx teams\nChoose a Vercel team for AI Gateway.")

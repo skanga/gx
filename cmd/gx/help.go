@@ -136,7 +136,7 @@ func writeCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
 // instance counts are options for interactive sessions.
 func askFlagAfterCommand(name string) bool {
 	switch name {
-	case "add-dir", "no-additional-dirs", "profile", "instances", "r", "c", "continue":
+	case "add-dir", "no-additional-dirs", "context-limit", "tool-placement", "profile", "instances", "r", "c", "continue":
 		return false
 	}
 	return true

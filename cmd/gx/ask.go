@@ -249,8 +249,8 @@ func (o *askOptions) flags(f *flag.FlagSet) {
 
 // Ask accepts options between prompt words. Consume each option's value before
 // looking for output flags, including when a value itself starts with a dash.
-func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string, globalCount int) error {
-	if slices.Contains(args[globalCount:], "--help") || slices.Contains(args[globalCount:], "-h") {
+func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string) error {
+	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 		return flag.ErrHelp
 	}
 	var prompt []string
@@ -266,20 +266,17 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string, globalCount in
 			continue
 		}
 		key, value, attached := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(word, "-"), "-"), "=")
-		if i >= globalCount && (key == "add-dir" || key == "no-additional-dirs") {
+		if key == "add-dir" || key == "no-additional-dirs" || key == "context-limit" || key == "tool-placement" {
 			if firstErr == nil {
 				example := "--" + key
 				if key == "add-dir" {
 					example += " <path>"
+				} else if key != "no-additional-dirs" {
+					example += " <spec>"
 				}
 				firstErr = fmt.Errorf("unknown flag --%s; it goes before the command: gx %s ask", key, example)
 			}
 			continue
-		}
-		if i < globalCount {
-			if err := directoryFlagError(key, value, attached, args[i+1:globalCount]); err != nil {
-				return err
-			}
 		}
 		f := cli.Lookup(key)
 		if f == nil {
