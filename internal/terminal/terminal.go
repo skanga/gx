@@ -2213,10 +2213,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		return t.effortLevels(catalog), t.Agent.Session.ReasoningEffort()
 	}
+	offeredProviders := profile.OfferedProviders(t.Storage, t.providerNames())
 	if t.NewProvider != nil && client != nil {
-		input.providerOptions = func() ([]string, string) { return t.providerNames(), client.Protocol }
+		input.providerOptions = func() ([]string, string) { return offeredProviders, client.Protocol }
 		input.providerSources = make(map[string]string)
-		for _, name := range t.providerNames() {
+		for _, name := range offeredProviders {
 			target := t.NewProvider(name)
 			if target == nil {
 				continue
@@ -5958,12 +5959,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if len(fields) > 0 && (fields[0] == "/provider" || fields[0] == "/login") && t.NewProvider != nil {
-				if len(fields) > 1 && fields[1] == "vercel" && input.gatewayMethods && !slices.Contains(t.providerNames(), "vercel") {
+				if len(fields) > 1 && fields[1] == "vercel" && input.gatewayMethods && !slices.Contains(offeredProviders, "vercel") {
 					fields[1] = "gateway"
 				}
 				switch {
 				case len(fields) == 1:
-					picker = t.providerPicker(client.Protocol, input.providerSources)
+					picker = t.providerPicker(offeredProviders, client.Protocol, input.providerSources)
 					picker.login = fields[0] == "/login"
 					prefix = picker.prefix()
 					t.drawPicker(picker, prefix)
@@ -6008,7 +6009,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					input.set(fields[0] + " google ")
 					input.slash.update(&input)
 					t.draw(prefix, &input)
-				case len(fields) == 2 && slices.Contains(t.providerNames(), fields[1]):
+				case len(fields) == 2 && slices.Contains(offeredProviders, fields[1]):
 					chooseProvider(fields[1], fields[0] == "/login", t.raw && !directLine)
 				case len(fields) == 3 && fields[1] == "google" && input.googleMethods:
 					switch strings.ToLower(fields[2]) {
@@ -6027,7 +6028,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						t.draw(prefix, &input)
 					}
 				default:
-					t.print("usage: " + fields[0] + " [" + strings.Join(t.providerNames(), "|") + "]\n")
+					t.print("usage: " + fields[0] + " [" + strings.Join(offeredProviders, "|") + "]\n")
 					t.draw(prefix, &input)
 				}
 				continue

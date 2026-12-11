@@ -75,7 +75,7 @@ func loginCommand(command []string, storage, fallback string, newClient func(str
 		notice, err = activateLogin(ctx, storage, fallback, target)
 		return err
 	}
-	handled, err := gatewayLogin(command, activate)
+	handled, err := gatewayLogin(command, storage, activate)
 	if handled || err != nil {
 		if err == nil && notice != "" {
 			fmt.Println(notice)
@@ -104,7 +104,7 @@ func loginCommand(command []string, storage, fallback string, newClient func(str
 }
 
 // Interactive login offers a picker. Scripts and bare logout default to Vercel.
-func gatewayLogin(command []string, activate func(context.Context, string) error) (bool, error) {
+func gatewayLogin(command []string, storage string, activate func(context.Context, string) error) (bool, error) {
 	verb, args := command[0], command[1:]
 	option, usage := "--api-key", loginUsage
 	if verb == "logout" {
@@ -138,7 +138,8 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 		if len(options.words) == 0 && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
 			ctx, stop := askContext()
 			defer stop()
-			names := []string{"vercel", "google", "codex", "grok"}
+			names := profile.OfferedProviders(storage, []string{"gateway", "google", "codex", "grok"})
+			names[0] = "vercel"
 			i, err := pickLoginKeys(ctx, "Select a provider to sign in to:", names, 0)
 			if errors.Is(err, errLoginSelectionCancelled) {
 				fmt.Fprintln(os.Stderr, "gx login: no provider selected")

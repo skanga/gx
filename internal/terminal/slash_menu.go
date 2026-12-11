@@ -247,7 +247,7 @@ func (m *slashMenu) update(c *composer) {
 			if provider == "vercel" && !hasVercelConnection {
 				gatewayName = "vercel"
 			}
-			showAlias := c.gatewayMethods && (filter != "" || hasVercelConnection)
+			showAlias := c.gatewayMethods && filter != ""
 			if hasMethod && provider == "google" && c.googleMethods {
 				names = []string{"plan", "api-key"}
 				m.command += " google"
@@ -272,9 +272,13 @@ func (m *slashMenu) update(c *composer) {
 				names = append([]string{"vercel"}, names...)
 			}
 			for i, provider := range names {
+				alias := showAlias && i == 0
+				if filter == "" && m.command == spelling && provider == "gateway" && c.gatewayMethods {
+					provider, alias = "vercel", true
+				}
 				score := menuMatch(filter, 1, provider)
 				if score > 0 {
-					row := slashCommand{name: provider, rank: score, gatewayAlias: showAlias && i == 0}
+					row := slashCommand{name: provider, rank: score, gatewayAlias: alias}
 					active := provider == current
 					if row.gatewayAlias {
 						active = current == "gateway"
@@ -309,7 +313,7 @@ func (m *slashMenu) update(c *composer) {
 				m.items = slices.DeleteFunc(m.items, func(item slashCommand) bool { return item.rank < 3 })
 			}
 			for i, item := range m.items {
-				if strings.EqualFold(item.name, filter) || filter == "" && item.name == current && !item.gatewayAlias {
+				if strings.EqualFold(item.name, filter) || filter == "" && (item.gatewayAlias && current == "gateway" || !item.gatewayAlias && item.name == current) {
 					m.selected = i
 					break
 				}
@@ -673,7 +677,7 @@ func (c *composer) slashKey(k key) bool {
 		c.set(parent)
 		c.slash.update(c)
 		for i, row := range c.slash.items {
-			if row.name == selected || selected == "vercel" && row.name == "gateway" && c.gatewayMethods {
+			if row.name == selected || selected == "gateway" && row.gatewayAlias {
 				c.slash.selected = i
 				break
 			}

@@ -6,12 +6,31 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gx/internal/model"
 )
 
 const ModelsFile = "model-preferences.json"
+
+// OfferedProviders lists the built-ins in picker order, followed by the other
+// connections the host supports. Session restoration uses the full inventory.
+func OfferedProviders(storage string, names []string) []string {
+	builtins := []string{"gateway", "google", "codex", "grok"}
+	var offered []string
+	for _, id := range builtins {
+		if slices.Contains(names, id) && (id != "google" || ProfileExperimentEnabled(storage, "google")) {
+			offered = append(offered, id)
+		}
+	}
+	for _, id := range names {
+		if !slices.Contains(builtins, id) {
+			offered = append(offered, id)
+		}
+	}
+	return offered
+}
 
 func modelPreferences(root string) (map[string]string, error) {
 	path := filepath.Join(root, ModelsFile)

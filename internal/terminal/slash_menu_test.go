@@ -280,7 +280,7 @@ func TestProviderColumnArrows(t *testing.T) {
 	}
 	c.set("/login vercel api-key ")
 	c.slash.update(&c)
-	for _, want := range []string{"api-key", "gateway"} {
+	for _, want := range []string{"api-key", "vercel"} {
 		if !c.slashKey(c.providerArrow(left)) || c.slash.items[c.slash.selected].name != want {
 			t.Fatalf("Left reached %q with rows %v, expected %s selected", string(c.text), c.slash.items, want)
 		}

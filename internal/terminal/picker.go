@@ -863,10 +863,14 @@ func (t *Terminal) providerNames() []string {
 	return t.ProviderNames
 }
 
-func (t *Terminal) providerPicker(current string, sources map[string]string) *sessionPicker {
+func (t *Terminal) providerPicker(names []string, current string, sources map[string]string) *sessionPicker {
 	p := &sessionPicker{label: "Provider"}
-	for i, id := range t.providerNames() {
+	for i, id := range names {
 		text := id
+		if id == "gateway" {
+			text = "vercel"
+		}
+		search := text + " " + id
 		if source := sources[id]; source != "" {
 			text += " · " + source
 		}
@@ -874,7 +878,7 @@ func (t *Terminal) providerPicker(current string, sources map[string]string) *se
 			text += " (current)"
 			p.selected = i
 		}
-		p.all = append(p.all, pickerItem{id: id, text: text, search: id})
+		p.all = append(p.all, pickerItem{id: id, text: text, search: search})
 	}
 	p.items = p.all
 	t.print("Choose a provider for this conversation.\n")

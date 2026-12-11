@@ -11262,15 +11262,15 @@ t.expect(b"gx> /login codex")
 assert b"Connecting to codex" not in t.output
 os.write(t.fd, b"\x15")
 t.send(b"/login")
-t.expect(b"  4  google")
-t.expect(b"  5  grok")
-t.expect(b"Provider [1/5]> ")
+t.expect(b"  1  vercel")
+t.expect(b"  3  grok")
+t.expect(b"Provider [4/4]> ")
 os.write(t.fd, b"\x03")
 t.expect(b"gx> ")
 t.send(b"/provider")
-t.expect(b"  4  google")
-t.expect(b"  5  grok")
-t.expect(b"Provider [1/5]> ")
+t.expect(b"  1  vercel")
+t.expect(b"  3  grok")
+t.expect(b"Provider [4/4]> ")
 t.send(b"codex")
 t.expect(b"Provider: codex")
 t.expect(b"gx> ")
@@ -11998,7 +11998,7 @@ check_gateway_tool_events()
 def check_google_daily_limit():
     state = tmp / "google-daily-limit"
     state.mkdir()
-    (state / "settings.json").write_text('{"session_titles":false}')
+    (state / "settings.json").write_text('{"session_titles":false,"experimental":{"google":true}}')
     account = dict(subject="123", email="user@example.test", client_id="gx-fixture",
                    access_token="plan-access", access_token_expires_at_s=int(time.time()) + 3600,
                    refresh_token="refresh", refresh_token_expires_at_s=int(time.time()) + 7200,
@@ -13138,6 +13138,8 @@ if sys.platform.startswith("linux"):
     assert termios.tcgetattr(cancelled.fd) == cancelled.original_mode
     os.close(cancelled.fd)
     assert b"do-not-save" not in cancelled.output and gemini_key.read_bytes() == b"gemini-paste-fixture"
+    settings = gemini_home / "settings.json"
+    settings.write_text(json.dumps(dict(json.loads(settings.read_text()) if settings.exists() else {}, experimental={"google": True})))
     picker = Terminal(extra_env=gemini_env)
     os.write(picker.fd, b"/login google api-key")
     picker.expect(b"gx> /login google api-key")
@@ -17399,6 +17401,13 @@ for google in (False, True):
         assert b"Gemini API key" not in t.output
         os.write(t.fd, b"\x1b")
     t.expect(b"gx> ")
+    expected = ["vercel"] + (["google"] if google else []) + ["codex", "grok", "chat", "local"]
+    for command in (b"/provider", b"/login"):
+        t.send(command)
+        for index, name in enumerate(expected, 1):
+            t.expect(f"  {index}  {name}".encode())
+        os.write(t.fd, b"\x1b")
+        t.expect(b"gx> ")
     t.close()
     assert b"fixture-secret" not in t.output
 t = Terminal(extra_env=dict(welcome_env, GX_WELCOME_KEY="fixture-local"))

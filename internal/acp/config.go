@@ -48,6 +48,10 @@ func (s *server) configOptions(ctx context.Context, v *active) (object, []object
 			name = "Vercel AI Gateway"
 		case "codex":
 			name = "Codex subscription"
+		case "google":
+			name = "Google"
+		case "grok":
+			name = "Grok subscription"
 		case "chat":
 			name = "OpenAI-compatible chat"
 		}

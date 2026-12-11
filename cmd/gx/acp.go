@@ -112,7 +112,7 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		}
 		return newClient(protocol), nil
 	}
-	opts := acp.Options{LogFile: launch.logFile, Storage: storage, Version: buildVersion(), ProviderNames: names, NewProvider: newClient}
+	opts := acp.Options{LogFile: launch.logFile, Storage: storage, Version: buildVersion(), ProviderNames: profile.OfferedProviders(storage, names), NewProvider: newClient}
 	opts.Authenticate = func(ctx context.Context) error {
 		cwd, err := os.Getwd()
 		if err != nil {

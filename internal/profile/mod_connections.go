@@ -173,6 +173,12 @@ func validConnectionURL(raw string, u *url.URL) bool {
 }
 
 func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
+	return parseProviderDefinitions(raw, dir, nil)
+}
+
+// Saved settings can predate a built-in provider name. Warn and skip that
+// entry while retaining its siblings. Mod and SDK definitions reject it.
+func parseProviderDefinitions(raw json.RawMessage, dir string, settingsWarnings *[]string) ([]ModProvider, *string) {
 	empty := []ModProvider{}
 	result := empty
 	members, err := modMembers(raw)
@@ -181,6 +187,10 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 		return empty, &msg
 	}
 	for _, m := range members {
+		if settingsWarnings != nil && strings.EqualFold(m.name, "google") {
+			*settingsWarnings = append(*settingsWarnings, "providers."+m.name+": google is now gx's own provider; rename this connection to keep using it")
+			continue
+		}
 		var cfg struct {
 			ToolChoice  string          `json:"tool_choice_mode"`
 			FetchModels bool            `json:"fetch_models"`
@@ -503,8 +513,8 @@ func ProviderConnections(storage string) ([]ModProvider, []string, func(), error
 	} else if len(data) > 0 {
 		settingsErr = json.Unmarshal(data, &settings)
 	}
-	connections, problem := modProviders(settings.Providers, "")
 	var notes []string
+	connections, problem := parseProviderDefinitions(settings.Providers, "", &notes)
 	if problem != nil {
 		settingsErr = fmt.Errorf("%s: %s", filepath.Join(storage, SettingsFile), *problem)
 		notes = append(notes, *problem)

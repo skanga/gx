@@ -47,7 +47,7 @@ func TestGrokSignOutRevokesAfterLocalDeletionAndRetries(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 	})
-	if handled, err := gatewayLogin([]string{"logout", "grok"}, nil); !handled || err != nil || calls != 1 {
+	if handled, err := gatewayLogin([]string{"logout", "grok"}, t.TempDir(), nil); !handled || err != nil || calls != 1 {
 		t.Fatal(handled, err, calls)
 	}
 	if err := gateway.RetryGrokSignOuts(context.Background()); err != nil || calls != 2 {
