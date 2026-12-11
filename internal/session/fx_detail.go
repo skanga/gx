@@ -298,7 +298,7 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 					return ErrInvalidSessionFormat
 				}
 			}
-			if previous == "turn_end" {
+			if previous != "" {
 				return nil
 			}
 			if r.Kind == "turn_committed" && !hasItem {
@@ -309,9 +309,6 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 			}
 			if r.Kind != "turn_interrupted" {
 				return ErrInvalidSessionFormat
-			}
-			if previous == "interruption" {
-				return nil
 			}
 			if !hasUser {
 				empty++

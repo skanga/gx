@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"gx/internal/filelock"
 )
@@ -69,6 +70,33 @@ func TestForkFXJournal(t *testing.T) {
 	requireOK(t, err)
 	if len(d.History) != 1 || d.History[0].Assistant == nil || *d.History[0].Assistant != "child reply" {
 		t.Fatalf("%+v", d.History)
+	}
+}
+
+func TestForkCommittedFXInterruption(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	write := fxFamilyFixture(t, root, repo)
+	write("interrupted", "root", "",
+		`"kind":"turn_started","turn":1`,
+		`"kind":"item","turn":1,"type":"user","data":{"text":"work","images":[]}`,
+		`"kind":"item","turn":1,"type":"interruption","data":{"partial_text":"paused here","reason":"cancelled","files":[]}`,
+		`"kind":"turn_committed","turn":1`)
+	beforeFork := time.Now().UnixMilli()
+	fork, err := ForkID(root, repo, "interrupted")
+	requireOK(t, err)
+	for _, id := range []string{"interrupted", fork.ForkID} {
+		detail, err := Inspect(root, repo, id, 0)
+		requireOK(t, err)
+		if id == fork.ForkID && (detail.Created < beforeFork || detail.Created > detail.Updated) {
+			t.Fatalf("fork created at %d, updated at %d, command started at %d", detail.Created, detail.Updated, beforeFork)
+		}
+		if len(detail.History) != 1 {
+			t.Fatal(detail)
+		}
+		turn := detail.History[0]
+		if turn.Kind != "interrupted" || turn.User.Text != "work" || turn.Assistant == nil || *turn.Assistant != "paused here" {
+			t.Fatal(turn)
+		}
 	}
 }
 

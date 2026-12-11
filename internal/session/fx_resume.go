@@ -343,6 +343,10 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 		if err := view.finishFork(s, &state, family, summary.ID, child == nil); err != nil {
 			return err
 		}
+		// The copied turns keep their original times. The fork itself first
+		// appears in the catalog when its new snapshot is saved.
+		state.ActiveAt = 0
+		state.Summary = nil
 		return s.save(state)
 	} else if err := family.restoreChildren(s, &state, filepath.Dir(dir)); err != nil {
 		return err
