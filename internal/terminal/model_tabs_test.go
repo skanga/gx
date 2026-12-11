@@ -57,3 +57,20 @@ func TestModelPickerDisplayNameKeepsRequestID(t *testing.T) {
 		}
 	}
 }
+
+func TestModelSearchKeepsSelectionAcrossCatalogRefresh(t *testing.T) {
+	models := []provider.CatalogModel{{ID: "night-sky"}, {ID: "daylight"}}
+	p := modelChoices(models, "daylight")
+	p.input(inputEvent{pasted: true, line: "nXght-sky"})
+	for _, k := range []key{home, right, selectRight} {
+		if done, err := p.input(inputEvent{key: k}); done || err != nil {
+			t.Fatalf("moving within search submitted the picker: done=%v err=%v", done, err)
+		}
+	}
+	p = p.refreshedModels(models)
+	p.input(inputEvent{key: 'i'})
+	done, err := p.input(inputEvent{key: '\r'})
+	if err != nil || !done || p.query != "night-sky" || p.items[p.selected].id != "night-sky" {
+		t.Fatalf("after correction: query=%q done=%v err=%v", p.query, done, err)
+	}
+}

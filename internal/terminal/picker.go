@@ -38,7 +38,7 @@ type sessionPicker struct {
 	skillLayout                          skillMenuLayout
 	forkQuestion                         int
 	localRows, globalRows                []pickerItem
-	resumeEditor                         *composer
+	queryEditor                          *composer
 	resumeSource                         resumeSource
 	resumeLoader                         *resumeCatalogLoader
 	resumeLoaded                         time.Time
@@ -167,13 +167,10 @@ func (p *sessionPicker) filter(query string) {
 	p.query = query
 	p.selected = 0
 	p.items = nil
+	if p.queryEditor != nil && string(p.queryEditor.text) != query {
+		p.queryEditor.setDraft(query)
+	}
 	if p.label == "Resume" {
-		if p.resumeEditor == nil {
-			p.resumeEditor = &composer{}
-		}
-		if string(p.resumeEditor.text) != query {
-			p.resumeEditor.setDraft(query)
-		}
 		p.resumeFailure = ""
 		p.resumeFirst = 0
 		p.filterResume(query)
@@ -252,8 +249,7 @@ func (p *sessionPicker) prefix() string {
 func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	var selected composer
 	if (p.label == "Skills" || p.label == "Model") && t.raw {
-		selected.set(p.query)
-		t.drawComposer(prefix, &selected, p)
+		t.drawComposer(prefix, p.searchEditor(), p)
 		return
 	}
 	if t.raw && p.forkQuestion == 0 {
@@ -284,10 +280,11 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 		}
 		selected.set(text)
 		selected.cursor = 0
-		if p.label == "Resume" && p.resumeEditor != nil {
-			selected.cursor = p.resumeEditor.cursor
-			selected.anchor = p.resumeEditor.anchor
-			selected.selecting = p.resumeEditor.selecting
+		if p.label == "Resume" {
+			editor := p.searchEditor()
+			selected.cursor = editor.cursor
+			selected.anchor = editor.anchor
+			selected.selecting = editor.selecting
 		}
 	}
 	if t.raw && p.label == "Resume" {
@@ -297,32 +294,41 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	t.draw(prefix, &selected)
 }
 
+func (p *sessionPicker) editsQuery() bool {
+	return p.label == "Resume" || p.label == "Model" || p.label == "Skills"
+}
+
+func (p *sessionPicker) searchEditor() *composer {
+	if p.queryEditor == nil {
+		p.queryEditor = &composer{}
+		p.queryEditor.setDraft(p.query)
+	}
+	return p.queryEditor
+}
+
 // Horizontal movement edits the search. Vertical movement stays with the
 // results, even while a portion of the search text is selected.
-func (p *sessionPicker) editResumeQuery(ev inputEvent) bool {
+func (p *sessionPicker) editQuery(ev inputEvent) bool {
 	if !ev.pasted {
 		switch ev.key {
 		case up, down, selectUp, selectDown, pageUp, pageDown, selectPageUp, selectPageDown, '\t', backTab, '\n', '\r':
 			return false
 		}
 	}
-	if p.resumeEditor == nil {
-		p.resumeEditor = &composer{}
-		p.resumeEditor.setDraft(p.query)
-	}
+	editor := p.searchEditor()
 	if ev.pasted {
-		p.resumeEditor.insertAtSelection([]rune(ev.line), nil)
+		editor.insertAtSelection([]rune(ev.line), nil)
 	} else {
-		p.resumeEditor.edit(ev.key)
+		editor.edit(ev.key)
 	}
-	if q := string(p.resumeEditor.text); q != p.query {
+	if q := string(editor.text); q != p.query {
 		p.filter(q)
 	}
 	return true
 }
 
 func (p *sessionPicker) input(ev inputEvent) (bool, error) {
-	if p.label == "Resume" && !ev.submit && p.editResumeQuery(ev) {
+	if p.editsQuery() && !ev.submit && p.editQuery(ev) {
 		return false, nil
 	}
 	if ev.pasted {
@@ -369,7 +375,7 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 			}
 		case up, down, selectUp, selectDown, pageUp, pageDown, selectPageUp, selectPageDown:
 			if ev.key == selectUp || ev.key == selectDown {
-				if p.label != "Resume" {
+				if !p.editsQuery() {
 					return false, nil
 				}
 				ev.key = selectionMotion[ev.key]

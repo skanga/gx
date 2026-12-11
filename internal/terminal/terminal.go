@@ -4870,7 +4870,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.drawPicker(p.previous, p.previous.prefix())
 					continue
 				}
-				if ev.key == right {
+				if ev.key == right && p.label != "Model" {
 					ev.key = '\r'
 				}
 				if ev.key != 27 && ev.key != 3 && ev.key != 4 {
@@ -5220,7 +5220,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.drawPicker(picker, prefix)
 					continue
 				}
-				if ev.key == right && (picker.label == "Model" || picker.previous != nil) {
+				if ev.key == right && picker.previous != nil && picker.label != "Model" {
 					ev.key = '\r'
 				}
 				previousCount := len(picker.items)

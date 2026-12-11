@@ -50,6 +50,7 @@ func (r *pickerRefresh) watch(ctx context.Context, p *sessionPicker) {
 
 func (p *sessionPicker) refreshedModels(rows []provider.CatalogModel) *sessionPicker {
 	next := liveModelChoices(rows, p.modelCurrent, p.modelClient)
+	next.queryEditor = p.queryEditor
 	if len(p.modelTabs) > 0 {
 		next.modelTab = max(0, slices.Index(next.modelTabs, p.modelTabs[p.modelTab]))
 	}
