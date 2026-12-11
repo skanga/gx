@@ -1,6 +1,11 @@
 package main
 
-import "context"
+import (
+	"context"
+	"os"
+)
+
+func terminalHungUp(*os.File) bool { return false }
 
 func loginTerminalGone() bool { return false }
 

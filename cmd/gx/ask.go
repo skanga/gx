@@ -497,9 +497,15 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	stdinTTY := term.IsTerminal(os.Stdin.Fd())
 	prompt := strings.Join(args, " ")
 	if len(args) == 0 {
+		if terminalHungUp(os.Stdin) {
+			return errTerminalHangup
+		}
 		if !stdinTTY {
 			const limit = 8 << 20
 			data, err := io.ReadAll(io.LimitReader(os.Stdin, limit+1))
+			if (err != nil || len(data) == 0) && terminalHungUp(os.Stdin) {
+				return errTerminalHangup
+			}
 			if err != nil {
 				return o.inputFailure(1, "PromptInputReadFailed", "failed to read prompt from stdin")
 			}
@@ -609,7 +615,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if effort == "" && o.resume == "" {
 		effort = w.DefaultEffort
 	}
-	ctx, stop := askContext()
+	signalCtx, stop := askContext()
+	ctx, cancel := context.WithCancelCause(signalCtx)
+	defer cancel(nil)
 	defer func() { stop(); client.WaitGatewayCheck() }()
 	if client.Model == "" {
 		// Native chat endpoints have no built-in model to pin on resume.
@@ -729,8 +737,31 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	var sessionHooks agent.SessionHooks
 	defer sessionHooks.End(&a, "exit")
 	defer sessionHooks.Close()
+	inputGone := func() bool {
+		if !terminalHungUp(os.Stdin) {
+			return false
+		}
+		cancel(errors.Join(errTerminalHangup, agent.ErrSessionClosing))
+		return true
+	}
+	readPrompt := func(ctx context.Context) (string, error) {
+		if inputGone() {
+			return "", errTerminalHangup
+		}
+		line, err := readLine(ctx)
+		if err != nil && inputGone() {
+			return "", errTerminalHangup
+		}
+		return line, err
+	}
 	a.Confirm = func(ctx context.Context, question agent.ApprovalPrompt) (string, error) {
-		if !stdinTTY || (!plain && !o.promptPermissions) {
+		if !plain && !o.promptPermissions {
+			return "", agent.ErrApprovalUnavailable
+		}
+		if inputGone() {
+			return "", errTerminalHangup
+		}
+		if !stdinTTY {
 			return "", agent.ErrApprovalUnavailable
 		}
 		if display != nil {
@@ -738,14 +769,14 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		fmt.Fprint(os.Stderr, question.Text, "\nAllow? [y/N] ")
 		sessionHooks.Notification(&a, "permission_prompt", "gx needs your permission to continue")
-		line, err := readLine(ctx)
+		line, err := readPrompt(ctx)
 		if err == io.EOF {
 			err = nil
 		}
 		return strings.TrimSpace(line), err
 	}
 	if display != nil && stdinTTY && term.IsTerminal(os.Stderr.Fd()) {
-		a.MCP = &mcp.Runtime{Notice: func(s string) { display.finishLine(); fmt.Fprintln(os.Stderr, s) }, Confirm: terminal.LineFormConfirmation(readLine, os.Stderr, func() {
+		a.MCP = &mcp.Runtime{Notice: func(s string) { display.finishLine(); fmt.Fprintln(os.Stderr, s) }, Confirm: terminal.LineFormConfirmation(readPrompt, os.Stderr, func() {
 			display.finishLine()
 			sessionHooks.Notification(&a, "question", "gx has a question for you")
 		})}

@@ -16,28 +16,30 @@ import (
 )
 
 func loginTerminalGone() bool {
-	for _, f := range []*os.File{os.Stdin, os.Stdout, os.Stderr} {
-		tty := term.IsTerminal(f.Fd())
-		if runtime.GOOS == "linux" {
-			// Linux stops recognizing the slave as a tty after the master closes.
-			if tty {
-				continue
-			}
-			info, err := f.Stat()
-			if err != nil || info.Mode()&os.ModeCharDevice == 0 {
-				continue
-			}
-			null, err := os.Stat(os.DevNull)
-			if err == nil && os.SameFile(info, null) {
-				continue
-			}
-		} else if !tty {
-			continue
+	return terminalHungUp(os.Stdin) || terminalHungUp(os.Stdout) || terminalHungUp(os.Stderr)
+}
+
+func terminalHungUp(f *os.File) bool {
+	tty := term.IsTerminal(f.Fd())
+	if runtime.GOOS == "linux" {
+		// Linux stops recognizing the slave as a tty after the master closes.
+		if tty {
+			return false
 		}
-		fds := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLOUT}}
-		if _, err := unix.Poll(fds, 0); err == nil && fds[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
-			return true
+		info, err := f.Stat()
+		if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+			return false
 		}
+		null, err := os.Stat(os.DevNull)
+		if err == nil && os.SameFile(info, null) {
+			return false
+		}
+	} else if !tty {
+		return false
+	}
+	fds := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLOUT}}
+	if _, err := unix.Poll(fds, 0); err == nil && fds[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
+		return true
 	}
 	return false
 }
@@ -51,7 +53,7 @@ func watchLoginTerminal(parent context.Context, run func(context.Context) error)
 		defer signal.Stop(hup)
 	}
 	if loginTerminalGone() {
-		return errLoginHangup
+		return errTerminalHangup
 	}
 	ctx, cancel := context.WithCancelCause(parent)
 	done := make(chan struct{})
@@ -64,11 +66,11 @@ func watchLoginTerminal(parent context.Context, run func(context.Context) error)
 			case <-ctx.Done():
 				return
 			case <-hup:
-				cancel(errLoginHangup)
+				cancel(errTerminalHangup)
 				return
 			case <-tick.C:
 				if loginTerminalGone() {
-					cancel(errLoginHangup)
+					cancel(errTerminalHangup)
 					return
 				}
 			}
@@ -77,12 +79,12 @@ func watchLoginTerminal(parent context.Context, run func(context.Context) error)
 	err := run(ctx)
 	cancel(nil)
 	<-done
-	if errors.Is(context.Cause(ctx), errLoginHangup) || loginTerminalGone() {
-		return errLoginHangup
+	if errors.Is(context.Cause(ctx), errTerminalHangup) || loginTerminalGone() {
+		return errTerminalHangup
 	}
 	select {
 	case <-hup:
-		return errLoginHangup
+		return errTerminalHangup
 	default:
 		return err
 	}

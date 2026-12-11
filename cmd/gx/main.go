@@ -536,8 +536,8 @@ func run() error {
 		} else {
 			err = mcp.Command(ctx, storage, cwd, command[1:], os.Stdout, os.Stderr)
 		}
-		if errors.Is(err, errLoginHangup) || subcommand == "add" && errors.Is(err, syscall.EIO) && loginTerminalGone() {
-			return errLoginHangup
+		if errors.Is(err, errTerminalHangup) || subcommand == "add" && errors.Is(err, syscall.EIO) && loginTerminalGone() {
+			return errTerminalHangup
 		}
 		if (subcommand == "logout" || subcommand == "login") && err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -1081,7 +1081,7 @@ func run() error {
 	return &upgradeRestart{exe: restartExe, flags: launch.restartFlags, roots: restart, token: resumeToken}
 }
 
-var errLoginHangup = errors.New("MCP login terminal disconnected")
+var errTerminalHangup = errors.New("terminal disconnected")
 
 const slackUsage = "gx slack <install|status|refresh> [--json]"
 const slackHelp = slackUsage + `
@@ -1107,7 +1107,7 @@ func main() {
 			}
 		}
 
-		if errors.Is(err, errLoginHangup) {
+		if errors.Is(err, errTerminalHangup) {
 			os.Exit(129)
 		}
 		var stop terminal.ExitSignal

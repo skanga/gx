@@ -227,7 +227,7 @@ func pasteLoginKey(name string) error {
 	}
 	dest, err := store(func() ([]byte, error) { return promptKey(prompt) })
 	if loginTerminalGone() {
-		return errLoginHangup
+		return errTerminalHangup
 	}
 	if err == nil {
 		if name == "google" {

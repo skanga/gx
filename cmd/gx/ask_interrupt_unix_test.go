@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"gx/internal/session"
 )
 
@@ -109,5 +112,73 @@ func TestAskUnreadableStdin(t *testing.T) {
 	var result askResult
 	if err == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal(raw, &result) != nil || result.Error != "PromptInputReadFailed" {
 		t.Fatal(err, string(raw))
+	}
+}
+
+func TestAskDetachedTerminalHangup(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		name := "before prompt"
+		if pending {
+			name = "during approval"
+		}
+		t.Run(name, func(t *testing.T) {
+			master, slave, err := pty.Open()
+			if errors.Is(err, pty.ErrUnsupported) {
+				t.Skip("pseudoterminals unavailable")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer master.Close()
+			defer slave.Close()
+			repo := t.TempDir()
+			if err := os.WriteFile(filepath.Join(repo, "sample.txt"), []byte("from fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--json", "--ask", "--prompt-permissions"}
+			if pending {
+				args = append(args, "inspect file")
+			} else if err := master.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], args...)
+			cmd.Dir = repo
+			cmd.Stdin = slave
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir(), "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_BASE_URL=http://fixture", "GX_API_KEY=fixture")
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			stderr, err := cmd.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			reader := bufio.NewReader(stderr)
+			if pending {
+				var prompt bytes.Buffer
+				for !bytes.HasSuffix(prompt.Bytes(), []byte("Allow? [y/N] ")) {
+					b, err := reader.ReadByte()
+					if err != nil {
+						cmd.Wait()
+						t.Fatalf("approval prompt: %s %s (%v)", out.Bytes(), prompt.Bytes(), err)
+					}
+					prompt.WriteByte(b)
+				}
+				if err := master.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			remaining, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = cmd.Wait()
+			if err == nil || cmd.ProcessState.ExitCode() != 129 || out.Len() != 0 || len(remaining) != 0 {
+				t.Fatalf("exit %v, stdout %q, stderr %q", err, out.Bytes(), remaining)
+			}
+		})
 	}
 }
