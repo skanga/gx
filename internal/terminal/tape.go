@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"gx/internal/debugtrace"
 	"gx/internal/gateway"
 
 	"github.com/charmbracelet/x/term"
@@ -23,6 +24,7 @@ type terminalTape struct {
 	mu         sync.Mutex
 	out        io.Writer
 	file       *os.File
+	storage    string
 	notice     string
 	silent     bool
 	last       time.Time
@@ -74,41 +76,58 @@ func openTerminalTape(out *os.File, storage, version string) (*terminalTape, err
 		header = append(header, version...)
 		if _, err = file.Write(header); err == nil {
 			return &terminalTape{
-				out: out, file: file, last: now, cols: cols, rows: rows,
+				out: out, file: file, storage: storage, last: now, cols: cols, rows: rows,
 				notice: "visual terminal capture: " + gateway.SafeLine(file.Name()) + "\nvisible terminal content, including typed prompt text, is recorded",
 				silent: tapeFlag("GX_DEBUG_RECORD_SILENT_BANNER"), input: tapeFlag("GX_RECORD_INPUT"),
 			}, nil
 		}
 		file.Close()
 	}
-	if debug {
-		switch {
-		case errors.Is(err, syscall.EFBIG):
-			return nil, errors.New("unable to start terminal recording: a file-size limit was reached.")
-		case errors.Is(err, syscall.ENOSPC):
-			return nil, errors.New("unable to start terminal recording: the disk is full. Free some space, or unset GX_DEBUG_RECORD.")
-		case errors.Is(err, os.ErrPermission):
-			return nil, errors.New("unable to start terminal recording: permission denied.")
-		case errors.Is(err, syscall.EROFS):
-			return nil, errors.New("unable to start terminal recording: read-only filesystem.")
-		}
-		return nil, fmt.Errorf("unable to start terminal recording: %w", err)
+	if !debug {
+		return nil, nil
 	}
-	return nil, nil
+	code, message := recordingStartFailure(err)
+	trace := debugtrace.Open(storage, nil)
+	defer trace.Close()
+	trace.Line("record", "startup recording failed err=%s", code)
+	return nil, errors.New("unable to start terminal recording" + message)
+}
+
+var errUnsafeTape = errors.New("GX_RECORD must name a regular file")
+
+func recordingStartFailure(err error) (string, string) {
+	switch {
+	case errors.Is(err, syscall.EFBIG):
+		return "FileTooBig", ": a file-size limit was reached."
+	case errors.Is(err, syscall.ENOSPC):
+		return "NoSpaceLeft", ": the disk is full. Free some space, or unset GX_DEBUG_RECORD."
+	case errors.Is(err, os.ErrPermission):
+		return "AccessDenied", ": permission denied."
+	case errors.Is(err, syscall.EROFS):
+		return "ReadOnlyFileSystem", ": the disk is read-only."
+	case errors.Is(err, errUnsafeTape):
+		return "DurablePathUnsafe", ": GX_RECORD must name a regular file, not a FIFO, device, or folder. Unset GX_RECORD, or name a regular file."
+	default:
+		return "RecordingStartFailed", "."
+	}
 }
 
 func openExplicitTape(path string) (*os.File, error) {
 	// Open without truncating until the descriptor itself is known to be regular.
 	if st, err := os.Stat(path); err == nil && !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, errUnsafeTape
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|tapeNonblock, 0600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|tapeNonblock, 0600)
 	if err != nil {
+		switch {
+		case errors.Is(err, syscall.ENXIO), errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.EISDIR):
+			return nil, errUnsafeTape
+		}
 		return nil, err
 	}
 	st, err := f.Stat()
 	if err == nil && !st.Mode().IsRegular() {
-		err = fmt.Errorf("%s is not a regular file", path)
+		err = errUnsafeTape
 	}
 	if err == nil {
 		err = f.Truncate(0)
@@ -146,6 +165,9 @@ func (t *terminalTape) frameLocked(kind byte, data []byte) {
 	if err != nil {
 		t.file.Close()
 		t.file = nil
+		trace := debugtrace.Open(t.storage, nil)
+		defer trace.Close()
+		trace.Line("record", "capture stopped after a frame write failure")
 	}
 }
 

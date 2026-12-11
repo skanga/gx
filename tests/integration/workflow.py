@@ -8469,8 +8469,11 @@ def check_terminal_tapes():
     os.mkfifo(fifo)
     t = Terminal(extra_env={"GX_RECORD": str(fifo)})
     t.close()
-    t = Terminal(extra_env={"GX_RECORD": str(fifo), "GX_DEBUG_RECORD": "1"},
-                 first_output=b"unable to start terminal recording")
+    trace = tmp / "tape-start.log"
+    t = Terminal(extra_env={"GX_RECORD": str(fifo), "GX_DEBUG_RECORD": "1",
+                            "GX_TRACE_LOG": str(trace), "GX_TRACE_SCOPES": "record"},
+                 first_output=b"Unset GX_RECORD, or name a regular file.")
+    assert "startup recording failed err=DurablePathUnsafe" in trace.read_text()
     _, status = os.waitpid(t.pid, 0)
     os.close(t.fd)
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) != 0
