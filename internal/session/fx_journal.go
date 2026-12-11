@@ -257,6 +257,7 @@ func scanFXJournal(f io.Reader, size int64, id string, goodBytes *int64, visit f
 	var seq uint64
 	var offset int64
 	var role, original string
+	var language, title json.RawMessage
 	err := readFXFrames(f, size, false, func(line []byte) error {
 		rec, ts, ok := parseFXHeader(line, seq+1)
 		if !ok || ts > math.MaxInt64 {
@@ -307,25 +308,22 @@ func scanFXJournal(f io.Reader, size int64, id string, goodBytes *int64, visit f
 					s.Workspace = original
 				}
 			case "language":
-				if err := json.Unmarshal(rec.Value, &s.Language); err != nil {
-					return err
-				}
+				language = rec.Value
 			case "title":
-				if err := json.Unmarshal(rec.Value, &s.Title); err != nil {
-					return err
-				}
+				title = rec.Value
 			}
 		case "snapshot":
 			var v struct {
-				Title, Language, Workspace string
-				Committed, Interrupted     *int
+				Title, Language        json.RawMessage
+				Workspace              string
+				Committed, Interrupted *int
 			}
 			if json.Unmarshal(rec.State, &v) != nil || v.Committed == nil || v.Interrupted == nil || *v.Committed < 0 || *v.Interrupted < 0 {
 				return ErrInvalidSessionFormat
 			}
 			s.Turns = *v.Committed + *v.Interrupted
-			s.Language = v.Language
-			s.Title = v.Title
+			language = v.Language
+			title = v.Title
 			s.Workspace = v.Workspace
 			if s.Workspace == "" {
 				s.Workspace = original
@@ -338,6 +336,12 @@ func scanFXJournal(f io.Reader, size int64, id string, goodBytes *int64, visit f
 	})
 	if err == nil && s.ID == "" {
 		err = ErrInvalidSessionFormat
+	}
+	if err == nil && title != nil {
+		err = json.Unmarshal(title, &s.Title)
+	}
+	if err == nil && language != nil {
+		err = json.Unmarshal(language, &s.Language)
 	}
 	s.Origin = s.Workspace
 	return s, role == "root", err

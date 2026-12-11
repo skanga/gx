@@ -93,22 +93,8 @@ func recoverV3Manifest(dir, id string) (legacyHeader, error) {
 	if json.Unmarshal(fields["preferences"], &prefs) != nil {
 		return empty, ErrRecoveryBoundary
 	}
-	keys := "model effort fast_mode"
-	if prefs["connection_id"] != nil || prefs["model_id"] != nil {
-		keys = "connection_id model_id effort fast_mode"
-	} else if prefs["provider"] != nil {
-		keys += " provider"
-	}
-	if prefs["ultrafast_mode"] != nil {
-		keys += " ultrafast_mode"
-	}
-	if !recoveryFields(prefs, keys) {
+	if !validSavedPreferenceFields(prefs) {
 		return empty, ErrRecoveryBoundary
-	}
-	for _, raw := range prefs {
-		if string(raw) == "null" {
-			return empty, ErrRecoveryBoundary
-		}
 	}
 	if m.Version > 4 {
 		return empty, ErrUnsupportedVersion
@@ -131,4 +117,25 @@ func recoverV3Manifest(dir, id string) (legacyHeader, error) {
 		return empty, ErrRecoveryBoundary
 	}
 	return h, nil
+}
+
+func validSavedPreferenceFields(prefs map[string]json.RawMessage) bool {
+	keys := "model effort fast_mode"
+	if prefs["connection_id"] != nil || prefs["model_id"] != nil {
+		keys = "connection_id model_id effort fast_mode"
+	} else if prefs["provider"] != nil {
+		keys += " provider"
+	}
+	if prefs["ultrafast_mode"] != nil {
+		keys += " ultrafast_mode"
+	}
+	if !recoveryFields(prefs, keys) {
+		return false
+	}
+	for _, raw := range prefs {
+		if string(raw) == "null" {
+			return false
+		}
+	}
+	return true
 }

@@ -146,6 +146,7 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 	state := snapshot{Version: 1, Repository: summary.Workspace, Workspace: repo, Title: summary.Title, Language: summary.Language}
 	roster := fxFamily{forkSeq: family.forkSeq}
 	var instructions string
+	var prefsValue, permissions, clientPrompt, usageValue json.RawMessage
 	var recordMap string
 	var cuts []fxCut
 	var betweenTurns bool
@@ -174,39 +175,16 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 					return ErrInvalidSessionFormat
 				}
 				recordMap = ref.Map
-			case "prefs", "permissions":
-				value, err := fxPiece(dir, r.Value)
-				if err != nil {
-					return err
-				}
-				if r.Key == "permissions" {
-					state.SavedPermissions, err = decodeSavedPermissions(value)
-					return err
-				}
-				var prefs struct {
-					legacyHeader
-					Instructions string
-				}
-				if json.Unmarshal(value, &prefs) != nil || !model.ValidModelID(prefs.Model) {
-					return ErrInvalidSessionFormat
-				}
-				connection := string(prefs.Provider)
-				if connection == "" {
-					connection = "gateway"
-				}
-				instructions = prefs.Instructions
-				state.Model = &modelPreference{Connection: connection, ID: prefs.Model}
-				state.Effort, state.Fast, state.Ultrafast = prefs.Effort, prefs.Fast, prefs.Ultrafast
+			case "prefs":
+				prefsValue = r.Value
+			case "permissions":
+				permissions = r.Value
 			case "tool_identities":
 				state.ToolIdentities = restoreToolIdentities(r.Value)
 			case "client_prompt":
-				return json.Unmarshal(r.Value, &state.ClientPrompt)
+				clientPrompt = r.Value
 			case "usage":
-				var usage model.Usage
-				if err := json.Unmarshal(r.Value, &usage); err != nil {
-					return err
-				}
-				state.ImportedUsage = &usage
+				usageValue = r.Value
 			case "workspace", "language", "title", "moved_files", "v1_source":
 				// v1_source records which original files fx may remove after conversion.
 			default:
@@ -277,6 +255,29 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 	})
 	if err != nil {
 		return err
+	}
+	if prefsValue != nil {
+		if instructions, err = restoreFXPreferences(&state, prefsValue, child != nil); err != nil {
+			return err
+		}
+	}
+	if permissions != nil {
+		state.SavedPermissions, err = decodeSavedPermissions(permissions)
+		if err != nil {
+			return errors.Join(ErrInvalidFXSetting, err)
+		}
+	}
+	if clientPrompt != nil {
+		if err := json.Unmarshal(clientPrompt, &state.ClientPrompt); err != nil {
+			return err
+		}
+	}
+	if usageValue != nil {
+		var usage model.Usage
+		if json.Unmarshal(usageValue, &usage) != nil {
+			usage = model.Usage{}
+		}
+		state.ImportedUsage = &usage
 	}
 	if err := view.restoreCheckpoints(&state, summary.ID, child == nil, cuts, starts); err != nil {
 		return err
@@ -447,4 +448,51 @@ const fxUnfinishedToolResult = "fx stopped while this tool was running, so it ma
 
 func fxUnfinishedResult(call InspectCall) InspectResult {
 	return InspectResult{ResultMetadata: &ResultMetadata{Feedback: []string{}}, ID: call.ID, Name: call.Name, Status: "failure", Output: fxUnfinishedToolResult, OutputBytes: len(fxUnfinishedToolResult), StoredBytes: len(fxUnfinishedToolResult)}
+}
+
+// ErrInvalidFXSetting identifies an invalid saved value in a recognized setting.
+var ErrInvalidFXSetting = errors.New("invalid fx session setting value")
+
+func restoreFXPreferences(state *snapshot, raw json.RawMessage, child bool) (string, error) {
+	var fields fxBodyFields
+	if json.Unmarshal(raw, &fields) != nil {
+		return "", ErrInvalidSessionFormat
+	}
+	var instructions string
+	if child && fields["instructions"] != nil && !fields.required("instructions", &instructions) {
+		return "", ErrInvalidSessionFormat
+	}
+	delete(fields, "instructions")
+	if !validSavedPreferenceFields(fields) {
+		return "", ErrInvalidSessionFormat
+	}
+	provider := legacyProvider("gateway")
+	modelKey := "model"
+	if fields["connection_id"] != nil {
+		var connection string
+		if !fields.required("connection_id", &connection) {
+			return "", ErrInvalidSessionFormat
+		}
+		if connection != "vercel" {
+			return "", ErrInvalidFXSetting
+		}
+		modelKey = "model_id"
+	} else if fields["provider"] != nil && !fields.required("provider", &provider) {
+		return "", ErrInvalidFXSetting
+	}
+	var id, effort string
+	if !fields.required(modelKey, &id) || !fields.required("effort", &effort) {
+		return "", ErrInvalidSessionFormat
+	}
+	effort, err := model.ParseEffort(effort)
+	if !model.ValidModelID(id) || err != nil {
+		return "", ErrInvalidFXSetting
+	}
+	var fast, ultra bool
+	if !fields.required("fast_mode", &fast) || fields["ultrafast_mode"] != nil && !fields.required("ultrafast_mode", &ultra) {
+		return "", ErrInvalidSessionFormat
+	}
+	state.Model = &modelPreference{Connection: string(provider), ID: id}
+	state.Effort, state.Fast, state.Ultrafast = effort, &fast, &ultra
+	return instructions, nil
 }

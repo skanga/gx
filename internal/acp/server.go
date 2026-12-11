@@ -684,7 +684,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				if id != "" && errors.Is(err, filelock.ErrBusy) {
 					return nil, &rpcError{-32603, "Session is busy"}
 				}
-				if id != "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, session.ErrInvalidSessionID) || errors.Is(err, session.ErrMovedFilesUnavailable)) {
+				if id != "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, session.ErrInvalidSessionID) || errors.Is(err, session.ErrMovedFilesUnavailable) || errors.Is(err, session.ErrInvalidFXSetting)) {
 					return nil, &rpcError{-32602, "Session not found"}
 				}
 				var load *session.LoadError

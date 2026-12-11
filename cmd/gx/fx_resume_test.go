@@ -146,7 +146,7 @@ func repairFXJournal(t *testing.T, crashed bool) {
 	}
 	ws, _ := json.Marshal(repo)
 	line(`"kind":"session_created","id":%q,"role":"root","host":"app","workspace":%s`, id, ws)
-	line(`"kind":"set","key":"prefs","value":{"model":"fixture","provider":"chat"}`)
+	line(`"kind":"set","key":"prefs","value":{"model":"fixture","provider":"chat","effort":"auto","fast_mode":false}`)
 	line(`"kind":"input_accepted","id":1,"text":"Fix the failing test"`)
 	line(`"kind":"turn_started","turn":1`)
 	line(`"kind":"item","turn":1,"type":"user","data":{"text":"Fix the failing test","images":[]}`)

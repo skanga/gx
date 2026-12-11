@@ -99,7 +99,7 @@ func writeFXReplayJournal(t *testing.T, root, repo, id string, protocol any, nam
 	var journal strings.Builder
 	records := []string{
 		fmt.Sprintf(`"kind":"session_created","id":%q,"role":"root","host":"ask","workspace":%s`, id, ws),
-		fmt.Sprintf(`"kind":"set","key":"prefs","value":{"model":%q,"provider":%s}`, name, providerID),
+		fmt.Sprintf(`"kind":"set","key":"prefs","value":{"model":%q,"provider":%s,"effort":"auto","fast_mode":false}`, name, providerID),
 		`"kind":"turn_started","turn":1`,
 		`"kind":"item","turn":1,"type":"user","data":{"text":"help","images":[]}`,
 	}
