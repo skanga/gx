@@ -181,7 +181,7 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 	dir := v.dir
 	var crashes uint8
 	var open uint64
-	var hasUser, closing, yielded, cleanRecord bool
+	var hasUser, hasItem, closing, yielded, cleanRecord bool
 	var empty int
 	var end string
 	resume := func(r fxRecord) error {
@@ -214,8 +214,9 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 			}
 			crashes = turn.crashes
 			open = r.Turn
-			hasUser, closing, yielded, cleanRecord = false, false, false, false
+			hasUser, hasItem, closing, yielded, cleanRecord = false, false, false, false, false
 		case "item":
+			hasItem = true
 			if open == 0 || open != r.Turn {
 				return ErrInvalidSessionFormat
 			}
@@ -298,6 +299,12 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 				}
 			}
 			if previous == "turn_end" {
+				return nil
+			}
+			if r.Kind == "turn_committed" && !hasItem {
+				// A journal turn can settle child work without adding any
+				// conversation items. Its roster events still reach observe.
+				empty++
 				return nil
 			}
 			if r.Kind != "turn_interrupted" {

@@ -72,6 +72,34 @@ func TestForkFXJournal(t *testing.T) {
 	}
 }
 
+func TestForkFXTurnWithOnlyChildEvents(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	write := fxFamilyFixture(t, root, repo)
+	write("parent", "root", "",
+		`"kind":"turn_started","turn":1`,
+		`"kind":"child_spawned","child":"worker","work_id":"w","data":{"agent":"helper"}`,
+		`"kind":"child_finished","child":"worker","work_id":"w","outcome":"failed"`,
+		`"kind":"turn_committed","turn":1`)
+	write("worker", "child", `,"parent":"parent"`)
+	fork, err := ForkID(root, repo, "parent")
+	requireOK(t, err)
+	if fork.Turns != 0 || fork.CopiedAgents != 1 {
+		t.Fatal(fork)
+	}
+	fork, err = ForkID(root, repo, fork.ForkID)
+	requireOK(t, err)
+	if fork.Turns != 0 || fork.CopiedAgents != 1 {
+		t.Fatal(fork)
+	}
+	s, err := OpenStoredID(root, repo, fork.ForkID)
+	requireOK(t, err)
+	defer s.Close()
+	work, err := s.SavedChildWork("helper")
+	if err != nil || work.Outcome != "failed" {
+		t.Fatal(work, err)
+	}
+}
+
 // fx registers copied children after the copied turn's final record. A second
 // fork must take that child from its current parent, even if the grandparent
 // and its original child have since been removed.

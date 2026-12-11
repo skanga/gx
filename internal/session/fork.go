@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"gx/internal/capture"
 	"gx/internal/model"
@@ -72,13 +73,7 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 func (s *Session) ForkChildCount(promptIndex int) int {
 	s.mu.Lock()
 	i := s.forkPromptIndex(promptIndex)
-	var point turnSeal
-	for j := len(s.state.TurnSeals) - 1; j >= 0; j-- {
-		if s.state.TurnSeals[j].End <= i {
-			point = s.state.TurnSeals[j]
-			break
-		}
-	}
+	point := s.state.forkBoundary(i)
 	repo := s.state.workspace()
 	root := filepath.Dir(filepath.Dir(filepath.Dir(s.path)))
 	s.mu.Unlock()
@@ -107,6 +102,15 @@ func (s *Session) ForkChildCount(promptIndex int) int {
 		count++
 	}
 	return count
+}
+
+func (s snapshot) forkBoundary(end int) turnSeal {
+	for i := len(s.TurnSeals) - 1; i >= 0; i-- {
+		if s.TurnSeals[i].End <= end {
+			return s.TurnSeals[i]
+		}
+	}
+	return turnSeal{}
 }
 
 func (s *Session) forkPromptIndex(index int) int {
@@ -159,7 +163,17 @@ const (
 )
 
 func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end int, kind forkKind) (*Session, bool, error) {
-	whole := end == len(state.Messages)
+	var roster []forkChild
+	var cut int64
+	if kind == forkWithChildren {
+		point := state.forkBoundary(end)
+		cut, roster = point.FinishedAt, point.Children
+		// A conversation can own children before its first visible turn.
+		// Older snapshots also keep only the current roster at the tip.
+		if cut == 0 && end == len(state.Messages) && len(roster) == 0 {
+			roster = state.forkRoster()
+		}
+	}
 	state.LegacyCleanupFingerprint = ""
 	state.LegacyIndexedChildren = nil
 	state.LegacyOmittedFiles = nil
@@ -176,18 +190,6 @@ func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end in
 	}
 	if kind != forkChildCopy && state.Title != "" && !strings.HasSuffix(state.Title, " (fork)") {
 		state.Title += " (fork)"
-	}
-	var roster []forkChild
-	var cut int64
-	if kind == forkWithChildren && len(state.TurnSeals) > 0 {
-		last := state.TurnSeals[len(state.TurnSeals)-1]
-		cut, roster = last.FinishedAt, last.Children
-		// Older snapshots have only the current roster. Use it at the tip.
-		if cut == 0 && whole {
-			for _, name := range orderedChildren(state.Children, state.ChildOrder) {
-				roster = append(roster, forkChild{Name: name, ID: state.Children[name]})
-			}
-		}
 	}
 	state.Children = nil
 	state.ChildOrder = nil
@@ -305,7 +307,10 @@ func (s *snapshot) restoreForkOutcome(cut int64, working bool) int {
 		work.Outcome = inferred
 	}
 	s.ChildOutcomes = s.ChildOutcomes[:n:n]
-	if working && cut != 0 {
+	if working {
+		if cut == 0 {
+			cut = time.Now().UnixNano()
+		}
 		s.ChildOutcomes = append(s.ChildOutcomes, childOutcomeChange{At: cut, Outcome: work.Outcome})
 	}
 	s.ChildWork = &work

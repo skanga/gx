@@ -56,6 +56,16 @@ func (s snapshot) operationIndex() map[string]Operation {
 	return ops
 }
 
+func (s snapshot) forkRoster() []forkChild {
+	var roster []forkChild
+	for _, name := range orderedChildren(s.Children, s.ChildOrder) {
+		id := s.Children[name]
+		working := slices.ContainsFunc(s.ChildTasks, func(t ChildTask) bool { return t.ChildID == id })
+		roster = append(roster, forkChild{Name: name, ID: id, Working: working})
+	}
+	return roster
+}
+
 func (s *snapshot) sealFinishedTurns() {
 	start := 0
 	if n := len(s.TurnSeals); n > 0 {
@@ -78,11 +88,7 @@ func (s *snapshot) sealFinishedTurns() {
 			s.TurnSeals = slices.Clip(s.TurnSeals)
 		}
 		item := turnSeal{End: end, Interrupted: interrupted, FinishedAt: s.ActiveAt}
-		for _, name := range orderedChildren(s.Children, s.ChildOrder) {
-			id := s.Children[name]
-			working := slices.ContainsFunc(s.ChildTasks, func(t ChildTask) bool { return t.ChildID == id })
-			item.Children = append(item.Children, forkChild{Name: name, ID: id, Working: working})
-		}
+		item.Children = s.forkRoster()
 		item.Digest = s.turnDigest(start, item, ops)
 		s.TurnSeals = append(s.TurnSeals, item)
 		start = end
