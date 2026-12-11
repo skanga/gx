@@ -267,6 +267,7 @@ func run() error {
 	isAsk := askIndex >= 0
 	var ask askOptions
 	if isAsk {
+		defer catchAskSIGPIPE()()
 		if _, _, err := parseLaunch(cli, args[:askIndex]); err != nil {
 			return err
 		}
@@ -291,7 +292,10 @@ func run() error {
 	}
 	if err := parseErr; err != nil {
 		if err == flag.ErrHelp {
-			return writeCLIHelp(os.Stdout, cli, isAsk)
+			if isAsk {
+				return writeCLIHelp(askOutput{file: os.Stdout}, cli, true)
+			}
+			return writeCLIHelp(os.Stdout, cli, false)
 		}
 		return err
 	}
@@ -313,6 +317,7 @@ func run() error {
 	var draftPrompt string
 	var createDraft bool
 	if workflow {
+		defer catchAskSIGPIPE()()
 		extra, create, err := workflowOptions(cli, verb, command[1:])
 		if errors.Is(err, flag.ErrHelp) {
 			return nil

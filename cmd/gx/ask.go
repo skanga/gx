@@ -407,6 +407,14 @@ func askTextPrefix(text string, limit int) string {
 	return strings.Clone(text[:limit])
 }
 
+// A closed stdout pipe should return EPIPE to the writer so the session can
+// record the interrupted turn before the process exits.
+func catchAskSIGPIPE() func() {
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	return func() { signal.Stop(pipe) }
+}
+
 func askContext() (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	signals := make(chan os.Signal, 1)
@@ -450,7 +458,9 @@ func (out askOutput) Fd() uintptr { return out.file.Fd() }
 func (out askOutput) Write(p []byte) (int, error) {
 	n, err := out.file.Write(p)
 	if err != nil {
-		if errors.Is(err, syscall.EIO) && terminalHungUp(out.file) {
+		if errors.Is(err, syscall.EPIPE) {
+			err = errors.Join(errReported, &askFailure{141, err})
+		} else if errors.Is(err, syscall.EIO) && terminalHungUp(out.file) {
 			err = errTerminalHangup
 		}
 		if out.cancel != nil {

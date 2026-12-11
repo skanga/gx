@@ -186,15 +186,20 @@ func TestAskDetachedTerminalHangup(t *testing.T) {
 }
 
 func TestAskOutputDisconnectDuringReply(t *testing.T) {
-	master, slave, err := pty.Open()
+	t.Run("terminal", func(t *testing.T) { testAskOutputDisconnect(t, pty.Open, 129) })
+	t.Run("pipe", func(t *testing.T) { testAskOutputDisconnect(t, os.Pipe, 141) })
+}
+
+func testAskOutputDisconnect(t *testing.T, open func() (*os.File, *os.File, error), wantExit int) {
+	outputReader, outputWriter, err := open()
 	if errors.Is(err, pty.ErrUnsupported) {
 		t.Skip("pseudoterminals unavailable")
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer master.Close()
-	defer slave.Close()
+	defer outputReader.Close()
+	defer outputWriter.Close()
 	response, send, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -217,13 +222,13 @@ func TestAskOutputDisconnectDuringReply(t *testing.T) {
 	cmd := command("inspect file")
 	cmd.Env = append(cmd.Env, "GX_TEST_STREAM_FD=3")
 	cmd.ExtraFiles = []*os.File{response}
-	cmd.Stdout = slave
+	cmd.Stdout = outputWriter
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	slave.Close()
+	outputWriter.Close()
 	response.Close()
 	sendDelta := func(text string) {
 		if _, err := fmt.Fprintf(send, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", text); err != nil {
@@ -231,7 +236,7 @@ func TestAskOutputDisconnectDuringReply(t *testing.T) {
 		}
 	}
 	sendDelta("Visible before disconnect.\n\n")
-	reader := bufio.NewReader(master)
+	reader := bufio.NewReader(outputReader)
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
@@ -242,11 +247,11 @@ func TestAskOutputDisconnectDuringReply(t *testing.T) {
 			break
 		}
 	}
-	master.Close()
+	outputReader.Close()
 	sendDelta("After disconnect.\n\n")
 	send.Close()
 	err = cmd.Wait()
-	if err == nil || cmd.ProcessState.ExitCode() != 129 || stderr.Len() != 0 {
+	if err == nil || cmd.ProcessState.ExitCode() != wantExit || stderr.Len() != 0 {
 		t.Fatalf("exit %v, stderr %q", err, stderr.Bytes())
 	}
 	latest, err := session.LatestSummary(home, repo)
