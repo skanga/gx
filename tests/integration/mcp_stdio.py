@@ -200,6 +200,8 @@ for line in sys.stdin:
             print('{"jsonrpc":"2.0","id":%d,"result":{"resultType":"complete","tools":[],"tools":[]}}' % msg["id"], flush=True)
             continue
         tool = {"name": "echo", "description": " Echo text.\nMore.", "inputSchema": {"type": "object"}}
+        if mode == "progress":
+            tool["annotations"] = {"title": "Echo progress"}
         if mode == "typed":
             tool["inputSchema"]["properties"] = {"text": {"type": "string"}, "count": {"type": "integer"},
                 "ratio": {"type": "number"}, "active": {"type": "boolean"}, "items": {"type": "array"},

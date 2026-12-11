@@ -24,6 +24,7 @@ type Tool struct {
 	projections     []projection
 	fullDescription string
 	title, alias    string
+	displayTitle    string
 	schema          json.RawMessage
 	Name            string `json:"name"`
 	Description     string `json:"description"`

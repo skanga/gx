@@ -84,6 +84,7 @@ type Match struct {
 	OpenForArguments bool               `json:"open_for_arguments,omitempty"`
 	fullDescription  string
 	wireName         string
+	displayTitle     string
 }
 
 func sameServer(s, v *Server) bool {
@@ -408,9 +409,9 @@ func (r *Runtime) AdvertisedTools(visible func(string) bool) ([]model.Tool, stri
 }
 
 // ToolNames reads a previously discovered identity without starting the server.
-func (r *Runtime) ToolNames(alias string) (string, string) {
+func (r *Runtime) ToolNames(alias string) (server, tool, title string) {
 	m := r.aliases[alias]
-	return m.Server, m.wireName
+	return m.Server, m.wireName, m.displayTitle
 }
 
 func (r *Runtime) KnownTool(alias string) bool {
@@ -596,7 +597,7 @@ func (r *Runtime) load(s *Server) (loadErr error) {
 		}
 		c.catalog.Tools[i].alias = alias
 		r.reserved[alias] = identity
-		r.aliases[alias] = Match{projections: t.projections, Name: alias, Server: s.Name, Description: t.Description, Arguments: t.schema, fullDescription: t.fullDescription, wireName: t.Name}
+		r.aliases[alias] = Match{projections: t.projections, Name: alias, Server: s.Name, Description: t.Description, Arguments: t.schema, fullDescription: t.fullDescription, wireName: t.Name, displayTitle: t.displayTitle}
 	}
 	return nil
 }

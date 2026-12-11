@@ -9,10 +9,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
 	"unicode/utf8"
 
 	"gx/internal/jsonwire"
+	"gx/internal/model"
 )
 
 const maxToolIdentityBytes = 256 << 10
@@ -46,18 +46,7 @@ func restoreToolIdentities(raw []byte) map[string]MCPToolIdentity {
 		if err != nil || d.Decode(&identity) != nil || identity.Server == "" || identity.Tool == "" {
 			return nil
 		}
-		title := strings.Trim(identity.Title, " \t\r\n\v\f")
-		if strings.IndexFunc(title, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
-			title = ""
-		}
-		if len(title) > 200 {
-			end := 200
-			for !utf8.RuneStart(title[end]) {
-				end--
-			}
-			title = title[:end]
-		}
-		identity.Title = title
+		identity.Title = model.MCPDisplayTitle(identity.Title)
 		identities[key.(string)] = identity
 	}
 	return identities

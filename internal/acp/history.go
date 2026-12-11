@@ -8,7 +8,6 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/session"
-	"gx/internal/workspace"
 )
 
 func (s *server) list(params json.RawMessage) (any, *rpcError) {
@@ -94,15 +93,11 @@ func (s *server) replay(saved *session.Session) error {
 	tool := func(c model.Call) error {
 		update := func(status, result string) error {
 			card := toolUpdate(c, status, result)
-			if identity, ok := saved.MCPToolIdentity(c.Name); ok {
-				if status == "started" {
-					card["title"] = identity.Tool
-					if identity.Title != "" {
-						card["title"] = identity.Title
-					}
-					card["_meta"] = object{"fx": object{"toolCall": object{"internal": false, "mcp": object{"server": identity.Server, "tool": identity.Tool}}}}
-				} else {
-					delete(card, "title")
+			if name, started := card["name"].(string); started {
+				if op := ops[c.ID]; op.Call.MCPTool != "" && op.Call.MCPServer != "" {
+					setMCPCardIdentity(card, op.Call.MCPServer, op.Call.MCPTool, op.Call.MCPTitle)
+				} else if identity, ok := saved.MCPToolIdentity(name); ok {
+					setMCPCardIdentity(card, identity.Server, identity.Tool, identity.Title)
 				}
 			}
 			return s.update(id, card)
@@ -171,7 +166,7 @@ func (s *server) replay(saved *session.Session) error {
 				break
 			}
 			for _, c := range m.Calls {
-				if err := tool(workspace.CarriedTool(c)); err != nil {
+				if err := tool(c); err != nil {
 					return err
 				}
 			}

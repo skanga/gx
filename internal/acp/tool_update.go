@@ -8,14 +8,6 @@ import (
 	"unicode/utf8"
 )
 
-var toolActionTitles = map[string]string{
-	"edit_file": "Editing", "write_file": "Writing", "read_file": "Reading",
-	"glob_files": "Matching", "grep_files": "Searching", "web_fetch": "Fetching",
-	"web_search": "Searching", "shell": "Running", "monitor": "Monitoring",
-	"install_skill": "Installing skill", "ask_user_question": "Asking", "vision": "Inspecting",
-	"toolbox": "Using",
-}
-
 func toolUpdate(c model.Call, status, result string) object {
 	data := object{"sessionUpdate": "tool_call_update", "toolCallId": c.ID, "status": "failed"}
 	hostedSearch := c.Name == "web_search" && c.HostedName != ""
@@ -30,19 +22,33 @@ func toolUpdate(c model.Call, status, result string) object {
 			}
 		}
 	}
+	var input any
+	var hasInput bool
+	if status == "started" || c.Name == "toolbox" {
+		input, hasInput = decodeCardInput(c.Arguments)
+		if c.Name == "toolbox" {
+			if name, args, ok := shownToolboxRun(input); ok {
+				c.Name, input = name, args
+			}
+		}
+	}
 	switch status {
 	case "started":
 		data["sessionUpdate"] = "tool_call"
 		data["status"] = "pending"
 		data["name"] = c.Name
-		if !hostedSearch {
-			title := toolActionTitles[c.Name]
-			if title == "" {
-				title = c.Name
-			}
-			data["title"] = title
+		if hasInput && maskInput(&input, c.Name, 0) {
+			data["rawInput"] = input
 		}
-		data["_meta"] = object{"fx": object{"toolCall": object{"internal": c.Name == "toolbox" || c.Name == "read_tool_result"}}}
+		if !hostedSearch {
+			args, _ := input.(map[string]any)
+			data["title"] = toolActionTitle(c.Name, args)
+		}
+		meta := object{"internal": c.Name == "toolbox" || c.Name == "read_tool_result"}
+		data["_meta"] = object{"fx": object{"toolCall": meta}}
+		if c.MCPServer != "" && c.MCPTool != "" {
+			setMCPCardIdentity(data, c.MCPServer, c.MCPTool, c.MCPTitle)
+		}
 		kind := "other"
 		switch c.Name {
 		case "read_file", "glob_files":
@@ -57,14 +63,6 @@ func toolUpdate(c model.Call, status, result string) object {
 			kind = "execute"
 		}
 		data["kind"] = kind
-		if json.Valid([]byte(c.Arguments)) {
-			var input any
-			d := json.NewDecoder(strings.NewReader(c.Arguments))
-			d.UseNumber()
-			if d.Decode(&input) == nil && maskInput(&input, c.Name, 0) {
-				data["rawInput"] = input
-			}
-		}
 	case "completed":
 		data["status"] = "completed"
 	}
@@ -176,4 +174,12 @@ func displayURL(raw string) string {
 	}
 	u.User = nil
 	return strings.Replace(u.String(), "://", "://[redacted]@", 1)
+}
+
+func setMCPCardIdentity(card object, server, tool, title string) {
+	if title == "" {
+		title = tool
+	}
+	card["title"] = title
+	card["_meta"] = object{"fx": object{"toolCall": object{"internal": false, "mcp": object{"server": server, "tool": tool}}}}
 }

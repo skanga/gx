@@ -1940,7 +1940,7 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 			result = imageResultNotice(handle) + result
 		}
 		if r.MCPIdentity != nil {
-			op.Call.MCPServer, op.Call.MCPTool = r.MCPIdentity.Server, r.MCPIdentity.Tool
+			op.Call.MCPServer, op.Call.MCPTool, op.Call.MCPTitle = r.MCPIdentity.Server, r.MCPIdentity.Tool, r.MCPIdentity.Title
 		}
 		op.OpenedRecord = r.OpenedRecord
 		op.SubagentStarted = r.SubagentStarted

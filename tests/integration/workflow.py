@@ -2777,6 +2777,18 @@ def editor_mcp_progress(transport):
         assert [u.get("status") for u in cards] == ["pending", "in_progress", "in_progress", "in_progress", "completed"], cards
         assert [u["content"][0]["content"]["text"] for u in cards[2:4]] == ["MCP progress 0.00/2.00", "Checked?files"]
         assert "Checked?files" not in str(requests[-1]["messages"])
+        if transport == "stdio":
+            expected = {"internal": False, "mcp": {"server": "web", "tool": "echo"}}
+            assert cards[0]["title"] == "Echo progress" and cards[0]["_meta"]["fx"]["toolCall"] == expected
+
+    if transport == "stdio":
+        with editor_process(work, tmp / ("state-progress-" + transport), port) as (_, send, receive):
+            send("session/load", {"cwd": str(work), "sessionId": sid, "mcpServers": []}, 2)
+            reply, updates = receive(2)
+            assert "result" in reply
+            card = next(u for u in updates if u.get("toolCallId") == "call1" and u["sessionUpdate"] == "tool_call")
+            assert card["title"] == "Echo progress" and card["_meta"]["fx"]["toolCall"] == expected
+
 
 
 def editor_mcp_form(legacy):

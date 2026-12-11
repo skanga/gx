@@ -54,3 +54,23 @@ func TestCatalogToolValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogDisplayTitle(t *testing.T) {
+	for _, tc := range []struct{ title, annotation, want string }{
+		{"  Echo  ", "Fallback", "Echo"},
+		{"", "  Repeat  ", "Repeat"},
+		{"two\nlines", "Repeat", "Repeat"},
+		{"", "broken\x7ftext", ""},
+		{strings.Repeat("a", 199) + "é", "", strings.Repeat("a", 199)},
+	} {
+		raw, err := json.Marshal(map[string]any{"name": "echo", "inputSchema": map[string]string{"type": "object"},
+			"title": tc.title, "annotations": map[string]string{"title": tc.annotation}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tool, why := parseTool(raw, map[string]bool{})
+		if why != "" || tool.displayTitle != tc.want {
+			t.Errorf("title %q, annotation %q: %q (%s)", tc.title, tc.annotation, tool.displayTitle, why)
+		}
+	}
+}
