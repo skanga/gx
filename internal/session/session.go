@@ -98,6 +98,7 @@ type snapshot struct {
 	Children               map[string]string          `json:",omitempty"`
 	ChildOrder             []string                   `json:",omitempty"`
 	ChildWork              *ChildWork                 `json:",omitempty"`
+	ChildOutcomes          []childOutcomeChange       `json:",omitempty"`
 	ClosedChildren         map[string]string          `json:",omitempty"`
 	PendingProgress        *model.TurnSummary         `json:",omitempty"`
 	ChildWaitWorkID        string                     `json:",omitempty"` // Work whose first recovery prompt has already been shown.

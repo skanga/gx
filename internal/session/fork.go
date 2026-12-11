@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -70,14 +71,42 @@ func (s *Session) ForkBefore(root string, promptIndex int) (*Session, model.Mess
 // ForkChildCount returns the roster size before the selected editable prompt.
 func (s *Session) ForkChildCount(promptIndex int) int {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	i := s.forkPromptIndex(promptIndex)
+	var point turnSeal
 	for j := len(s.state.TurnSeals) - 1; j >= 0; j-- {
-		if seal := s.state.TurnSeals[j]; seal.End <= i {
-			return len(seal.Children)
+		if s.state.TurnSeals[j].End <= i {
+			point = s.state.TurnSeals[j]
+			break
 		}
 	}
-	return 0
+	repo := s.state.workspace()
+	root := filepath.Dir(filepath.Dir(filepath.Dir(s.path)))
+	s.mu.Unlock()
+	if len(point.Children) == 0 {
+		return 0
+	}
+	dir, err := childProfile(root, s.id, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		return len(point.Children)
+	}
+	count := 0
+	for _, entry := range point.Children {
+		child, err := readSnapshot(dir, repo, entry.ID)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			child.restoreForkOutcome(point.FinishedAt, entry.Working)
+			if child.ChildWork.Outcome == "lost" {
+				continue
+			}
+		}
+		count++
+	}
+	return count
 }
 
 func (s *Session) forkPromptIndex(index int) int {
@@ -218,6 +247,9 @@ func copyForkChild(sourceRoot, dstRoot, sourceID, dstID, repo string, cut int64,
 		return "", false, ErrInvalidSessionID
 	}
 	src, err := childProfile(sourceRoot, sourceID, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", true, nil
+	}
 	if err != nil {
 		return "", false, err
 	}
@@ -228,28 +260,10 @@ func copyForkChild(sourceRoot, dstRoot, sourceID, dstID, repo string, cut int64,
 	if err != nil {
 		return "", false, err
 	}
-	child.sealFinishedTurns()
-	end := 0
-	outcome := ""
-	for _, seal := range child.TurnSeals {
-		if cut != 0 && seal.FinishedAt > cut {
-			break
-		}
-		end = seal.End
-		outcome = "completed"
-		if seal.Interrupted {
-			outcome = "interrupted"
-		}
-	}
-	work := child.childWork()
-	if entry.Working {
-		work.Outcome = "cancelled"
-	} else if end < len(child.Messages) {
-		work.Outcome = outcome
-	} else if work.Outcome == "lost" {
+	end := child.restoreForkOutcome(cut, entry.Working)
+	if child.ChildWork.Outcome == "lost" {
 		return "", true, nil
 	}
-	child.ChildWork = &work
 	dir, err := childProfile(dstRoot, dstID, true)
 	if err != nil {
 		return "", false, err
@@ -259,6 +273,43 @@ func copyForkChild(sourceRoot, dstRoot, sourceID, dstID, repo string, cut int64,
 		return "", false, err
 	}
 	return copied.id, ok, copied.Close()
+}
+
+// Trim the settled outcomes alongside the child's transcript. Older snapshots
+// have only the latest outcome, so infer earlier ones from their turn seals.
+func (s *snapshot) restoreForkOutcome(cut int64, working bool) int {
+	s.sealFinishedTurns()
+	work := s.childWork()
+	end := 0
+	inferred := ""
+	for _, seal := range s.TurnSeals {
+		if cut != 0 && seal.FinishedAt > cut {
+			break
+		}
+		end = seal.End
+		inferred = "completed"
+		if seal.Interrupted {
+			inferred = "interrupted"
+		}
+	}
+	n := len(s.ChildOutcomes)
+	for cut != 0 && n > 0 && s.ChildOutcomes[n-1].At > cut {
+		n--
+	}
+	switch {
+	case working:
+		work.Outcome = "cancelled"
+	case n > 0:
+		work.Outcome = s.ChildOutcomes[n-1].Outcome
+	case n < len(s.ChildOutcomes) || end < len(s.Messages):
+		work.Outcome = inferred
+	}
+	s.ChildOutcomes = s.ChildOutcomes[:n:n]
+	if working && cut != 0 {
+		s.ChildOutcomes = append(s.ChildOutcomes, childOutcomeChange{At: cut, Outcome: work.Outcome})
+	}
+	s.ChildWork = &work
+	return end
 }
 
 func (state *snapshot) trimForkHistory(sourceID string, end int) {

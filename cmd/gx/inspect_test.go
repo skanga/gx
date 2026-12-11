@@ -350,7 +350,16 @@ func TestInteractiveForkChildChoice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			child.Close()
+			if err := child.SetChildWork("review", "failed"); err != nil {
+				t.Fatal(err)
+			}
+			lost, err := src.OpenChild("missing")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := lost.SetChildWork("review", "lost"); err != nil {
+				t.Fatal(err)
+			}
 			for _, text := range []string{"first", "second"} {
 				for _, m := range []model.Message{{Role: "user", Content: text}, {Role: "assistant", Content: "ok"}} {
 					if err := src.Append(m); err != nil {
@@ -358,6 +367,14 @@ func TestInteractiveForkChildChoice(t *testing.T) {
 					}
 				}
 			}
+			if err := child.SetChildWork("", "completed"); err != nil {
+				t.Fatal(err)
+			}
+			if err := lost.SetChildWork("", "completed"); err != nil {
+				t.Fatal(err)
+			}
+			child.Close()
+			lost.Close()
 			src.Close()
 			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "--resume", src.ID())
 			cmd.Dir = repo
@@ -377,6 +394,19 @@ func TestInteractiveForkChildChoice(t *testing.T) {
 					t.Fatal(err)
 				}
 				has := s.HasChild("reviewer")
+				if id != src.ID() && s.HasChild("missing") {
+					t.Fatal("fork copied a child that was lost at the selected prompt")
+				}
+				if has {
+					work, err := s.SavedChildWork("reviewer")
+					want := "failed"
+					if id == src.ID() {
+						want = "completed"
+					}
+					if err != nil || work.Outcome != want {
+						t.Fatalf("child outcome = %q, want %q (error %v)", work.Outcome, want, err)
+					}
+				}
 				s.Close()
 				if has != (answer == "" || id == src.ID()) {
 					t.Fatalf("source=%v, answer=%q, has child=%v", id == src.ID(), answer, has)

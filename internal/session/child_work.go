@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gx/internal/model"
@@ -18,6 +19,13 @@ type ChildWork struct {
 	Purpose, Outcome string
 	Report           string `json:",omitempty"`
 	Instructions     string `json:",omitempty"`
+}
+
+// Each change records the last settled outcome from that instant onwards.
+// Forks can therefore recover a failure even after a later successful turn.
+type childOutcomeChange struct {
+	At      int64
+	Outcome string
 }
 
 func childPurpose(task string) string {
@@ -110,6 +118,14 @@ func (s *Session) updateChildWork(task, outcome, rule, instructions string) erro
 		return nil
 	}
 	next := s.state
+	if outcome != "" && (len(next.ChildOutcomes) == 0 || next.ChildOutcomes[len(next.ChildOutcomes)-1].Outcome != outcome) {
+		history := slices.Clip(next.ChildOutcomes)
+		if len(history) == 0 && next.ChildWork != nil && next.ChildWork.Outcome != "" {
+			// Preserve the last known state when upgrading an older snapshot.
+			history = append(history, childOutcomeChange{At: next.ActiveAt, Outcome: next.ChildWork.Outcome})
+		}
+		next.ChildOutcomes = append(history, childOutcomeChange{At: time.Now().UnixNano(), Outcome: outcome})
+	}
 	next.ChildWork = &work
 	return s.saveMetadata(next)
 }
