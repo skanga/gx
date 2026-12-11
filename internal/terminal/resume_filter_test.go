@@ -158,3 +158,39 @@ func TestResumeMenuKeepsColumnsAcrossWindows(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestResumeSearchEditsAndRowNavigation(t *testing.T) {
+	p := sessionPicker{label: "Resume"}
+	for _, name := range []string{"Title43", "Title42"} {
+		s := &session.Summary{ID: name}
+		s.Title = name
+		p.all = append(p.all, pickerItem{id: name, savedSession: s})
+	}
+	press := func(keys ...key) {
+		t.Helper()
+		for _, k := range keys {
+			if choose, err := p.input(inputEvent{key: k}); choose || err != nil {
+				t.Fatalf("key %v: choose=%v err=%v", k, choose, err)
+			}
+		}
+	}
+	p.filter("Ttle43")
+	press(home, right, 'i')
+	if p.query != "Title43" || len(p.items) != 1 || p.items[0].id != "Title43" {
+		t.Fatal(p.query, p.items)
+	}
+	press(end, selectLeft)
+	p.input(inputEvent{pasted: true, line: "2"})
+	if p.query != "Title42" || len(p.items) != 1 || p.items[0].id != "Title42" {
+		t.Fatal(p.query, p.items)
+	}
+	press(31, end, 'X', left, del)
+	if p.query != "Title43" {
+		t.Fatal(p.query)
+	}
+	p.filter("")
+	press(down, home, end)
+	if p.selected != 1 {
+		t.Fatalf("horizontal cursor motion changed selected session to %d", p.selected)
+	}
+}

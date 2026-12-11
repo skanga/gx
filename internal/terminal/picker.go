@@ -38,6 +38,7 @@ type sessionPicker struct {
 	skillLayout                          skillMenuLayout
 	forkQuestion                         int
 	localRows, globalRows                []pickerItem
+	resumeEditor                         *composer
 	resumeSource                         resumeSource
 	resumeLoader                         *resumeCatalogLoader
 	resumeLoaded                         time.Time
@@ -167,6 +168,12 @@ func (p *sessionPicker) filter(query string) {
 	p.selected = 0
 	p.items = nil
 	if p.label == "Resume" {
+		if p.resumeEditor == nil {
+			p.resumeEditor = &composer{}
+		}
+		if string(p.resumeEditor.text) != query {
+			p.resumeEditor.setDraft(query)
+		}
 		p.resumeFailure = ""
 		p.resumeFirst = 0
 		p.filterResume(query)
@@ -277,6 +284,11 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 		}
 		selected.set(text)
 		selected.cursor = 0
+		if p.label == "Resume" && p.resumeEditor != nil {
+			selected.cursor = p.resumeEditor.cursor
+			selected.anchor = p.resumeEditor.anchor
+			selected.selecting = p.resumeEditor.selecting
+		}
 	}
 	if t.raw && p.label == "Resume" {
 		t.drawComposer(prefix, &selected, p)
@@ -284,7 +296,35 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	}
 	t.draw(prefix, &selected)
 }
+
+// Horizontal movement edits the search. Vertical movement stays with the
+// results, even while a portion of the search text is selected.
+func (p *sessionPicker) editResumeQuery(ev inputEvent) bool {
+	if !ev.pasted {
+		switch ev.key {
+		case up, down, selectUp, selectDown, pageUp, pageDown, selectPageUp, selectPageDown, '\t', backTab, '\n', '\r':
+			return false
+		}
+	}
+	if p.resumeEditor == nil {
+		p.resumeEditor = &composer{}
+		p.resumeEditor.setDraft(p.query)
+	}
+	if ev.pasted {
+		p.resumeEditor.insertAtSelection([]rune(ev.line), nil)
+	} else {
+		p.resumeEditor.edit(ev.key)
+	}
+	if q := string(p.resumeEditor.text); q != p.query {
+		p.filter(q)
+	}
+	return true
+}
+
 func (p *sessionPicker) input(ev inputEvent) (bool, error) {
+	if p.label == "Resume" && !ev.submit && p.editResumeQuery(ev) {
+		return false, nil
+	}
 	if ev.pasted {
 		if p.all != nil {
 			p.filter(p.query + ev.line)
@@ -327,7 +367,13 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 				p.selectResumeScope()
 				p.filter(p.query)
 			}
-		case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
+		case up, down, selectUp, selectDown, pageUp, pageDown, selectPageUp, selectPageDown:
+			if ev.key == selectUp || ev.key == selectDown {
+				if p.label != "Resume" {
+					return false, nil
+				}
+				ev.key = selectionMotion[ev.key]
+			}
 			p.resumeFailure = ""
 			step := verticalDelta(ev.key, ev.pageRows)
 			if p.label == "Model" {
