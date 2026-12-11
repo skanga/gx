@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -362,6 +363,71 @@ func TestDoctorProviderStartup(t *testing.T) {
 			}
 			if got := d.Checks[1]; tc.auth != "" && (got.Name != "auth" || got.Status != tc.auth || !strings.Contains(got.Detail, tc.detail) || got.Fix != tc.fix) {
 				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
+func TestDoctorGitHubProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell")
+	}
+	if workflowGitExecutable() == "" {
+		t.Skip("system git unavailable")
+	}
+	root, bin := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	subdir := filepath.Join(root, "nested")
+	if err := os.Mkdir(subdir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ code, status, detail, fix string }{
+		{"missing", "warn", "GitHub CLI not found on PATH; gx pr --create and gx issue --create need it", "install gh from https://cli.github.com"},
+		{"0", "ok", "gh can use this repository", ""},
+		{"4", "warn", "gh is not signed in for this repository", "gh auth login"},
+		{"1", "warn", "gh could not use this repository", "run gh repo view to see why"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			if tc.code != "missing" {
+				script := `#!/bin/sh
+[ "$*" = "repo view --json url" ] && [ "$GH_PROMPT_DISABLED" = 1 ] && [ "$GH_NO_UPDATE_NOTIFIER" = 1 ] || exit 99
+echo private-fixture >&2
+exit ` + tc.code + "\n"
+				if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command(exe, "-test.run=^TestAskProcess$", "--", "doctor", "--json")
+			cmd.Dir = subdir
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "HOME="+t.TempDir(), "GX_HOME="+t.TempDir(), "GX_PROVIDER=chat", "GX_MODEL=test", "GX_BASE_URL=https://fixture.invalid", "PATH="+bin)
+			raw, err := cmd.CombinedOutput()
+			var d diagnosis
+			if err != nil || json.Unmarshal(raw, &d) != nil || strings.Contains(string(raw), "private-fixture") {
+				t.Fatalf("%s: %v", raw, err)
+			}
+			seen := 0
+			for _, c := range d.Checks {
+				switch c.Name {
+				case "git":
+					if c.Status != "ok" {
+						t.Fatal(c)
+					}
+					seen++
+				case "gh":
+					if c.Status != tc.status || c.Detail != tc.detail || c.Fix != tc.fix {
+						t.Fatal(c)
+					}
+					seen++
+				}
+			}
+			if seen != 2 {
+				t.Fatal(d.Checks)
 			}
 		})
 	}

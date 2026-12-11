@@ -344,33 +344,137 @@ func (d *diagnosis) sessions(ctx context.Context, storage, repo string, deep boo
 }
 
 func (d *diagnosis) tools(ctx context.Context, cwd string) {
-	git, err := exec.LookPath("git")
-	if err != nil {
-		d.add("Tools", "git", "warn", "git is unavailable", "install git")
+	marker, err := os.Stat(filepath.Join(repositoryRoot(cwd), ".git"))
+	if err != nil || !(marker.IsDir() || marker.Mode().IsRegular()) {
+		d.add("Tools", "git", "warn", "this folder is not in a git repository; gx pr and gx issue need one", "run git init here, or run gx in a repository")
 		return
 	}
-	run := func(name string, args ...string) error {
-		cmd := exec.CommandContext(ctx, name, args...)
+	d.checkGit(ctx, cwd)
+	gh, err := exec.LookPath("gh")
+	if errors.Is(err, exec.ErrNotFound) {
+		d.add("Tools", "gh", "warn", "GitHub CLI not found on PATH; gx pr --create and gx issue --create need it", "install gh from https://cli.github.com")
+		return
+	}
+	if err == nil {
+		cmd := exec.CommandContext(ctx, gh, "repo", "view", "--json", "url")
 		cmd.Dir = cwd
 		cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GIT_TERMINAL_PROMPT=0")
 		subprocess.Configure(cmd)
-		return cmd.Run()
+		err = cmd.Run()
 	}
-	if run(git, "rev-parse", "--git-dir") != nil {
-		d.add("Tools", "git", "warn", "this folder is outside a git repository", "run gx inside a repository")
+	const seeWhy = "run gh repo view to see why"
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		d.add("Tools", "gh", "ok", "gh can use this repository", "")
+	case ctx.Err() == context.DeadlineExceeded:
+		d.add("Tools", "gh", "warn", "gh repo view did not answer in 5 s", seeWhy)
+	case !errors.As(err, &exit):
+		d.add("Tools", "gh", "warn", "GitHub CLI could not start: "+err.Error(), "gh --version")
+	case exit.ExitCode() == 4:
+		d.add("Tools", "gh", "warn", "gh is not signed in for this repository", "gh auth login")
+	case exit.ExitCode() < 0:
+		d.add("Tools", "gh", "warn", "gh repo view ended early ("+exit.String()+")", seeWhy)
+	default:
+		d.add("Tools", "gh", "warn", "gh could not use this repository", seeWhy)
+	}
+}
+
+func (d *diagnosis) checkGit(ctx context.Context, cwd string) {
+	git := workflowGitExecutable()
+	warn := func(detail, fix string) {
+		if ctx.Err() != nil {
+			detail, fix = "git did not answer gx's checks in time", "run gx doctor again"
+		}
+		d.add("Tools", "git", "warn", detail, fix)
+	}
+	if git == "" {
+		warn("git was not found where gx looks for it, such as /usr/bin/git; gx pr and gx issue need it", "install git")
+		return
+	}
+	run := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, git, args...)
+		cmd.Dir = cwd
+		cmd.Env = []string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}
+		for _, key := range []string{"HOME", "SystemRoot", "USERPROFILE", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"} {
+			if value, ok := os.LookupEnv(key); ok {
+				cmd.Env = append(cmd.Env, key+"="+value)
+			}
+		}
+		var out gitOutput
+		cmd.Stdout = &out
+		subprocess.Configure(cmd)
+		err := cmd.Run()
+		return out.buf.String(), err
+	}
+	version, err := run("--version")
+	var major, minor uint
+	if n, scanErr := fmt.Sscanf(version, "git version %d.%d", &major, &minor); err != nil || scanErr != nil || n != 2 {
+		warn("gx could not read the version of git", "git --version")
+		return
+	}
+	if major < 2 || major == 2 && minor < 25 {
+		warn("git is too old for gx", "update git")
+		return
+	}
+	reported, probeErr := run("rev-parse", "--absolute-git-dir")
+	if probeErr == nil {
+		dir := strings.TrimSpace(reported)
+		head, _ := os.Lstat(filepath.Join(dir, "HEAD"))
+		if head != nil && head.Mode()&os.ModeSymlink != 0 || filepath.Clean(dir) == filepath.Clean(cwd) {
+			warn("git would use a different repository than the one gx read here", "check GIT_DIR and GIT_WORK_TREE")
+			return
+		}
+	}
+	// Read local filter names separately. Hooks can also come from a user's
+	// included config. Git 2.25 supports both listings.
+	if probeErr == nil {
+		keys, err := run("config", "--local", "--includes", "--null", "--name-only", "--list")
+		if err != nil {
+			warn("gx could not read this repository's git config", "git config --list --show-origin")
+			return
+		}
+		if unsupportedGitName(keys, "filter") {
+			warn("this repository's git config names a filter gx cannot turn off, so gx does not run git here", "rename that filter in the repository's git config so its name has no =")
+			return
+		}
+	}
+	keys, err := run("config", "--null", "--name-only", "--list")
+	if err != nil {
+		if probeErr != nil {
+			warn("gx could not read this repository's git config", "git config --list --show-origin")
+		} else {
+			warn("gx could not list the hooks your git config defines", `git config --get-regexp '^hook\..*\.command$'`)
+		}
+		return
+	}
+	if unsupportedGitName(keys, "hook") {
+		warn("your git config names a hook with = in its name, which gx cannot turn off", "rename that hook so its name has no =")
 		return
 	}
 	d.add("Tools", "git", "ok", "git is installed and this folder is in a repository", "")
-	gh, err := exec.LookPath("gh")
-	if err != nil {
-		d.add("Tools", "gh", "warn", "gh is unavailable", "install GitHub CLI")
-		return
+}
+
+func unsupportedGitName(keys, section string) bool {
+	for _, key := range strings.Split(keys, "\x00") {
+		rest, ok := strings.CutPrefix(key, section+".")
+		last := strings.LastIndexByte(rest, '.')
+		if !ok || last < 0 {
+			continue
+		}
+		name := rest[:last]
+		switch section {
+		case "filter":
+			if name == "" || strings.Contains(name, "=") {
+				return true
+			}
+		case "hook":
+			if rest[last+1:] == "command" && strings.Contains(name, "=") {
+				return true
+			}
+		}
 	}
-	if run(gh, "repo", "view", "--json", "nameWithOwner") != nil {
-		d.add("Tools", "gh", "warn", "gh could not access this repository", "check the repository remote and gh auth status")
-		return
-	}
-	d.add("Tools", "gh", "ok", "gh can access this repository", "")
+	return false
 }
 
 func (d diagnosis) text(out io.Writer) error {

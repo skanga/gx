@@ -118,22 +118,26 @@ func workflowPrompt(ctx context.Context, name, extra string) (string, error) {
 	return prompt.String(), nil
 }
 
-func workflowSnapshot(ctx context.Context, requireRepo bool) (string, error) {
-	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	prefix := []string{"--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "log.showSignature=false", "-c", "protocol.allow=never"}
+func workflowGitExecutable() string {
 	candidates := []string{"/usr/bin/git", "/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git", "/opt/local/bin/git", "/run/current-system/sw/bin/git"}
 	if runtime.GOOS == "windows" {
 		base := os.Getenv("ProgramFiles")
 		candidates = []string{filepath.Join(base, "Git", "cmd", "git.exe"), filepath.Join(base, "Git", "bin", "git.exe")}
 	}
-	git := ""
+
 	for _, path := range candidates {
 		if info, err := os.Stat(path); filepath.IsAbs(path) && err == nil && info.Mode().IsRegular() {
-			git = path
-			break
+			return path
 		}
 	}
+	return ""
+}
+
+func workflowSnapshot(ctx context.Context, requireRepo bool) (string, error) {
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	prefix := []string{"--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "log.showSignature=false", "-c", "protocol.allow=never"}
+	git := workflowGitExecutable()
 	run := func(args ...string) (string, bool) {
 		cmd := exec.CommandContext(queryCtx, git, append(slices.Clone(prefix), args...)...)
 		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}
