@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"gx/internal/gateway"
 	"gx/internal/profile"
@@ -51,11 +52,13 @@ func activateLogin(ctx context.Context, storage, fallback string, client *provid
 	if previous == "" {
 		previous = fallback
 	}
-	var model string
+	var model, notice string
 	if client.Protocol == "gateway" {
-		model, err = client.PrepareGatewaySource(ctx, storage, "fx_login")
-		if err == nil {
-			err = profile.SelectGatewaySource(storage, client.ConnectionID(), model, "fx_login")
+		var team gateway.VercelActivation
+		team, err = gateway.ActivateVercelTeam(ctx, storage, client.ConnectionID())
+		model, notice = team.Model, team.PassNotice
+		if err == nil && !team.PassActive {
+			notice = strings.TrimSpace("AI Gateway access may still require billing or API setup for the selected account.\n" + notice)
 		}
 	} else {
 		model, _, err = client.PrepareSelection(ctx, storage, false, nil)
@@ -65,9 +68,16 @@ func activateLogin(ctx context.Context, storage, fallback string, client *provid
 			err = profile.SelectProvider(storage, client.Protocol, client.ConnectionID(), model)
 		}
 	}
-	if err != nil || previous == client.Protocol {
+	if err != nil {
 		return "", err
 	}
+	return strings.TrimSpace(notice + "\n" + providerSwitchNotice(previous, client.Protocol, model)), nil
+}
+
+func providerSwitchNotice(previous, target, model string) string {
+	if previous == target {
+		return ""
+	}
 	names := map[string]string{"codex": "Codex", "grok": "Grok", "google": "Google", "gateway": "Vercel AI Gateway"}
-	return fmt.Sprintf("New chats now use %s with %s. To go back, run gx provider %s.", names[client.Protocol], gateway.SafeLine(model), gateway.SafeLine(previous)), nil
+	return fmt.Sprintf("New chats now use %s with %s. To go back, run gx provider %s.", names[target], gateway.SafeLine(model), gateway.SafeLine(previous))
 }

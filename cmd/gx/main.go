@@ -737,14 +737,24 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		fmt.Printf("Selected Vercel team: %s (%s).\n", team.Name, team.Slug)
 		if team.Warning != "" {
 			fmt.Fprintln(os.Stderr, team.Warning)
+			return profile.SelectProvider(storage, "gateway", target.ConnectionID(), team.Model)
 		}
-		fmt.Printf("Selected Vercel team: %s (%s).\n", team.Name, team.Slug)
-		if err := profile.SelectProvider(storage, "gateway", target.ConnectionID(), team.Model); err != nil {
+		selection, err := gateway.ActivateVercelTeam(ctx, storage, target.ConnectionID())
+		if err != nil {
 			return err
 		}
-		fmt.Printf("Provider set to gateway. Model: %s.\n", team.Model)
+		if selection.PassNotice != "" {
+			fmt.Println(selection.PassNotice)
+		}
+		if current == "" {
+			current = defaultProvider(*base)
+		}
+		if switched := providerSwitchNotice(current, "gateway", selection.Model); switched != "" {
+			fmt.Println(switched)
+		}
 		return nil
 	}
 	if verb == "doctor" {

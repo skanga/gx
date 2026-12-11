@@ -102,20 +102,29 @@ func FetchPrivateCatalog(ctx context.Context) (Catalog, error) { return fetchCat
 // ModelForSource verifies a credential choice against its own private catalog
 // before that choice becomes the profile default.
 func ModelForSource(ctx context.Context, source, preferredModel string) (string, error) {
-	if !profile.IsGatewayCredentialSource(source) {
-		return "", errors.New("unrecognized Gateway credential source")
-	}
-	auth, err := resolveSource(ctx, true, source)
+	auth, err := catalogCredentialForSource(ctx, source)
 	if err != nil {
 		return "", err
-	}
-	if auth.Key == "" || source == "fx_login" && auth.Team == "" {
-		return "", CatalogError("AuthenticationRejected")
 	}
 	catalog, err := catalogFor(ctx, auth, false)
 	if err != nil {
 		return "", err
 	}
+	return catalog.selectModel(preferredModel)
+}
+
+func catalogCredentialForSource(ctx context.Context, source string) (RequestAuth, error) {
+	if !profile.IsGatewayCredentialSource(source) {
+		return RequestAuth{}, errors.New("unrecognized Gateway credential source")
+	}
+	auth, err := resolveSource(ctx, true, source)
+	if err == nil && (auth.Key == "" || source == "fx_login" && auth.Team == "") {
+		err = CatalogError("AuthenticationRejected")
+	}
+	return auth, err
+}
+
+func (catalog Catalog) selectModel(preferredModel string) (string, error) {
 	for _, entry := range catalog.Entries {
 		if entry.ID == preferredModel {
 			return preferredModel, nil

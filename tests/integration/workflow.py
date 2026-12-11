@@ -13201,6 +13201,7 @@ if sys.platform.startswith("linux"):
     device.expect(b"Team [2]: second")
     os.write(device.fd, b"\r")
     device.expect(b"Signed in to Vercel.")
+    device.expect(b"Vercel Token Pass is active.")
     selected_model = json.loads(settings.read_text())["models"]["gateway"]
     device.expect(f"New chats now use Vercel AI Gateway with {selected_model}. To go back, run gx provider chat.".encode())
     device.close(finished=True)
@@ -13215,6 +13216,7 @@ if sys.platform.startswith("linux"):
     choose = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="unused-environment-key"), flags=("teams",), first_output=b"Team [2]: second")
     os.write(choose.fd,b"1")
     choose.expect(b"Selected Vercel team: first (first).")
+    choose.expect(b"Vercel Token Pass is active.")
     choose.close(finished=True)
     assert json.loads(state.read_text())["team_id"] == "team_one"
 t = Terminal(extra_env=gateway_env, flags=("--full-access",))
