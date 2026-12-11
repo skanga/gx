@@ -6,32 +6,28 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
+	"os"
 
 	"gx/internal/gateway"
 	"gx/internal/profile"
 	"gx/internal/provider"
 )
 
-func listModels(ctx context.Context, storage string, client *provider.Client, connections []profile.ModProvider, args []string, out io.Writer) error {
-	if len(args) > 0 && args[0] == "ls" {
-		args = args[1:]
-	}
-	asJSON := false
-	for _, arg := range args {
-		switch arg {
-		case "--help", "-h":
-			_, err := fmt.Fprintln(out, "gx models [ls] [--json]")
-			return err
-		case "--json":
-			asJSON = true
-		default:
-			if strings.HasPrefix(arg, "-") {
-				return unknownFlag(arg, strings.Fields(completionFlags["models"]))
-			}
-			return fmt.Errorf("unexpected models argument %q", arg)
-		}
-	}
+const modelsUsage = "gx models [ls] [--json]"
+const modelsHelp = `gx models
+
+List available models
+
+Usage:
+  ` + modelsUsage + `
+
+Commands:
+  ls  List available models (default)
+
+Options:
+  --json  Emit machine-readable JSON instead of text`
+
+func listModels(ctx context.Context, storage string, client *provider.Client, connections []profile.ModProvider, asJSON bool, out io.Writer) error {
 	if err := client.CheckStartupModel(storage); err != nil {
 		return err
 	}
@@ -55,7 +51,16 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 		notice = catalog.PublicNotice
 		hidden = notice != ""
 	} else {
-		rows, err = client.Models(ctx)
+		if client.Connection != nil {
+			var warning string
+			rows, warning, err = client.ListConfiguredModels(ctx)
+			if warning != "" {
+				fmt.Fprintln(os.Stderr, "gx models:", warning)
+			}
+			notice = provider.ConfiguredModelsExplanation
+		} else {
+			rows, err = client.Models(ctx)
+		}
 		ids = make([]string, len(rows))
 		for i, m := range rows {
 			ids[i] = m.ID
@@ -67,7 +72,8 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 	}
 	if err != nil {
 		if !asJSON {
-			return err
+			fmt.Fprintln(os.Stderr, "gx models:", err)
+			return errReported
 		}
 		code := "ModelCatalogUnavailable"
 		var failure gateway.CatalogError
@@ -111,7 +117,11 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 		return json.NewEncoder(out).Encode(snapshot)
 	}
 	if len(ids) == 0 {
-		_, err = fmt.Fprintf(out, "[models] no models returned by %s\n", client.Protocol)
+		name := client.Protocol
+		if client.Connection != nil {
+			name = "configured provider"
+		}
+		_, err = fmt.Fprintf(out, "[models] no models returned by %s\n", name)
 	} else {
 		_, err = fmt.Fprintf(out, "[models] %d available\n", len(ids))
 	}

@@ -160,19 +160,18 @@ func (c *Client) CatalogNotice() string {
 }
 
 func (c *Client) loadModels(ctx context.Context, browse bool) ([]CatalogModel, error) {
-	bound := 30 * time.Second
-	if c.Connection != nil {
-		bound = timeoutDuration(c.Connection.Timeouts.FirstResponseMS, bound)
+	if c.Connection == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
 	}
-	ctx, cancel := context.WithTimeout(ctx, bound)
-	defer cancel()
 	credential := c.catalogCredential()
 	var rows []CatalogModel
 	var notice string
 	var err error
 	if c.Connection != nil {
-		notice = "Models from settings and, with fetch_models, the server; explicit model IDs need no catalog."
-		rows, err = c.connectionModels(ctx)
+		notice = ConfiguredModelsExplanation
+		rows, _, err = c.loadConnectionModels(ctx, browse)
 	} else if c.Protocol == "gateway" {
 		rows, notice, err = c.gatewayModels(ctx, browse, credential)
 	} else {
@@ -228,7 +227,10 @@ func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 		return nil, err
 	}
 	if len(b) > limit || !utf8.Valid(b) {
-		return nil, errors.New("invalid provider model catalog")
+		return nil, errMalformedModelCatalog
+	}
+	if c.Connection != nil {
+		return configuredCatalogRows(b)
 	}
 	var rows []CatalogModel
 	if c.Protocol == "codex" {

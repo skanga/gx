@@ -466,7 +466,11 @@ func run() error {
 		fmt.Println(permissionsHelp)
 		return nil
 	}
-	if verb == "status" || verb == "doctor" || verb == "permissions" {
+	if verb == "models" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(modelsHelp)
+		return nil
+	}
+	if verb == "status" || verb == "doctor" || verb == "permissions" || verb == "models" {
 		if err := validateDiagnosticArgs(verb, command[1:]); err != nil {
 			return err
 		}
@@ -810,7 +814,7 @@ func run() error {
 	if verb == "models" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		return listModels(ctx, storage, client, connections, command[1:], os.Stdout)
+		return listModels(ctx, storage, client, connections, slices.Contains(command, "--json"), os.Stdout)
 	}
 	ultra, err := launchUltrafast(ultra)
 	if err != nil {

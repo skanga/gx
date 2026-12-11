@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,6 +22,30 @@ import (
 type catalogFixture struct{}
 
 func (catalogFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "model-list.invalid" {
+		if r.Method != "GET" || r.URL.Path != "/v1/models" {
+			return nil, fmt.Errorf("unexpected model list request")
+		}
+		status, body := 200, ""
+		switch os.Getenv("GX_CATALOG_RESPONSE") {
+		case "mixed":
+			body = `[{"id":"server-b"},{"id":"declared"},7,{"id":" server "},{"id":null},{"id":"server-a"},{"id":"server-b"}]`
+		case "empty":
+			body = `{"data":[null,{},{"id":7}]}`
+		case "refused":
+			status = 401
+		case "unavailable":
+			status = 503
+		case "malformed":
+			body = `{"data":null}`
+		case "timeout":
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		default:
+			return nil, fmt.Errorf("unexpected model list request")
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
+	}
 	if r.URL.Path == "/coding-agent/v1/models" {
 		if r.URL.Host != "localhost:9876" || r.Method != "GET" {
 			return nil, fmt.Errorf("unexpected gateway origin or method")
@@ -289,6 +314,63 @@ func TestFastLaunchOverrides(t *testing.T) {
 		if err != nil || json.Unmarshal(raw, &result) != nil || result.Final != tc.want {
 			t.Fatalf("launch %d: %v %s", i, err, raw)
 		}
+	}
+}
+
+func TestConfiguredModelListing(t *testing.T) {
+	for _, tc := range []struct {
+		reply, reason string
+		declare       bool
+		want          []string
+	}{
+		{"mixed", "", true, []string{"declared", "server-b", "server-a"}},
+		{"empty", "", true, []string{"declared"}},
+		{"unavailable", "the server refused the request", true, []string{"declared"}},
+		{"refused", "the server refused the request", false, []string{}},
+		{"malformed", "the reply was not a model list", true, []string{"declared"}},
+		{"timeout", "the server did not answer in time", true, []string{"declared"}},
+		{"missing", "its key or a header is not set in the environment", false, []string{}},
+	} {
+		t.Run(tc.reply, func(t *testing.T) {
+			home := t.TempDir()
+			definition := map[string]any{"protocol": "openai-chat-completions", "base_url": "https://model-list.invalid/v1", "fetch_models": true, "auth": map[string]string{"type": "none"}}
+			if tc.declare {
+				definition["model_metadata"] = map[string]any{"declared": map[string]any{}}
+			}
+			if tc.reply == "missing" {
+				definition["auth"] = map[string]string{"type": "bearer", "env": "GX_MISSING_LIST_KEY"}
+			}
+			if tc.reply == "timeout" {
+				definition["timeouts"] = map[string]int{"first_response_ms": 150}
+			}
+			raw, err := json.Marshal(map[string]any{"providers": map[string]any{"local": definition}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "settings.json"), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "models", "ls", "--json")
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_PROVIDER=local", "GX_MODEL=declared", "GX_MISSING_LIST_KEY=", "GX_MODELS_FIXTURE=1", "GX_CATALOG_RESPONSE="+tc.reply)
+			var diagnostic bytes.Buffer
+			cmd.Stderr = &diagnostic
+			out, err := cmd.Output()
+			var result struct {
+				IDs    []string
+				Count  int
+				Hidden bool `json:"private_models_hidden"`
+			}
+			if err != nil || json.Unmarshal(out, &result) != nil || result.IDs == nil || !slices.Equal(result.IDs, tc.want) || result.Count != len(tc.want) || !result.Hidden {
+				t.Fatalf("exit %v stdout=%s stderr=%s", err, out, &diagnostic)
+			}
+			want := ""
+			if tc.reason != "" {
+				want = "gx models: could not get the model list of local: " + tc.reason + "; showing the models in settings\n"
+			}
+			if diagnostic.String() != want {
+				t.Fatalf("stderr %q, want %q", diagnostic.String(), want)
+			}
+		})
 	}
 }
 

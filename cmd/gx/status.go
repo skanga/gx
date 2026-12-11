@@ -34,6 +34,11 @@ func validateDiagnosticArgs(verb string, args []string) error {
 	usage := statusUsage
 	flags := []string{"--json"}
 	switch verb {
+	case "models":
+		usage = modelsUsage
+		if len(args) > 0 && args[0] == "ls" {
+			args = args[1:]
+		}
 	case "credits":
 		usage = creditsUsage
 	case "doctor":
