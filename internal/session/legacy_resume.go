@@ -768,7 +768,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			if prompt == nil || json.Unmarshal(data, &end) != nil {
 				return ErrInvalidSessionFormat
 			}
-			if fxPieceEnd {
+			if end.Reason == "" {
 				end.Reason = end.FXReason
 			}
 			var partial string

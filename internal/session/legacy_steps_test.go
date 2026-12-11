@@ -45,7 +45,7 @@ func TestLegacyBatchAndInterruptedCall(t *testing.T) {
 		t.Fatal(d)
 	}
 	turn := d.History[0]
-	if turn.Call == nil || turn.Call.ID != "pending" || turn.Assistant == nil || *turn.Assistant != "stopping" || len(turn.Execution.Steps) != 1 {
+	if turn.Call == nil || turn.Call.ID != "pending" || turn.Assistant == nil || *turn.Assistant != "stopping" || len(turn.Execution.Steps) != 1 || turn.TerminalReason != "cancelled" {
 		t.Fatal(turn)
 	}
 	step := turn.Execution.Steps[0]
@@ -62,5 +62,26 @@ func TestLegacyBatchAndInterruptedCall(t *testing.T) {
 	writeEvents(events)
 	if _, err := Inspect(root, repo, id, 0); err == nil || !strings.Contains(err.Error(), "line 5 does not fit its turn") {
 		t.Fatal(err)
+	}
+}
+
+func TestLegacyInterruptionReasonTags(t *testing.T) {
+	for _, tc := range []struct{ reason, want string }{
+		{`0`, "cancelled"}, {`"01"`, "failed"}, {`"failed"`, "failed"}, {`"not-a-reason"`, ""}, {`1.0`, ""}, {`"-0"`, ""}, {`null`, ""},
+	} {
+		payload := fmt.Sprintf(`{"seq":1,"timestamp_ms":1,"event":{"interrupted":{"reason":%s}}}`, tc.reason)
+		frame, err := decodeLegacyFrame([]byte(payload), 1, true)
+		if tc.want == "" {
+			if err == nil || err.Error() != "events.jsonl line 1 is not a valid event" {
+				t.Errorf("tag %s: %v", tc.reason, err)
+			}
+			continue
+		}
+		requireOK(t, err)
+		var event struct{ Reason string }
+		requireOK(t, json.Unmarshal(frame.data, &event))
+		if event.Reason != tc.want {
+			t.Errorf("tag %s: got %q, want %q", tc.reason, event.Reason, tc.want)
+		}
 	}
 }

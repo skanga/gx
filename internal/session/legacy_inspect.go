@@ -773,11 +773,12 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			turn = nil
 		case "interrupted":
 			var interrupted struct {
-				Partial   *string  `json:"partial_text"`
-				Completed []string `json:"completed_tool_names"`
-				Reason    string   `json:"terminal_reason"`
-				Origin    string   `json:"cancellation_origin"`
-				Files     []FileEvidence
+				Partial     *string  `json:"partial_text"`
+				Completed   []string `json:"completed_tool_names"`
+				Reason      string   `json:"terminal_reason"`
+				EventReason string   `json:"reason"`
+				Origin      string   `json:"cancellation_origin"`
+				Files       []FileEvidence
 			}
 			if len(step.Calls) > 1 || len(step.Results) != 0 {
 				return badFrame()
@@ -790,6 +791,9 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			}
 			turn.Kind, turn.Assistant = "interrupted", interrupted.Partial
 			turn.TerminalReason, turn.CancellationOrigin = interrupted.Reason, interrupted.Origin
+			if turn.TerminalReason == "" {
+				turn.TerminalReason = interrupted.EventReason
+			}
 			turn.InterruptedTools = &InterruptedTools{Completed: append([]string{}, interrupted.Completed...)}
 			if len(step.Calls) == 1 {
 				turn.Call = &step.Calls[0]

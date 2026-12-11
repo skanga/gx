@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"gx/internal/jsonwire"
@@ -62,7 +64,13 @@ func decodeLegacyFrame(line []byte, number int, ordered bool) (legacyFrame, erro
 		if !validLegacyToolCall(frame.data) {
 			return fail("is not a valid event")
 		}
-	case "tool_result", "turn_completed", "interrupted", "context_checkpoint":
+	case "interrupted":
+		var ok bool
+		frame.data, ok = normalizeLegacyInterruption(frame.data)
+		if !ok {
+			return fail("is not a valid event")
+		}
+	case "tool_result", "turn_completed", "context_checkpoint":
 	default:
 		return fail("is not a valid event")
 	}
@@ -70,6 +78,68 @@ func decodeLegacyFrame(line []byte, number int, ordered bool) (legacyFrame, erro
 		return fail("is out of order")
 	}
 	return frame, nil
+}
+
+// v1 allowed integer enum tags for the terminal reason. Store the name so
+// plain inspection, resume, and checkpoint export see the same outcome.
+func normalizeLegacyInterruption(raw json.RawMessage) (json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	if !jsonwire.Valid(raw) || !jsonwire.ValidWithinDepth(string(raw), 256) || json.Unmarshal(raw, &fields) != nil {
+		return nil, false
+	}
+	for key := range fields {
+		switch key {
+		case "reason", "cancellation_origin", "partial_text", "command_replay_ref", "command_replay_bytes", "command_artifact_ref", "files", "turn_summary":
+		default:
+			return nil, false
+		}
+	}
+	tag := string(fields["reason"])
+	if len(tag) > 0 && tag[0] == '"' {
+		if json.Unmarshal(fields["reason"], &tag) != nil {
+			return nil, false
+		}
+	}
+	if tag != "cancelled" && tag != "failed" {
+		tag = strings.TrimPrefix(tag, "+")
+		if strings.HasPrefix(tag, "_") || strings.HasSuffix(tag, "_") {
+			return nil, false
+		}
+		value, err := strconv.ParseUint(strings.ReplaceAll(tag, "_", ""), 10, 8)
+		if err != nil || value > 1 {
+			return nil, false
+		}
+		fields["reason"] = json.RawMessage(`"cancelled"`)
+		if value == 1 {
+			fields["reason"] = json.RawMessage(`"failed"`)
+		}
+	}
+	size := fields["command_replay_bytes"]
+	hasSize := size != nil && string(size) != "null"
+	if hasSize {
+		var n uint64
+		if json.Unmarshal(size, &n) != nil {
+			parsed, err := legacyTimestamp(size)
+			if err != nil || parsed < 0 {
+				return nil, false
+			}
+			n = uint64(parsed)
+			fields["command_replay_bytes"] = json.RawMessage(strconv.FormatUint(n, 10))
+		}
+	}
+	for _, key := range []string{"command_replay_ref", "command_artifact_ref"} {
+		v := fields[key]
+		present := v != nil && string(v) != "null"
+		var handle string
+		if key == "command_replay_ref" && present != hasSize || present && (json.Unmarshal(v, &handle) != nil || !validConversationIdentity(handle)) {
+			return nil, false
+		}
+	}
+	if files := fields["files"]; len(files) > 0 && files[0] != '[' {
+		return nil, false
+	}
+	data, err := json.Marshal(fields)
+	return data, err == nil && validFXInterruption(data)
 }
 
 func validLegacyAssistantFrame(data json.RawMessage, version int) bool {

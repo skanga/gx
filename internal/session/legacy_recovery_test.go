@@ -193,6 +193,10 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 				}
 				return
 			}
+			messages, _, notices := s.EditorTranscript()
+			if notices[len(messages)-1] != "Failed" || last.TerminalReason != "failed" {
+				t.Fatalf("unfinished recovery status: transcript=%v reason=%q", notices, last.TerminalReason)
+			}
 			if last.Kind != "interrupted" {
 				t.Fatal(last)
 			}
