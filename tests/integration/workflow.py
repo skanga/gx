@@ -765,7 +765,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 return
             if body["input"][-1]["type"] != "user_input" or "Subagent " in json.dumps(body["input"][-1]) or body["model"] == "gemini-4-carbon":
                 text = (root / "internal/provider/testdata/google-text.sse").read_bytes()
-                self.mcp_reply(200, text.replace(b"alpha is beta", b"Gemini review finished."), "text/event-stream")
+                answer = b"Gemini review finished." if "You are the subagent" in body["system_instruction"] else b"Parent turn finished."
+                self.mcp_reply(200, text.replace(b"alpha is beta", answer), "text/event-stream")
                 return
             self.mcp_reply(429, json.dumps({"error":{"message":"Reached today's plan limit"}}).encode(), **{"Retry-After":"19104"})
             return
