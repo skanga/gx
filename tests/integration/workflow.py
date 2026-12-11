@@ -3733,6 +3733,27 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         again.close()
         steps = original_steps
 
+    # Rerun through the agent in the original session, including when a fork is newer.
+    requests = []
+    original_steps = steps
+    steps = [("shell", {"command": "go test -count=1 ./..."})]
+    t = Terminal(flags=("--mode", "ask", "--resume", initial_id))
+    t.send(b"Rerun the repaired test.")
+    approve_tool("shell", b"go test -count=1 ./...")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    t.close(resume_id=initial_id)
+    steps = original_steps
+    assert len(requests) == 2
+    history = requests[-1].get("messages") or requests[-1]["input"]
+    outputs = [m.get("content", m.get("output")) for m in history
+               if m.get("role") == "tool" or m.get("type") == "function_call_output"]
+    failed, passed = json.loads(outputs[0]), json.loads(outputs[-1])
+    assert failed["exit_code"] == 1 and "want 5" in outputs[0], failed
+    assert passed["exit_code"] == 0 and "example.test/add" in outputs[-1], passed
+    assert edited.stat().st_mtime_ns == edit_time and note.read_bytes() == original
+    assert (repo / "count").read_text() == "invoked\n"
+
 # The recall store is workspace-scoped and independent of session transcripts.
 protocol = "chat"
 repo = tmp / "history" / "repo"
