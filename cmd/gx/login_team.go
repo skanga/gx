@@ -5,29 +5,38 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/charmbracelet/x/term"
-	"gx/internal/gateway"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/charmbracelet/x/term"
+	"gx/internal/displaywidth"
+	"gx/internal/gateway"
 )
 
 func pickLoginTeam(ctx context.Context, teams []gateway.LoginTeam, selected int) (int, error) {
-	fmt.Println("Select a Vercel team for AI Gateway:")
-	for i, t := range teams {
-		label := t.Name + " (" + t.Slug + ")"
-		if mark := t.AccessLabel(); mark != "" {
-			label += " · " + mark
+	const heading = "\nSelect a Vercel team for AI Gateway:\nModel requests will use the selected team. Gateway access may require billing or API setup.\n"
+	interactive := term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+	rows := make([]string, len(teams))
+	for i, team := range teams {
+		label := team.Name + " (" + team.Slug + ")"
+		if mark := team.AccessLabel(); mark != "" {
+			label += " (" + mark + ")"
+		} else if interactive && team.Current {
+			label += " (current)"
 		}
-		fmt.Printf("  %d. %s\n", i+1, label)
+		if !interactive && i == selected {
+			label += " (default)"
+		}
+		rows[i] = gateway.SafeLine(label)
 	}
-	if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
-		names := make([]string, len(teams))
-		for i := range teams {
-			names[i] = teams[i].Slug
-		}
-		return pickLoginKeys(ctx, "Team", names, selected)
+	if interactive {
+		return pickLoginKeys(ctx, heading, rows, selected)
+	}
+	fmt.Print(heading, "\n")
+	for i, row := range rows {
+		fmt.Printf("  %d. %s\n", i+1, row)
 	}
 	lines := bufio.NewScanner(os.Stdin)
 	type answer struct {
@@ -39,7 +48,11 @@ func pickLoginTeam(ctx context.Context, teams []gateway.LoginTeam, selected int)
 		for {
 			fmt.Printf("Team [%d]: ", selected+1)
 			if !lines.Scan() {
-				done <- answer{0, errors.New("team selection cancelled")}
+				if loginTerminalGone() {
+					done <- answer{err: errTerminalHangup}
+				} else {
+					done <- answer{index: selected, err: lines.Err()}
+				}
 				return
 			}
 			input := strings.TrimSpace(lines.Text())
@@ -56,20 +69,31 @@ func pickLoginTeam(ctx context.Context, teams []gateway.LoginTeam, selected int)
 	}()
 	select {
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return 0, context.Cause(ctx)
 	case a := <-done:
 		return a.index, a.err
 	}
 }
 
 // Only the sign-in command owns stdin while the picker is open.
-func pickLoginKeys(ctx context.Context, label string, names []string, selected int) (int, error) {
+func pickLoginKeys(ctx context.Context, heading string, rows []string, selected int) (int, error) {
+	var index int
+	err := watchLoginTerminal(ctx, func(ctx context.Context) error {
+		var err error
+		index, err = readLoginChoice(ctx, heading, rows, selected)
+		return err
+	})
+	return index, err
+}
+
+func readLoginChoice(ctx context.Context, heading string, rows []string, selected int) (int, error) {
 	fd := os.Stdin.Fd()
 	old, err := term.MakeRaw(fd)
 	if err != nil {
 		return 0, err
 	}
-	defer func() { term.Restore(fd, old); fmt.Println() }()
+	defer term.Restore(fd, old)
+	fmt.Print(strings.ReplaceAll(heading, "\n", "\r\n"), "\r\n")
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	keys := make(chan byte)
@@ -94,51 +118,92 @@ func pickLoginKeys(ctx context.Context, label string, names []string, selected i
 			}
 		}
 	}()
+	var previous []string
 	draw := func() {
-		fmt.Printf("\r\x1b[2K%s [%d]: %s (↑/↓, Enter or number)", label, selected+1, names[selected])
+		cols, _, err := term.GetSize(os.Stdout.Fd())
+		if err != nil || cols < 1 {
+			cols = 80
+		}
+		frame, lines := loginPickerFrame(rows, selected, cols, previous)
+		fmt.Print(frame)
+		previous = lines
 	}
 	draw()
 	var escape <-chan time.Time
-	var sequence bool
+	var sequence []byte
 	for {
 		readNext <- struct{}{}
 		select {
 		case <-ctx.Done():
-			return 0, ctx.Err()
+			return 0, context.Cause(ctx)
 		case <-escape:
-			return 0, fmt.Errorf("%s selection cancelled", strings.ToLower(label))
+			return 0, errLoginSelectionCancelled
 		case key, ok := <-keys:
 			if !ok || key == 3 || key == 4 {
-				return 0, fmt.Errorf("%s selection cancelled", strings.ToLower(label))
+				return 0, errLoginSelectionCancelled
 			}
 			if escape != nil {
-				if !sequence && (key == '[' || key == 'O') {
-					sequence = true
+				sequence = append(sequence, key)
+				if sequence[0] != '[' && sequence[0] != 'O' {
+					return 0, errLoginSelectionCancelled
+				}
+				if len(sequence) < 7 && (len(sequence) == 1 || !(key >= 'A' && key <= 'Z' || key == '~')) {
+					escape = time.After(25 * time.Millisecond)
 					continue
 				}
-				if sequence {
+				if len(sequence) == 2 {
 					switch key {
 					case 'A':
-						selected = (selected + len(names) - 1) % len(names)
+						selected = (selected + len(rows) - 1) % len(rows)
+						draw()
 					case 'B':
-						selected = (selected + 1) % len(names)
+						selected = (selected + 1) % len(rows)
+						draw()
 					}
-					draw()
 				}
 				escape = nil
-				sequence = false
+				sequence = sequence[:0]
 				continue
 			}
 			switch key {
 			case 27:
-				escape = time.After(50 * time.Millisecond)
+				escape = time.After(25 * time.Millisecond)
 			case '\r', '\n':
 				return selected, nil
 			default:
-				if key >= '1' && key <= '9' && int(key-'1') < len(names) {
+				if key >= '1' && key <= '9' && int(key-'1') < len(rows) {
 					return int(key - '1'), nil
 				}
 			}
 		}
 	}
+}
+
+var errLoginSelectionCancelled = errors.New("selection cancelled")
+
+func loginPickerFrame(rows []string, selected, columns int, previous []string) (string, []string) {
+	var frame strings.Builder
+	if len(previous) > 0 {
+		lines := 0
+		for _, row := range previous {
+			lines += displaywidth.WrappedLines(row, columns)
+		}
+		fmt.Fprintf(&frame, "\x1b[%dA\r\x1b[J", lines)
+	}
+	lines := make([]string, len(rows))
+	for i, row := range rows {
+		marker := "    "
+		if i == selected {
+			marker = "  › "
+		}
+		line := fmt.Sprintf("%s%d. %s", marker, i+1, row)
+		if columns <= 1 {
+			line = ""
+		} else if displaywidth.Width(line) >= columns {
+			line = displaywidth.Prefix(line, columns-2) + "…"
+		}
+		lines[i] = line
+		fmt.Fprintf(&frame, "\x1b[2K%s\r\n", line)
+	}
+	return frame.String(), lines
 }

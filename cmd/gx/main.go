@@ -470,6 +470,14 @@ func run() error {
 			return err
 		}
 	}
+	if (verb == "login" || verb == "logout") && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		if verb == "login" {
+			fmt.Println(loginGuide)
+		} else {
+			fmt.Println(logoutGuide)
+		}
+		return nil
+	}
 	if (verb == "provider" && (slices.Contains(command, "--help") || slices.Contains(command, "-h"))) || (verb == "help" && subcommand == "provider") {
 		fmt.Println("gx provider\n\nChoose the model provider used by gx\n\nUsage:\n  gx provider <name>")
 		return nil

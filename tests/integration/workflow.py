@@ -1715,24 +1715,31 @@ subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/g
 
 def check_key_prompt_hangup():
     state = tmp / "key-hangup"
-    for provider, key_file in (("vercel", "api-key"), ("google", "gemini-api-key")):
+    for args, marker, key_file in (
+        (["login", "vercel", "--api-key"], b"(input hidden): ", "api-key"),
+        (["login", "google", "--api-key"], b"(input hidden): ", "gemini-api-key"),
+        (["login"], "  › 1. vercel".encode(), None),
+    ):
         master, slave = pty.openpty()
         err_master, err_slave = pty.openpty()
         env = dict(os.environ, GX_HOME=str(state), GX_DISABLE_KEYCHAIN="")
         try:
-            with subprocess.Popen([binary, "login", provider, "--api-key"], env=env,
+            with subprocess.Popen([binary, *args], env=env,
                                   stdin=slave, stdout=slave, stderr=err_slave, start_new_session=True) as proc:
                 try:
                     prompt = b""
-                    while not prompt.endswith(b"(input hidden): "):
-                        assert select.select([err_master], [], [], 5)[0], prompt
-                        prompt += os.read(err_master, 4096)
-                    os.write(master, b"unfinished-fixture-key")
+                    prompt_fd = err_master if key_file else master
+                    while marker not in prompt:
+                        assert select.select([prompt_fd], [], [], 5)[0], prompt
+                        prompt += os.read(prompt_fd, 4096)
+                    if key_file:
+                        os.write(master, b"unfinished-fixture-key")
                     os.close(master)
                     master = None
                     assert proc.wait(timeout=5) == 129
                     assert not select.select([err_master], [], [], 0)[0], "extra output after hangup"
-                    assert not (state / key_file).exists()
+                    if key_file:
+                        assert not (state / key_file).exists()
                 finally:
                     if proc.poll() is None:
                         proc.kill()
@@ -13242,7 +13249,7 @@ if sys.platform.startswith("linux"):
     previous = settings.read_bytes() if settings.exists() else None
     refused = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="native-fixture"), flags=("login", "vercel"),
                        first_output=b"verify code ABCD-EFGH.")
-    refused.expect(b"Team [1]: first")
+    refused.expect("  › 1. first".encode())
     os.write(refused.fd, b"3")
     refused.expect(b"AuthenticationRejected")
     assert os.waitstatus_to_exitcode(os.waitpid(refused.pid, 0)[1]) == 1
@@ -13250,12 +13257,12 @@ if sys.platform.startswith("linux"):
     assert (settings.read_bytes() if settings.exists() else None) == previous
     prefs = json.loads(settings.read_text()) if settings.exists() else {}
     settings.write_text(json.dumps(dict(prefs, provider="chat")))
-    device = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="public-picker-fixture"), flags=("login",), first_output=b"Provider [1]: vercel")
+    device = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="public-picker-fixture"), flags=("login",), first_output="  › 1. vercel".encode())
     os.write(device.fd, b"1")
     device.expect(b"verify code ABCD-EFGH.")
-    device.expect(b"Team [3]: denied")
+    device.expect("  › 3. denied".encode())
     os.write(device.fd, b"\x1b[A")
-    device.expect(b"Team [2]: second")
+    device.expect("  › 2. second".encode())
     os.write(device.fd, b"\r")
     device.expect(b"Signed in to Vercel.")
     device.expect(b"Vercel Token Pass is active.")
@@ -13270,7 +13277,7 @@ if sys.platform.startswith("linux"):
     assert (old["team_id"], old["team_slug"]) == ("team_two", "second")
     state.write_text(json.dumps(dict(old, expires_at=1)))
     (state.parent / "api-key").write_text("lower-priority-key")
-    choose = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="unused-environment-key"), flags=("teams",), first_output=b"Team [2]: second")
+    choose = Terminal(extra_env=dict(gateway_env, AI_GATEWAY_API_KEY="unused-environment-key"), flags=("teams",), first_output="  › 2. second".encode())
     os.write(choose.fd,b"1")
     choose.expect(b"Selected Vercel team: first (first).")
     choose.expect(b"Vercel Token Pass is active.")

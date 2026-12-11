@@ -121,3 +121,18 @@ func Prefix(s string, cells int) string {
 	}
 	return s[:i]
 }
+
+// WrappedLines counts physical terminal rows after a line reflows to columns.
+func WrappedLines(s string, columns int) int {
+	lines, used := 1, 0
+	for len(s) > 0 {
+		n, cells := unit(s)
+		if cells > 0 && used > 0 && used+cells > columns {
+			lines++
+			used = 0
+		}
+		used += cells
+		s = s[n:]
+	}
+	return lines
+}

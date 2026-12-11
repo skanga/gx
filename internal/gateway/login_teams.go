@@ -17,6 +17,7 @@ type LoginTeam struct {
 	Slug    string
 	Name    string
 	Limited bool
+	Current bool `json:"-"`
 	SAML    struct{ Enforced bool }
 	check   teamCheck
 }
@@ -94,6 +95,7 @@ func (s *deviceSession) selectTeam(ctx context.Context, choose func(context.Cont
 			for i, t := range teams {
 				if t.ID == last.TeamID || t.Slug == last.TeamSlug {
 					index = i
+					teams[i].Current = true
 					break
 				}
 			}

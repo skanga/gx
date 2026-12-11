@@ -39,7 +39,7 @@ func TestLoginTeamSelection(t *testing.T) {
 	}
 	body = `{"teams":[{"id":"first","slug":"one","name":"unsafe\u001b[2J"},{"id":"second","slug":"two"}]}`
 	if err := s.selectTeam(ctx, func(_ context.Context, teams []LoginTeam, selected int) (int, error) {
-		if selected != 1 || teams[0].Name != "one" {
+		if selected != 1 || teams[0].Name != "one" || teams[0].Current || !teams[1].Current {
 			t.Fatal("saved selection or display name", selected, teams)
 		}
 		return 0, context.Canceled

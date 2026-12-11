@@ -53,6 +53,7 @@ func LoadTeams(ctx context.Context) (*TeamSelection, error) {
 	for i, t := range rows {
 		if t.ID == s.TeamID || t.Slug == s.TeamSlug {
 			p.Current = i
+			rows[i].Current = true
 			break
 		}
 	}

@@ -23,12 +23,13 @@ Commands:
   session fork <last|id>     Copy a conversation to a new session
   session recover <id>       Recover the verified portion of a damaged session
 
-  login, logout              Sign in to or out of a model provider
+  login [provider] [--api-key]      Sign in to a model provider
+  logout [provider] [--disconnect]  Sign out of a model provider
   provider <name>            Choose the default provider
   models                     List available models
   teams                      Choose a Vercel AI Gateway team
   credits, balance           Show AI Gateway credit balances
-  usage                      Show provider usage and spend
+  usage [--period <today|7d|month>]  Show provider usage and spend
 
   status                     Show configuration and runtime information
   doctor                     Diagnose problems in the local installation
@@ -43,6 +44,41 @@ Commands:
   upgrade, update            Upgrade gx on the selected release channel
   completion <shell>         Generate bash, zsh, or fish completions
   help                       Show this guide`
+
+const loginUsage = "gx login [vercel|google|codex|grok] [--api-key]"
+const logoutUsage = "gx logout [vercel|google|codex|grok] [--disconnect]"
+
+const loginGuide = `gx login
+
+Choose a provider to sign in to. In scripts, the default is Vercel.
+
+Usage:
+  ` + loginUsage + `
+
+Providers:
+  vercel  Vercel AI Gateway
+  google  Google AI Ultra plan or Gemini API key
+  codex   ChatGPT subscription
+  grok    Grok subscription
+
+Options:
+  --api-key  Paste an AI Gateway or Gemini API key`
+
+const logoutGuide = `gx logout
+
+Sign out of a provider on this device. The default is Vercel.
+
+Usage:
+  ` + logoutUsage + `
+
+Providers:
+  vercel  Vercel AI Gateway
+  google  Google AI Ultra plan or Gemini API key
+  codex   ChatGPT subscription
+  grok    Grok subscription
+
+Options:
+  --disconnect  Also disconnect your Google Account from gx`
 
 const sessionUsage = "gx session <last|id|id/agent>|--id <id> [--tail <1-1000>] [--json] | session resume [last|<id>|<folder>] | session fork <last|id>|--id <id> [--json] | session recover <id>|--id <id> [--json]"
 
