@@ -223,6 +223,9 @@ func (p *sessionPicker) filter(query string) {
 	}
 }
 func (p *sessionPicker) prefix() string {
+	if p.label == welcomeLabel {
+		return welcomeLabel
+	}
 	if p.forkQuestion > 0 {
 		label := "subagents"
 		if p.forkQuestion == 1 {
@@ -248,6 +251,10 @@ func (p *sessionPicker) prefix() string {
 }
 func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	var selected composer
+	if p.label == welcomeLabel {
+		t.drawComposer(prefix, &selected, p)
+		return
+	}
 	if (p.label == "Skills" || p.label == "Model") && t.raw {
 		t.drawComposer(prefix, p.searchEditor(), p)
 		return

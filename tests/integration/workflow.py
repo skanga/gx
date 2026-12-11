@@ -17365,3 +17365,42 @@ t.expect(b"openai/picker-c")
 os.write(t.fd,b"\r")
 t.expect(b"Model: openai/picker-c")
 t.close(terminate=True)
+
+# A different provider's key cannot satisfy the selected connection. Escape
+# dismisses setup for this launch, and reopening the terminal offers it again.
+welcome_state = tmp / "credential-welcome"
+welcome_state.mkdir()
+welcome_settings = {
+    "provider": "local",
+    "providers": {"local": {"protocol": "openai-chat-completions", "base_url": "https://unused.invalid",
+                            "auth": {"type": "bearer", "env": "GX_WELCOME_KEY"}}},
+}
+welcome_env = dict(GX_HOME=str(welcome_state), GX_PROVIDER="local", GX_WELCOME_KEY="",
+                   GX_TEST_SKIP_ONBOARDING="0", AI_GATEWAY_API_KEY="other-provider-key")
+for google in (False, True):
+    welcome_settings["experimental"] = {"google": google}
+    (welcome_state / "settings.json").write_text(json.dumps(welcome_settings))
+    t = Terminal(extra_env=welcome_env, first_output=b"Welcome to gx")
+    t.expect(b"Sign in with Vercel")
+    if google:
+        t.expect(b"Sign in with Google (AI Ultra)")
+        t.expect(b"Gemini API key")
+    t.expect(b"Sign in with Codex")
+    t.expect(b"Sign in with Grok")
+    t.expect(b"Add an API key")
+    t.expect(b"esc to set up later")
+    if google:
+        os.write(t.fd, b"\x1b[B" * 5 + b"\r")
+        t.expect(b"Gateway API key (hidden)> ")
+        os.write(t.fd, b"fixture-secret")
+        t.expect("•".encode())
+        os.write(t.fd, b"\x1b")
+    else:
+        assert b"Gemini API key" not in t.output
+        os.write(t.fd, b"\x1b")
+    t.expect(b"gx> ")
+    t.close()
+    assert b"fixture-secret" not in t.output
+t = Terminal(extra_env=dict(welcome_env, GX_WELCOME_KEY="fixture-local"))
+t.close()
+assert b"Welcome to gx" not in t.output

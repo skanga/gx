@@ -23,7 +23,10 @@ var modName = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,63}$")
 var modToken = regexp.MustCompile("^[0-9a-f]{16}$")
 var modVersion = regexp.MustCompile("^[A-Za-z0-9.+-]{1,64}$")
 
-func ModsEnabled(storage string) bool {
+func ModsEnabled(storage string) bool { return ProfileExperimentEnabled(storage, "mods") }
+
+// ProfileExperimentEnabled reads a profile-wide experiment such as mods or google.
+func ProfileExperimentEnabled(storage, name string) bool {
 	data, err := SettingsJSON(storage)
 	if err != nil {
 		return false
@@ -37,7 +40,7 @@ func ModsEnabled(storage string) bool {
 	if json.Unmarshal(root["experimental"], &experiments) != nil {
 		return false
 	}
-	return string(experiments["mods"]) == "true"
+	return string(experiments[name]) == "true"
 }
 
 // The store counts disabled and broken entries toward the 32 distinct names.

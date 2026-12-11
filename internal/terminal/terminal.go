@@ -633,7 +633,9 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 	rows := c.files.rows(width-1, height-1, palette)
 	if (isDraft || picker != nil) && len(rows) == 0 && height > 1 {
 		menuHeight := min(8, max(1, height-10-max(0, len(c.rows)-1)))
-		if picker != nil && picker.label == "Model" {
+		if picker != nil && picker.label == welcomeLabel {
+			rows = picker.welcomeRows(width-1, height-1, palette)
+		} else if picker != nil && picker.label == "Model" {
 			rows = picker.modelRows(width-1, min(24, height-1), palette)
 		} else if picker != nil && picker.label == "Resume" {
 			picker.resumePageSize = resumePageLimit(height)
@@ -2146,8 +2148,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var workspacePicker *workspaceMenu
 	var picker *sessionPicker
 	resumeCatalog := resumeCatalogLoader{async: t.raw}
+	client, _ := t.Agent.Provider.(*provider.Client)
 	if t.PickSession {
 		picker = t.openResumePicker(false, &resumeCatalog)
+	} else {
+		picker = t.credentialPicker(client)
 	}
 	startupPicker := picker
 	waitingStartup := t.PickSession && t.instance != nil
@@ -2194,7 +2199,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	catalogCommand := ""
 	var catalogResult *[]provider.CatalogModel
 	var preset map[string]any
-	client, _ := t.Agent.Provider.(*provider.Client)
 	supportsCatalogEffort := func() bool {
 		return client != nil && (client.Protocol == "codex" || client.Protocol == "gateway" || client.Protocol == "grok" || client.Connection != nil)
 	}
@@ -2449,6 +2453,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	interrupt := func() bool {
 		workspacePicker = nil
 		t.hide()
+		if picker != nil && picker.label == welcomeLabel {
+			picker, prefix = nil, "gx> "
+			t.draw(prefix, &input)
+			return false
+		}
 		if shortcutModel {
 			shortcutModel = false
 			picker = nil
@@ -5295,6 +5304,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 					prefix = picker.prefix()
 					t.drawPicker(picker, prefix)
+					continue
+				}
+				if picker.label == welcomeLabel {
+					id := picker.items[picker.selected].id
+					picker, prefix = nil, "gx> "
+					switch id {
+					case "gateway":
+						startSwitch("gateway", true, "fx_login")
+					case "gateway-key":
+						startSwitch("gateway", true, "stored_key")
+					case "gemini-key":
+						startSwitch("google", true, profile.GeminiAPIKey)
+					default:
+						startSwitch(id, true, "")
+					}
 					continue
 				}
 				if picker.label == "Skills" {
