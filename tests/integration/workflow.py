@@ -3516,6 +3516,11 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         t.close(finished=True)
     if protocol == "chat":
         t = Terminal(pick=True, first_output=b"Resume [1/1]> ")
+        # Correct a typo before reopening the interrupted repair from its title.
+        os.write(t.fd, b"fZailing test")
+        t.expect(b"Resume [0/0]> fZailing test")
+        os.write(t.fd, b"\x1b[H\x1b[C\x1b[3~")
+        t.expect(b"Resume [1/1]> failing test")
         t.send(b"")
         t.expect(b"Resumed " + initial_id.encode())
         t.expect(b"gx> ")
