@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -358,7 +359,6 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 	var checkpoints, replyRevision int
 	var step, running InspectStep
 	var messages []model.Message
-	seenCalls := make(map[string]bool)
 	var runtimeText string
 	var cancelledCommand string
 	var cancelledWait fxCallNote
@@ -415,12 +415,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				return ErrInvalidSessionFormat
 			}
 			state.keepRecoveredOutputs(state.Operations[turnOps:])
-			for _, op := range state.Operations[turnOps:] {
-				delete(seenCalls, op.Call.ID)
-			}
-			for _, c := range step.Calls {
-				delete(seenCalls, c.ID)
-			}
+			running = InspectStep{}
 			state.Operations = state.Operations[:turnOps]
 			prompt, reply, messages, pendingReplay = nil, nil, nil, nil
 			step = InspectStep{}
@@ -463,7 +458,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			if err := json.Unmarshal(data, &state.TurnCrashes); err != nil {
 				return err
 			}
-			resumeFXTurn(state, prompt, reply, messages, step, running, seenCalls, kind == "fx_resume_turn")
+			resumeFXTurn(state, prompt, reply, messages, step, running, kind == "fx_resume_turn")
 			state.TurnYielded = kind == "fx_resume_yielded"
 			prompt, reply, messages = nil, nil, nil
 			step = InspectStep{}
@@ -660,10 +655,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				return ErrInvalidSessionFormat
 			}
 			id := step.Calls[len(step.Calls)-1].ID
-			if seenCalls[id] {
-				return ErrInvalidSessionFormat
-			}
-			seenCalls[id] = true
+			running.Calls = slices.DeleteFunc(running.Calls, func(c InspectCall) bool { return c.ID == id })
 		case "tool_result", "legacy_recovery_result", "legacy_archived_result":
 			if !step.addLegacyResult(data) {
 				return ErrInvalidSessionFormat
@@ -822,7 +814,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				prompt.FileEvidence = &end.Files
 			}
 			if stopped {
-				messages = appendFXRunningMessages(state, messages, running, seenCalls)
+				messages = appendFXRunningMessages(state, messages, running)
 			}
 			var summary *model.TurnSummary
 			if v := end.Summary; v != nil {
@@ -872,5 +864,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 		state.Interrupted = true
 		state.sealFinishedTurns()
 	}
+	indexImportedCalls(state)
+
 	return nil
 }

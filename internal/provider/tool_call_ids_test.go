@@ -109,3 +109,31 @@ func TestToolIDProjectionConflictingProvenance(t *testing.T) {
 		}
 	}
 }
+
+func TestImportedRepeatedIDInProviderRequests(t *testing.T) {
+	history := []model.Message{
+		{Role: "user", Content: "run checks"},
+		{Role: "assistant", Calls: []model.Call{{ID: "same", Name: "read", Arguments: "{}"}}},
+		{Role: "tool", ToolCallID: "same", Content: "first result"},
+		{Role: "assistant", Calls: []model.Call{{ID: "gx_call_1", ImportedID: "same", Name: "read", Arguments: "{}"}}},
+		{Role: "tool", ToolCallID: "gx_call_1", Content: "second result"},
+	}
+	for _, protocol := range []string{"chat", "codex", "gateway"} {
+		client := Client{Protocol: protocol}
+		body, err := client.buildRequest("m", "binding", "", history, nil, nil)
+		if err != nil {
+			t.Fatal(protocol, err)
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire := string(raw)
+		if strings.Count(wire, `"same"`) != 4 || strings.Contains(wire, "gx_call_1") || !strings.Contains(wire, "first result") || !strings.Contains(wire, "second result") {
+			t.Fatalf("%s: %s", protocol, wire)
+		}
+	}
+	if history[3].Calls[0].ID != "gx_call_1" || history[4].ToolCallID != "gx_call_1" {
+		t.Fatal("changed source history")
+	}
+}

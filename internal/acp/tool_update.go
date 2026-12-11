@@ -9,7 +9,7 @@ import (
 )
 
 func toolUpdate(c model.Call, status, result string) object {
-	data := object{"sessionUpdate": "tool_call_update", "toolCallId": c.ID, "status": "failed"}
+	data := object{"sessionUpdate": "tool_call_update", "toolCallId": c.TranscriptID(), "status": "failed"}
 	hostedSearch := c.Name == "web_search" && c.HostedName != ""
 	if hostedSearch {
 		if status == "started" {

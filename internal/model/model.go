@@ -380,6 +380,7 @@ func (m Message) Clone() Message {
 
 type Call struct {
 	ID, Name, Arguments string
+	ImportedID          string `json:",omitempty"` // Original fx ID when multiple steps used it.
 	MCPServer           string `json:",omitempty"` // Display identity from the catalog at execution time.
 	MCPTool             string `json:",omitempty"`
 	MCPTitle            string `json:",omitempty"`
@@ -390,6 +391,15 @@ type Call struct {
 	HostedName          string `json:"-"`
 	ArgumentError       string `json:",omitempty"`
 }
+
+// TranscriptID is the identifier visible in the source conversation.
+func (c Call) TranscriptID() string {
+	if c.ImportedID != "" {
+		return c.ImportedID
+	}
+	return c.ID
+}
+
 type Tool struct {
 	GatewayID         string `json:",omitempty"`
 	Name, Description string

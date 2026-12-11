@@ -20,7 +20,7 @@ func TestFXRunningMarkerAtInterruption(t *testing.T) {
 	step := InspectStep{Calls: []InspectCall{recorded}}
 	running := InspectStep{Calls: []InspectCall{recorded, pending}}
 	var state snapshot
-	resumeFXTurn(&state, &model.Message{Role: "user"}, nil, nil, step, running, map[string]bool{recorded.ID: true}, true)
+	resumeFXTurn(&state, &model.Message{Role: "user"}, nil, nil, step, running, true)
 	if len(state.Operations) != 2 {
 		t.Fatalf("expected one receipt per call, got %d", len(state.Operations))
 	}

@@ -277,9 +277,7 @@ func (c *Client) buildRequestWithIDs(name, endpointHash, effort string, history 
 	if conn := c.replayConnection(); conn != nil {
 		history = conn.projectFXConnection(history, endpointHash)
 	}
-	if c.Protocol != "gateway" {
-		history = projectRepeatedCalls(history)
-	}
+	history = projectRepeatedCalls(history, c.Protocol == "gateway")
 	if c.responses() {
 		if err := c.validateResponsesReplay(history, name, endpointHash); err != nil {
 			return nil, err

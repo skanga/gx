@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -136,5 +137,59 @@ func TestFXInterruptedAfterStandaloneReplies(t *testing.T) {
 	first, second := state.Messages[1], state.Messages[2]
 	if !first.StandaloneResponse || first.Content != "first" || !second.StandaloneResponse || second.Content != "second" || second.InterruptedReply != "third, unfinished" {
 		t.Fatalf("imported assistant steps: %+v", state.Messages[1:])
+	}
+}
+
+func TestFXRepeatedToolIDs(t *testing.T) {
+	var state snapshot
+	var s Session
+	err := s.replayLegacyTurns(&state, fxArtifacts{}, restoreFXImages, func(emit legacyEventSink) error {
+		send := func(kind, data string) error { return emit(1, kind, json.RawMessage(data)) }
+		for _, step := range []struct{ id, body string }{{"same", "first"}, {"same", "second"}, {"gx_call_1", "third"}} {
+			if err := send("user", `{"text":"test"}`); err != nil {
+				return err
+			}
+			call := fmt.Sprintf(`{"call_id":%q,"tool_name":"shell","arguments_json":"{}"}`, step.id)
+			for _, kind := range []string{"tool_running", "tool_call"} {
+				if err := send(kind, call); err != nil {
+					return err
+				}
+			}
+			result := fmt.Sprintf(`{"call_id":%q,"tool_name":"shell","status":"success","artifact_ref":%q,"completeness":"complete","stored_bytes":%d,"Body":%q}`, step.id, ResultHandle(step.body), len(step.body), step.body)
+			if err := send("legacy_recovery_result", result); err != nil {
+				return err
+			}
+			if err := send("turn_completed", "{}"); err != nil {
+				return err
+			}
+		}
+		if err := send("user", `{"text":"interrupted"}`); err != nil {
+			return err
+		}
+		if err := send("tool_running", `{"call_id":"same","tool_name":"shell","arguments_json":"{}"}`); err != nil {
+			return err
+		}
+		return send("fx_resume_turn", "1")
+	})
+	requireOK(t, err)
+	if len(state.Operations) != 4 {
+		t.Fatal(state.Operations)
+	}
+	for i, id := range []string{"same", "gx_call_2", "gx_call_1", "gx_call_3"} {
+		op := state.Operations[i]
+		m := state.Messages[i*4+1]
+		receipt := state.Messages[i*4+2]
+		if op.Call.ID != id || m.Calls[0].ID != id || receipt.ToolCallID != id || receipt.Content != op.Result {
+			t.Fatalf("step %d: %v %v %v", i, op.Call, m, receipt)
+		}
+		if (i == 1 || i == 3) && op.Call.TranscriptID() != "same" {
+			t.Fatal(op.Call)
+		}
+	}
+	if n, _ := state.verifiedTurns(); n != 3 {
+		t.Fatalf("%d verified turns", n)
+	}
+	if state.Operations[3].Status != "uncertain" {
+		t.Fatal(state.Operations[3])
 	}
 }

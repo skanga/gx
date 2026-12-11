@@ -149,12 +149,16 @@ func (c *Client) toolCallAliases(history []model.Message, name, binding string) 
 }
 
 // Reuse the provider's ID on the wire while retaining unique ledger IDs on disk.
-func projectRepeatedCalls(history []model.Message) []model.Message {
+func projectRepeatedCalls(history []model.Message, gateway bool) []model.Message {
 	var repeats map[string]string
 	for i, m := range history {
 		cloned := false
 		for j, call := range m.Calls {
-			if call.GatewayRepeatOf == "" || call.ID == call.GatewayRepeatOf {
+			original := call.ImportedID
+			if original == "" && !gateway {
+				original = call.GatewayRepeatOf
+			}
+			if original == "" || call.ID == original {
 				continue
 			}
 			if repeats == nil {
@@ -165,10 +169,10 @@ func projectRepeatedCalls(history []model.Message) []model.Message {
 				cloned = true
 				history[i] = m.Clone()
 			}
-			repeats[call.ID] = call.GatewayRepeatOf
-			history[i].Calls[j].ID = call.GatewayRepeatOf
+			repeats[call.ID] = original
+			history[i].Calls[j].ID = original
 			if chat := history[i].Chat; chat != nil && len(chat.CallIDs) == len(m.Calls) && chat.CallIDs[j] == call.ID {
-				chat.CallIDs[j] = call.GatewayRepeatOf
+				chat.CallIDs[j] = original
 			}
 		}
 		if id := repeats[m.ToolCallID]; m.Role == "tool" && id != "" {

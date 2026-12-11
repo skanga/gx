@@ -355,7 +355,7 @@ func (step *InspectStep) recoveredGatewayResults(m model.Message) {
 	index := map[string]int{}
 	for _, call := range messages[0].Calls {
 		index[call.ID] = len(step.Calls)
-		step.Calls = append(step.Calls, InspectCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
+		step.Calls = append(step.Calls, InspectCall{ID: call.TranscriptID(), Name: call.Name, Arguments: call.Arguments})
 	}
 	for _, result := range messages[1:] {
 		i, ok := index[result.ToolCallID]
@@ -453,7 +453,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				if turn.InterruptedTools == nil {
 					turn.InterruptedTools = &InterruptedTools{Completed: []string{}}
 				}
-				turn.Call = &InspectCall{ID: c.ID, Name: c.Name, Arguments: c.Arguments}
+				turn.Call = &InspectCall{ID: c.TranscriptID(), Name: c.Name, Arguments: c.Arguments}
 				if op := operations[c.ID]; op.Legacy != nil {
 					if string(op.Legacy.ProviderResult) != "null" {
 						turn.Call.ProviderResult = op.Legacy.ProviderResult
@@ -484,7 +484,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				step.Assistant = &m.Content
 			}
 			for _, call := range m.Calls {
-				step.Calls = append(step.Calls, InspectCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
+				step.Calls = append(step.Calls, InspectCall{ID: call.TranscriptID(), Name: call.Name, Arguments: call.Arguments})
 				if op, ok := operations[call.ID]; ok && op.Status != "started" {
 					if op.Legacy != nil {
 						turn.Execution.Files = append(turn.Execution.Files, op.Legacy.Files...)

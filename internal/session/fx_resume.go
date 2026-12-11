@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"time"
 
 	"gx/internal/filelock"
@@ -356,7 +357,7 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 // resumeFXTurn restores a crashed request as one open native turn. A tool may
 // have made changes before its result reached disk, so supply its outcome to
 // the provider and leave the decision to run it again to the resumed request.
-func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []model.Message, step, running InspectStep, seenCalls map[string]bool, crashed bool) {
+func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []model.Message, step, running InspectStep, crashed bool) {
 	if len(step.Results) == 0 && len(step.Calls) > 0 {
 		if reply == nil {
 			reply = &model.Message{Role: "assistant"}
@@ -390,7 +391,10 @@ func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []mode
 			messages = appendResultFeedback(messages, r.ID, r.Feedback, r.Created)
 		}
 	}
-	messages = appendFXRunningMessages(state, messages, running, seenCalls)
+	for _, c := range step.Calls {
+		running.Calls = slices.DeleteFunc(running.Calls, func(marker InspectCall) bool { return marker.ID == c.ID })
+	}
+	messages = appendFXRunningMessages(state, messages, running)
 	state.Messages = append(state.Messages, *prompt)
 	state.Messages = append(state.Messages, messages...)
 	state.Interrupted = false
@@ -398,22 +402,18 @@ func resumeFXTurn(state *snapshot, prompt, reply *model.Message, messages []mode
 	state.TurnRunning = crashed
 }
 
-func appendFXRunningMessages(state *snapshot, messages []model.Message, running InspectStep, seenCalls map[string]bool) []model.Message {
+func appendFXRunningMessages(state *snapshot, messages []model.Message, running InspectStep) []model.Message {
 	batch := model.Message{Role: "assistant"}
 	if running.Assistant != nil {
 		batch.Content = *running.Assistant
 	}
 	for _, c := range running.Calls {
-		if !seenCalls[c.ID] {
-			batch.Calls = append(batch.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
-		}
+		batch.Calls = append(batch.Calls, model.Call{ID: c.ID, Name: c.Name, Arguments: c.Arguments})
 	}
 	if len(batch.Calls) > 0 {
 		messages = append(messages, batch)
 		for _, c := range running.Calls {
-			if !seenCalls[c.ID] {
-				messages = appendFXUncertainResult(state, messages, c, true)
-			}
+			messages = appendFXUncertainResult(state, messages, c, true)
 		}
 	}
 	return messages
