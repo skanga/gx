@@ -93,6 +93,11 @@ var legacyExponent = regexp.MustCompile(`^[+-]?[0-9](?:_?[0-9])*$`)
 // The v4 reader in fx accepts quoted numbers and coerces whole-valued
 // floats using binary128 precision. Keep plain integer dates exact.
 func legacyTimestamp(raw json.RawMessage) (int64, error) {
+	n, err := legacyInteger(raw, false)
+	return int64(n), err
+}
+
+func legacyInteger(raw json.RawMessage, unsignedValue bool) (uint64, error) {
 	text := string(raw)
 	if len(raw) > 0 && raw[0] == '"' {
 		if err := json.Unmarshal(raw, &text); err != nil {
@@ -104,11 +109,19 @@ func legacyTimestamp(raw json.RawMessage) (int64, error) {
 		if strings.HasPrefix(digits, "_") || strings.HasSuffix(digits, "_") {
 			return 0, errInvalidLegacyMetadata
 		}
-		n, err := strconv.ParseInt(strings.ReplaceAll(text, "_", ""), 10, 64)
+		text = strings.ReplaceAll(text, "_", "")
+		if unsignedValue {
+			n, err := strconv.ParseUint(strings.TrimPrefix(text, "+"), 10, 64)
+			if err != nil {
+				return 0, errInvalidLegacyMetadata
+			}
+			return n, nil
+		}
+		n, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
 			return 0, errInvalidLegacyMetadata
 		}
-		return n, nil
+		return uint64(n), nil
 	}
 	unsigned := strings.TrimLeft(text, "+-")
 	marker := "eE"
@@ -143,11 +156,21 @@ func legacyTimestamp(raw json.RawMessage) (int64, error) {
 	if f.MantExp(nil) < -16494 || f.MantExp(nil) == -16494 && f.MinPrec() == 1 {
 		return 0, nil
 	}
+	if unsignedValue {
+		if !f.IsInt() {
+			return 0, errInvalidLegacyMetadata
+		}
+		n, accuracy := f.Uint64()
+		if accuracy != big.Exact {
+			return 0, errInvalidLegacyMetadata
+		}
+		return n, nil
+	}
 	n, accuracy := f.Int64()
 	if accuracy != big.Exact {
 		return 0, errInvalidLegacyMetadata
 	}
-	return n, nil
+	return uint64(n), nil
 }
 
 func readLegacyHeader(dir, id string) (legacyHeader, error) {

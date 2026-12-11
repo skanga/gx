@@ -124,3 +124,28 @@ func TestLegacyTurnFileEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyFrameEnvelope(t *testing.T) {
+	const user = `"event":{"user":{"text":"fix the test"}}`
+	for _, tc := range []struct{ fields, wantError string }{
+		{`"schema_version":"3","seq":"01","timestamp_ms":"4.0"`, ""},
+		{`"schema_version":3e0,"seq":1.0,"timestamp_ms":4`, ""},
+		{`"seq":1,"timestamp_ms":4`, ""},
+		{`"seq":"18446744073709551615.0","timestamp_ms":4`, "is out of order"},
+		{`"seq":18446744073709551616,"timestamp_ms":4`, "is not a valid event"},
+		{`"seq":1.25,"timestamp_ms":4`, "is not a valid event"},
+		{`"seq":1,"timestamp_ms":4,"extra":0`, "is not a valid event"},
+		{`"seq":1,"seq":1,"timestamp_ms":4`, "is not a valid event"},
+		{`"Seq":1,"timestamp_ms":4`, "is not a valid event"},
+		{`"seq":1,"timestamp_ms":4,"event":{}`, "is not a valid event"},
+	} {
+		frame, err := decodeLegacyFrame([]byte("{"+tc.fields+","+user+"}"), 1, true)
+		if tc.wantError != "" {
+			if err == nil || err.Error() != "events.jsonl line 1 "+tc.wantError {
+				t.Errorf("%s: %v", tc.fields, err)
+			}
+		} else if err != nil || frame.stamp != 4 || frame.kind != "user" {
+			t.Errorf("%s: %+v, %v", tc.fields, frame, err)
+		}
+	}
+}

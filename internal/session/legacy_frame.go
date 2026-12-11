@@ -3,7 +3,6 @@ package session
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -26,34 +25,49 @@ func decodeLegacyFrame(line []byte, number int, ordered bool) (legacyFrame, erro
 	fail := func(reason string) (legacyFrame, error) {
 		return legacyFrame{}, legacyFormatError(fmt.Sprintf("events.jsonl line %d %s", number, reason))
 	}
-	version := 3
-	wire := struct {
-		Version *int `json:"schema_version"`
-		Seq     uint64
-		Stamp   *int64 `json:"timestamp_ms"`
-		Event   map[string]json.RawMessage
-	}{Version: &version}
-	if err := json.Unmarshal(line, &wire); err != nil {
-		var syntax *json.SyntaxError
-		if errors.As(err, &syntax) {
-			return fail("is not valid JSON")
-		}
-		return fail("is not a valid event")
+	if !json.Valid(line) {
+		return fail("is not valid JSON")
 	}
-	if wire.Version == nil || version < 1 || version > 3 || wire.Stamp == nil || *wire.Stamp < 0 || wire.Seq == 0 {
-		return fail("is not a valid event")
-	}
-	if len(wire.Event) != 1 {
-		return fail("is not a valid event")
-	}
+	var version uint64 = 3
+	var seq uint64
 	var frame legacyFrame
-	frame.stamp = *wire.Stamp
-	for frame.kind, frame.data = range wire.Event {
-		// A conversation event has exactly one variant.
+	var hasStamp bool
+	seen := make(map[string]bool, 4)
+	for key, value := range jsonwire.ObjectFields(line) {
+		if seen[key] {
+			return fail("is not a valid event")
+		}
+		seen[key] = true
+		var err error
+		switch key {
+		case "schema_version":
+			version, err = legacyInteger(value, true)
+		case "seq":
+			seq, err = legacyInteger(value, true)
+		case "timestamp_ms":
+			frame.stamp, err = legacyTimestamp(value)
+			hasStamp = true
+		case "event":
+			for name, data := range jsonwire.ObjectFields(value) {
+				if frame.data != nil {
+					return fail("is not a valid event")
+				}
+				frame.kind, frame.data = name, data
+			}
+		default:
+			return fail("is not a valid event")
+		}
+		if err != nil {
+			return fail("is not a valid event")
+		}
 	}
+	if version < 1 || version > 3 || !hasStamp || frame.stamp < 0 || seq == 0 {
+		return fail("is not a valid event")
+	}
+
 	switch frame.kind {
 	case "assistant":
-		if !validLegacyAssistantFrame(frame.data, version) {
+		if !validLegacyAssistantFrame(frame.data, int(version)) {
 			return fail("is not a valid event")
 		}
 	case "user", "steering":
@@ -74,7 +88,7 @@ func decodeLegacyFrame(line []byte, number int, ordered bool) (legacyFrame, erro
 	default:
 		return fail("is not a valid event")
 	}
-	if ordered && wire.Seq != uint64(number) {
+	if ordered && seq != uint64(number) {
 		return fail("is out of order")
 	}
 	return frame, nil
