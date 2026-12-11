@@ -1,13 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gx/internal/profile"
+	"gx/internal/provider"
 )
 
 func TestProviderSelectionCLI(t *testing.T) {
@@ -99,5 +105,40 @@ func TestFreshProfileProvider(t *testing.T) {
 				t.Fatalf("provider = %q, %v", out, err)
 			}
 		})
+	}
+}
+
+func TestSubscriptionLoginActivatesOnlyVerifiedModel(t *testing.T) {
+	root := t.TempDir()
+	body := `{"models":[]}`
+	client := &provider.Client{Protocol: "codex", AuthPath: filepath.Join(root, "codex-auth.json"), HTTP: &http.Client{Transport: editorTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Fatal("missing subscription credential on catalog request")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+	})}}
+	if err := os.WriteFile(client.AuthPath, []byte(`{"access_token":"fixture","refresh_token":"refresh","account_id":"account","expires_at":"2099-01-01T00:00:00Z"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.SelectProvider(root, "chat", "chat:test", "before"); err != nil {
+		t.Fatal(err)
+	}
+	if err := selectSubscriptionLogin(context.Background(), root, client); err == nil {
+		t.Fatal("accepted an empty catalog")
+	}
+	if got, err := profile.SelectedProvider(root); err != nil || got != "chat" {
+		t.Fatalf("provider after failure = %q, %v", got, err)
+	}
+	for _, id := range []string{"first", "replacement"} {
+		body = fmt.Sprintf(`{"models":[{"slug":%q,"visibility":"list","supported_in_api":true},{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}]}`, id)
+		if err := selectSubscriptionLogin(context.Background(), root, client); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := profile.SelectedProvider(root); err != nil || got != "codex" {
+			t.Fatalf("provider = %q, %v", got, err)
+		}
+		if got, err := profile.Model(root, client.ConnectionID()); err != nil || got != id {
+			t.Fatalf("model = %q, want %q, error %v", got, id, err)
+		}
 	}
 }

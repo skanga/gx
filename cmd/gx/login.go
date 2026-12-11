@@ -130,7 +130,10 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 				}
 			}, terminal.NewLimitedPromptReader(os.Stdin, 4096))
 			if err == nil {
-				fmt.Println("Signed in to Grok.")
+				err = activate(ctx, "grok")
+			}
+			if err == nil {
+				fmt.Println("Signed in with Grok.")
 				_ = gateway.RetryGrokSignOuts(ctx)
 			}
 			return err

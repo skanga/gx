@@ -813,6 +813,9 @@ func run() error {
 	case verb == "login" || verb == "logout":
 		handled, err := gatewayLogin(command, func(ctx context.Context, protocol string) error {
 			client := newClient(protocol)
+			if protocol == "grok" {
+				return selectSubscriptionLogin(ctx, storage, client)
+			}
 			if protocol == "gateway" && client.Connection == nil {
 				return selectGatewayLogin(ctx, storage, client)
 			}
@@ -829,7 +832,16 @@ func run() error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		return client.Login(ctx, func(s string) { fmt.Fprintln(os.Stdout, s) })
+		// Activate the account just authenticated, even when chat has a custom endpoint.
+		client.BaseURL, client.APIKey = "", ""
+		if err := client.Login(ctx, func(s string) { fmt.Fprintln(os.Stdout, s) }); err != nil {
+			return err
+		}
+		if err := selectSubscriptionLogin(ctx, storage, client); err != nil {
+			return err
+		}
+		fmt.Println("Signed in with Codex.")
+		return nil
 	case verb == "":
 	default:
 		return fmt.Errorf("unknown command %q (use gx -h)", verb)

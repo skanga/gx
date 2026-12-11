@@ -186,7 +186,7 @@ func (client *Client) PrepareSelection(ctx context.Context, storage string, reus
 		return "", false, err
 	}
 	err = client.CheckSelectionAuth(ctx)
-	if errors.Is(err, ErrLoginRequired) {
+	if errors.Is(err, ErrLoginRequired) && present != nil {
 		err = client.Login(ctx, present)
 	}
 	if err != nil {

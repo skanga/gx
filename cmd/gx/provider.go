@@ -41,6 +41,15 @@ func selectProvider(ctx context.Context, storage string, client *provider.Client
 	return nil
 }
 
+// A newly signed-in account can have a different catalog even on the same provider.
+func selectSubscriptionLogin(ctx context.Context, storage string, client *provider.Client) error {
+	model, _, err := client.PrepareSelection(ctx, storage, false, nil)
+	if err != nil {
+		return err
+	}
+	return profile.SelectProvider(storage, client.Protocol, client.ConnectionID(), model)
+}
+
 func selectGatewayLogin(ctx context.Context, storage string, client *provider.Client) error {
 	model, err := client.PrepareGatewaySource(ctx, storage, "fx_login")
 	if err != nil {
