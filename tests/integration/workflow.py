@@ -11112,8 +11112,16 @@ def check_gateway_retry_trace():
     t.close(kill=True)
     saved, = set(state.glob("sessions/*/*.json")) - before
     other_replies.append([{"type":"text-delta","delta":"Evidence recovered."},finish("stop")])
-    t = Terminal(model="native-model",extra_env=env,flags=("--resume",saved.stem),first_output=b"Evidence recovered.")
+    reports=tmp/"recovered-search-trace"
+    reports.mkdir()
+    t = Terminal(model="native-model",extra_env=dict(env,TMPDIR=str(reports)),flags=("--resume",saved.stem),first_output=b"Evidence recovered.")
     t.expect(b"gx> ")
+    t.send(b"/trace")
+    t.expect(b"Review and redact it before sharing.")
+    report,=reports.glob("gx-trace-*.jsonl")
+    rows=[json.loads(line) for line in report.read_text().splitlines()]
+    assert [r for r in rows if r["type"]=="web_search_call"]==[{"type":"web_search_call","status":"ok"}]
+    assert next(r for r in rows if r["type"]=="tool_calls")["web_search_retained"]==1
     t.close()
     assert "exact provider-side result" in json.dumps(other_requests[-1])
     assert "confirmed tool result" in json.dumps(other_requests[-1][-1])

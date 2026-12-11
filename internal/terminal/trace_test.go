@@ -3,6 +3,7 @@ package terminal
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"strconv"
@@ -135,7 +136,7 @@ func traceRowsForTest(ops []session.Operation) ([]any, []any) {
 	for i, op := range ops {
 		records[i].Operation = op
 	}
-	return toolTraceRows(records, 0)
+	return toolTraceRows(session.TraceHistory{Operations: records})
 }
 
 func TestSavedTraceAttributesCallsAcrossAgents(t *testing.T) {
@@ -169,8 +170,7 @@ func TestSavedTraceAttributesCallsAcrossAgents(t *testing.T) {
 	}
 	check := func(s *session.Session) {
 		t.Helper()
-		ops, missing := s.TraceOperations()
-		path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, nil, nil, ops, missing)
+		path, err := writeTrace("test", nil, renderStats{}, agent.ReviewCounts{}, nil, nil, s.ToolTraceHistory())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -246,8 +246,47 @@ func TestUnsavedChildTraceAfterClose(t *testing.T) {
 	if err = parent.ArchiveChild("reviewer"); err != nil {
 		t.Fatal(err)
 	}
-	ops, missing := parent.TraceOperations()
+	history := parent.ToolTraceHistory()
+	ops, missing := history.Operations, history.UnavailableChildren
 	if missing != 0 || len(ops) != 1 || ops[0].SubagentSession != child.ID() {
 		t.Fatal(ops, missing)
+	}
+}
+
+func TestTraceHostedWebSearchStatusOnly(t *testing.T) {
+	s := session.NewEphemeral(t.TempDir())
+	defer s.Close()
+	var parts []json.RawMessage
+	for i := 0; i < 62; i++ {
+		parts = append(parts, json.RawMessage(fmt.Sprintf(`{"type":"tool-call","providerExecuted":true,"toolCallId":"old%d","toolName":"exa_search","input":{}}`, i)))
+	}
+	for _, p := range []string{
+		`{"type":"tool-call","providerExecuted":true,"toolCallId":"secret-one","toolName":"exa_search","input":{"query":"private query"}}`,
+		`{"type":"tool-call","providerExecuted":true,"toolCallId":"secret-two","toolName":"parallel_search","input":{}}`,
+		`{"type":"tool-call","providerExecuted":true,"toolCallId":"secret-three","toolName":"perplexity_search","input":{}}`,
+		`{"type":"tool-result","toolCallId":"secret-two","toolName":"parallel_search","output":{"type":"json","value":{"error":{"type":"tool_execution_failed"}}}}`,
+		`{"type":"tool-result","toolCallId":"secret-one","toolName":"exa_search","output":{"type":"json","value":{"results":["private result"]}}}`,
+	} {
+		parts = append(parts, json.RawMessage(p))
+	}
+	if err := s.Append(model.Message{Role: "assistant", Gateway: &model.GatewayReplay{Parts: parts}}); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := toolTraceRows(s.ToolTraceHistory())
+	summary := rows[0].(map[string]any)
+	if summary["retained"] != 0 || summary["web_search_retained"] != 64 || len(rows) != 65 {
+		t.Fatal(summary, len(rows))
+	}
+	for i, row := range rows[1:] {
+		want := "pending"
+		switch i {
+		case 61:
+			want = "ok"
+		case 62:
+			want = "err"
+		}
+		if got := row.(map[string]string); !maps.Equal(got, map[string]string{"type": "web_search_call", "status": want}) {
+			t.Fatal(i, got)
+		}
 	}
 }

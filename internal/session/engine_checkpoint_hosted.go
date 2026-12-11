@@ -34,10 +34,7 @@ func splitHostedCheckpoint(m model.Message) (model.Message, *checkpointStep, err
 			Index                      *int
 			ProviderExecuted           bool
 			Input, ProviderOptions     json.RawMessage
-			Output                     struct {
-				Type  string
-				Value json.RawMessage
-			}
+			Output                     model.GatewayResultOutput
 		}
 		if json.Unmarshal(raw, &p) != nil {
 			return m, nil, invalidCheckpoint
@@ -66,8 +63,7 @@ func splitHostedCheckpoint(m model.Message) (model.Message, *checkpointStep, err
 			value := string(p.Output.Value)
 			step.Calls[i].ProviderResult = &value
 			status := "success"
-			var kind struct{ Error struct{ Type string } }
-			if json.Unmarshal(p.Output.Value, &kind) == nil && kind.Error.Type == "tool_execution_failed" {
+			if p.Output.Failed() {
 				status = "failure"
 			}
 			step.Results = append(step.Results, checkpointResult{ID: p.ToolCallID, Name: p.ToolName, Status: status, Native: true, Output: &value, OutputBytes: len(value), StoredBytes: len(value), Feedback: []string{}})

@@ -150,7 +150,7 @@ func (t *Terminal) replayGatewayParts(parts []json.RawMessage, remaining string)
 			text.WriteString(p.Text)
 			remaining = strings.TrimPrefix(remaining, p.Text)
 		case "tool-call":
-			if p.ToolName != "exa_search" && p.ToolName != "parallel_search" && p.ToolName != "perplexity_search" {
+			if !model.IsProviderSearchAlias(p.ToolName) {
 				continue
 			}
 			calls[p.ToolCallID] = model.Call{ID: p.ToolCallID, Name: "web_search", HostedName: p.ToolName, Arguments: string(p.Input)}

@@ -7,13 +7,24 @@ import (
 
 // GatewayResult is the replay envelope for a provider-executed tool result.
 type GatewayResult struct {
-	Type       string `json:"type"`
-	ToolCallID string `json:"toolCallId"`
-	ToolName   string `json:"toolName"`
-	Output     struct {
-		Type  string          `json:"type"`
-		Value json.RawMessage `json:"value"`
-	} `json:"output"`
+	Type       string              `json:"type"`
+	ToolCallID string              `json:"toolCallId"`
+	ToolName   string              `json:"toolName"`
+	Output     GatewayResultOutput `json:"output"`
+}
+
+type GatewayResultOutput struct {
+	Type  string          `json:"type"`
+	Value json.RawMessage `json:"value"`
+}
+
+func (o GatewayResultOutput) Failed() bool {
+	var status struct{ Error struct{ Type string } }
+	return json.Unmarshal(o.Value, &status) == nil && status.Error.Type == "tool_execution_failed"
+}
+
+func IsProviderSearchAlias(name string) bool {
+	return name == "exa_search" || name == "parallel_search" || name == "perplexity_search"
 }
 
 // Strip storage indentation so the same output keeps its handle after a restart.
@@ -64,8 +75,7 @@ func (m Message) RecoveredGatewayMessages() []Message {
 			if !ok {
 				continue
 			}
-			var status struct{ Error struct{ Type string } }
-			failed := json.Unmarshal(result.Output.Value, &status) == nil && status.Error.Type == "tool_execution_failed"
+			failed := result.Output.Failed()
 			messages = append(messages, Message{Role: "tool", ToolCallID: result.ToolCallID, Content: output, ToolFailed: failed})
 		default:
 			replay.Parts = append(replay.Parts, raw)

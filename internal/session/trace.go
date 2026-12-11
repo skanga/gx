@@ -44,23 +44,27 @@ func branchForTrace(state snapshot) traceBranch {
 	return branch
 }
 
-func (s *Session) traceBranch() traceBranch {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Session) traceBranchLocked() traceBranch {
 	branch := branchForTrace(s.state)
 	branch.operations = s.cloneOperations()
 	branch.memory = maps.Clone(s.memoryChildren)
 	return branch
 }
 
-// TraceOperations reads saved children without acquiring their writer leases.
-// The second result counts child histories that could not be read.
-func (s *Session) TraceOperations() ([]TraceOperation, int) {
+type TraceHistory struct {
+	Operations          []TraceOperation
+	UnavailableChildren int
+	WebSearchStatuses   []string
+}
+
+// ToolTraceHistory reads saved children without acquiring their writer leases.
+func (s *Session) ToolTraceHistory() TraceHistory {
 	var ops []TraceOperation
 	serial, missing := 0, 0
 	var visit func(traceBranch, string, string, int, int)
 	visit = func(branch traceBranch, root, id string, number, depth int) {
 		for _, op := range branch.operations {
+			op.Call.ProviderExecuted = op.providerExecuted()
 			record := TraceOperation{Operation: op, SubagentID: number}
 			if number != 0 {
 				record.SubagentSession = id
@@ -83,7 +87,9 @@ func (s *Session) TraceOperations() ([]TraceOperation, int) {
 			serial++
 			var next traceBranch
 			if mem := branch.memory[child]; mem != nil {
-				next = mem.traceBranch()
+				mem.mu.Lock()
+				next = mem.traceBranchLocked()
+				mem.mu.Unlock()
 			} else if childRoot != "" {
 				state, err := readSnapshot(childRoot, branch.repo, child)
 				if err != nil {
@@ -102,8 +108,12 @@ func (s *Session) TraceOperations() ([]TraceOperation, int) {
 	if s.path != "" {
 		root = filepath.Dir(filepath.Dir(filepath.Dir(s.path)))
 	}
-	visit(s.traceBranch(), root, s.id, 0, 0)
+	s.mu.Lock()
+	branch := s.traceBranchLocked()
+	searches := traceProviderSearches(s.state)
+	s.mu.Unlock()
+	visit(branch, root, s.id, 0, 0)
 	// The fx windows follow completion order across parallel workers.
 	slices.SortStableFunc(ops, func(a, b TraceOperation) int { return cmp.Compare(a.FinishedAtMS, b.FinishedAtMS) })
-	return ops, missing
+	return TraceHistory{Operations: ops, UnavailableChildren: missing, WebSearchStatuses: searches}
 }

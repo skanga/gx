@@ -280,7 +280,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	var recovery model.ToolRecovery
 	observeTool := func(toolName string, hosted bool) {
 		switch {
-		case toolName == "exa_search" || toolName == "perplexity_search" || toolName == "parallel_search" || (hosted && toolName == "web_search"):
+		case model.IsProviderSearchAlias(toolName) || (hosted && toolName == "web_search"):
 			if recovery != model.ReconcileProviderTool {
 				recovery = model.RepeatProviderSearch
 			}

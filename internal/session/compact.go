@@ -288,8 +288,7 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 	hosted := make(map[string]model.Call)
 	for _, op := range s.state.Operations {
 		// Imported sessions may record who ran the tool only in the result ledger.
-		legacy := op.Legacy
-		if legacy != nil && (legacy.ResultMetadata != nil && legacy.ProviderNative || len(legacy.ProviderResult) > 0 && string(legacy.ProviderResult) != "null") {
+		if op.providerExecuted() {
 			hosted[op.Call.ID] = op.Call
 		}
 		if op.Status != "completed" && op.Status != "started" {

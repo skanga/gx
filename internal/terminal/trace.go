@@ -25,8 +25,7 @@ func (t *Terminal) saveTrace(ctx context.Context) {
 		if err == nil {
 			var path string
 			counts, recent, held := t.Agent.ReviewTraces()
-			operations, unavailable := t.Agent.Session.TraceOperations()
-			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held, operations, unavailable)
+			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held, t.Agent.Session.ToolTraceHistory())
 			if err == nil {
 				t.print(traceNotice(ctx, runtime.GOOS, path) + "\n")
 				return
@@ -48,7 +47,7 @@ func traceNotice(ctx context.Context, platform, path string) string {
 	return "Clipboard copy failed. " + saved
 }
 
-func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace, operations []session.TraceOperation, unavailable int) (string, error) {
+func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace, history session.TraceHistory) (string, error) {
 	now := time.Now().UTC()
 	events, dropped := mcp.SignInEvents()
 	latest := make(map[string]string)
@@ -58,7 +57,7 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 		}
 	}
 	network, problems := networkTraceRows()
-	toolCalls, toolProblems := toolTraceRows(operations, unavailable)
+	toolCalls, toolProblems := toolTraceRows(history)
 	problems = append(problems, toolProblems...)
 	for _, server := range servers {
 		if server.Issue == "" {
@@ -182,8 +181,9 @@ func traceOutcomeCounts() map[string]int {
 
 // fx keeps independent windows for calls and failures. Count older calls
 // without retaining their rows so the summary describes the entire session.
-func toolTraceRows(operations []session.TraceOperation, unavailable int) (rows, problems []any) {
+func toolTraceRows(history session.TraceHistory) (rows, problems []any) {
 	const recentLimit, failureLimit, problemLimit = 64, 32, 5
+	operations, unavailable := history.Operations, history.UnavailableChildren
 	var recent, failed []traceCall
 	window, lifetime := traceOutcomeCounts(), traceOutcomeCounts()
 	total := 0
@@ -245,7 +245,7 @@ func toolTraceRows(operations []session.TraceOperation, unavailable int) (rows, 
 		}
 	}
 	sessionTotals := map[string]any{"calls": total, "outcomes": lifetime}
-	summary := map[string]any{"type": "tool_calls", "retained": len(recent), "outcomes": window,
+	summary := map[string]any{"type": "tool_calls", "retained": len(recent), "web_search_retained": len(history.WebSearchStatuses), "outcomes": window,
 		"session": sessionTotals, "complete": total == len(recent),
 		"failed_retained": len(failed), "failed_complete": total-lifetime["succeeded"] == len(failed)}
 	if unavailable != 0 {
@@ -260,11 +260,14 @@ func toolTraceRows(operations []session.TraceOperation, unavailable int) (rows, 
 		sessionTotals["total_ms"] = totalMS
 	}
 	rows = append(rows, summary)
-	for _, group := range [][]traceCall{recent, failed} {
-		slices.Reverse(group)
-		for _, row := range group {
-			rows = append(rows, row)
-		}
+	for _, row := range slices.Backward(recent) {
+		rows = append(rows, row)
+	}
+	for _, status := range history.WebSearchStatuses {
+		rows = append(rows, map[string]string{"type": "web_search_call", "status": status})
+	}
+	for _, row := range slices.Backward(failed) {
+		rows = append(rows, row)
 	}
 	return rows, problems
 }
