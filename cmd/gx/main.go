@@ -682,6 +682,32 @@ func run() error {
 	if verb == "permissions" {
 		return showPermissions(slices.Contains(command, "--json"), *mode, storage, os.Stdout)
 	}
+	configured := make(map[string]*profile.ModProvider)
+	newClient := func(protocol string) *provider.Client {
+		client := &provider.Client{Routing: route, Protocol: protocol, Model: *modelName, BaseURL: *base}
+		if storage != "" {
+			client.AuthPath = filepath.Join(storage, "codex-auth.json")
+		}
+		if connection := configured[protocol]; connection != nil {
+			client.Connection = connection
+			client.BaseURL = connection.BaseURL
+			return client
+		}
+		if protocol == "codex" && *base != "" {
+			client.APIKey = os.Getenv("GX_API_KEY")
+		}
+		if protocol == "google" {
+			client.APIKey = os.Getenv("GEMINI_API_KEY")
+			client.BaseURL = ""
+		}
+		if protocol == "chat" {
+			client.APIKey = env("GX_API_KEY", os.Getenv("OPENAI_API_KEY"))
+		}
+		return client
+	}
+	if !isAsk && !launch.resume && (verb == "login" || verb == "logout") {
+		return loginCommand(command, storage, defaultProvider(*base), newClient)
+	}
 	var connections []profile.ModProvider
 	if storage != "" {
 		var notes []string
@@ -698,7 +724,6 @@ func run() error {
 		}
 	}
 	names := []string{"chat", "codex", "gateway"}
-	configured := make(map[string]*profile.ModProvider)
 	for i := range connections {
 		c := &connections[i]
 		if !slices.Contains(names, c.Name) {
@@ -751,28 +776,6 @@ func run() error {
 		return fmt.Errorf("unknown provider %q", *protocol)
 	}
 
-	newClient := func(protocol string) *provider.Client {
-		client := &provider.Client{Routing: route, Protocol: protocol, Model: *modelName, BaseURL: *base}
-		if storage != "" {
-			client.AuthPath = filepath.Join(storage, "codex-auth.json")
-		}
-		if connection := configured[protocol]; connection != nil {
-			client.Connection = connection
-			client.BaseURL = connection.BaseURL
-			return client
-		}
-		if protocol == "codex" && *base != "" {
-			client.APIKey = os.Getenv("GX_API_KEY")
-		}
-		if protocol == "google" {
-			client.APIKey = os.Getenv("GEMINI_API_KEY")
-			client.BaseURL = ""
-		}
-		if protocol == "chat" {
-			client.APIKey = env("GX_API_KEY", os.Getenv("OPENAI_API_KEY"))
-		}
-		return client
-	}
 	client := newClient(*protocol)
 	if verb == "teams" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
@@ -885,46 +888,6 @@ func run() error {
 	}
 	switch {
 	case launch.resume:
-	case verb == "login" || verb == "logout":
-		var notice string
-		activate := func(ctx context.Context, protocol string) error {
-			target := newClient(protocol)
-			if protocol == "codex" {
-				target.BaseURL, target.APIKey = "", ""
-			}
-			if protocol == "google" {
-				target.GoogleCredentialSource = profile.GoogleSubscription
-			}
-			var err error
-			notice, err = activateLogin(ctx, storage, defaultProvider(*base), target)
-			return err
-		}
-		handled, err := gatewayLogin(command, activate)
-		if handled || err != nil {
-			if err == nil && notice != "" {
-				fmt.Println(notice)
-			}
-			return err
-		}
-		client = newClient("codex")
-		if verb == "logout" {
-			result, err := client.Logout()
-			reportSubscriptionLogout("Codex", result, err)
-			return err
-		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer stop()
-		if err := client.Login(ctx, func(s string) { fmt.Fprintln(os.Stdout, s) }); err != nil {
-			return err
-		}
-		if err := activate(ctx, "codex"); err != nil {
-			return err
-		}
-		fmt.Println("Signed in with Codex.")
-		if notice != "" {
-			fmt.Println(notice)
-		}
-		return nil
 	case verb == "":
 	default:
 		return fmt.Errorf("unknown command %q (use gx -h)", verb)

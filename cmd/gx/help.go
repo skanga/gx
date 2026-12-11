@@ -50,35 +50,38 @@ const logoutUsage = "gx logout [vercel|google|codex|grok] [--disconnect]"
 
 const loginGuide = `gx login
 
-Choose a provider to sign in to. In scripts, the default is Vercel.
+Sign in to Vercel or a selected provider
 
 Usage:
   ` + loginUsage + `
 
-Providers:
-  vercel  Vercel AI Gateway
-  google  Google AI Ultra plan or Gemini API key
+Commands:
+  vercel  Vercel AI Gateway (the default when gx can't ask in a terminal)
+  google  Sign in with Google (AI Ultra), or paste a Gemini API key with --api-key
   codex   ChatGPT subscription
   grok    Grok subscription
 
 Options:
-  --api-key  Paste an AI Gateway or Gemini API key`
+  --api-key  Paste an AI Gateway or Gemini API key instead of signing in through the browser`
 
 const logoutGuide = `gx logout
 
-Sign out of a provider on this device. The default is Vercel.
+Sign out of Vercel or a selected provider session
 
 Usage:
   ` + logoutUsage + `
 
-Providers:
-  vercel  Vercel AI Gateway
+Commands:
+  vercel  Vercel AI Gateway (the default)
   google  Google AI Ultra plan or Gemini API key
   codex   ChatGPT subscription
   grok    Grok subscription
 
 Options:
-  --disconnect  Also disconnect your Google Account from gx`
+  --disconnect  Also disconnect your Google Account from gx
+
+gx logout google signs out on this device. Add --disconnect to revoke gx access to your Google Account.
+You can delete local gx data separately.`
 
 const sessionUsage = "gx session <last|id|id/agent>|--id <id> [--tail <1-1000>] [--json] | session resume [last|<id>|<folder>] | session fork <last|id>|--id <id> [--json] | session recover <id>|--id <id> [--json]"
 

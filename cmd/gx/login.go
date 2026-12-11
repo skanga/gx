@@ -13,6 +13,8 @@ import (
 	"gx/internal/gateway"
 	"gx/internal/googleauth"
 	"gx/internal/mcp"
+	"gx/internal/profile"
+	"gx/internal/provider"
 	"gx/internal/terminal"
 )
 
@@ -58,6 +60,48 @@ func loginGoogle(ctx context.Context, activate func(context.Context, string) err
 	return err
 }
 
+func loginCommand(command []string, storage, fallback string, newClient func(string) *provider.Client) error {
+	var notice string
+	activate := func(ctx context.Context, protocol string) error {
+		target := newClient(protocol)
+		if protocol == "codex" {
+			target.BaseURL, target.APIKey = "", ""
+		}
+		if protocol == "google" {
+			target.GoogleCredentialSource = profile.GoogleSubscription
+		}
+		var err error
+		notice, err = activateLogin(ctx, storage, fallback, target)
+		return err
+	}
+	handled, err := gatewayLogin(command, activate)
+	if handled || err != nil {
+		if err == nil && notice != "" {
+			fmt.Println(notice)
+		}
+		return err
+	}
+	client := newClient("codex")
+	if command[0] == "logout" {
+		result, err := client.Logout()
+		reportSubscriptionLogout("Codex", result, err)
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := client.Login(ctx, func(s string) { fmt.Fprintln(os.Stdout, s) }); err != nil {
+		return err
+	}
+	if err := activate(ctx, "codex"); err != nil {
+		return err
+	}
+	fmt.Println("Signed in with Codex.")
+	if notice != "" {
+		fmt.Println(notice)
+	}
+	return nil
+}
+
 // Interactive login offers a picker. Scripts and bare logout default to Vercel.
 func gatewayLogin(command []string, activate func(context.Context, string) error) (bool, error) {
 	verb, args := command[0], command[1:]
@@ -67,11 +111,11 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 	}
 	options, err := parseCommandArgs(args, []string{option})
 	if err != nil {
-		return true, &usageError{err.Error() + "\nusage: " + usage}
+		return true, reportLoginUsage("gx " + verb + ": " + err.Error() + "\nusage: " + usage)
 	}
 	name := "vercel"
 	if len(options.words) > 1 {
-		return true, &usageError{"usage: " + usage}
+		return true, reportLoginUsage("usage: " + usage)
 	}
 	if len(options.words) == 1 {
 		name = strings.ToLower(options.words[0])
@@ -80,13 +124,13 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 			name = "vercel"
 		case "vercel", "google", "codex", "grok":
 		default:
-			return true, &usageError{"usage: " + usage}
+			return true, reportLoginUsage("usage: " + usage)
 		}
 	}
 	if verb == "login" {
 		if _, key := options.values["--api-key"]; key {
 			if name != "vercel" && name != "google" {
-				return true, &usageError{"--api-key works only with vercel or google"}
+				return true, reportLoginUsage("gx login: --api-key works only with vercel or google")
 			}
 			return true, pasteLoginKey(name)
 		}
@@ -107,7 +151,7 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 	}
 	if _, disconnect := options.values["--disconnect"]; disconnect {
 		if name != "google" {
-			return true, &usageError{"--disconnect works only with google"}
+			return true, reportLoginUsage("gx logout: --disconnect works only with google")
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -198,6 +242,11 @@ func gatewayLogin(command []string, activate func(context.Context, string) error
 		}
 	}
 	return true, err
+}
+
+func reportLoginUsage(message string) error {
+	fmt.Fprintln(os.Stderr, message)
+	return errors.Join(errReported, &usageError{message})
 }
 
 func reportSubscriptionLogout(name string, result gateway.LogoutResult, err error) {

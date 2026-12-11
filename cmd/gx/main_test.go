@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gx/internal/gateway"
 )
 
 // CLI fixtures discover skills and credentials under the user's home directory.
@@ -150,5 +152,49 @@ func TestGlobalLaunchOverrides(t *testing.T) {
 		if cmd.ProcessState.ExitCode() != tc.code || !strings.HasPrefix(string(out), tc.prefix) {
 			t.Errorf("%q: exit %d, output %q", tc.args, cmd.ProcessState.ExitCode(), out)
 		}
+	}
+}
+
+func TestAccountCommandsWithDamagedSettings(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(settings, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	auth := filepath.Join(dir, "codex-auth.json")
+	if err := os.WriteFile(auth, []byte(`{"access_token":"test-access","refresh_token":"test-refresh","account_id":"fixture"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args           []string
+		code           int
+		stdout, stderr string
+	}{
+		{[]string{"login", "invalid"}, 2, "", "usage: " + loginUsage + "\n"},
+		{[]string{"login", "--api-ke"}, 2, "", "gx login: unknown flag --api-ke (did you mean --api-key?)\nusage: " + loginUsage + "\n"},
+		{[]string{"login", "grok", "--api-key"}, 2, "", "gx login: --api-key works only with vercel or google\n"},
+		{[]string{"logout", "codex", "--disconnect"}, 2, "", "gx logout: --disconnect works only with google\n"},
+		{[]string{"logout", "--", "--disconnect"}, 2, "", "usage: " + logoutUsage + "\n"},
+		// The fixture transport rejects the remote revocation. Local logout still succeeds.
+		{[]string{"logout", "codex"}, 0, "Signed out of Codex.\n", "gx logout: local Codex session removed, but remote revocation could not be confirmed; gx will try again later\n"},
+	} {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, tc.args...)...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+dir, "GX_PROVIDER=missing-connection")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.code || string(out) != tc.stdout || stderr.String() != tc.stderr {
+			t.Fatalf("%v: %v stdout=%q stderr=%q", tc.args, err, out, stderr.String())
+		}
+	}
+	if _, err := os.Stat(auth); !os.IsNotExist(err) {
+		t.Fatalf("credential still present: %v", err)
+	}
+	pending, err := gateway.LoadPendingTokens(filepath.Join(dir, "chatgpt-revocations.json"))
+	if err != nil || len(pending) != 1 || pending[0].Token != "test-refresh" {
+		t.Fatalf("missing pending revocation: %v", err)
+	}
+	if data, err := os.ReadFile(settings); err != nil || string(data) != "{" {
+		t.Fatalf("settings changed: %q, %v", data, err)
 	}
 }
