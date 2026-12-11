@@ -156,7 +156,7 @@ func TestLiveCLITracksInteractiveOwner(t *testing.T) {
 	if _, err := io.WriteString(in, "/resume "+initial[0].ID+"\n"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor("Resumed " + initial[0].ID)
+	waitFor("* session resumed: Release checklist")
 	waitFor("gx> ")
 	got = rows(repo, false)
 	if len(got) != 1 || got[0].Title != "Release checklist" || got[0].ID != initial[0].ID {

@@ -112,12 +112,15 @@ export async function checkBrowserTerminal(wasm) {
       return new Promise(() => {});
     }});
     await next.interactive;
-    next.write('/resume ' + sessionId + '\r/theme fx\r/copy\rContinue the task\r');
+    const history = decoder.decode(saved['/profile/history.jsonl']).trimEnd().split('\n');
+    const lastPrompt = JSON.parse(history.at(-1)).text;
+    next.write('\x1b[A\x15/resume ' + sessionId + '\r/theme fx\r/copy\rContinue the task\r');
     await Promise.race([resumed, next.exited.then(() => { throw new Error('terminal exited before resumed reply'); })]);
     next.write('/feedback\r');
     await pendingLink;
-    if (!screen.includes('Resumed ' + sessionId) || copies.length !== 4 || copies[3] !== 'fixture answer' ||
-        !screen.includes('assistant> partial answer') || !screen.includes('[interrupted]') ||
+    if (screen.includes('Could not load prompt history') || !screen.includes('gx> ' + lastPrompt) ||
+        !screen.includes('* session resumed: hello') || copies.length !== 4 || copies[3] !== 'fixture answer' ||
+        !screen.includes('assistant> partial answer') || !screen.includes('Cancelled · What can gx do differently?') ||
         !resumedHistory.some(m => m.role === 'assistant' && JSON.stringify(m.content).includes('partial answer')) ||
         screen.includes('NO_COLOR is set')) {
       throw new Error('reopened terminal did not restore the reply with its own environment: ' + screen);

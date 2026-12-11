@@ -3066,6 +3066,7 @@ class Terminal:
         if extra_env:
             env.update(extra_env)
             env = {key: value for key, value in env.items() if value is not None}
+        self.profile = Path(env["GX_HOME"])
         ready, start = os.pipe()
         if controlling:
             self.pid, self.fd = pty.fork()
@@ -3145,6 +3146,12 @@ class Terminal:
 
     def send(self, line):
         os.write(self.fd, line + b"\r")
+
+    def expect_resumed(self, session_id):
+        record, = self.profile.glob(f"sessions/*/{session_id}.json")
+        snapshot = json.loads(record.read_bytes())
+        title = snapshot.get("Title") or snapshot["Summary"]["title"]
+        self.expect(("* session resumed: " + title).encode())
 
     def status(self, turns, saved):
         self.send(b"/status")
@@ -3522,7 +3529,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         os.write(t.fd, b"\x1b[H\x1b[C\x1b[3~")
         t.expect(b"Resume [1/1]> failing test")
         t.send(b"")
-        t.expect(b"Resumed " + initial_id.encode())
+        t.expect_resumed(initial_id)
         t.expect(b"gx> ")
     else:
         t = Terminal(True)
@@ -3647,7 +3654,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         picker.expect("chklst rls → Release checklist".encode())
         owner.close()
         picker.send(b"")
-        picker.expect(b"Resumed ")
+        picker.expect(b"* session resumed: Release checklist")
         picker.expect(b"Check the fork.")
         picker.expect(b"gx> ")
         picker.send(b"/resume")
@@ -3657,7 +3664,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         picker.send(b"/resume")
         picker.expect(b"Resume [1/1]> ")
         picker.send(b"")
-        picker.expect(b"Resumed " + source.stem.encode())
+        picker.expect_resumed(source.stem)
         picker.expect(b"gx> ")
         assert picker.status(3, True) == source.stem
         picker.close(resume_id=source.stem)
@@ -3748,7 +3755,7 @@ def check_long_resume():
             if source == "picker":
                 resumed = Terminal(pick=True, extra_env=env, first_output=b"Resume [1/1]> ")
                 resumed.send(b"")
-                resumed.expect(b"Resumed " + record.stem.encode())
+                resumed.expect_resumed(record.stem)
             else:
                 flags = ("--resume", record.stem) + ((prompt,) if source in ("launch", "storm") else ())
                 resumed = Terminal(flags=flags, extra_env=env, first_output=b"/help for commands")
@@ -5923,7 +5930,7 @@ for transition in ("/clear", "/new", "/reset"):
     assert json.loads(requests[1]["messages"][-1]["content"])["state"] == "running"
     assert "unknown shell session" in requests[2]["messages"][-1]["content"]
     t.send(("/resume " + owner).encode())
-    t.expect(b"Resumed " + owner.encode())
+    t.expect_resumed(owner)
     t.expect(b"gx> ")
     requests.clear()
     steps = [("shell", {"action": "stop", "session_id": job}) for job in (terminal, captured)]
@@ -7143,7 +7150,7 @@ if sys.platform.startswith("linux") or sys.platform == "darwin":
         os.write(t.fd, b"\x1b[114;9u")
         t.expect(b"All workspaces. Tab for current workspace")
         t.send("pre 🇺🇸".encode())
-        t.expect(b"Resumed " + selection_session.encode())
+        t.expect_resumed(selection_session)
         t.expect("pre 🇺🇸 !e\u0301".encode())
     finally:
         t.close(terminate=True)
@@ -9240,7 +9247,7 @@ assert requests[0]["messages"][0]["content"].startswith("PROJECT_FINDER")
 requests.clear()
 t = Terminal(flags=("--profile", "main", "-r"), first_output=b"Resume [", extra_env=agent_env)
 t.send(b"")
-t.expect(b"Resumed ")
+t.expect(b"* session resumed: ")
 t.expect(b"gx> ")
 t.send(b"Check the profile after choosing a session.")
 t.expect(b"Session continued.")
@@ -9892,7 +9899,7 @@ def crash_during_workspace_capture(fresh_prompt):
         t.send(b"/resume")
         t.expect(b"Resume [1/1]> ")
         t.send(b"")
-        t.expect(b"Resumed " + sid.encode())
+        t.expect_resumed(sid)
         t.expect(b"Session continued.")
         t.expect(b"gx> ")
         assert t.status(1, True) == sid
@@ -10014,7 +10021,7 @@ t.expect(b"Session continued.")
 t.expect(b"gx> ")
 assert requests[-1]["reasoning_effort"] == "high"
 t.send(("/resume " + launch_session).encode())
-t.expect(b"Resumed " + launch_session.encode())
+t.expect_resumed(launch_session)
 t.expect(b"gx> ")
 t.send(b"Check the resumed effort in this process.")
 t.expect(b"Session continued.")
@@ -11023,7 +11030,7 @@ assert json.loads(record.read_bytes())["sessions"] == [first, second]
 # record for a later startup. A missing sibling is omitted on that startup.
 solo = Terminal(extra_env=group_env)
 solo.send(("/resume " + first).encode())
-solo.expect(b"Resumed " + first.encode())
+solo.expect_resumed(first)
 solo.expect(b"gx> ")
 assert solo.status(1, True) == first and b"gx 1/2" not in solo.output
 solo.close(resume_id=first)
@@ -11171,7 +11178,7 @@ for protocol in ("chat", "codex", "local"):
     for run_model, expected in [("", "original-default"), ("run-pick", "run-pick")]:
         host = Terminal(flags=("--profile", "reader"), model=run_model, extra_env=model_env)
         host.send(("/resume " + sid).encode())
-        host.expect(b"Resumed " + sid.encode())
+        host.expect_resumed(sid)
         host.expect(b"gx> ")
         exchange(host, "Read with the resumed session model.")
         assert requests[-1]["model"] == expected, requests[-1]["model"]
@@ -11182,7 +11189,7 @@ for protocol in ("chat", "codex", "local"):
         host = Terminal(flags=("--profile", "reader", "-r"), model=run_model,
                         first_output=b"Resume [", extra_env=model_env)
         host.send(b"")
-        host.expect(b"Resumed " + sid.encode())
+        host.expect_resumed(sid)
         host.expect(b"gx> ")
         exchange(host, "Read with the startup profile.")
         assert requests[-1]["model"] == expected, requests[-1]["model"]
@@ -17148,9 +17155,12 @@ t.expect(b"Model: openai/gpt-one")
 t.expect(b"gx> ")
 exchange(t, "Check the model tab selection.")
 assert requests[-1]["model"] == "openai/gpt-one"
+next_request = len(requests)
 os.write(t.fd, b"first line\x0asecond line\x1b[106;5uthird line\r")
+t.wait_for(lambda: len(requests) > next_request, "provider received the multiline prompt")
+prompt = requests[next_request]["messages"][-1]["content"]
+assert prompt.startswith("first line\nsecond line\nthird line"), repr(prompt)
 t.expect(b"Session continued.")
-assert requests[-1]["messages"][-1]["content"].startswith("first line\nsecond line\nthird line")
 t.close(terminate=True)
 chat_catalog[:] = saved_model_tabs_catalog
 

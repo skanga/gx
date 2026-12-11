@@ -10,8 +10,11 @@ export function createWorkspaceFS(files = {}, {writable = false} = {}) {
   function entry(path, bytes, mode) {
     const timestamp = Date.now();
     const directory = bytes === undefined;
-    const baseMode = directory ? 0o555 : 0o444;
-    const permissions = mode ?? (writable ? baseMode | 0o200 : baseMode);
+    // Snapshots carry bytes without modes. Restore writable entries as owner-only,
+    // including private profile journals that gx reopens on the next launch.
+    const directoryMode = writable ? 0o700 : 0o555;
+    const fileMode = writable ? 0o600 : 0o444;
+    const permissions = mode ?? (directory ? directoryMode : fileMode);
     entries.set(path, {bytes, children: new Set(), stat: {
       dev: 1, ino: nextInode++, mode: (directory ? 0o40000 : 0o100000) | permissions, nlink: 1,
       uid: 0, gid: 0, rdev: 0, size: bytes?.length ?? 0, blksize: 4096,

@@ -1011,6 +1011,11 @@ func (t *Terminal) transcript() {
 	}
 }
 
+func (t *Terminal) showResumeNotice() {
+	title, _ := t.Agent.Session.DisplayMetadata()
+	t.print("* session resumed: " + gateway.SafeLine(title) + "\n")
+}
+
 func (t *Terminal) resume(id string) error {
 	if id == "" {
 		return errors.New("no earlier session in this repository")
@@ -1029,7 +1034,7 @@ func (t *Terminal) resume(id string) error {
 			return err
 		}
 	}
-	t.print("Resumed " + id + "\n")
+	t.showResumeNotice()
 	t.transcript()
 	return nil
 }
@@ -2022,8 +2027,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	if resumed {
 		if !t.upgradeRelaunch {
-			title, _ := t.Agent.Session.DisplayMetadata()
-			t.print("* session resumed: " + gateway.SafeLine(title) + "\n")
+			t.showResumeNotice()
 		}
 		t.transcript()
 	}

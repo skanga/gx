@@ -41,7 +41,7 @@ func TestExplicitResumeThenQuitPreservesLatestActivity(t *testing.T) {
 	if quit, _ := term.command("/resume " + first); quit || term.Agent.Session.ID() != first {
 		t.Fatal("did not switch sessions")
 	}
-	if !strings.HasPrefix(output.String(), "\x1b[0m\x1b[2J\x1b[3J\x1b[HResumed "+first) {
+	if !strings.HasPrefix(output.String(), "\x1b[0m\x1b[2J\x1b[3J\x1b[H* session resumed: first\r\n") {
 		t.Fatalf("old scrollback was not cleared before replay: %q", output.String())
 	}
 	if quit, _ := term.command("/quit"); !quit {
