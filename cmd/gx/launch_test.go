@@ -40,6 +40,21 @@ func TestLaunchArguments(t *testing.T) {
 	}
 }
 
+func TestInteractiveResumeRejectsForeignFolderBeforeProviderSetup(t *testing.T) {
+	folder := t.TempDir()
+	for _, args := range [][]string{
+		{"--provider", "codex", "--resume", folder},
+		{"--provider", "absent", "session", "resume", folder},
+	} {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODEL=", "GX_HOME="+t.TempDir())
+		out, err := cmd.CombinedOutput()
+		if err == nil || cmd.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), folder+" is not a session folder in this profile") {
+			t.Fatalf("%q: %v, %s", args, err, out)
+		}
+	}
+}
+
 func TestSessionResumeAcceptsFastOverride(t *testing.T) {
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
 	fast := cli.Bool("fast", false, "")

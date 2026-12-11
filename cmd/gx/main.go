@@ -313,6 +313,26 @@ func run() error {
 	if instances != 0 && (isAsk || verb != "" && !(verb == "session" && subcommand == "resume")) {
 		return &usageError{"--instances applies to interactive sessions"}
 	}
+	resumeID := launch.resumeID
+	if verb == "session" && subcommand == "resume" {
+		args := command[2:]
+		if len(args) == 1 {
+			resumeID = args[0]
+		}
+		launch.resume = true
+	}
+	launch.resumeLast = resumeID == "last"
+	if filepath.IsAbs(resumeID) {
+		id, err := session.IDFromFolder(storage, resumeID)
+		if err != nil {
+			var folder *session.InvalidSessionFolder
+			if errors.As(err, &folder) {
+				return &usageError{folder.Error()}
+			}
+			return err
+		}
+		resumeID = id
+	}
 	workflow := verb == "pr" || verb == "issue"
 	var draftPrompt string
 	var createDraft bool
@@ -838,14 +858,6 @@ func run() error {
 		}
 		return nil
 	}
-	resumeID := launch.resumeID
-	if verb == "session" && subcommand == "resume" {
-		args := command[2:]
-		if len(args) == 1 {
-			resumeID = args[0]
-		}
-		launch.resume = true
-	}
 	switch {
 	case launch.resume:
 	case verb == "login" || verb == "logout":
@@ -937,8 +949,8 @@ func run() error {
 		var s *session.Session
 		if launch.remembered {
 			s, err = session.OpenWorkspaceID(storage, cwd, resumeID)
-		} else if resumeID != "" && resumeID != "last" {
-			s, err = session.OpenID(storage, cwd, resumeID)
+		} else if resumeID != "" && !launch.resumeLast {
+			s, err = session.OpenStoredID(storage, cwd, resumeID)
 		} else if launch.resume && !launch.pick {
 			s, err = session.Open(storage, cwd, true)
 		} else {
@@ -949,10 +961,6 @@ func run() error {
 			}
 		}
 		if err != nil {
-			var folder *session.InvalidSessionFolder
-			if errors.As(err, &folder) {
-				return nil, &usageError{folder.Error()}
-			}
 			if launch.resume || launch.remembered {
 				switch {
 				case errors.Is(err, session.ErrNoReadableSessions):

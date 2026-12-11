@@ -22,6 +22,7 @@ type launchOptions struct {
 	helpText     string
 	prompt       string
 	resumeID     string
+	resumeLast   bool
 	resume       bool
 	remembered   bool
 	pick         bool
