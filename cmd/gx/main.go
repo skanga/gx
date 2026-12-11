@@ -29,6 +29,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
+	"gx/internal/replay"
 	"gx/internal/runner"
 	"gx/internal/session"
 	"gx/internal/slack"
@@ -384,6 +385,20 @@ func run() error {
 		}
 		_, err = fmt.Fprintln(os.Stdout, c.Text("[credits] "))
 		return err
+	}
+	if verb == "help" && subcommand == "replay" || verb == "replay" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
+		fmt.Println(replay.Help)
+		return nil
+	}
+	if verb == "replay" {
+		switch replay.Run(command[1:], os.Stdout, os.Stderr) {
+		case 0:
+			return nil
+		case 2:
+			return errors.Join(errReported, &usageError{"invalid replay arguments"})
+		default:
+			return errReported
+		}
 	}
 	if verb == "completion" {
 		return shellCompletion(cli, command[1:], os.Stdout)

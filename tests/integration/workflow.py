@@ -8456,6 +8456,10 @@ def check_terminal_tapes():
         shown = b"".join(data for kind, data in frames if kind == 1)
         typed = b"".join(data for kind, data in frames if kind == 2)
         assert b"gx> tape draft" in shown and shown.endswith(b"\x1b[?2004l")
+        golden = tmp / "replayed.grid"
+        summary = json.loads(subprocess.check_output([binary, "replay", path, "--json", "--golden", golden]))
+        assert summary["frame_count"] == len(frames) and summary["stdout_bytes"] == len(shown)
+        assert golden.read_text().count("\n") == 29
         if capture_input:
             assert b"gx 2/2" in shown and typed == b"tape draft\x15\x0f\x1b/launch main\r/quit\r"
         else:
