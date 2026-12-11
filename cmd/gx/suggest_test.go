@@ -23,7 +23,7 @@ func TestTypoCLI(t *testing.T) {
 		{[]string{"fix it", "--providre=chat"}, "unknown flag --providre (did you mean --provider?)"},
 		{[]string{"ask", "--streem-events", "hello"}, "unknown flag --streem-events (did you mean --stream-events?)"},
 		{[]string{"session", "--jsno"}, "unknown flag --jsno (did you mean --json?)"},
-		{[]string{"completion", "bsh"}, "unknown shell bsh (did you mean bash?)"},
+		{[]string{"completion", "bsh"}, "unknown shell bsh; choose bash, zsh, or fish"},
 		{[]string{"--print=hello"}, "use gx ask to run one request and exit"},
 	} {
 		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, tc.args...)...)
@@ -33,6 +33,8 @@ func TestTypoCLI(t *testing.T) {
 		want := "gx: " + tc.want + "\n"
 		if tc.args[0] == "ask" {
 			want = "gx ask: " + tc.want + "\nusage: gx ask [options] [--] <prompt>\n"
+		} else if tc.args[0] == "completion" {
+			want = "gx completion: " + tc.want + "\nusage: " + completionUsage + "\n"
 		} else if tc.args[0] == "session" {
 			want = "gx session: " + tc.want + "\nusage: " + sessionUsage + "\n"
 		}

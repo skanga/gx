@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 
@@ -38,7 +40,7 @@ var completionScripts = map[string]string{
     COMPREPLY=()
     while IFS= read -r candidate; do
         COMPREPLY+=("${candidate#"$prefix"}")
-    done < <(command gx completion --words ${prior[@]+"${prior[@]}"} "$current")
+    done < <(_gx_words ${prior[@]+"${prior[@]}"} "$current")
 }
 complete -o default -F _gx_complete gx
 `,
@@ -47,7 +49,7 @@ complete -o default -F _gx_complete gx
     if (( CURRENT > 2 )); then
         prior=("${(@)words[2,CURRENT-1]}")
     fi
-    candidates=("${(@f)$(command gx completion --words "${prior[@]}" "$PREFIX")}")
+    candidates=("${(@f)$(_gx_words "${prior[@]}" "$PREFIX")}")
     if [[ -n "$candidates[1]" ]]; then
         compadd -- "${candidates[@]}"
     else
@@ -60,7 +62,7 @@ compdef _gx_complete gx
     set -l prior (commandline -opc)
     set -e prior[1]
     set -l current (commandline -ct)
-    command gx completion --words $prior "$current"
+    _gx_words $prior "$current"
 end
 complete -c gx -a '(__gx_complete)'
 `,
@@ -76,30 +78,39 @@ func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 		return nil
 	}
 	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
-		_, err := fmt.Fprintln(out, completionUsage+"\nBash: eval \"$(gx completion bash)\"\nZsh (after compinit): source <(gx completion zsh)\nFish: gx completion fish | source")
+		_, err := fmt.Fprintln(out, `gx completion
+
+Print a shell completion script
+
+Usage:
+  gx completion bash|zsh|fish
+
+Commands:
+  bash  Load it with: eval "$(gx completion bash)"
+  zsh   Load it after compinit with: source <(gx completion zsh)
+  fish  Load it with: gx completion fish | source
+
+Add the load line to ~/.bashrc, ~/.zshrc, or ~/.config/fish/config.fish to keep it in new shells.
+Tab completes commands, flags, setting keys after gx config get, set, and unset, and fixed flag values.`)
 		return err
 	}
 	if len(args) == 1 {
-		if script, ok := completionScripts[args[0]]; ok {
-			_, err := io.WriteString(out, script)
+		if adapter, ok := completionScripts[args[0]]; ok {
+			_, err := io.WriteString(out, standaloneCompletion(cli, args[0])+adapter)
 			return err
 		}
-		if strings.HasPrefix(args[0], "-") {
-			return unknownFlag(args[0], []string{"--help", "-h"})
-		}
-		if nearest := nearestName(args[0], strings.Fields(completionCommands["completion"]), 2); nearest != "" {
-			return unknownName("shell", args[0], nearest)
-		}
+		fmt.Fprintf(os.Stderr, "gx completion: %s; choose bash, zsh, or fish\n", unknownName("shell", args[0], ""))
 	}
-	return fmt.Errorf("usage: %s", completionUsage)
+	fmt.Fprintln(os.Stderr, "usage:", completionUsage)
+	return errors.Join(errReported, &usageError{completionUsage})
 }
 
 var completionCommands = map[string]string{
 	"":      "help ask pr issue acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace slack upgrade update",
-	"login": "codex vercel google grok", "logout": "codex vercel google grok",
+	"login": "vercel google codex grok", "logout": "vercel google codex grok",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"hook": "list ls show trust untrust enable disable test log", "hooks": "list ls show trust untrust enable disable test log",
-	"mcp": "list show approve reject add remove login logout call", "mcp call": "list search help", "mcp add": "slack",
+	"mcp": "list show add remove login logout approve reject call", "mcp call": "list search help", "mcp add": "slack",
 	"config": "list get set unset schema",
 	"slack":  "install status refresh", "workspace": "list add remove clear", "provider": "chat codex gateway google grok", "completion": "bash zsh fish", "models": "ls", "sessions": "ls convert",
 	"session": "last resume fork recover", "session resume": "last", "session fork": "last",
@@ -125,7 +136,7 @@ var completionFlags = map[string]string{
 var completionValues = map[string]string{
 	"profile": "", "instances": "", "env": "", "header": "", "log-file": "",
 	"context-limit": "", "tool-placement": "", "config": "", "provider-order": "", "add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
-	"channel": "stable dev", "period": "today 7d month", "mode": "auto ask full-access", "permission-mode": "auto ask full-access", "provider": "chat codex gateway google grok",
+	"channel": "stable dev", "period": "today 7d month", "mode": "ask auto full-access", "permission-mode": "ask auto full-access", "provider": "chat codex gateway google grok",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
 }
 

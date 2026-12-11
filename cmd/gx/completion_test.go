@@ -95,6 +95,7 @@ func TestBashCompletionWordBreaks(t *testing.T) {
 	cmd := exec.Command(bash, "-c", `set -eu
 adapter=$(gx completion bash)
 eval "$adapter"
+PATH=/gx-completion-test-empty-path
 check() {
     local expected="$1"
     shift
@@ -103,6 +104,23 @@ check() {
     _gx_complete
     [[ "${COMPREPLY[*]-}" == "$expected" ]] || { echo "got '${COMPREPLY[*]-}' for $*, expected '$expected'"; exit 1; }
 }
+check 'list get set unset schema' config ''
+check --project config schema --p
+check status_line.context config get status_line.c
+check '$schema' config get '$sc'
+check '' config get theme ''
+check 'ask auto full-access' ask --permission-mode ''
+check --permission-mode --model gpt-5 ask --permission-m
+check 'list show add remove login logout approve reject call' mcp ''
+check 'ls convert' sessions ''
+check --global mcp add --g
+check 'today 7d month' usage --period ''
+check 'vercel google codex grok' login ''
+check 'bash zsh fish' completion ''
+check last -r ''
+check '' ask -- prompt --st
+check --stream-events ask 'quoted "prompt" *' --str
+check true config set session_titles t
 check codex ask --provider = co
 check --provider=codex ask --provider=co
 check slack mcp add --env K = V sl
@@ -112,5 +130,55 @@ check --stream-events --add-dir '/two words' ask --str
 		"GX_ASK_CHILD=1", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if raw, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, raw)
+	}
+}
+
+func TestStandaloneCompletionShells(t *testing.T) {
+	for _, shell := range []string{"zsh", "fish"} {
+		t.Run(shell, func(t *testing.T) {
+			exe, err := exec.LookPath(shell)
+			if err != nil {
+				t.Skipf("%s unavailable", shell)
+			}
+			dir := t.TempDir()
+			generate := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "completion", shell)
+			generate.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+dir)
+			raw, err := generate.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "completion")
+			var harness string
+			if shell == "fish" {
+				harness = `
+set -gx PATH /gx-completion-test-empty-path
+_gx_words config get '$sc'
+_gx_words ask --provider=co
+_gx_words --add-dir '/two words' ask --str
+`
+			} else {
+				raw = append([]byte("compdef() { :; }\n"), raw...)
+				harness = `
+PATH=/gx-completion-test-empty-path
+compadd() { shift; printf '%s\n' "$@"; }
+_files() { :; }
+check() { words=(gx "$@"); CURRENT=${#words}; PREFIX=${words[CURRENT]}; _gx_complete; }
+check config get '$sc'
+check ask --provider=co
+check --add-dir '/two words' ask --str
+`
+			}
+			if err := os.WriteFile(path, append(raw, harness...), 0600); err != nil {
+				t.Fatal(err)
+			}
+			flag := "-f"
+			if shell == "fish" {
+				flag = "--no-config"
+			}
+			out, err := exec.Command(exe, flag, path).CombinedOutput()
+			if err != nil || string(out) != "$schema\n--provider=codex\n--stream-events\n" {
+				t.Fatalf("%s: %v", out, err)
+			}
+		})
 	}
 }
