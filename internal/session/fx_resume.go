@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,37 +24,54 @@ func openFXConversation(root, repo, id, dir string, rebind bool) (*Session, erro
 	return openFXFamilyMember(root, repo, id, dir, rebind, nil, nil)
 }
 
-func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session, child *fxChild) (*Session, error) {
-	if err := checkStoreDirectory(dir); err != nil {
+// fx takes a read-write handle when resuming. Opening never creates or
+// truncates the source. All journal passes use the verified descriptor.
+func openFXResumeFile(path string) (*os.File, error) {
+	before, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrInvalidSessionFormat
+	}
+	if err != nil {
 		return nil, err
 	}
+	refused := errors.Join(ErrUnsafeRecoveryPath, os.ErrPermission)
+	if !before.Mode().IsRegular() {
+		return nil, refused
+	}
+	f, err := os.OpenFile(path, fxResumeFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	after, err := f.Stat()
+	if err != nil || !after.Mode().IsRegular() || !os.SameFile(before, after) {
+		f.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, refused
+	}
+	return f, nil
+}
+
+func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session, child *fxChild) (*Session, error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return nil, err
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0 {
+	if !info.IsDir() {
 		return nil, ErrUnsafeRecoveryPath
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range entries {
-		info, err := e.Info()
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0 {
+		// A private v2 store prevents other users from reaching its members.
+		store, err := os.Lstat(filepath.Dir(dir))
 		if err != nil {
 			return nil, err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, errors.Join(ErrUnsafeRecoveryPath, os.ErrPermission)
-		}
-		if runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0 {
+		if !store.IsDir() || store.Mode().Perm()&0077 != 0 {
 			return nil, ErrUnsafeRecoveryPath
 		}
 	}
-	lock, err := openSnapshotFile(filepath.Join(dir, "lock"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrInvalidSessionFormat
-	}
+	lock, err := openFXResumeFile(filepath.Join(dir, "lock"))
 	if err != nil {
 		return nil, err
 	}
@@ -61,20 +79,24 @@ func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session
 	if err = filelock.TryShared(lock); err != nil {
 		return nil, err
 	}
+	log, err := openFXResumeFile(filepath.Join(dir, "log.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	defer log.Close()
+	stat, err := log.Stat()
+	if err != nil {
+		return nil, err
+	}
+	view := fxJournalView{dir: dir, file: log, length: stat.Size()}
 	var movedRef json.RawMessage
 	var family fxFamily
-	summary, isRoot, err := readFXJournal(filepath.Join(dir, "log.jsonl"), id, func(r fxRecord) error {
+	summary, isRoot, err := scanFXJournal(io.NewSectionReader(log, 0, view.length), view.length, id, nil, func(r fxRecord) error {
 		if r.Kind == "set" && r.Key == "moved_files" {
 			movedRef = r.Value
 		}
 		return family.observeForImport(dir, r)
 	})
-	if errors.Is(err, os.ErrNotExist) {
-		var pathErr *os.PathError
-		if errors.As(err, &pathErr) && pathErr.Path == filepath.Join(dir, "log.jsonl") {
-			return nil, ErrInvalidSessionFormat
-		}
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -102,10 +124,10 @@ func openFXFamilyMember(root, repo, id, dir string, rebind bool, parent *Session
 		s.childDepth = parent.childDepth + 1
 		// This parent's snapshot has not been published. A previous failed
 		// import may have left a private child copy from an older source turn.
-		err = s.importFXJournal(repo, fxJournalView{dir: dir}, summary, family, child, movedRef)
+		err = s.importFXJournal(repo, view, summary, family, child, movedRef)
 	} else if err = s.load(repo, rebind); errors.Is(err, os.ErrNotExist) {
 		if _, e := os.Lstat(s.path); errors.Is(e, os.ErrNotExist) {
-			err = s.importFXJournal(repo, fxJournalView{dir: dir}, summary, family, nil, movedRef)
+			err = s.importFXJournal(repo, view, summary, family, nil, movedRef)
 		}
 	}
 	if err != nil {

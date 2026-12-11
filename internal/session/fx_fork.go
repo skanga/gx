@@ -53,7 +53,7 @@ func copyFXForkMember(root, dir, id, parent, workspace string, child *fxChild, c
 	if err != nil {
 		return nil, err
 	}
-	view := fxJournalView{dir: dir, file: file, fork: true}
+	view := fxJournalView{dir: dir, bounded: true, file: file, fork: true}
 	var offset int64
 	var started bool
 	var origin string

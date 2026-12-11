@@ -28,10 +28,11 @@ type fxLogTurn struct {
 
 type fxJournalView struct {
 	dir string
-	// Recovery pins the source descriptor and its last finished turn. Every
-	// pass, including compaction inspection, must replay the same prefix.
+	// A pinned descriptor keeps every pass on the same journal prefix.
+	// Forks and recovery finish open turns at the chosen boundary.
 	file        *os.File
 	length      int64
+	bounded     bool
 	fork        bool
 	cutTime     int64
 	cancelTurn  uint64
@@ -126,7 +127,7 @@ func (v fxJournalView) readConversation(id string, writable bool, visit func(fxR
 			}
 		case "turn_committed", "turn_interrupted":
 			// During recovery fx closes the active turn by journal order.
-			if current == nil || r.Turn == 0 || (v.file == nil && r.Turn != current.number) {
+			if current == nil || r.Turn == 0 || (!v.bounded && r.Turn != current.number) {
 				return ErrInvalidSessionFormat
 			}
 			current.ended = true
@@ -196,7 +197,7 @@ func (v fxJournalView) readConversation(id string, writable bool, visit func(fxR
 				// fx attaches pieces to the turn open at this journal position.
 				r.Turn = turn.number
 			}
-			if v.file != nil && turn != nil && r.Kind != "item" && r.Turn != 0 {
+			if v.bounded && turn != nil && r.Kind != "item" && r.Turn != 0 {
 				r.Turn = turn.number
 			}
 			if turn == nil || r.Turn != turn.number {

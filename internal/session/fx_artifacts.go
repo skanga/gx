@@ -12,6 +12,10 @@ import (
 	"gx/internal/jsonwire"
 )
 
+// ErrMovedFilesUnavailable means the session's converted-file map could
+// not be accessed. A missing or damaged map is optional and is skipped.
+var ErrMovedFilesUnavailable = errors.New("converted session file map unavailable")
+
 // fx conversion keeps old handles in turns and appends the map to their
 // content-addressed blobs later in the journal.
 type fxArtifacts struct {
@@ -34,7 +38,7 @@ func (a *fxArtifacts) loadMoved(raw json.RawMessage) error {
 		return nil
 	}
 	if err != nil {
-		return err
+		return errors.Join(ErrMovedFilesUnavailable, err)
 	}
 	if !jsonwire.Valid(data) || json.Unmarshal(data, &a.moved) != nil || a.moved == nil {
 		return ErrInvalidSessionFormat

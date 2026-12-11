@@ -312,7 +312,7 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 			}
 			// The source may resume an unfinished request after a crash or close.
 			// Fork and recovery read a pinned prefix and finish its last turn.
-			if observe != nil && (v.file == nil || turn.extended) && (r.Reason == "crash" || r.Reason == "closed") {
+			if observe != nil && (!v.bounded || turn.extended) && (r.Reason == "crash" || r.Reason == "closed") {
 				return resume(r)
 			}
 			kind := "interrupted"

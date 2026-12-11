@@ -69,7 +69,7 @@ func recoverFXJournal(root, dir, id string) (RecoveryResult, error) {
 		return result, err
 	}
 	defer dst.Close()
-	view := fxJournalView{dir: dir, file: f, length: end}
+	view := fxJournalView{dir: dir, bounded: true, file: f, length: end}
 	if err := dst.importFXJournal(workspace, view, summary, fxFamily{forkSeq: forkSeq}, nil, moved); err != nil {
 		return result, err
 	}
