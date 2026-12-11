@@ -425,7 +425,7 @@ func readLegacyCatalog(base string, skip map[string]bool) ([]legacyCatalogRow, e
 		if _, err := os.Lstat(filepath.Join(path, "session.json")); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(path, "subagent", "owner.json")); err == nil {
+		if _, managed, _ := legacyOwner(path); managed {
 			continue
 		}
 		s, err := legacyCatalogSummary(path, id)

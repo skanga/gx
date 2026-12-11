@@ -451,3 +451,91 @@ func TestConvertMissingLegacyToolOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertReportsRetainedFXChild(t *testing.T) {
+	const id = "LegacyHelper"
+	for _, tc := range []struct{ name, record, reason string }{
+		{"restored", "", "fx converted it already, so anything an older fx added since stays only in this folder"},
+		{"single file", `{"left_out":[{"file":"terminal/link","cause":"not_regular"}]}`, "fx converted it already without terminal/link, so this folder keeps it"},
+		{"partial list", `{"left_out_total":33,"left_out":[{"file":"one","cause":"too_deep"}]}`, "fx converted it already without 33 of its files, so this folder keeps them"},
+		{"unnamed", `{"left_out_total":1}`, "fx converted it already without 1 of its files, so this folder keeps them"},
+		{"corrupt", "", "fx can't read its converted copy (Corrupt), so this folder stays as it is"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo := t.TempDir(), t.TempDir()
+			dir := filepath.Join(root, "sessions", id)
+			requireOK(t, os.MkdirAll(filepath.Join(dir, "subagent"), 0700))
+			header := legacyFixtureHeader(id, repo)
+			// Exercise both explicit and discovered identities, including the older control file.
+			header.Child = tc.name != "restored" && tc.name != "partial list"
+			raw, err := json.Marshal(header)
+			requireOK(t, err)
+			requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), raw, 0600))
+			marker := "owner.json"
+			if tc.name == "partial list" {
+				marker = "control.json"
+			}
+			requireOK(t, os.WriteFile(filepath.Join(dir, "subagent", marker), []byte(`{"parent_id":"LegacyParent"}`), 0600))
+			rows, err := readLegacyCatalog(filepath.Dir(dir), nil)
+			requireOK(t, err)
+			if len(rows) != 0 {
+				t.Fatalf("managed child visible in root catalog: %+v", rows)
+			}
+			var records []string
+			if tc.record != "" {
+				records = append(records, `"kind":"set","key":"v1_source","value":`+tc.record)
+			}
+			fxFamilyFixture(t, root, repo)(id, "child", `,"parent":"LegacyParent"`, records...)
+			if tc.name == "corrupt" {
+				requireOK(t, os.WriteFile(filepath.Join(root, "sessions", "v2", id, "log.jsonl"), []byte("not a log\n"), 0600))
+			}
+			report, err := ConvertLegacySessions(root)
+			requireOK(t, err)
+			if report.Converted != 0 || len(report.Skipped) != 0 || !reflect.DeepEqual(report.Kept, []KeptSession{{id, tc.reason}}) {
+				t.Fatalf("%+v", report)
+			}
+			retained, err := os.ReadFile(filepath.Join(dir, "session.json"))
+			requireOK(t, err)
+			if !bytes.Equal(retained, raw) {
+				t.Fatal("legacy header changed")
+			}
+		})
+	}
+}
+
+func TestConversionRetainsRootWithUnreadableFXCopy(t *testing.T) {
+	for _, tc := range []struct{ name, reason string }{
+		{"corrupt", "the new store can't read its copy (Corrupt)"},
+		{"directory", "the new store can't read its copy (Io)"},
+		{"missing", "the session LegacyParent was deleted from the new store"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo := t.TempDir(), t.TempDir()
+			const id = "LegacyParent"
+			dir := filepath.Join(root, "sessions", id)
+			requireOK(t, os.MkdirAll(dir, 0700))
+			raw, err := json.Marshal(legacyFixtureHeader(id, repo))
+			requireOK(t, err)
+			requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), raw, 0600))
+			fxFamilyFixture(t, root, repo)(id, "root", "")
+			log := filepath.Join(root, "sessions", "v2", id, "log.jsonl")
+			requireOK(t, os.Remove(log))
+			switch tc.name {
+			case "directory":
+				requireOK(t, os.Mkdir(log, 0700))
+			case "corrupt":
+				requireOK(t, os.WriteFile(log, []byte("not a log\n"), 0600))
+			}
+			report, err := ConvertLegacySessions(root)
+			requireOK(t, err)
+			if report.Unreadable != 1 || report.Converted != 0 || !reflect.DeepEqual(report.Skipped, []ConversionIssue{{id, "InvalidSessionFormat", tc.reason}}) {
+				t.Fatalf("%+v", report)
+			}
+			retained, err := os.ReadFile(filepath.Join(dir, "session.json"))
+			requireOK(t, err)
+			if !bytes.Equal(retained, raw) {
+				t.Fatal("legacy header changed")
+			}
+		})
+	}
+}

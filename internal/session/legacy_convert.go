@@ -31,14 +31,15 @@ type KeptSession struct {
 	Reason string `json:"reason"`
 }
 type ConversionReport struct {
-	Kind       string            `json:"kind"`
-	Converted  int               `json:"converted"`
-	Busy       int               `json:"busy"`
-	Unreadable int               `json:"unreadable"`
-	Error      string            `json:"error,omitempty"`
-	Skipped    []ConversionIssue `json:"skipped"`
-	LeftOut    []ConversionFile  `json:"left_out"`
-	Kept       []KeptSession     `json:"kept"`
+	SessionDirectory string            `json:"-"`
+	Kind             string            `json:"kind"`
+	Converted        int               `json:"converted"`
+	Busy             int               `json:"busy"`
+	Unreadable       int               `json:"unreadable"`
+	Error            string            `json:"error,omitempty"`
+	Skipped          []ConversionIssue `json:"skipped"`
+	LeftOut          []ConversionFile  `json:"left_out"`
+	Kept             []KeptSession     `json:"kept"`
 }
 
 // ConvertLegacySessions imports v1 families in their recorded workspaces.
@@ -49,6 +50,7 @@ func ConvertLegacySessions(root string) (ConversionReport, error) {
 	if err != nil {
 		return report, err
 	}
+	report.SessionDirectory = base
 	entries, err := os.ReadDir(base)
 	if errors.Is(err, os.ErrNotExist) {
 		return report, nil
@@ -102,35 +104,33 @@ func ConvertLegacySessions(root string) (ConversionReport, error) {
 }
 
 func convertLegacyRoot(root, base, id string, buckets []string, report *ConversionReport) (bool, error) {
+	source := filepath.Join(base, id)
+	meta, headerErr := legacyDiscoveryHeader(source, id)
+	if headerErr == nil && meta.Child {
+		report.Kept = append(report.Kept, KeptSession{ID: id})
+		return false, nil
+	}
 	journal := filepath.Join(base, "v2", id)
 	if err := checkStoreDirectory(journal); err != nil {
 		return false, err
 	}
 	if _, err := os.Lstat(journal); err == nil {
-		var fingerprint string
-		observe := func(r fxRecord) error {
-			if r.Kind == "set" && r.Key == "v1_source" {
-				fingerprint = ""
-				var source struct {
-					Fingerprint string
-					LeftOut     []json.RawMessage `json:"left_out"`
-					Total       uint64            `json:"left_out_total"`
-				}
-				if json.Unmarshal(r.Value, &source) == nil && source.Total == 0 && len(source.LeftOut) == 0 {
-					fingerprint = source.Fingerprint
-				}
+		prior, _, err := readFXConversionSource(journal, id)
+		if errors.Is(err, os.ErrNotExist) {
+			if _, statErr := os.Lstat(filepath.Join(journal, "log.jsonl")); errors.Is(statErr, os.ErrNotExist) {
+				return false, fmt.Errorf("the session %s was deleted from the new store", id)
 			}
-			return nil
 		}
-		_, _, err = projectFXTurns(journal, id, observe, func(fxRecord, string, json.RawMessage) error { return nil })
-		if err == nil {
-			cleanLegacyRoot(filepath.Join(base, id), filepath.Dir(base), "", fingerprint, nil)
+		if err != nil {
+			return false, fmt.Errorf("the new store can't read its copy (%s)", fxConversionError(err))
 		}
-		return false, err
+		if prior.omittedCount() == 0 {
+			cleanLegacyRoot(source, filepath.Dir(base), "", prior.Fingerprint, nil)
+		}
+		return false, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	source := filepath.Join(base, id)
 	// Prefer an existing native session even if the v1 header changed.
 	state, err := legacySnapshotFromBuckets(buckets, id)
 	if err == nil {
@@ -143,7 +143,7 @@ func convertLegacyRoot(root, base, id string, buckets []string, report *Conversi
 	if _, err := os.Lstat(source); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	meta, err := readLegacyMemberHeader(source, id, true)
+	err = headerErr
 	var missing *os.PathError
 	if errors.As(err, &missing) && errors.Is(err, os.ErrNotExist) && missing.Path == filepath.Join(source, "session.json") {
 		return false, nil
@@ -154,10 +154,6 @@ func convertLegacyRoot(root, base, id string, buckets []string, report *Conversi
 	}
 	if err != nil {
 		return false, fmt.Errorf("session.json can't be read in any format this fx knows (%s)", conversionHeaderError(err))
-	}
-	if meta.Child {
-		report.Kept = append(report.Kept, KeptSession{ID: id})
-		return false, nil
 	}
 	if !filepath.IsAbs(meta.Origin) || !filepath.IsAbs(meta.Workspace) {
 		return false, ErrInvalidSessionFormat
@@ -180,80 +176,171 @@ func conversionHeaderError(err error) string {
 	return err.Error()
 }
 
-func legacyOwnerID(base, id string) string {
-	dir := filepath.Join(base, id, "subagent")
-	if err := checkStoreDirectory(dir); err != nil {
-		return ""
+// owner.json marks a managed child even without a parent ID. Earlier
+// control.json files identify children by their string parent_id field.
+func legacyOwner(dir string) (string, bool, error) {
+	control := filepath.Join(dir, "subagent")
+	if err := checkStoreDirectory(control); err != nil {
+		return "", false, err
 	}
-	var owner struct {
-		Parent string `json:"parent_id"`
-	}
+	managed := false
 	for _, name := range []string{"owner.json", "control.json"} {
-		f, err := openSnapshotFile(filepath.Join(dir, name))
+		f, err := openSnapshotFile(filepath.Join(control, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return ""
+			return "", managed, err
 		}
-		owner.Parent = ""
+		var owner struct {
+			Parent *string `json:"parent_id"`
+		}
 		err = json.NewDecoder(io.LimitReader(f, 512<<10)).Decode(&owner)
 		f.Close()
-		if err == nil && owner.Parent != "" {
-			break
+		if name == "owner.json" {
+			managed = true
 		}
-		owner.Parent = ""
+		if err == nil && owner.Parent != nil {
+			return *owner.Parent, true, nil
+		}
+		if err != nil && !managed {
+			return "", false, ErrInvalidSessionFormat
+		}
 	}
-	return owner.Parent
+	return "", managed, nil
+}
+
+func legacyDiscoveryHeader(dir, id string) (legacyHeader, error) {
+	meta, err := readLegacyMemberHeader(dir, id, true)
+	if meta.Child || errors.Is(err, os.ErrNotExist) {
+		return meta, err
+	}
+	_, managed, markerErr := legacyOwner(dir)
+	if markerErr != nil {
+		return meta, markerErr
+	}
+	if managed {
+		return legacyHeader{Child: true}, nil
+	}
+	return meta, err
+}
+
+// fx names a bounded sample of omitted files and records their full count.
+type fxConversionSource struct {
+	Fingerprint string `json:"fingerprint"`
+	LeftOut     []struct {
+		File string `json:"file"`
+	} `json:"left_out"`
+	Total uint64 `json:"left_out_total"`
+}
+
+func (s fxConversionSource) omittedCount() uint64 {
+	return max(s.Total, uint64(len(s.LeftOut)))
+}
+
+func readFXConversionSource(dir, id string) (fxConversionSource, bool, error) {
+	var source fxConversionSource
+	if err := checkStoreDirectory(dir); err != nil {
+		return source, false, err
+	}
+	observe := func(r fxRecord) error {
+		if r.Kind == "set" && r.Key == "v1_source" {
+			var next fxConversionSource
+			if json.Unmarshal(r.Value, &next) != nil {
+				next = fxConversionSource{}
+			}
+			source = next
+		}
+		return nil
+	}
+	_, root, err := projectFXTurns(dir, id, observe, func(fxRecord, string, json.RawMessage) error { return nil })
+	return source, root, err
+}
+
+func fxConversionError(err error) string {
+	if errors.Is(err, ErrInvalidSessionFormat) {
+		return "Corrupt"
+	}
+	return "Io"
+}
+
+func convertedChildReason(count uint64, file string) string {
+	if count == 1 && file != "" {
+		return fmt.Sprintf("fx converted it already without %s, so this folder keeps it", file)
+	}
+	if count > 0 {
+		return fmt.Sprintf("fx converted it already without %d of its files, so this folder keeps them", count)
+	}
+	return "fx converted it already, so anything an older fx added since stays only in this folder"
 }
 
 func cleanOrDescribeLegacyChild(base, id string) string {
-	parent := legacyOwnerID(base, id)
-	if parent == "" {
-		return "it names no parent session, so no fx opens it"
-	}
-	if !validID(parent) {
-		return fmt.Sprintf("its parent session %s is gone, so no fx opens it", parent)
-	}
-	parentDir := filepath.Join(base, parent)
-	if err := checkStoreDirectory(parentDir); err != nil {
+	parent, _, err := legacyOwner(filepath.Join(base, id))
+	if err != nil {
 		return ""
 	}
-	header, err := readLegacyHeader(parentDir, parent)
+	var parentReason string
+	var missingParent bool
 	switch {
-	case errors.Is(err, os.ErrNotExist):
-		saved, profile, ok := convertedLegacyChild(base, parent, id)
-		if !ok {
-			return fmt.Sprintf("its parent session %s is gone, so no fx opens it", parent)
+	case parent == "":
+		parentReason = "it names no parent session, so no fx opens it"
+	case !validID(parent):
+		parentReason = fmt.Sprintf("its parent session %s is gone, so no fx opens it", parent)
+	default:
+		dir := filepath.Join(base, parent)
+		err := checkStoreDirectory(dir)
+		var header legacyHeader
+		if err == nil {
+			header, err = legacyDiscoveryHeader(dir, parent)
 		}
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			missingParent = true
+		case err != nil:
+			parentReason = fmt.Sprintf("its parent session %s can't be read, so it stays with it", parent)
+		case header.Child:
+			parentReason = fmt.Sprintf("it is a subagent of the earlier subagent %s, which no fx opens", parent)
+		default:
+			// The legacy root still owns the family's conversion.
+			return ""
+		}
+	}
+
+	dir := filepath.Join(base, "v2", id)
+	source, _, err := readFXConversionSource(dir, id)
+	if err == nil {
+		var file string
+		if len(source.LeftOut) == 1 {
+			file = source.LeftOut[0].File
+		}
+		return convertedChildReason(source.omittedCount(), file)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Sprintf("fx can't read its converted copy (%s), so this folder stays as it is", fxConversionError(err))
+	}
+	if !missingParent {
+		return parentReason
+	}
+	saved, profile, ok := convertedLegacyChild(base, parent, id)
+	if ok {
 		source := filepath.Join(base, id)
 		cleanLegacyFamily(source, profile, parent, &saved, 1)
 		if _, err := os.Lstat(source); errors.Is(err, os.ErrNotExist) {
 			return ""
 		}
-		switch len(saved.LegacyOmittedFiles) {
-		case 0:
-			return "fx converted it already, so anything an older fx added since stays only in this folder"
-		case 1:
-			return fmt.Sprintf("fx converted it already without %s, so this folder keeps it", saved.LegacyOmittedFiles[0])
-		default:
-			return fmt.Sprintf("fx converted it already without %d of its files, so this folder keeps them", len(saved.LegacyOmittedFiles))
+		var file string
+		if len(saved.LegacyOmittedFiles) == 1 {
+			file = saved.LegacyOmittedFiles[0]
 		}
-	case err != nil:
-		return fmt.Sprintf("its parent session %s can't be read, so it stays with it", parent)
-	case header.Child:
+		return convertedChildReason(uint64(len(saved.LegacyOmittedFiles)), file)
+	}
+	if _, root, err := readFXConversionSource(filepath.Join(base, "v2", parent), parent); err == nil {
+		if root {
+			return fmt.Sprintf("its parent %s does not list it, so no fx opens it", parent)
+		}
 		return fmt.Sprintf("it is a subagent of the earlier subagent %s, which no fx opens", parent)
 	}
-	children, err := readLegacyChildren(filepath.Join(parentDir, "subagent"), parent)
-	if err != nil {
-		return ""
-	}
-	for _, child := range children {
-		if child.ID == id {
-			return ""
-		}
-	}
-	return fmt.Sprintf("its parent %s does not list it, so no fx opens it", parent)
+	return fmt.Sprintf("its parent session %s is gone, so no fx opens it", parent)
 }
 
 func (family *legacyFamilyImport) omit(member, file, cause, reason string) {

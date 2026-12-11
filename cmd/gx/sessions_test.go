@@ -215,3 +215,30 @@ func TestLiveSessionTreeCLI(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestConvertLocatesRetainedFiles(t *testing.T) {
+	_, storage, _, dir := legacyImageSession(t)
+	relative := "terminal/a/b/c/d/e/f/g/👩‍💻"
+	retained := filepath.Join(dir, filepath.FromSlash(relative))
+	if err := os.MkdirAll(retained, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	if err := convertSessions(storage, nil, &text); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "converted without " + relative + " because it is nested deeper than the copy goes; " + resolved + " keeps it"
+	if !strings.Contains(text.String(), want) {
+		t.Fatalf("wanted %q in %q", want, text.String())
+	}
+	if _, err := os.Stat(retained); err != nil {
+		t.Fatal(err)
+	}
+	if got := conversionLine("bad\xff\r\n\x1b[31m\t👩‍💻"); got != `bad\xff\x0d\x0a\x1b[31m\x09👩‍💻` {
+		t.Fatalf("reported name %q", got)
+	}
+}

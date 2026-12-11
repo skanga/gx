@@ -376,6 +376,13 @@ func appendLiveAgents(rows [][]string, agents []session.LiveAgent, indent string
 	return rows
 }
 
+// These three controls are otherwise preserved in multiline transcript text.
+var reportBreaks = strings.NewReplacer("\r", `\x0d`, "\n", `\x0a`, "\t", `\x09`)
+
+func conversionLine(s string) string {
+	return escapeTranscript(reportBreaks.Replace(s), true)
+}
+
 func convertSessions(storage string, args []string, out io.Writer) error {
 	options, err := sessionArgs(args, "sessions")
 	_, asJSON := options.values["--json"]
@@ -398,20 +405,20 @@ func convertSessions(storage string, args []string, out io.Writer) error {
 		fmt.Fprintf(&b, "converted %d, busy %d, unreadable %d\n", report.Converted, report.Busy, report.Unreadable)
 		for _, issue := range report.Skipped {
 			if issue.Error == "SessionBusy" {
-				fmt.Fprintf(&b, "%s: busy, open in another fx or gx process\n", gateway.SafeLine(issue.ID))
+				fmt.Fprintf(&b, "%s: busy, open in another fx or gx process\n", conversionLine(issue.ID))
 			} else {
-				fmt.Fprintf(&b, "%s: unreadable: %s\n", gateway.SafeLine(issue.ID), gateway.SafeLine(issue.Reason))
+				fmt.Fprintf(&b, "%s: unreadable: %s\n", conversionLine(issue.ID), conversionLine(issue.Reason))
 			}
 		}
 		for _, file := range report.LeftOut {
-			fmt.Fprintf(&b, "%s: converted without %s", gateway.SafeLine(file.ID), gateway.SafeLine(file.File))
+			fmt.Fprintf(&b, "%s: converted without %s", conversionLine(file.ID), conversionLine(file.File))
 			if file.Member != file.ID {
-				fmt.Fprintf(&b, " of its subagent %s", gateway.SafeLine(file.Member))
+				fmt.Fprintf(&b, " of its subagent %s", conversionLine(file.Member))
 			}
-			fmt.Fprintf(&b, " because %s; the original session folder keeps it\n", file.Reason)
+			fmt.Fprintf(&b, " because %s; %s keeps it\n", conversionLine(file.Reason), conversionLine(filepath.Join(report.SessionDirectory, file.Member)))
 		}
 		for _, kept := range report.Kept {
-			fmt.Fprintf(&b, "%s: kept as it is: %s\n", gateway.SafeLine(kept.ID), gateway.SafeLine(kept.Reason))
+			fmt.Fprintf(&b, "%s: kept as it is: %s\n", conversionLine(kept.ID), conversionLine(kept.Reason))
 		}
 		_, err = io.WriteString(out, b.String())
 	}
