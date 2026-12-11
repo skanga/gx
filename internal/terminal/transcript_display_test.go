@@ -78,11 +78,11 @@ func TestSettledResizeRestoresHistoryAndKeepsPendingOutput(t *testing.T) {
 	term.display.append(history.String(), nil)
 	term.display.append("old width\n", func(width int) string { return fmt.Sprintf("width=%d\n", width) })
 	term.display.append("incomplete reply", nil)
-	if done, err := term.settleResize(45, 8); done || err != nil || out.Len() != 0 {
+	if done, err := term.settleResize(45, 8, ""); done || err != nil || out.Len() != 0 {
 		t.Fatalf("resize reached alternate screen: done=%v err=%v", done, err)
 	}
 	term.viewerOpen = false
-	if done, err := term.settleResize(45, 8); !done || err != nil {
+	if done, err := term.settleResize(45, 8, ""); !done || err != nil {
 		t.Fatalf("resize failed: done=%v err=%v", done, err)
 	}
 	frame := out.String()

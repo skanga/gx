@@ -101,7 +101,7 @@ func (t *Terminal) resizeTranscriptLocked(width, height, nextFrameRows int) {
 
 // Restore the session's scrollback and footer together after the terminal has
 // finished resizing. Alternate screens retain ownership until they close.
-func (t *Terminal) settleResize(width, height int) (bool, error) {
+func (t *Terminal) settleResize(width, height int, resetPrefix string) (bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.viewerOpen {
@@ -139,6 +139,7 @@ func (t *Terminal) settleResize(width, height int) (bool, error) {
 		visible = text[:cut]
 	}
 	var frame strings.Builder
+	frame.WriteString(resetPrefix)
 	sync := syncUpdatesEnabled()
 	if sync {
 		frame.WriteString("\x1b[?2026h")

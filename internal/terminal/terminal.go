@@ -262,6 +262,22 @@ func syncUpdatesEnabled() bool {
 	return os.Getenv("TERM") != "dumb"
 }
 
+// Apple Terminal uses RIS to clear its own scrollback. A multiplexer
+// owns the outer terminal modes and handles the standard history clear.
+func resizeResetPrefix(pasteEvents, themeReports bool) string {
+	if _, tmux := os.LookupEnv("TMUX"); tmux || os.Getenv("TERM_PROGRAM") != "Apple_Terminal" {
+		return ""
+	}
+	prefix := "\x1bc\x1b[?2004h"
+	if pasteEvents {
+		prefix += "\x1b[?5522h"
+	}
+	if themeReports {
+		prefix += enableThemeReports
+	}
+	return prefix
+}
+
 func (t *Terminal) writePanel(body string) error {
 	if syncUpdatesEnabled() {
 		body = "\x1b[?2026h" + body + "\x1b[?2026l"
@@ -3364,7 +3380,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		}
 		if resetDue {
-			finished, err := t.settleResize(resizeWidth, resizeHeight)
+			finished, err := t.settleResize(resizeWidth, resizeHeight, resizeResetPrefix(pasteEvents, !monitor.rearm.IsZero()))
 			if err != nil {
 				return err
 			}

@@ -3013,6 +3013,7 @@ class Terminal:
             env.update(GX_FIXTURE_READ2=str(extra_reply), GX_FIXTURE_WRITE2=str(extra_write))
         if extra_env:
             env.update(extra_env)
+            env = {key: value for key, value in env.items() if value is not None}
         ready, start = os.pipe()
         if controlling:
             self.pid, self.fd = pty.fork()
@@ -8524,7 +8525,7 @@ def check_terminal_tapes():
 
     reset = b"\x1b[0m\x1b[2J\x1b[3J\x1b[H"
     path = tmp / "settled-resize.fxtape"
-    t = Terminal(extra_env={"GX_RECORD": str(path)}, prior_output=b"pre-gx-shell-marker\n")
+    t = Terminal(extra_env={"GX_RECORD": str(path), "TERM_PROGRAM": "fixture"}, prior_output=b"pre-gx-shell-marker\n")
     t.send(b"/stats")
     t.expect(b"* stats:")
     t.expect(b"gx> ")
@@ -8564,10 +8565,26 @@ def check_terminal_tapes():
         assert b"pre-gx-shell-marker" not in update
         last = index + 1
 
+    # Direct Apple Terminal restores its input modes after a full terminal reset.
+    for tmux in (False, True):
+        env = {"TERM_PROGRAM": "Apple_Terminal", "GX_RECORD": str(tmp / f"apple-{tmux}.fxtape")}
+        env["TMUX"] = "/tmp/fixture-tmux/default,1,0" if tmux else None
+        env["TMUX_PANE"] = None
+        t = Terminal(extra_env=env)
+        fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 72, 0, 0))
+        t.expect(reset)
+        t.close()
+        update, = [data for kind, data in read_terminal_tape(Path(env["GX_RECORD"])) if kind == 1 and reset in data]
+        if tmux:
+            assert b"\x1bc" not in update
+        else:
+            assert update.startswith(b"\x1bc\x1b[?2004h\x1b[?5522h")
+            assert update.index(b"\x1b[?5522h") < update.index(b"\x1b[?2026h")
+
     trace_path = tmp / "resize-frame.log"
     resize_tape = tmp / "resize-frame.fxtape"
     frame_scopes = {"frame_plan", "frame_layout", "frame_diff", "frame_commit", "resize"}
-    t = Terminal(extra_env={"GX_TRACE_LOG": str(trace_path), "GX_RECORD": str(resize_tape),
+    t = Terminal(extra_env={"GX_TRACE_LOG": str(trace_path), "GX_RECORD": str(resize_tape), "TERM_PROGRAM": "fixture",
                             "GX_TRACE_SCOPES": ",".join(sorted(frame_scopes))})
     secret = b"trace_secret_prompt_token_6179"
     os.write(t.fd, secret)

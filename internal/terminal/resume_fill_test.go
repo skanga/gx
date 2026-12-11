@@ -80,7 +80,7 @@ func TestResizeLongResumedScrollback(t *testing.T) {
 	}
 	const control = "\x1b]0;session title\x1b\\"
 	fmt.Fprint(&out, control)
-	done, err := term.settleResize(100, 32)
+	done, err := term.settleResize(100, 32, "")
 	if err != nil || !done || out.tick() != nil {
 		t.Fatalf("settled resize left the fill active: done=%v err=%v", done, err)
 	}
