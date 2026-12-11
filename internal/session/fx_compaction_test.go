@@ -189,3 +189,47 @@ func TestFXCompactedChildFork(t *testing.T) {
 		}
 	}
 }
+
+func TestFXCheckpointRefoldsOnlyRetainedReasoning(t *testing.T) {
+	for signedTurn, name := range []string{"covered step", "archived reply", "retained reply", "later reply"} {
+		t.Run(name, func(t *testing.T) {
+			root, repo := t.TempDir(), t.TempDir()
+			const id = "refoldSource"
+			const reasoning = `,"provider_replay":{"source":{"provider":"gateway","model":"openai/gpt-6"},"parts_json":"[{\"type\":\"reasoning\",\"text\":\"signed thought\"}]"}`
+			var records []string
+			for turn := 1; turn <= 3; turn++ {
+				replay := ""
+				if turn == signedTurn {
+					replay = reasoning
+				}
+				records = append(records,
+					fmt.Sprintf(`"kind":"turn_started","turn":%d`, turn),
+					fmt.Sprintf(`"kind":"item","turn":%d,"type":"user","data":{"text":"prompt %d","images":[]}`, turn, turn))
+				if turn == 2 {
+					coveredReplay := ""
+					if signedTurn == 0 {
+						coveredReplay = reasoning
+					}
+					records = append(records, fmt.Sprintf(`"kind":"item","turn":2,"type":"assistant","data":{"text":"covered step","standalone_response":true%s}`, coveredReplay))
+				}
+				records = append(records,
+					fmt.Sprintf(`"kind":"item","turn":%d,"type":"assistant","data":{"text":"done"%s}`, turn, replay),
+					fmt.Sprintf(`"kind":"item","turn":%d,"type":"turn_end","data":{"files":[]}`, turn),
+					fmt.Sprintf(`"kind":"turn_committed","turn":%d`, turn))
+				if turn == 2 {
+					records = append(records, `"kind":"compacted","data":{"summary":"fx-compactor-v1\n{\"earlier\":\"saved work\"}","removed_turn_count":1,"compaction_count":1,"keep_from_turn":2,"keep_tool_steps":1}`)
+				}
+			}
+			fxFamilyFixture(t, root, repo)(id, "root", "", records...)
+			for range 2 {
+				s, err := OpenID(root, repo, id)
+				requireOK(t, err)
+				got := s.NeedsReasoningRefold()
+				requireOK(t, s.Close())
+				if got != (signedTurn == 2) {
+					t.Fatalf("signed reasoning in %s triggered refold = %v", name, got)
+				}
+			}
+		})
+	}
+}

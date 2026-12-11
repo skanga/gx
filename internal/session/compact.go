@@ -654,7 +654,12 @@ func (s *Session) NeedsReasoningRefold() bool {
 	if n == 0 || s.state.Checkpoints[n-1].Gateway != nil {
 		return false
 	}
-	for _, m := range s.state.Messages[s.state.Checkpoints[n-1].End:] {
+	cut := s.state.Checkpoints[n-1]
+	retained := s.state.Messages[cut.End:]
+	if cut.FX != nil {
+		retained = cut.FX.retained(retained)
+	}
+	for _, m := range retained {
 		checkpoint, bound := boundReplayCheckpoint(m)
 		if bound && checkpoint != n && (m.RequestEstimate == nil || m.RequestEstimate.Checkpoints != n) {
 			return true
