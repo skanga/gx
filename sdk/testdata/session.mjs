@@ -13,6 +13,7 @@ const writable = new Socket({ fd: 4, readable: false, writable: true });
 writable.once('finish', () => writable.destroy());
 let approvals = 0, turn, abortOnSend, pressure;
 const sent = [];
+let imageFrame;
 let runningCalls, resize, storeImage;
 const secondRead = Promise.withResolvers();
 const releaseStore = Promise.withResolvers();
@@ -140,7 +141,10 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
     if (event.type === 'output.backpressure') pressure?.resolve(event);
     if (event.type === 'acp.send') {
       sent.push(event.message.method);
-      if (event.message.method === 'session/prompt') abortOnSend?.abort();
+      if (event.message.method === 'session/prompt') {
+        if (scenario === 'store') imageFrame = event.message.params.prompt.filter(block => block.type === 'image');
+        abortOnSend?.abort();
+      }
     }
   },
   workspace, sessionId, checkpoint: scenario === 'restoreWindow' ? await readFile(join(workspace, 'window.fxcp')) : scenario === 'storedRestore' ? await readFile(join(workspace, 'named.fxcp')) : scenario === 'restore' ? await readFile(join(workspace, 'saved.fxcp')) : undefined, confirm: async ({ toolCall }) => {
@@ -364,6 +368,8 @@ try {
     };
     const turn = engine.prompt([{ type: 'text', text: 'Remember both images.' }, image, image]);
     assert.equal((await turn.result).stopReason, 'end_turn');
+    assert.deepEqual(imageFrame.map(image => image._meta.fx), [{stored:digest, attachment:0}, {stored:digest, attachment:1}]);
+    assert.ok(imageFrame.every(image => image.data === undefined));
     const checkpoint = Buffer.from(await engine.checkpoint());
     assert.ok(checkpoint.length < 32768);
     assert.ok(checkpoint.includes(Buffer.from(digest)));

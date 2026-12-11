@@ -128,11 +128,12 @@ export function checkPromptInput(input, {resizeImage} = {}) {
   return normalizePrompt(input, resizeImage !== undefined, false);
 }
 
-export function promptBlocks(input, resize = false, toolResult = false) {
+export function promptBlocks(input, resize = false, toolResult = false, binary = false) {
   return normalizePrompt(input, resize, toolResult).map(block => {
     if (!block.source) return block;
     const {source, byteLength, data, ...image} = block;
-    image.data = source !== 'bytes' ? data : resize ? Uint8Array.from(data) : base64(data);
+    if (source === 'bytes') image.data = resize || binary ? Uint8Array.from(data) : base64(data);
+    else image.data = binary && source === 'base64' ? fromBase64(data) : data;
     return image;
   });
 }
@@ -142,7 +143,7 @@ function byteView(value) {
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
 }
 
-export async function preparePromptImages(blocks, signal, resizeImage, writeCheckpointImage, { toolResult = false } = {}) {
+export async function preparePromptImages(blocks, signal, resizeImage, writeCheckpointImage, { toolResult = false, binary = false } = {}) {
   let stop;
   const stopped = new Promise(resolve => { stop = () => resolve(null); });
   signal.addEventListener('abort', stop, { once: true });
@@ -195,7 +196,7 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
         if (imageBytes > totalImageLimit) throw new RangeError(`prompt images exceed the ${totalImageLimit} byte libfx limit`);
       }
     }
-    const prompt = promptBlocks(prepared, false, toolResult);
+    const prompt = promptBlocks(prepared, false, toolResult, binary);
     if (writeCheckpointImage) {
       // A tool has already run. Keep its pixels inline if the store refuses
       // them, and name every occurrence of pixels it did accept.
@@ -204,7 +205,7 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
         if (block.type !== 'image' || block.data === undefined) continue;
         if (signal.aborted) return null;
         if (storedToolImages?.has(block.data)) continue;
-        const bytes = fromBase64(block.data);
+        const bytes = binary ? block.data : fromBase64(block.data);
         const digest = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
         try {
           await Promise.race([writeCheckpointImage(digest, byteView(bytes)), stopped]);

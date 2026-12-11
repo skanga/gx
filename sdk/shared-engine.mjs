@@ -126,20 +126,36 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
   function emit(type, fields = {}) {
     try { onEvent?.({ type, timestamp: performance.now(), ...fields }); } catch { /* Observers cannot stop the engine. */ }
   }
-  function send(frame, beforeWrite) {
+  let imageBatches = false;
+  function send(frame, beforeWrite, images) {
     const message = { jsonrpc: '2.0', ...frame };
     emit('acp.send', { message });
     if (beforeWrite && !beforeWrite()) return false;
-    stream.write(JSON.stringify(message) + '\n');
+    const line = JSON.stringify(message) + '\n';
+    if (images?.length) {
+      // Queue the batch and its frame together after observer cancellation.
+      const tail = utf8(line);
+      const packet = new Uint8Array(2 + images.reduce((n, image) => n + 4 + image.length, tail.length));
+      const lengths = new DataView(packet.buffer);
+      packet[1] = images.length;
+      let offset = 2;
+      for (const image of images) {
+        lengths.setUint32(offset, image.length);
+        packet.set(image, offset + 4);
+        offset += 4 + image.length;
+      }
+      packet.set(tail, offset);
+      stream.write(packet);
+    } else stream.write(line);
     return true;
   }
-  function request(method, params, beforeWrite, onWritten) {
+  function request(method, params, beforeWrite, onWritten, images) {
     return new Promise((resolve, reject) => {
       if (ended || stream.writableEnded) throw new Error('gx engine closed');
       const id = ++seq;
       requests.set(id, { resolve, reject });
       try {
-        if (!send({ id, method, params }, beforeWrite)) {
+        if (!send({ id, method, params }, beforeWrite, images)) {
           requests.delete(id);
           resolve({ stopReason: 'cancelled', usage: {} });
         } else onWritten?.();
@@ -388,7 +404,8 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     }
     registry = hostTools(tools);
     checkpointMeta.toolSchemaHash = registry.hash;
-    const info = await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { notices: {} }, ...(tools !== undefined && { libfx: { tools: registry.descriptors } }) }, _meta: { fx: { terminal: false } } });
+    const info = await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { notices: {} }, ...(tools !== undefined && { libfx: { tools: registry.descriptors } }) }, _meta: { fx: { terminal: false, imageBatches: true } } });
+    imageBatches = info.agentCapabilities?._meta?.fx?.imageBatches === true;
     if (journal && info.agentCapabilities?._meta?.fx?.journalWriter !== true) throw new Error('gx core does not support live journal writes');
     if (info.agentInfo?.version) checkpointMeta.libfxVersion = 'gx/' + info.agentInfo.version;
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: workspace, mcpServers: [], sessionId, ...(observer && { _meta: { fx: { hooks: { captureContent: observer.captureContent } } } }), ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
@@ -448,7 +465,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     if (!validInputId(turnId)) throw new TypeError('invalid turnId');
     if (resumable && turnId === savedTurnId) return start([], signal, turnId, true, false, yieldAt, false, onAmbiguous);
     if (turnId === lastTurnId) return start([], signal, turnId, false, false, yieldAt, true);
-    return start(promptBlocks(input, resizeImage !== undefined), signal, turnId, false, false, yieldAt);
+    return start(promptBlocks(input, resizeImage !== undefined, false, imageBatches), signal, turnId, false, false, yieldAt);
   }
   function resume({ signal, yieldAt, onAmbiguous, [Symbol.for('libfx.resumeAfterCutoff')]: afterCutoff } = {}) {
     checkAmbiguousCallback(onAmbiguous);
@@ -562,18 +579,25 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
       active = turn;
       signal?.addEventListener('abort', cancel, { once: true });
       function submit(prepared, markReady) {
-        const params = { sessionId, prompt: prepared, _meta: { fx: { turnId, continueRecovery: recovery, ...(afterCutoff && { afterCutoff }), ...(rerun.length && { rerun }), ...(journal && { journal: true }), followUp, yieldAt } } };
+        const images = [];
+        const prompt = imageBatches ? prepared.map(block => {
+          if (block.type !== 'image' || block.data === undefined) return block;
+          const {data, _meta, ...image} = block;
+          const attachment = images.push(data) - 1;
+          return {...image, _meta:{fx:{..._meta?.fx, attachment}}};
+        }) : prepared;
+        const params = { sessionId, prompt, _meta: { fx: { turnId, continueRecovery: recovery, ...(afterCutoff && { afterCutoff }), ...(rerun.length && { rerun }), ...(journal && { journal: true }), followUp, yieldAt } } };
         // The acp.send observer can cancel before the frame reaches the core.
         return request('session/prompt', params, () => !controller.signal.aborted, () => {
           submitted = true;
           markReady?.(true);
-        });
+        }, images);
       }
       let reply;
-      if (blocks.some(b => b.type === 'image' && b.data !== undefined && (resizeImage || writeCheckpointImage || typeof b.data !== 'string'))) {
+      if (blocks.some(b => b.type === 'image' && b.data !== undefined && (resizeImage || writeCheckpointImage || (typeof b.data !== 'string' && !ArrayBuffer.isView(b.data))))) {
         let markReady;
         promptReady = new Promise(resolve => { markReady = resolve; });
-        reply = Promise.resolve().then(() => preparePromptImages(blocks, controller.signal, resizeImage, writeCheckpointImage)).then(prepared => {
+        reply = Promise.resolve().then(() => preparePromptImages(blocks, controller.signal, resizeImage, writeCheckpointImage, {binary:imageBatches})).then(prepared => {
           if (coreFailure) throw coreFailure;
           if (!prepared || controller.signal.aborted) return { stopReason: 'cancelled' };
           return submit(prepared, markReady);

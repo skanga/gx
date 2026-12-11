@@ -1,16 +1,58 @@
 package acp
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 
 	"gx/internal/attachment"
 	"gx/internal/model"
 	"gx/internal/session"
 )
+
+// Embedded clients can prefix one ACP frame with a NUL, an image count,
+// and a big-endian uint32 length followed by raw bytes for each image.
+// Attachment indexes are scoped to the immediately following frame.
+func readImageBatch(r *bufio.Reader) ([][]byte, error) {
+	marker, err := r.Peek(1)
+	if err == io.EOF {
+		return nil, nil
+	}
+	if err != nil || marker[0] != 0 {
+		return nil, err
+	}
+	_, _ = r.ReadByte()
+	count, err := r.ReadByte()
+	if err != nil {
+		return nil, err
+	}
+	if count == 0 || count > 8 {
+		return nil, errors.New("invalid SDK attachment count")
+	}
+	images := make([][]byte, count)
+	var total uint32
+	for i := range images {
+		var length uint32
+		if err := binary.Read(r, binary.BigEndian, &length); err != nil {
+			return nil, err
+		}
+		if length == 0 || length > 5*1024*1024*3/4 || total+length > 6*1024*1024 {
+			return nil, errors.New("invalid SDK attachment length")
+		}
+		total += length
+		images[i] = make([]byte, length)
+		if _, err := io.ReadFull(r, images[i]); err != nil {
+			return nil, err
+		}
+	}
+	return images, nil
+}
 
 type promptBlock struct {
 	Type, URI                 string
@@ -52,7 +94,7 @@ func (b *promptBlock) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func (b promptBlock) image(embedded bool) (model.Image, *rpcError) {
+func (b promptBlock) image(embedded bool, images ...[]byte) (model.Image, *rpcError) {
 	var img model.Image
 	invalid := &rpcError{-32602, "Invalid image prompt block"}
 	var media, ref string
@@ -66,29 +108,44 @@ func (b promptBlock) image(embedded bool) (model.Image, *rpcError) {
 			return img, invalid
 		}
 	}
+	var data []byte
 	if b.Attachment != nil {
 		if b.Data != nil {
 			return img, invalid
 		}
-		return img, &rpcError{-32602, "Image prompt blocks are not supported in this runtime"}
+		if len(images) == 0 {
+			return img, &rpcError{-32602, "Image prompt blocks are not supported in this runtime"}
+		}
+		var index uint32
+		if !embedded || string(b.Attachment) == "null" || json.Unmarshal(b.Attachment, &index) != nil || uint64(index) >= uint64(len(images)) {
+			return img, invalid
+		}
+		data = images[index]
+		if data == nil {
+			return img, invalid
+		}
+		images[index] = nil
 	}
-	if embedded && ref != "" && b.Data == nil && b.Stored == nil && attachment.SupportedImageType(media) {
+	if data == nil && embedded && ref != "" && b.Data == nil && b.Stored == nil && attachment.SupportedImageType(media) {
 		return model.Image{MediaType: media, SourceRef: ref}, nil
 	}
-	var encoded string
-	if json.Unmarshal(b.Data, &encoded) != nil || encoded == "" || strings.ContainsAny(encoded, "\r\n") {
-		return img, invalid
-	}
-	tooLarge := &rpcError{-32602, "Image prompt exceeds size limit"}
-	if len(encoded) > base64.StdEncoding.EncodedLen(attachment.MaxImageBytes) {
-		return img, tooLarge
-	}
-	data, err := base64.StdEncoding.Strict().DecodeString(encoded)
-	if err != nil {
-		return img, invalid
-	}
-	if len(data) > attachment.MaxImageBytes {
-		return img, tooLarge
+	if data == nil {
+		var encoded string
+		if json.Unmarshal(b.Data, &encoded) != nil || encoded == "" || strings.ContainsAny(encoded, "\r\n") {
+			return img, invalid
+		}
+		tooLarge := &rpcError{-32602, "Image prompt exceeds size limit"}
+		if len(encoded) > base64.StdEncoding.EncodedLen(attachment.MaxImageBytes) {
+			return img, tooLarge
+		}
+		var err error
+		data, err = base64.StdEncoding.Strict().DecodeString(encoded)
+		if err != nil {
+			return img, invalid
+		}
+		if len(data) > attachment.MaxImageBytes {
+			return img, tooLarge
+		}
 	}
 	var name string
 	if b.Stored != nil {
@@ -102,7 +159,7 @@ func (b promptBlock) image(embedded bool) (model.Image, *rpcError) {
 			}
 		}
 	}
-	img, err = attachment.ImageFromBytes("", data)
+	img, err := attachment.ImageFromBytes("", data)
 	if err != nil || img.MediaType != media {
 		return model.Image{}, invalid
 	}

@@ -240,7 +240,11 @@ async function checkImagePrompts(options) {
         return {bytes:resized, mimeType};
       };
       const provider = {name:'imageFixture', baseUrl:options.baseURL, models:{fixture:{supportsVision:true}}};
-      const engine = await createGxEngine({...options, baseURL:undefined, provider, fetch, ...(resizing && {resizeImage})});
+      let promptFrame;
+      const onEvent = event => {
+        if (event.type === 'acp.send' && event.message.method === 'session/prompt') promptFrame = event.message;
+      };
+      const engine = await createGxEngine({...options, baseURL:undefined, provider, fetch, onEvent, ...(resizing && {resizeImage})});
       try {
         content = undefined;
         const blocks = [{type:'image', data:new BlobClass([bytes], {type:'image/png'})},
@@ -249,6 +253,12 @@ async function checkImagePrompts(options) {
         const turn = engine.prompt(blocks);
         source.fill(0);
         const result = await turn.result;
+        const sent = promptFrame?.params.prompt;
+        if (!sent || sent.some(block => block.data !== undefined) ||
+            sent[0]._meta?.fx?.attachment !== 0 || sent[1]._meta?.fx?.attachment !== 1 ||
+            (!resizing && sent[2]._meta?.fx?.attachment !== undefined)) {
+          throw new Error('SDK image frame must carry one reference per transmitted image');
+        }
         const images = Array.isArray(content) ? content.filter(p => p.type === 'image_url') : [];
         if (result.stopReason !== 'end_turn' || images.length !== 2 ||
             images.some(p => p.image_url.url !== 'data:image/png;base64,' + (resizing ? gray : png)) ||

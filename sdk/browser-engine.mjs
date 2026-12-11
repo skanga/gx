@@ -47,7 +47,7 @@ export async function createGxEngine(options) {
       });
     },
     get writableEnded() { return ending; },
-    write(text) { writer.write(utf8(text)).catch(error => abort.abort(error)); },
+    write(frame) { writer.write(typeof frame === 'string' ? utf8(frame) : frame).catch(error => abort.abort(error)); },
     end() {
       ending = true;
       writer.close().catch(error => abort.abort(error));

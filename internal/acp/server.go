@@ -47,6 +47,7 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 type packet struct {
+	images                [][]byte
 	ID                    json.RawMessage
 	Method                string
 	Params, Result, Error json.RawMessage
@@ -125,6 +126,7 @@ type server struct {
 	sessionHooks        agent.SessionHooks
 	opts                Options
 	embeddedClient      bool
+	imageBatches        bool
 	hostToolDescriptors json.RawMessage
 	notices             bool
 	editorInput         mcp.EditorInputMode
@@ -182,6 +184,14 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	}()
 	lines := bufio.NewReader(in)
 	for {
+		var images [][]byte
+		if s.imageBatches {
+			var err error
+			images, err = readImageBatch(lines)
+			if err != nil {
+				return err
+			}
+		}
 		frame, overflow, err := readFrame(lines)
 		if err != nil && err != io.EOF {
 			return err
@@ -193,6 +203,9 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 			continue
 		}
 		if err == io.EOF {
+			if len(images) != 0 {
+				return io.ErrUnexpectedEOF
+			}
 			if active := s.active; active != nil && active.done != nil {
 				select {
 				case <-active.done:
@@ -233,6 +246,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		if p.ID == nil && p.Method != "session/cancel" && p.Method != "$/cancel_request" {
 			continue
 		}
+		p.images = images
 		result, issue := s.dispatch(ctx, p)
 		if p.ID == nil || result == nil && issue == nil {
 			continue
@@ -477,8 +491,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 			s.hostToolDescriptors = client.ClientCapabilities.LibFX.Tools
 		}
+		requestedBatches, _ := fx["imageBatches"].(bool)
+		s.imageBatches = s.embeddedClient && requestedBatches
 		s.initialized = true
-		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true, "journalWriter": s.embeddedClient}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"systemPrompt": object{}, "list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
+		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true, "journalWriter": s.embeddedClient, "imageBatches": s.imageBatches}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"systemPrompt": object{}, "list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}
 	if !s.initialized {
 		return nil, &rpcError{-32600, "Not initialized. Call initialize first."}
@@ -923,7 +939,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	var parts []string
 	for _, b := range a.Prompt {
 		if b.Type == "image" {
-			img, issue := b.image(s.embeddedClient)
+			img, issue := b.image(s.embeddedClient, p.images...)
 			if issue != nil {
 				return nil, issue
 			}
