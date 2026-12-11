@@ -95,7 +95,11 @@ func TestStatusProviderModelDefaults(t *testing.T) {
 	for _, tc := range []struct{ name, override, id, source string }{{"gateway", "", "google/gemini-4-neon", ""}, {"google", "", "gemini-4-neon", "Google"}, {"codex", "example", "example", "Codex subscription"}, {"grok", "example", "example", "Grok subscription"}} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "status", "--json")
 		cmd.Dir = t.TempDir()
-		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_MODEL="+tc.override, "GX_PROVIDER="+tc.name, "GX_HOME="+t.TempDir())
+		home := t.TempDir()
+		if tc.name == "google" {
+			enableGoogleExperiment(t, home)
+		}
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_MODEL="+tc.override, "GX_PROVIDER="+tc.name, "GX_HOME="+home)
 		raw, err := cmd.CombinedOutput()
 		var data map[string]any
 		if err != nil || json.Unmarshal(raw, &data) != nil {

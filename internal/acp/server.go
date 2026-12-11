@@ -470,6 +470,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			return nil, &rpcError{-32602, "Invalid initialize params"}
 		}
 		if err := s.opts.Authenticate(ctx); err != nil {
+			if errors.Is(err, provider.ErrUnknownConfiguredProvider) {
+				return nil, &rpcError{-32603, "Failed to load startup state"}
+			}
 			return nil, &rpcError{-32600, err.Error()}
 		}
 		caps, _ := params["clientCapabilities"].(object)

@@ -20,7 +20,7 @@ func OfferedProviders(storage string, names []string) []string {
 	builtins := []string{"gateway", "google", "codex", "grok"}
 	var offered []string
 	for _, id := range builtins {
-		if slices.Contains(names, id) && (id != "google" || ProfileExperimentEnabled(storage, "google")) {
+		if ProviderAvailable(storage, names, id) {
 			offered = append(offered, id)
 		}
 	}
@@ -30,6 +30,12 @@ func OfferedProviders(storage string, names []string) []string {
 		}
 	}
 	return offered
+}
+
+// ProviderAvailable checks a new provider selection. Previously saved sessions
+// resolve against the full inventory so their original connection stays readable.
+func ProviderAvailable(storage string, names []string, id string) bool {
+	return slices.Contains(names, id) && (id != "google" || ProfileExperimentEnabled(storage, "google"))
 }
 
 func modelPreferences(root string) (map[string]string, error) {

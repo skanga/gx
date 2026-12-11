@@ -12,8 +12,17 @@ import (
 	"gx/internal/gateway"
 )
 
+func enableGoogleExperiment(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"experimental":{"google":true}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestGoogleLoginWithoutDesktopClient(t *testing.T) {
-	handled, err := gatewayLogin([]string{"login", "google"}, t.TempDir(), nil)
+	dir := t.TempDir()
+	enableGoogleExperiment(t, dir)
+	handled, err := gatewayLogin([]string{"login", "google"}, dir, nil)
 	if !handled || err == nil || !strings.Contains(err.Error(), "this build has no Google client secret") || !strings.Contains(err.Error(), "gx login google --api-key") {
 		t.Fatalf("handled=%v error=%v", handled, err)
 	}
@@ -24,6 +33,7 @@ func TestGoogleDisconnectCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	enableGoogleExperiment(t, dir)
 	for _, tc := range []struct {
 		args    []string
 		success bool
@@ -63,7 +73,9 @@ for args in (["login", "google"], ["teams"], ["login", "vercel", "--api-key"], [
         sys.exit(f"{args}: exit={p.returncode} stdout={p.stdout!r} stderr={p.stderr!r}")
 `
 	cmd := exec.Command("python3", "-c", fixture, os.Args[0])
-	cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1")
+	dir := t.TempDir()
+	enableGoogleExperiment(t, dir)
+	cmd.Env = append(os.Environ(), "GX_HOME="+dir, "GX_ASK_CHILD=1")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, output)
 	}
@@ -80,5 +92,24 @@ func TestMaskedKeyLimit(t *testing.T) {
 		} else if err != nil || string(key) != payload {
 			t.Fatalf("could not submit a key below the masked-input limit: %v", err)
 		}
+	}
+}
+
+func TestDisabledGoogleAccountCommands(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "gemini-api-key")
+	if err := os.WriteFile(keyFile, []byte("keep-fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"login", "google"}, {"login", "google", "--api-key"}, {"logout", "google"}, {"logout", "GOOGLE", "--disconnect"}} {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Env = append(os.Environ(), "GX_HOME="+dir, "GX_ASK_CHILD=1", "GX_DISABLE_KEYCHAIN=1")
+		raw, err := cmd.CombinedOutput()
+		if err == nil || cmd.ProcessState.ExitCode() != 2 || !strings.HasPrefix(string(raw), "usage: gx "+args[0]+" ") {
+			t.Fatalf("%v: %v %s", args, err, raw)
+		}
+	}
+	if raw, err := os.ReadFile(keyFile); err != nil || string(raw) != "keep-fixture" {
+		t.Fatal("disabled logout changed saved key")
 	}
 }

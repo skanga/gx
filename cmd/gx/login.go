@@ -123,7 +123,11 @@ func gatewayLogin(command []string, storage string, activate func(context.Contex
 		switch name {
 		case "gateway", "ai-gateway":
 			name = "vercel"
-		case "vercel", "google", "codex", "grok":
+		case "google":
+			if !profile.ProfileExperimentEnabled(storage, "google") {
+				return true, reportLoginUsage("usage: " + usage)
+			}
+		case "vercel", "codex", "grok":
 		default:
 			return true, reportLoginUsage("usage: " + usage)
 		}

@@ -106,9 +106,9 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 			if saved != "" {
 				protocol = saved
 			}
-			if !slices.Contains(names, protocol) {
-				return nil, fmt.Errorf("unknown provider %q", protocol)
-			}
+		}
+		if !profile.ProviderAvailable(storage, names, protocol) {
+			return nil, provider.ErrUnknownConfiguredProvider
 		}
 		return newClient(protocol), nil
 	}

@@ -215,6 +215,7 @@ type askOptions struct {
 	overrides                                               askOverrides
 	finalReply                                              *string
 	explicitProvider                                        string
+	providerFlag                                            bool
 	directories                                             profile.DirectoryLaunch
 	placement                                               workspace.ToolPlacement
 	contextLimits                                           workspace.ContextLimits
@@ -623,8 +624,12 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		return fail(1, err.Error(), err)
 	}
-	if !slices.Contains(names, client.Protocol) {
-		return o.inputFailure(2, "UnknownConfiguredProvider", fmt.Sprintf("unknown provider %s; expected chat, gateway, google, codex, grok, or a name under \"providers\" in $GX_HOME/settings.json", printableSetting(client.Protocol)))
+	if !profile.ProviderAvailable(storage, names, client.Protocol) {
+		code := 1
+		if o.providerFlag {
+			code = 2
+		}
+		return o.inputFailure(code, "UnknownConfiguredProvider", fmt.Sprintf("unknown provider %s; expected chat, gateway, google, codex, grok, or a name under \"providers\" in $GX_HOME/settings.json", printableSetting(o.explicitProvider)))
 	}
 	cwd, err := canonicalLaunchDirectory()
 	if err != nil {

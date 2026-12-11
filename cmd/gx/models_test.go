@@ -528,3 +528,46 @@ func TestMissingModelBeforeProviderRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestGoogleProviderSelectionAndCatalog(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	run := func(status int, envProvider string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_NO_HTTP=1", "GX_HOME="+home, "GX_PROVIDER="+envProvider, "GX_DISABLE_KEYCHAIN=1", "GX_MODEL=gemini-4-neon", "GEMINI_API_KEY=")
+		raw, _ := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != status {
+			t.Fatalf("%v: expected exit %d, got %s", args, status, raw)
+		}
+		return string(raw)
+	}
+	for _, verb := range []string{"models", "status"} {
+		if got := run(1, "google", verb, "--json"); got != "gx: unknown configured provider\n" {
+			t.Fatalf("%s: %s", verb, got)
+		}
+	}
+	for _, explicit := range []bool{false, true} {
+		args, status := []string{"ask", "--json", "hello"}, 1
+		if explicit {
+			args = append(args, "--provider", "google")
+			status = 2
+		}
+		var result askResult
+		raw := run(status, "google", args...)
+		if json.Unmarshal([]byte(raw), &result) != nil || result.Error != "UnknownConfiguredProvider" || result.Session != "" || result.Steps != 0 || result.Exit != status {
+			t.Fatal(raw)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"experimental":{"google":true},"provider":"google"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var catalog struct {
+		Hidden bool `json:"private_models_hidden"`
+		Models []map[string]any
+	}
+	raw := run(0, "", "models", "--json")
+	if err := json.Unmarshal([]byte(raw), &catalog); err != nil || !catalog.Hidden || len(catalog.Models) != 4 || len(catalog.Models[0]) != 6 || catalog.Models[0]["name"] != "Gemini 4 Neon" || catalog.Models[0]["source"] != "Google" {
+		t.Fatal(raw)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -67,14 +68,23 @@ func (geminiResumeFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestResumeFXGeminiReplayCLI(t *testing.T) {
 	root, repo := t.TempDir(), t.TempDir()
+	enableGoogleExperiment(t, root)
 	const id = "geminiFx1234"
 	const name = "gemini-4-hydrogen"
 	writeFXReplayJournal(t, root, repo, id, "google", name, fxGeminiSteps)
 	for _, tc := range []struct{ mode, name string }{{"import", name}, {"switch", "gemini-4-neon"}, {"reopen", name}} {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--provider", "google", "--model", tc.name, "--json", "continue")
+		args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--resume", id, "--model", tc.name, "--json"}
+		if tc.mode == "reopen" {
+			if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			args = append(args, "--provider", "google")
+		}
+		cmd := exec.CommandContext(ctx, os.Args[0], append(args, "continue")...)
 		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+root, "GEMINI_API_KEY=fixture", "GX_DISABLE_KEYCHAIN=1", "GX_TEST_GEMINI_REPLAY="+tc.mode)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_PROVIDER=", "GX_HOME="+root, "GEMINI_API_KEY=fixture", "GX_DISABLE_KEYCHAIN=1", "GX_TEST_GEMINI_REPLAY="+tc.mode)
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil || !bytes.Contains(out, []byte("Resumed.")) {

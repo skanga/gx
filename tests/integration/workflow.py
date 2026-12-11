@@ -1720,6 +1720,8 @@ subprocess.run(["go", "build", "-buildvcs=false", *flags, "-o", binary, "./cmd/g
 
 def check_key_prompt_hangup():
     state = tmp / "key-hangup"
+    state.mkdir()
+    (state / "settings.json").write_text('{"experimental":{"google":true}}')
     for args, marker, key_file, lose_stderr in (
         (["login", "vercel", "--api-key"], b"(input hidden): ", "api-key", False),
         (["login", "vercel", "--api-key"], b"(input hidden): ", "api-key", True),
@@ -13117,6 +13119,8 @@ if sys.platform.startswith("linux"):
     collision.expect("lab-model · mod picker-pack (current)".encode())
     collision.close(terminate=True)
     gemini_home = tmp / "gemini-key-profile"
+    gemini_home.mkdir()
+    (gemini_home / "settings.json").write_text('{"experimental":{"google":true}}')
     gemini_env = {"GX_HOME": str(gemini_home), "GX_DISABLE_KEYCHAIN": "1", "GEMINI_API_KEY": ""}
     login = Terminal(extra_env=gemini_env, flags=("login", "google", "--api-key"),
                      first_output=b"Paste Gemini API key (input hidden): ")
@@ -13138,8 +13142,6 @@ if sys.platform.startswith("linux"):
     assert termios.tcgetattr(cancelled.fd) == cancelled.original_mode
     os.close(cancelled.fd)
     assert b"do-not-save" not in cancelled.output and gemini_key.read_bytes() == b"gemini-paste-fixture"
-    settings = gemini_home / "settings.json"
-    settings.write_text(json.dumps(dict(json.loads(settings.read_text()) if settings.exists() else {}, experimental={"google": True})))
     picker = Terminal(extra_env=gemini_env)
     os.write(picker.fd, b"/login google api-key")
     picker.expect(b"gx> /login google api-key")

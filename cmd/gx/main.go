@@ -656,6 +656,8 @@ func run() error {
 	var modeFlag, modelFlag bool
 	cli.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "provider":
+			ask.providerFlag = true
 		case "model":
 			modelFlag = true
 		case "mode", "permission-mode", "auto", "ask", "full-access", "yolo":
@@ -765,8 +767,17 @@ func run() error {
 	*protocol = resolveName(*protocol)
 	explicitProvider := *protocol
 	if verb == "provider" {
+		current := explicitProvider
+		var err error
+		if current == "" {
+			current, err = profile.SelectedProvider(storage)
+		}
+		if err != nil || current != "" && !profile.ProviderAvailable(storage, names, current) {
+			fmt.Fprintln(os.Stderr, "gx provider: could not load settings")
+			return errReported
+		}
 		*protocol = resolveName(subcommand)
-		if !slices.Contains(names, *protocol) {
+		if !profile.ProviderAvailable(storage, names, *protocol) {
 			const expected = "expected gateway, google, codex, grok, chat, or a configured name"
 			return &usageError{fmt.Sprintf("unknown provider %s; %s under \"providers\" in %s", subcommand, expected, gateway.SafeLine(filepath.Join(storage, "settings.json")))}
 		}
@@ -788,8 +799,12 @@ func run() error {
 	if *protocol == "" {
 		*protocol = defaultProvider(*base)
 	}
-	if !isAsk && !slices.Contains(names, *protocol) {
-		return fmt.Errorf("unknown provider %q", *protocol)
+	if !isAsk && !workflow && verb != "acp" && !profile.ProviderAvailable(storage, names, *protocol) {
+		if verb != "doctor" {
+			return provider.ErrUnknownConfiguredProvider
+		}
+		configErr = errors.Join(configErr, provider.ErrUnknownConfiguredProvider)
+		*protocol = "gateway"
 	}
 
 	client := newClient(*protocol)

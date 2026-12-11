@@ -58,6 +58,11 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 				fmt.Fprintln(os.Stderr, "gx models:", warning)
 			}
 			notice = provider.ConfiguredModelsExplanation
+		} else if client.Protocol == "google" {
+			rows, hidden, err = client.ListGoogleModels(ctx)
+			if hidden {
+				notice = gateway.PublicCatalogNotice
+			}
 		} else {
 			rows, err = client.Models(ctx)
 		}
@@ -69,6 +74,18 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 			}
 		}
 		details = rows
+		if client.Protocol == "google" && client.Connection == nil {
+			type googleModel struct {
+				gateway.CatalogEntry
+				Source string `json:"source"`
+			}
+			models := make([]googleModel, len(rows))
+			for i, row := range rows {
+				rows[i].Source = "Google"
+				models[i] = googleModel{CatalogEntry: gateway.CatalogEntry{ID: row.ID, Name: row.DisplayName, Efforts: row.Efforts, Fast: row.Fast, Ultrafast: row.Ultrafast}, Source: "Google"}
+			}
+			details = models
+		}
 	}
 	if err != nil {
 		if !asJSON {

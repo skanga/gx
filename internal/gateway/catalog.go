@@ -19,6 +19,8 @@ import (
 	"gx/internal/profile"
 )
 
+const PublicCatalogNotice = "Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."
+
 type CatalogEntry struct {
 	FastVariantOf string `json:"-"`
 	ContextWindow uint32 `json:"-"`
@@ -198,7 +200,7 @@ func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Cat
 		if !publicFallback {
 			return catalog, CatalogError("AuthenticationRejected")
 		}
-		catalog.PublicNotice = "Using the public model catalog; sign in with Vercel or use an AI Gateway API key for team-private models."
+		catalog.PublicNotice = PublicCatalogNotice
 	}
 	for {
 		resp, err := catalogResponse(ctx, origin, key, auth.Team)

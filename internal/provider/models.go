@@ -210,7 +210,8 @@ func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 	}
 
 	if c.Protocol == "google" {
-		return c.googleModels(ctx)
+		rows, _, err := c.ListGoogleModels(ctx)
+		return rows, err
 	}
 	path := "/models"
 	if c.Protocol == "codex" {

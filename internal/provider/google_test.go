@@ -237,7 +237,7 @@ func TestSavedGooglePlanTurn(t *testing.T) {
 	if status := c.LocalAuth(); status.Source != "Google AI Ultra plan" {
 		t.Fatal(status.Source)
 	}
-	if rows, err := c.googleModels(context.Background()); err != nil || len(rows) != len(geminiLineup) || hits != 0 {
+	if rows, public, err := c.ListGoogleModels(context.Background()); public || err != nil || len(rows) != len(geminiLineup) || hits != 0 {
 		t.Fatal("plan model list used the wrong credential")
 	}
 	msg, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hello"}}, nil, nil)

@@ -13,6 +13,8 @@ import (
 	"gx/internal/profile"
 )
 
+var ErrUnknownConfiguredProvider = errors.New("unknown configured provider")
+
 // MissingModelError identifies the startup failure in one-shot JSON responses.
 type MissingModelError struct {
 	Code    string
