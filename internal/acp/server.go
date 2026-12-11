@@ -396,15 +396,16 @@ func (s *server) sessionWorkspace(raw json.RawMessage) (string, *rpcError) {
 	return "", &rpcError{-32602, "cwd must name an existing directory"}
 }
 
-type restoreParams struct {
-	hooks          *observerHooks
-	sessionID      string
-	cwd, servers   json.RawMessage
-	profileServers bool
+type openSessionParams struct {
+	imageWindow, systemPrompt, nestedPrompt, promptMode json.RawMessage
+	hooks                                               *observerHooks
+	sessionID                                           string
+	cwd, servers                                        json.RawMessage
+	profileServers                                      bool
 }
 
-func parseRestoreParams(raw json.RawMessage) (restoreParams, *rpcError) {
-	var params restoreParams
+func parseOpenSessionParams(raw json.RawMessage, restore bool) (openSessionParams, *rpcError) {
+	var params openSessionParams
 	if raw == nil {
 		return params, &rpcError{-32602, "Missing params"}
 	}
@@ -420,10 +421,15 @@ func parseRestoreParams(raw json.RawMessage) (restoreParams, *rpcError) {
 	if issue != nil {
 		return params, issue
 	}
-	id := fields["sessionId"]
-	if len(id) == 0 || id[0] != '"' || json.Unmarshal(id, &params.sessionID) != nil {
-		return params, &rpcError{-32602, "Missing sessionId"}
+	if restore {
+		id := fields["sessionId"]
+		if len(id) == 0 || id[0] != '"' || json.Unmarshal(id, &params.sessionID) != nil {
+			return params, &rpcError{-32602, "Missing sessionId"}
+		}
+	} else {
+		params.systemPrompt, params.nestedPrompt, params.promptMode = fields["systemPrompt"], fx["systemPrompt"], fields["systemPromptMode"]
 	}
+	params.imageWindow = fields["imageWindow"]
 	params.cwd, params.servers = fields["cwd"], fields["mcpServers"]
 	params.profileServers = string(fx["profileMcpServers"]) == "true"
 	return params, nil
@@ -494,7 +500,14 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		requestedBatches, _ := fx["imageBatches"].(bool)
 		s.imageBatches = s.embeddedClient && requestedBatches
 		s.initialized = true
-		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": object{"steering": true, "journalWriter": s.embeddedClient, "imageBatches": s.imageBatches}}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"systemPrompt": object{}, "list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
+		features := object{"steering": true}
+		if s.embeddedClient {
+			features["journalWriter"] = true
+			if s.imageBatches {
+				features["imageBatches"] = true
+			}
+		}
+		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": features}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"systemPrompt": object{}, "list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
 	}
 	if !s.initialized {
 		return nil, &rpcError{-32600, "Not initialized. Call initialize first."}
@@ -532,7 +545,6 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		Checkpoint                     []byte
 		CheckpointMeta                 json.RawMessage
 		ID, Text                       string
-		Hooks                          json.RawMessage
 		SessionID                      string
 		Cwd                            json.RawMessage
 		MCPServers                     json.RawMessage
@@ -540,34 +552,46 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		Meta                           struct {
 			FX struct {
 				Journal                                                  bool
-				Hooks, TurnID                                            json.RawMessage
+				TurnID                                                   json.RawMessage
 				SystemPrompt                                             json.RawMessage
 				YieldAt                                                  int64
 				ProfileMCPServers, Steer, Handoff, FollowUp, AfterCutoff bool
 				Rerun, FreshOutput, ContinueRecovery                     json.RawMessage
 			}
 		} `json:"_meta"`
-		ConfigID, Value string
-		Prompt          []promptBlock
+		Prompt []promptBlock
 	}
 	var hooks *observerHooks
 	var modeID *string
-	if p.Method == "session/load" || p.Method == "session/resume" {
-		restore, issue := parseRestoreParams(p.Params)
+	var configID, configValue *string
+	if p.Method == "session/new" || p.Method == "session/load" || p.Method == "session/resume" {
+		params, issue := parseOpenSessionParams(p.Params, p.Method != "session/new")
 		if issue != nil {
 			return nil, issue
 		}
-		hooks = restore.hooks
-		a.SessionID, a.Cwd, a.MCPServers = restore.sessionID, restore.cwd, restore.servers
-		a.Meta.FX.ProfileMCPServers = restore.profileServers
-	} else if p.Method == "session/set_mode" || p.Method == "session/cancel" {
+		hooks = params.hooks
+		a.SessionID, a.Cwd, a.MCPServers = params.sessionID, params.cwd, params.servers
+		a.Meta.FX.ProfileMCPServers = params.profileServers
+		a.ImageWindow = params.imageWindow
+		a.SystemPrompt, a.Meta.FX.SystemPrompt, a.SystemPromptMode = params.systemPrompt, params.nestedPrompt, params.promptMode
+	} else if p.Method == "session/set_mode" || p.Method == "session/cancel" || p.Method == "session/set_config_option" {
 		if p.Params == nil {
 			return nil, &rpcError{-32602, "Missing params"}
 		}
 		var fields map[string]json.RawMessage
 		_ = json.Unmarshal(p.Params, &fields)
 		_ = json.Unmarshal(fields["sessionId"], &a.SessionID)
-		if p.Method == "session/set_mode" {
+		if p.Method == "session/set_config_option" {
+			if fields == nil {
+				return nil, &rpcError{-32602, "Params must be object"}
+			}
+			if json.Unmarshal(fields["configId"], &configID) != nil {
+				configID = nil
+			}
+			if json.Unmarshal(fields["value"], &configValue) != nil {
+				configValue = nil
+			}
+		} else if p.Method == "session/set_mode" {
 			if json.Unmarshal(fields["modeId"], &modeID) != nil {
 				modeID = nil
 			}
@@ -578,8 +602,24 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			_ = json.Unmarshal(meta["fx"], &fx)
 			a.Meta.FX.Handoff = string(fx["handoff"]) == "true"
 		}
-	} else if len(p.Params) > 0 && json.Unmarshal(p.Params, &a) != nil {
-		return nil, &rpcError{-32602, "Invalid params"}
+	} else {
+		switch p.Method {
+		case "session/prompt":
+			if p.Params == nil {
+				return nil, &rpcError{-32602, "Missing params"}
+			}
+			var header struct {
+				SessionID string `json:"sessionId"`
+			}
+			_ = json.Unmarshal(p.Params, &header)
+			a.SessionID = header.SessionID
+		case "libfx/checkpoint", "libfx/snapshot", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up":
+			if len(p.Params) > 0 && json.Unmarshal(p.Params, &a) != nil {
+				return nil, &rpcError{-32602, "Invalid params"}
+			}
+		default:
+			return nil, &rpcError{-32601, "Method not found"}
+		}
 	}
 	switch p.Method {
 	case "session/new", "session/resume", "session/load":
@@ -593,11 +633,6 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		var prompt string
 		if p.Method == "session/new" {
-			var issue *rpcError
-			hooks, issue = parseObserverHooks(a.Hooks, a.Meta.FX.Hooks)
-			if issue != nil {
-				return nil, issue
-			}
 			var err error
 			prompt, err = clientInstructions(a.SystemPrompt, a.Meta.FX.SystemPrompt, a.SystemPromptMode)
 			if err != nil {
@@ -769,9 +804,6 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			result["sessionId"] = id
 		}
 		return result, nil
-	case "libfx/checkpoint", "libfx/snapshot", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up", "session/prompt", "session/set_mode", "session/set_config_option", "session/cancel":
-	default:
-		return nil, &rpcError{-32601, "Method not found"}
 	}
 	v := s.active
 	if v == nil {
@@ -782,6 +814,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	if v.a.Session.ID() != a.SessionID {
 		return nil, &rpcError{-32602, "Session is not active"}
+	}
+	if p.Method == "session/prompt" && json.Unmarshal(p.Params, &a) != nil {
+		return nil, &rpcError{-32602, "Invalid params"}
 	}
 	if p.Method == "libfx/checkpoint" || p.Method == "libfx/snapshot" || p.Method == "libfx/restore" || p.Method == "libfx/restore_snapshot" {
 		if !s.embeddedClient {
@@ -908,14 +943,20 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	switch p.Method {
 	case "session/set_mode", "session/set_config_option":
 		if p.Method == "session/set_config_option" {
-			if a.ConfigID != "mode" {
-				if issue := s.selectConfig(ctx, v, a.ConfigID, a.Value); issue != nil {
+			if configID == nil {
+				return nil, &rpcError{-32602, "Missing configId"}
+			}
+			if configValue == nil {
+				return nil, &rpcError{-32602, "Missing value"}
+			}
+			if *configID != "mode" {
+				if issue := s.selectConfig(ctx, v, *configID, *configValue); issue != nil {
 					return nil, issue
 				}
 				_, options := s.configOptions(ctx, v)
 				return object{"configOptions": options}, nil
 			}
-			modeID = &a.Value
+			modeID = configValue
 		}
 		if modeID == nil {
 			return nil, &rpcError{-32602, "Missing modeId"}

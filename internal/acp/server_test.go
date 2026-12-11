@@ -592,3 +592,31 @@ func TestEditorTraceDestination(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorRequestValidation(t *testing.T) {
+	s := server{initialized: true}
+	for _, tc := range []struct {
+		method, params string
+		code           int
+		message        string
+	}{
+		{"session/new", "", -32602, "Missing params"},
+		{"session/new", "null", -32602, "Invalid hooks"},
+		{"session/new", "[]", -32602, "Invalid hooks"},
+		{"session/new", `{"cwd":"relative","prompt":42}`, -32602, "cwd must be an absolute path"},
+		{"session/set_config_option", "null", -32602, "Params must be object"},
+		{"session/set_config_option", `{"prompt":42}`, -32602, "No active session"},
+		{"session/prompt", "", -32602, "Missing params"},
+		{"session/prompt", "[]", -32602, "No active session"},
+		{"unknown", `{"prompt":42}`, -32601, "Method not found"},
+	} {
+		var params json.RawMessage
+		if tc.params != "" {
+			params = json.RawMessage(tc.params)
+		}
+		_, issue := s.dispatch(context.Background(), packet{Method: tc.method, Params: params})
+		if issue == nil || issue.Code != tc.code || issue.Message != tc.message {
+			t.Errorf("%s %s: got %+v, want %d %s", tc.method, tc.params, issue, tc.code, tc.message)
+		}
+	}
+}
