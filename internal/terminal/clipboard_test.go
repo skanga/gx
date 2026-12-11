@@ -113,6 +113,7 @@ func TestClipboardReadFailures(t *testing.T) {
 	for _, tc := range []struct{ script, want string }{
 		{"printf text; printf '%01025d' 0 >&2", "couldn't read the clipboard text"},
 		{"exec /bin/sleep 5", "couldn't read the clipboard: it took too long"},
+		{"printf partial; /bin/sleep 1 2>/dev/null & exit 0", "couldn't read the clipboard: it took too long"},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "xclip"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0700); err != nil {
 			t.Fatal(err)

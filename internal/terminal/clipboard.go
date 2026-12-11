@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,9 +106,21 @@ func readLocalClipboard(ctx context.Context, platform string, imageOnly bool) cl
 	}
 	out := clipboardBuffer{limit: 16 << 20, stop: stop}
 	diagnostic := clipboardBuffer{limit: 1024, stop: stop}
-	cmd.Stdout, cmd.Stderr = &out, &diagnostic
+	cmd.Stderr = &diagnostic
 	cmd.WaitDelay = 250 * time.Millisecond
-	err := cmd.Run()
+	stdout, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err == nil {
+		// Drain clipboard data before waiting for the helper. WaitDelay
+		// limits inherited pipes after exit and can cut off a large paste.
+		// The read deadline still applies if a descendant holds stdout open.
+		closeOnCancel := context.AfterFunc(ctx, func() { stdout.Close() })
+		_, readErr := io.Copy(&out, stdout)
+		closeOnCancel()
+		err = errors.Join(readErr, cmd.Wait())
+	}
 	if out.overflow {
 		return clipboardResult{notice: "clipboard text is larger than gx can paste"}
 	}
