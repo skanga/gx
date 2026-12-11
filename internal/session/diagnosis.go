@@ -159,7 +159,16 @@ func checkFXJournal(ctx context.Context, dir, id string, deep bool) error {
 	seen := make(map[string]bool)
 	var folded fxSnapshotFold
 	reader := diagnosticReader{ctx, io.LimitReader(f, info.Size())}
-	_, _, err = scanFXJournalRecords(reader, info.Size(), id, nil, func(r fxRecord) error {
+	var seq uint64
+	var offset int64
+	err = readFXFrames(reader, info.Size(), false, func(line []byte) error {
+		r, ok := parseFXVerificationRecord(line, seq+1)
+		if !ok {
+			return ErrInvalidSessionFormat
+		}
+		r.offset = offset
+		seq = r.Seq
+		offset += int64(len(line))
 		if err := folded.observe(r); err != nil {
 			return err
 		}

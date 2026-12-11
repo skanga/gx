@@ -175,3 +175,38 @@ func TestDoctorSnapshotOfFork(t *testing.T) {
 		})
 	}
 }
+
+func TestDoctorFXEventBodies(t *testing.T) {
+	const id = "QueueRoot"
+	for _, tc := range []struct {
+		name, record string
+		damaged      bool
+	}{
+		{"queued text", `"kind":"input_accepted","id":18446744073709551615,"text":"","images":null`, false},
+		{"missing text", `"kind":"input_accepted","id":1`, true},
+		{"negative id", `"kind":"input_accepted","id":-1,"text":"hi"`, true},
+		{"incomplete image", `"kind":"input_accepted","id":2,"text":"hi","images":[{"id":1}]`, true},
+		{"image", `"kind":"input_accepted","id":1,"text":"","images":[{"id":1,"path":"p","snapshot_path":"s","snapshot_sha256":"h","media_type":"image/png"}]`, false},
+		{"settled input", `"kind":"input_delivered","id":0,"blobs":["ignored"]`, false},
+		{"missing withdrawal id", `"kind":"input_withdrawn"`, true},
+		{"null delivery id", `"kind":"input_delivered","id":null`, true},
+		{"future event", `"kind":"future_event","blobs":{},"text":false`, false},
+		{"missing turn", `"kind":"turn_started"`, true},
+		{"unknown interruption", `"kind":"turn_interrupted","turn":2,"reason":"other"`, true},
+		{"null item data", `"kind":"item","turn":1,"type":"future","data":null`, false},
+		{"missing item data", `"kind":"item","turn":1,"type":"future"`, true},
+		{"missing work id", `"kind":"child_spawned","child":"X"`, true},
+		{"invalid outcome", `"kind":"child_finished","child":"X","work_id":"w","outcome":"other"`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			fxFamilyFixture(t, root, t.TempDir())(id, "root", "", tc.record)
+			for _, deep := range []bool{false, true} {
+				err := checkFXJournal(context.Background(), filepath.Join(root, "sessions", "v2", id), id, deep)
+				if (err != nil) != tc.damaged {
+					t.Fatalf("deep %t: %v", deep, err)
+				}
+			}
+		})
+	}
+}
