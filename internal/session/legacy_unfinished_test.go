@@ -148,3 +148,97 @@ func TestLegacyCoverageInsideEarlierTurn(t *testing.T) {
 		}
 	}
 }
+
+func writeLegacyCheckpointJournal(t *testing.T, root, repo, id string, events ...string) {
+	t.Helper()
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	header, err := json.Marshal(legacyFixtureHeader(id, repo))
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), header, 0600))
+	var log bytes.Buffer
+	for i, e := range events {
+		fmt.Fprintf(&log, `{"schema_version":3,"seq":%d,"timestamp_ms":1,"event":%s}`+"\n", i+1, e)
+	}
+	requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), log.Bytes(), 0600))
+}
+
+func TestResumeLegacyCheckpointInsideSignedTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		signed     int
+		coverage   int
+		wantRefold bool
+	}{
+		{"covered step", 2, 5, false},
+		{"retained step in open turn", 3, 5, false},
+		{"reply after checkpoint", 4, 5, false},
+		{"earlier completed turn", 1, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo := t.TempDir(), t.TempDir()
+			const id = "LegacyOpenCut"
+			reply := func(i int, standalone bool) string {
+				replay := ""
+				if i == tc.signed {
+					replay = `,"provider_replay":{"source":{"provider":"gateway","model":"openai/gpt-6"},"parts_json":"[{\"type\":\"reasoning\",\"text\":\"fixture\"}]"}`
+				}
+				return fmt.Sprintf(`{"assistant":{"text":"reply %d","standalone_response":%t%s}}`, i, standalone, replay)
+			}
+			writeLegacyCheckpointJournal(t, root, repo, id,
+				`{"user":{"text":"old","images":[]}}`, reply(1, false), `{"turn_completed":{"files":[]}}`,
+				`{"user":{"text":"working","images":[]}}`, reply(2, true), reply(3, true),
+				fmt.Sprintf(`{"context_checkpoint":{"covers_through_seq":%d,"summary":"fx-compactor-v1\n{\"earlier\":\"saved work\"}"}}`, tc.coverage),
+				reply(4, false), `{"turn_completed":{"files":[]}}`,
+			)
+			for range 2 {
+				s, err := OpenID(root, repo, id)
+				requireOK(t, err)
+				got := s.NeedsReasoningRefold()
+				requireOK(t, s.Close())
+				if got != tc.wantRefold {
+					t.Fatalf("refold = %v, want %v", got, tc.wantRefold)
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyCheckpointBeforeToolCall(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "LegacyCutStep"
+	writeLegacyCheckpointJournal(t, root, repo, id,
+		`{"user":{"text":"inspect","images":[]}}`,
+		`{"assistant":{"text":"checking"}}`,
+		`{"context_checkpoint":{"covers_through_seq":2,"summary":"earlier work"}}`,
+		`{"tool_call":{"call_id":"read","tool_name":"read_file","arguments_json":"{}"}}`,
+		`{"tool_result":{"call_id":"read","tool_name":"read_file","status":"success","artifact_ref":"result-read_file-0000000000000000-0000000000000000.txt","stored_bytes":0,"preview":"","completeness":"complete"}}`,
+		`{"assistant":{"text":"done"}}`, `{"turn_completed":{"files":[]}}`,
+	)
+	for pass := range 2 {
+		if pass == 1 {
+			s, err := OpenID(root, repo, id)
+			requireOK(t, err)
+			history := s.ContextMessages()
+			requireOK(t, s.Close())
+			var found bool
+			for _, message := range history {
+				if message.Role == "assistant" && message.Content == "checking" && len(message.Calls) == 1 && message.Calls[0].ID == "read" {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("resuming discarded the open turn's tool call")
+			}
+		}
+		d, err := Inspect(root, repo, id, 0)
+		requireOK(t, err)
+		if len(d.History) != 2 || d.History[1].Execution == nil {
+			t.Fatalf("unexpected history: %+v", d.History)
+		}
+		steps := d.History[1].Execution.Steps
+		if len(steps) != 1 || steps[0].Assistant == nil || *steps[0].Assistant != "checking" || len(steps[0].Calls) != 1 || len(steps[0].Results) != 1 {
+			t.Fatalf("checking the file should be one tool exchange: %+v", steps)
+		}
+	}
+}

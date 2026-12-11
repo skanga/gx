@@ -686,9 +686,6 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			if len(step.Calls) != 0 {
 				return badFrame()
 			}
-			if turn != nil && turn.Assistant != nil && *turn.Assistant != "" {
-				turn.finishLegacyStep(&step)
-			}
 			removed := len(result.History) - compactions
 			compactions++
 			result.History = append(result.History, InspectTurn{Kind: "compacted_summary", CompactedSummary: &CompactedSummary{Summary: saved.Summary, Removed: removed, Compactions: compactions}})

@@ -369,7 +369,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 	var prompt, reply *model.Message
 	var pendingReplay *fxReplay
 	var checkpoints, replyRevision int
-	var retainedAcrossCut bool
+	var retainedAcrossCut, legacyCutInTurn bool
 	var step, running InspectStep
 	var messages []model.Message
 	var runtimeText string
@@ -406,7 +406,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 		// Tool-call IDs in the replay refer to the batch following the assistant item.
 		hadReplay := pendingReplay != nil
 		switch kind {
-		case "assistant", "tool_result", "legacy_recovery_result", "legacy_archived_result", "context_checkpoint", "turn_completed", "fx_resume_turn", "fx_resume_closed", "fx_resume_yielded", "steering", "interrupted":
+		case "assistant", "tool_result", "legacy_recovery_result", "legacy_archived_result", "turn_completed", "fx_resume_turn", "fx_resume_closed", "fx_resume_yielded", "steering", "interrupted":
 			if pendingReplay != nil {
 				if kind != "interrupted" || len(step.Calls) == 0 || openBatch {
 					if err := pendingReplay.restore(reply, step.Calls, replyRevision); err != nil {
@@ -418,7 +418,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 		}
 		// fx closes an unmarked assistant step when the next assistant arrives
 		// or the turn is interrupted. A signed reply also closes before steering.
-		if reply != nil && len(step.Calls) == 0 && (kind == "assistant" || kind == "interrupted" || kind == "context_checkpoint" || kind == "steering" && hadReplay) {
+		if reply != nil && len(step.Calls) == 0 && (kind == "assistant" || kind == "interrupted" || kind == "steering" && hadReplay) {
 			if reply.Content != "" || hadReplay {
 				finishStandalone()
 			} else {
@@ -455,6 +455,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				return ErrInvalidSessionFormat
 			}
 			checkpoints++
+			legacyCutInTurn = prompt != nil
 		case "legacy_inline_compaction":
 			var summary CompactedSummary
 			if prompt != nil || json.Unmarshal(data, &summary) != nil {
@@ -550,7 +551,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				}
 			}
 		case "user":
-			retainedAcrossCut = false
+			retainedAcrossCut, legacyCutInTurn = false, false
 			cancelledCommand, cancelledWait = "", fxCallNote{}
 			state.TurnCrashes = 0
 			if state.SuspendedSystem != nil {
@@ -874,6 +875,16 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 				}
 				summary.CancellationOrigin = end.Origin
 				summary.FXJournalOrigin = fxPieceEnd
+			}
+			// The fx v1 converter emits in-turn checkpoints before the whole
+			// open turn. Its earlier steps therefore share the final reply's prefix.
+			if legacyCutInTurn {
+				for i := range messages {
+					setMessageCheckpoint(&messages[i], checkpoints)
+				}
+				if reply != nil {
+					setMessageCheckpoint(reply, checkpoints)
+				}
 			}
 			prompt.ImportedInterruption = kind == "interrupted"
 			state.Messages = append(state.Messages, *prompt)

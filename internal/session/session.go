@@ -1291,6 +1291,27 @@ const (
 	appendFollowUp
 )
 
+func setMessageCheckpoint(m *model.Message, checkpoint int) {
+	if m.Gateway != nil {
+		m.Gateway.Checkpoints = checkpoint
+	}
+	if m.Chat != nil {
+		m.Chat.Checkpoints = checkpoint
+	}
+	if m.Gemini != nil {
+		m.Gemini.Checkpoints = checkpoint
+	}
+	if m.Anthropic != nil {
+		m.Anthropic.Checkpoints = checkpoint
+	}
+	if m.Codex != nil {
+		m.Codex.Checkpoints = checkpoint
+	}
+	if m.RequestEstimate != nil {
+		m.RequestEstimate.Checkpoints = checkpoint
+	}
+}
+
 func (s *Session) appendMessage(m model.Message, system *string, interactive bool, source appendSource, joinedReport string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1326,24 +1347,7 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 	if (m.Role == "user" || m.Role == "steering") && m.SentAtMS == 0 {
 		m.SentAtMS = time.Now().UnixMilli()
 	}
-	if m.Gateway != nil {
-		m.Gateway.Checkpoints = len(s.state.Checkpoints)
-	}
-	if m.Chat != nil {
-		m.Chat.Checkpoints = len(s.state.Checkpoints)
-	}
-	if m.Gemini != nil {
-		m.Gemini.Checkpoints = len(s.state.Checkpoints)
-	}
-	if m.Anthropic != nil {
-		m.Anthropic.Checkpoints = len(s.state.Checkpoints)
-	}
-	if m.Codex != nil {
-		m.Codex.Checkpoints = len(s.state.Checkpoints)
-	}
-	if m.RequestEstimate != nil {
-		m.RequestEstimate.Checkpoints = len(s.state.Checkpoints)
-	}
+	setMessageCheckpoint(&m, len(s.state.Checkpoints))
 	next := s.state
 	if source == appendFollowUp {
 		i := slices.IndexFunc(next.PendingFollowUps, func(item FollowUp) bool { return item.ID == m.ClientTurnID })

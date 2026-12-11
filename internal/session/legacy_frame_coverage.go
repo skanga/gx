@@ -78,6 +78,12 @@ func (c *legacyFrameCoverage) checkpoint(state *snapshot, data json.RawMessage) 
 	if p.turns > len(state.TurnSeals) {
 		return ErrInvalidSessionFormat
 	}
+	// The converter writes an in-turn checkpoint before the open turn.
+	// Only a previously finished turn can be named by keep_from_turn.
+	// Without that name, fx replays the first following turn whole.
+	if p.turns == len(state.TurnSeals) {
+		p.steps, p.steering = 0, 0
+	}
 	cut := Checkpoint{Notes: v.Summary, Folded: true, FX: &fxCheckpoint{ArchiveAfter: len(state.TurnSeals), Steps: p.steps, Steering: p.steering}}
 	if p.turns > 0 {
 		cut.End = state.TurnSeals[p.turns-1].End
