@@ -438,15 +438,37 @@ type askFailure struct {
 
 func (e *askFailure) Error() string { return e.err.Error() }
 
+// Renderers can issue several small writes for a single model delta. Cancel the
+// running turn as soon as any of those writes loses its terminal.
+type askOutput struct {
+	file   *os.File
+	cancel context.CancelCauseFunc
+}
+
+func (out askOutput) Fd() uintptr { return out.file.Fd() }
+
+func (out askOutput) Write(p []byte) (int, error) {
+	n, err := out.file.Write(p)
+	if err != nil {
+		if errors.Is(err, syscall.EIO) && terminalHungUp(out.file) {
+			err = errTerminalHangup
+		}
+		if out.cancel != nil {
+			out.cancel(err)
+		}
+	}
+	return n, err
+}
+
 func (o askOptions) writeResult(result askResult) error {
 	if o.events {
-		return json.NewEncoder(os.Stdout).Encode(struct {
+		return json.NewEncoder(askOutput{file: os.Stdout}).Encode(struct {
 			Type string `json:"type"`
 			askResult
 		}{"result", result})
 	}
 	if o.json {
-		return json.NewEncoder(os.Stdout).Encode(result)
+		return json.NewEncoder(askOutput{file: os.Stdout}).Encode(result)
 	}
 	return nil
 }
@@ -476,7 +498,7 @@ func (o askOptions) checkCredentials(client *provider.Client, storage string) er
 	return o.inputFailure(1, "MissingCredentials", message)
 }
 
-func (o askOptions) run(args []string, storage string, client *provider.Client, names []string, newClient func(string) *provider.Client, mode, effort string, fast, ultra *bool) error {
+func (o askOptions) run(args []string, storage string, client *provider.Client, names []string, newClient func(string) *provider.Client, mode, effort string, fast, ultra *bool) (runErr error) {
 	result := askResult{Calls: []askCall{}, Notices: []askNotice{}}
 	recordNotice := func(topic, tone, text string) {
 		if o.json || o.events {
@@ -712,10 +734,11 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	plain := !o.json && !o.events && !o.quiet
 	ops := s.Operations()
 	opStart := len(ops)
+	stdout := askOutput{file: os.Stdout, cancel: cancel}
 	var display *askTerminal
 	readLine := terminal.NewPromptReader(os.Stdin)
 	if plain && term.IsTerminal(os.Stdout.Fd()) {
-		display = &askTerminal{out: os.Stdout, session: s}
+		display = &askTerminal{out: stdout, session: s}
 		display.restoreOutputSources(ops)
 		color := !o.noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
 		var background *bool
@@ -731,7 +754,12 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		if stdinTTY && notice != "" {
 			fmt.Fprintln(display.out, gateway.SafeLine(notice))
 		}
-		defer display.finishLine()
+		defer func() {
+			display.finishLine()
+			if runErr == nil && ctx.Err() != nil {
+				runErr = context.Cause(ctx)
+			}
+		}()
 	}
 	a := agent.Agent{CacheWarming: o.overrides.cacheWarming, SessionTitles: o.overrides.sessionTitles, HookActivation: profile.HookActivation{Override: o.overrides.hooks}, HookSurface: "ask", RetryBudget: 5 * time.Minute, Profile: storage, Session: s, Provider: client, Workspace: w, Mode: mode, SystemPrompt: o.system, ShellTimeout: time.Duration(o.timeout) * time.Second, Print: func(string) {}}
 	var sessionHooks agent.SessionHooks
@@ -841,7 +869,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	fetchCompletions := map[string]*webfetch.Completion{}
 	w.WebEvents.Complete = func(id string, c webfetch.Completion) { fetchCompletions[id] = &c }
 	a.SkillDiagnostic = func(message string) { fmt.Fprint(os.Stderr, message) }
-	encoder := json.NewEncoder(os.Stdout)
+	encoder := json.NewEncoder(stdout)
 	var writeErr error
 	if o.events {
 		writeErr = encoder.Encode(map[string]string{"type": "turn_start", "model": client.Model, "provider": client.Protocol, "session_id": s.ID()})
@@ -857,9 +885,6 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	events := askToolEvents{active: make(map[string]string), emit: func(event map[string]string) {
 		if writeErr == nil {
 			writeErr = encoder.Encode(event)
-			if writeErr != nil {
-				stop()
-			}
 		}
 	}}
 	if o.events {
@@ -905,7 +930,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		if display != nil {
 			display.text(v)
 		} else if plain {
-			fmt.Fprint(os.Stdout, v)
+			fmt.Fprint(stdout, v)
 		}
 	}
 	start := len(s.Messages())

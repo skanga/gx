@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -180,5 +182,90 @@ func TestAskDetachedTerminalHangup(t *testing.T) {
 				t.Fatalf("exit %v, stdout %q, stderr %q", err, out.Bytes(), remaining)
 			}
 		})
+	}
+}
+
+func TestAskOutputDisconnectDuringReply(t *testing.T) {
+	master, slave, err := pty.Open()
+	if errors.Is(err, pty.ErrUnsupported) {
+		t.Skip("pseudoterminals unavailable")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	defer slave.Close()
+	response, send, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Close()
+	defer send.Close()
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	command := func(args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "ask"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_BASE_URL=http://fixture", "GX_API_KEY=fixture", "TERM=dumb")
+		return cmd
+	}
+	cmd := command("inspect file")
+	cmd.Env = append(cmd.Env, "GX_TEST_STREAM_FD=3")
+	cmd.ExtraFiles = []*os.File{response}
+	cmd.Stdout = slave
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	slave.Close()
+	response.Close()
+	sendDelta := func(text string) {
+		if _, err := fmt.Fprintf(send, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sendDelta("Visible before disconnect.\n\n")
+	reader := bufio.NewReader(master)
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			cmd.Wait()
+			t.Fatalf("terminal: %v; stderr %q", err, stderr.String())
+		}
+		if strings.Contains(line, "Visible before disconnect.") {
+			break
+		}
+	}
+	master.Close()
+	sendDelta("After disconnect.\n\n")
+	send.Close()
+	err = cmd.Wait()
+	if err == nil || cmd.ProcessState.ExitCode() != 129 || stderr.Len() != 0 {
+		t.Fatalf("exit %v, stderr %q", err, stderr.Bytes())
+	}
+	latest, err := session.LatestSummary(home, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := session.Inspect(home, repo, latest.ID, 0)
+	if err != nil || len(detail.History) != 1 {
+		t.Fatalf("saved history: %+v (%v)", detail, err)
+	}
+	turn := detail.History[0]
+	if turn.Kind != "interrupted" || turn.User.Text != "inspect file" || turn.Assistant == nil || !strings.Contains(*turn.Assistant, "Visible before disconnect.") {
+		t.Fatalf("lost partial response: %+v", turn)
+	}
+	resume := command("--resume", latest.ID, "--json", "continue")
+	resume.Env = append(resume.Env, "GX_TEST_FINAL_REPLY=Resumed.")
+	out, err := resume.CombinedOutput()
+	var result askResult
+	if err != nil || json.Unmarshal(out, &result) != nil || result.Session != latest.ID || result.Final != "Resumed." {
+		t.Fatalf("resume: %s (%v)", out, err)
 	}
 }

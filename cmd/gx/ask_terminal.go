@@ -51,7 +51,7 @@ func (t *askTerminal) header(model, effort string, fast, ultra, color bool, pale
 }
 
 func (t *askTerminal) columns() int {
-	if f, ok := t.out.(*os.File); ok {
+	if f, ok := t.out.(interface{ Fd() uintptr }); ok {
 		if w, _, err := term.GetSize(f.Fd()); err == nil && w > 0 {
 			return w
 		}

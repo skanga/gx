@@ -26,6 +26,9 @@ type askFixture struct {
 }
 
 func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	if os.Getenv("GX_TEST_STREAM_FD") == "3" {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: os.NewFile(3, "scripted response")}, nil
+	}
 	if os.Getenv("GX_TEST_NO_HTTP") == "1" {
 		panic("unexpected HTTP request in offline CLI test")
 	}
