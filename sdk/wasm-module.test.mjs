@@ -63,3 +63,12 @@ test('prompt validation omits oversized referenced pixels and defers resizing to
   assert.equal(resizable.byteLength, image.data.length);
   assert.throws(() => wasm.checkPromptInput([{type:'resource', resource:{uri:'file:///a'}}]), /empty/);
 });
+
+test('prompt errors identify the invalid field and preserve image size error precedence', () => {
+  const check = image => wasm.checkPromptInput([{type:'text', text:'inspect'}, {type:'image', ...image}]);
+  assert.throws(() => check({sourceRef:'bad\n', mimeType:''}), /block 1 sourceRef must be valid UTF-8/);
+  assert.throws(() => check({data:null}), /block 1 requires base64 data/);
+  assert.throws(() => check({data:new Uint8Array(4 * 1024 * 1024), mimeType:'image/custom'}),
+    {name:'RangeError', message:/block 1 exceeds the .* per-image libfx limit/});
+  assert.throws(() => check({sourceRef:'host:image', mimeType:'image/custom'}), /block 1 mimeType must be image\/png/);
+});

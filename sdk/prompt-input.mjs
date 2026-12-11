@@ -16,61 +16,64 @@ const signatures = {
   'image/webp': ['52494646'],
 };
 
-function imageSize(data, index) {
-  if (typeof data === 'string' && data.length) {
-    if (data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data) || /[\r\n]/.test(data)) {
-      throw new TypeError(`image prompt block ${index} requires canonical base64 data`);
-    }
-    const tail = data.slice(-4);
-    if (base64(fromBase64(tail)) !== tail) throw new TypeError(`image prompt block ${index} requires canonical base64 data`);
-    return data.length / 4 * 3 - (data.endsWith('==') ? 2 : Number(data.endsWith('=')));
+function base64Size(data, index) {
+  if (data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data) || /[\r\n]/.test(data)) {
+    throw new TypeError(`image prompt block ${index} requires canonical base64 data`);
   }
-  if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) return data.byteLength;
-  throw new TypeError(`image prompt block ${index} requires base64 data, bytes, or a Blob`);
+  const tail = data.slice(-4);
+  if (base64(fromBase64(tail)) !== tail) throw new TypeError(`image prompt block ${index} requires canonical base64 data`);
+  return data.length / 4 * 3 - (data.endsWith('==') ? 2 : Number(data.endsWith('=')));
 }
 
 function imageBlock({ data, mimeType, sourceRef }, index, resize) {
+  if (sourceRef !== undefined) {
+    if (typeof sourceRef !== 'string' || !sourceRef.length) {
+      throw new TypeError(`image prompt block ${index} sourceRef must be a non-empty string`);
+    }
+    if (byteLength(sourceRef) > 512) throw new RangeError(`image prompt block ${index} sourceRef exceeds the 512 byte libfx limit`);
+    if (/[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(sourceRef)) {
+      throw new TypeError(`image prompt block ${index} sourceRef must be valid UTF-8 without ASCII controls`);
+    }
+  }
   const blobBytes = blobLength(data);
   if (blobBytes !== null) {
-    if (mimeType !== undefined && mimeType !== data.type) throw new TypeError('image mimeType disagrees with Blob.type');
+    if (mimeType !== undefined && mimeType !== data.type) throw new TypeError(`image prompt block ${index} mimeType disagrees with Blob.type`);
     mimeType = data.type;
   }
-  if (sourceRef !== undefined) {
-    if (typeof sourceRef !== 'string' || !sourceRef.length || /[\x00-\x1f\x7f\uD800-\uDFFF]/u.test(sourceRef)) {
-      throw new TypeError('invalid image sourceRef');
-    }
-    if (byteLength(sourceRef) > 512) throw new RangeError('image sourceRef exceeds 512 bytes');
+  const referenceOnly = data === undefined && sourceRef !== undefined;
+  const source = blobBytes !== null ? 'blob' : typeof data === 'string' && data.length ? 'base64' : 'bytes';
+  const bytes = source === 'bytes' ? byteView(data) : undefined;
+  if (!referenceOnly && source === 'bytes' && !bytes?.length) {
+    throw new TypeError(`image prompt block ${index} requires base64 data, bytes, or a Blob`);
   }
   if (typeof mimeType !== 'string' || !mimeType.length || mimeType.length > 128) {
     throw new TypeError(`image prompt block ${index} requires a mimeType`);
   }
-  if ((!resize || data === undefined) && !Object.hasOwn(signatures, mimeType)) {
-    throw new TypeError(`image prompt block ${index} mimeType must be image/png, image/jpeg, image/gif or image/webp`);
-  }
   const block = { type: 'image', mimeType, ...(sourceRef !== undefined && { sourceRef }) };
-  if (data === undefined && sourceRef !== undefined) return { block, size: 0 };
-  const size = blobBytes ?? imageSize(data, index);
-  if (!size) throw new TypeError(blobBytes !== null ? `image prompt block ${index} requires a non-empty Blob` : `image prompt block ${index} requires base64 data, bytes, or a Blob`);
+  if (referenceOnly) return { block, index, size: 0 };
+  const size = blobBytes ?? bytes?.byteLength ?? base64Size(data, index);
+  if (!size) throw new TypeError(`image prompt block ${index} requires a non-empty Blob with a valid size`);
   if (!resize && size > imageLimit) {
-    if (sourceRef !== undefined) return { block, size: 0 };
+    if (sourceRef !== undefined) return { block, index, size: 0 };
     throw new RangeError(`image prompt block ${index} exceeds the ${imageLimit} byte per-image libfx limit`);
   }
-  const source = blobBytes !== null ? 'blob' : typeof data === 'string' ? 'base64' : 'bytes';
-  return { block, size, data:source === 'bytes' ? byteView(data) : data, source, index };
+  return { block, size, data:bytes ?? data, source, index };
 }
 
 function normalizePrompt(input, resize, toolResult) {
   const blocks = typeof input === 'string' ? [{ type: 'text', text: input }] : input;
-  if (!Array.isArray(blocks)) throw new TypeError('expected prompt text or content blocks');
+  if (!Array.isArray(blocks)) throw new TypeError('prompt input must be a string or an array of prompt blocks');
   const images = [];
   const prompt = blocks.map((value, index) => {
-    switch (value?.type) {
+    if (!value || typeof value !== 'object') throw new TypeError(`prompt block ${index} must be an object`);
+    switch (value.type) {
       case 'text':
-        if (typeof value.text !== 'string') throw new TypeError(`text block ${index} requires text`);
+        if (typeof value.text !== 'string') throw new TypeError(`text prompt block ${index} requires text`);
         return { type: 'text', text: value.text };
       case 'resource': {
-        const { uri, text } = value.resource ?? value;
-        if (typeof uri !== 'string' || (text !== undefined && typeof text !== 'string')) throw new TypeError(`invalid resource block ${index}`);
+        const { uri, text } = value.resource || value;
+        if (typeof uri !== 'string') throw new TypeError(`resource prompt block ${index} requires uri`);
+        if (text !== undefined && typeof text !== 'string') throw new TypeError(`resource prompt block ${index} text must be a string`);
         return { type: 'resource', resource: { uri, ...(text !== undefined && { text }) } };
       }
       case 'image': {
@@ -79,7 +82,7 @@ function normalizePrompt(input, resize, toolResult) {
         images.push(image);
         return image.block;
       }
-      default: throw new TypeError(`unsupported prompt block at index ${index}`);
+      default: throw new TypeError(`unsupported prompt block type: ${String(value.type)}`);
     }
   });
   if (!images.length && !prompt.some(b => b.type === 'text' && b.text.length)) throw new TypeError('prompt is empty');
@@ -106,9 +109,12 @@ function normalizePrompt(input, resize, toolResult) {
   }
   if (frameSize() > frameLimit) {
     if (!resize) omitReferencedPixels();
-    if (frameSize() > frameLimit) throw new RangeError(toolResult ? 'tool images exceed the result limit' : `prompt exceeds the ${frameLimit} byte frame limit`);
+    if (frameSize() > frameLimit) throw new RangeError(toolResult ? 'tool images exceed the result limit' : `prompt exceeds the ${frameLimit} byte libfx frame limit`);
   }
   for (const { block, data, size, index, source } of images) {
+    if ((!resize || !size) && !Object.hasOwn(signatures, block.mimeType)) {
+      throw new TypeError(`image prompt block ${index} mimeType must be image/png, image/jpeg, image/gif or image/webp`);
+    }
     if (!size) continue;
     if (!resize && source !== 'blob') {
       const bytes = source === 'base64' ? fromBase64(data.slice(0, 16)) : data;
@@ -164,8 +170,8 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
       if (blobLength(data) !== null) {
         const buffer = await Promise.race([data.arrayBuffer(), stopped]);
         if (signal.aborted) return null;
-        bytes = byteView(buffer);
-        if (!bytes) throw new TypeError('invalid Blob image bytes');
+        // A Blob from another window returns that window's ArrayBuffer.
+        bytes = byteView(ArrayBuffer.isView(buffer) ? buffer : new DataView(buffer));
       } else {
         bytes = typeof data === 'string' ? fromBase64(data) : byteView(data);
       }
@@ -174,7 +180,7 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
         if (signal.aborted) return null;
         bytes = byteView(output?.bytes);
         if (!bytes?.length || typeof output.mimeType !== 'string' || !output.mimeType.length || output.mimeType.length > 128) {
-          throw new TypeError('resizeImage must return non-empty bytes and a mimeType');
+          throw new TypeError(`resizeImage must return non-empty bytes and a mimeType for image prompt block ${index}`);
         }
         image.mimeType = output.mimeType;
       }
@@ -208,7 +214,7 @@ export async function preparePromptImages(blocks, signal, resizeImage, writeChec
         const bytes = binary ? block.data : fromBase64(block.data);
         const digest = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
         try {
-          await Promise.race([writeCheckpointImage(digest, byteView(bytes)), stopped]);
+          await Promise.race([writeCheckpointImage(digest, binary ? bytes.slice() : bytes), stopped]);
         } catch (error) {
           if (!toolResult) throw error;
           continue;

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import {runInNewContext} from 'node:vm';
 import { Duplex, PassThrough } from 'node:stream';
 import { connectEngine } from '../node-engine.mjs';
 import { openCore, createGxEngine, createGxAgent, memory, createMemoryPersistence, FxFencedError, FxJournalVersionError } from '../node.mjs';
@@ -1123,6 +1124,20 @@ test('a Blob reader can return a sliced byte view while a steer waits for submis
   send({id: steering.id, result: {id: steer.id}});
   await steer;
   send({id: prompt.id, result: {stopReason: 'end_turn'}});
+  await turn.result;
+});
+
+test('a Blob from another window can return its own realm’s ArrayBuffer', async t => {
+  const {engine, next, send} = await editorFixture(t);
+  const pixels = runInNewContext('Uint8Array.of(255, 216, 255).buffer');
+  assert.equal(pixels instanceof ArrayBuffer, false);
+  class WindowBlob extends Blob {
+    async arrayBuffer() { return pixels; }
+  }
+  const turn = engine.prompt([{type:'image', data:new WindowBlob(['jpg'], {type:'image/jpeg'})}]);
+  const prompt = await Promise.race([next(), turn.result]);
+  assert.equal(prompt.params.prompt[0].data, '/9j/');
+  send({id:prompt.id, result:{stopReason:'end_turn'}});
   await turn.result;
 });
 

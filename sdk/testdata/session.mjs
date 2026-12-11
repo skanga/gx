@@ -365,6 +365,7 @@ try {
       assert.equal(name, digest);
       assert.deepEqual(Buffer.from(bytes), pixels);
       await writeFile(join(workspace, name), bytes);
+      bytes.fill(0); // The image store owns its argument once the call begins.
     };
     const turn = engine.prompt([{ type: 'text', text: 'Remember both images.' }, image, image]);
     assert.equal((await turn.result).stopReason, 'end_turn');
