@@ -344,20 +344,20 @@ func TestDoctorProviderStartup(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name                              string
-		client                            provider.Client
+		client                            *provider.Client
 		model, startup, auth, detail, fix string
 	}{
-		{"gateway", provider.Client{Protocol: "gateway", APIKey: "fixture"}, provider.GatewayDefaultModel, "ok", "", "", ""},
-		{"google", provider.Client{Protocol: "google", APIKey: "fixture"}, provider.GoogleDefaultModel, "ok", "ok", "API key", ""},
-		{"codex", provider.Client{Protocol: "codex", AuthPath: filepath.Join(storage, "absent")}, "", "fail", "fail", "Codex subscription", "gx login codex"},
-		{"configured", provider.Client{Protocol: "local", Connection: &profile.ModProvider{}}, "", "fail", "ok", "auth type none", ""},
-		{"bearer", provider.Client{Protocol: "local", Connection: &profile.ModProvider{Sends: []profile.ModSend{{Header: "Authorization", Env: "GX_DOCTOR_TEST_TOKEN"}}}}, "", "fail", "fail", "configured provider credential", "check the connection's auth in $GX_HOME/settings.json"},
-		{"helper", provider.Client{Protocol: "local", Connection: &profile.ModProvider{Command: []string{executable}}}, "", "fail", "ok", "executable)", ""},
-		{"missing helper", provider.Client{Protocol: "local", Connection: &profile.ModProvider{Command: []string{filepath.Join(storage, "missing")}}}, "", "fail", "fail", "not found or not executable", "check providers.local.auth.command in $GX_HOME/settings.json or PATH"},
+		{"gateway", &provider.Client{Protocol: "gateway", APIKey: "fixture"}, provider.GatewayDefaultModel, "ok", "", "", ""},
+		{"google", &provider.Client{Protocol: "google", APIKey: "fixture"}, provider.GoogleDefaultModel, "ok", "ok", "API key", ""},
+		{"codex", &provider.Client{Protocol: "codex", AuthPath: filepath.Join(storage, "absent")}, "", "fail", "fail", "Codex subscription", "gx login codex"},
+		{"configured", &provider.Client{Protocol: "local", Connection: &profile.ModProvider{}}, "", "fail", "ok", "auth type none", ""},
+		{"bearer", &provider.Client{Protocol: "local", Connection: &profile.ModProvider{Sends: []profile.ModSend{{Header: "Authorization", Env: "GX_DOCTOR_TEST_TOKEN"}}}}, "", "fail", "fail", "configured provider credential", "check the connection's auth in $GX_HOME/settings.json"},
+		{"helper", &provider.Client{Protocol: "local", Connection: &profile.ModProvider{Command: []string{executable}}}, "", "fail", "ok", "executable)", ""},
+		{"missing helper", &provider.Client{Protocol: "local", Connection: &profile.ModProvider{Command: []string{filepath.Join(storage, "missing")}}}, "", "fail", "fail", "not found or not executable", "check providers.local.auth.command in $GX_HOME/settings.json or PATH"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var d diagnosis
-			d.checkProvider(storage, &tc.client)
+			d.checkProvider(storage, tc.client)
 			if d.Model != tc.model || len(d.Checks) != 2 || d.Checks[0].Name != "startup" || d.Checks[0].Status != tc.startup {
 				t.Fatalf("%+v", d)
 			}
