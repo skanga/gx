@@ -234,7 +234,7 @@ func TestEditorSession(t *testing.T) {
 		}
 	}
 	write(object{"id": "load", "method": "session/load", "params": object{"sessionId": id, "mcpServers": []object{server}, "_meta": object{"fx": object{"profileMcpServers": true}}}})
-	for _, kind := range []string{"user_message_chunk", "tool_call", "tool_call_update", "agent_message_chunk", "available_commands_update", "session_info_update"} {
+	for _, kind := range []string{"user_message_chunk", "tool_call", "tool_call_update", "agent_message_chunk", "session_info_update", "available_commands_update"} {
 		m := read()
 		u := m["params"].(map[string]any)["update"].(map[string]any)
 		if u["sessionUpdate"] != kind {

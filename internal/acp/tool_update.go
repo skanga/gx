@@ -8,16 +8,22 @@ import (
 	"unicode/utf8"
 )
 
+var toolActionTitles = map[string]string{
+	"edit_file": "Editing", "write_file": "Writing", "read_file": "Reading",
+	"glob_files": "Matching", "grep_files": "Searching", "web_fetch": "Fetching",
+	"web_search": "Searching", "shell": "Running", "monitor": "Monitoring",
+	"install_skill": "Installing skill", "ask_user_question": "Asking", "vision": "Inspecting",
+	"toolbox": "Using",
+}
+
 func toolUpdate(c model.Call, status, result string) object {
-	data := object{"sessionUpdate": "tool_call_update", "toolCallId": c.ID, "title": c.Name, "status": "failed"}
+	data := object{"sessionUpdate": "tool_call_update", "toolCallId": c.ID, "status": "failed"}
 	hostedSearch := c.Name == "web_search" && c.HostedName != ""
 	if hostedSearch {
 		if status == "started" {
 			data["title"] = "Searching web"
-			data["_meta"] = object{"fx": object{"toolCall": object{"internal": false}}}
 			c.Arguments = "{}"
 		} else {
-			delete(data, "title")
 			result = "Web search failed"
 			if status == "completed" {
 				result = "Web search completed"
@@ -29,6 +35,14 @@ func toolUpdate(c model.Call, status, result string) object {
 		data["sessionUpdate"] = "tool_call"
 		data["status"] = "pending"
 		data["name"] = c.Name
+		if !hostedSearch {
+			title := toolActionTitles[c.Name]
+			if title == "" {
+				title = c.Name
+			}
+			data["title"] = title
+		}
+		data["_meta"] = object{"fx": object{"toolCall": object{"internal": c.Name == "toolbox" || c.Name == "read_tool_result"}}}
 		kind := "other"
 		switch c.Name {
 		case "read_file", "glob_files":

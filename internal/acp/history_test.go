@@ -1,7 +1,9 @@
 package acp
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -138,5 +140,64 @@ func TestShellCardPreview(t *testing.T) {
 		if got != "startup notice\n"+tc.want {
 			t.Errorf("preview for %q = %q", tc.delta, got)
 		}
+	}
+}
+
+func TestReplayInterruptedEdit(t *testing.T) {
+	saved, err := session.Open(t.TempDir(), testutil.Workspace(t), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saved.Close()
+	edit := model.Call{ID: "edit", Name: "edit_file", Arguments: `{"path":"add.go"}`}
+	pending := model.Call{ID: "pending", Name: "shell", Arguments: `{"command":"go test"}`}
+	for _, m := range []model.Message{
+		{Role: "user", Content: "Fix it"},
+		{Role: "assistant", Calls: []model.Call{edit}},
+		{Role: "tool", ToolCallID: edit.ID, Content: "Edited add.go"},
+		{Role: "assistant", Content: "Checking.", Calls: []model.Call{pending}, InterruptedTool: true},
+		{Role: "tool", ToolCallID: pending.ID, Content: "aborted by user", ToolFailed: true, InterruptedTool: true},
+	} {
+		if err := saved.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := saved.MarkInterrupted(""); err != nil {
+		t.Fatal(err)
+	}
+	var wire bytes.Buffer
+	s := server{out: json.NewEncoder(&wire)}
+	if err := s.replay(saved); err != nil {
+		t.Fatal(err)
+	}
+	var events []string
+	decoder := json.NewDecoder(&wire)
+	for {
+		var packet struct {
+			Params struct {
+				Update struct {
+					SessionUpdate, ToolCallID, Title, Status string
+					Content                                  json.RawMessage
+				}
+			}
+		}
+		if err := decoder.Decode(&packet); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		u := packet.Params.Update
+		if u.ToolCallID != "" {
+			events = append(events, u.ToolCallID+" "+u.Status+" "+u.Title)
+		} else if u.SessionUpdate == "agent_message_chunk" {
+			var block struct{ Text string }
+			if err := json.Unmarshal(u.Content, &block); err != nil {
+				t.Fatal(err)
+			}
+			events = append(events, block.Text)
+		}
+	}
+	if got := strings.Join(events, "|"); got != "edit pending Editing|edit completed |Checking.|Cancelled" {
+		t.Fatal(got)
 	}
 }

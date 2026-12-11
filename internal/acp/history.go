@@ -87,7 +87,7 @@ func (s *server) replay(saved *session.Session) error {
 	}
 	results := map[string]model.Message{}
 	for _, m := range messages {
-		if m.Role == "tool" {
+		if m.Role == "tool" && !m.InterruptedTool {
 			results[m.ToolCallID] = m
 		}
 	}
@@ -165,13 +165,18 @@ func (s *server) replay(saved *session.Session) error {
 			if err := text("agent_message_chunk", m.Content); err != nil {
 				return err
 			}
+			// An interrupted call and its synthetic receipt belong to model
+			// recovery. The editor shows the partial reply and cancellation.
+			if m.InterruptedTool {
+				break
+			}
 			for _, c := range m.Calls {
 				if err := tool(workspace.CarriedTool(c)); err != nil {
 					return err
 				}
 			}
 		case "tool":
-			if _, unmatched := results[m.ToolCallID]; unmatched {
+			if _, unmatched := results[m.ToolCallID]; unmatched && !m.InterruptedTool {
 				c := ops[m.ToolCallID].Call
 				if c.ID == "" {
 					c = model.Call{ID: m.ToolCallID, Name: "tool"}

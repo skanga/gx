@@ -96,6 +96,11 @@ func recoverV3Manifest(dir, id string) (legacyHeader, error) {
 	if !validSavedPreferenceFields(prefs) {
 		return empty, ErrRecoveryBoundary
 	}
+	for _, raw := range prefs {
+		if string(raw) == "null" {
+			return empty, ErrRecoveryBoundary
+		}
+	}
 	if m.Version > 4 {
 		return empty, ErrUnsupportedVersion
 	}
@@ -129,13 +134,5 @@ func validSavedPreferenceFields(prefs map[string]json.RawMessage) bool {
 	if prefs["ultrafast_mode"] != nil {
 		keys += " ultrafast_mode"
 	}
-	if !recoveryFields(prefs, keys) {
-		return false
-	}
-	for _, raw := range prefs {
-		if string(raw) == "null" {
-			return false
-		}
-	}
-	return true
+	return recoveryFields(prefs, keys)
 }

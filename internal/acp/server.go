@@ -752,10 +752,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			if err := s.reportUndelivered(v.a.Session); err != nil {
 				return nil, &rpcError{-32603, err.Error()}
 			}
-			if err := s.commands(); err != nil {
+			if err := s.sessionInfo(v.a.Session); err != nil {
 				return nil, &rpcError{-32603, err.Error()}
 			}
-			if err := s.sessionInfo(v.a.Session); err != nil {
+			if err := s.commands(); err != nil {
 				return nil, &rpcError{-32603, err.Error()}
 			}
 		}
@@ -1387,7 +1387,10 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 				return err
 			}
 			for _, op := range answered {
-				update(toolUpdate(op.Call, op.Status, op.Result))
+				// Recovery can emit a result without a preceding start card.
+				card := toolUpdate(op.Call, op.Status, op.Result)
+				card["title"] = op.Call.Name
+				update(card)
 			}
 		}
 		return a.ResumeWithReruns(ctx, rerun)

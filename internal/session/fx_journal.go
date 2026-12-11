@@ -338,10 +338,18 @@ func scanFXJournal(f io.Reader, size int64, id string, goodBytes *int64, visit f
 		err = ErrInvalidSessionFormat
 	}
 	if err == nil && title != nil {
-		err = json.Unmarshal(title, &s.Title)
+		if string(title) == "null" || json.Unmarshal(title, &s.Title) != nil {
+			err = ErrInvalidFXSetting
+		}
 	}
 	if err == nil && language != nil {
-		err = json.Unmarshal(language, &s.Language)
+		if json.Unmarshal(language, &s.Language) != nil {
+			err = ErrInvalidFXSetting
+		}
+		s.Language = strings.Trim(s.Language, " \t\r\n")
+		if len(s.Language) == 0 || len(s.Language) > 24 {
+			err = ErrInvalidFXSetting
+		}
 	}
 	s.Origin = s.Workspace
 	return s, role == "root", err
