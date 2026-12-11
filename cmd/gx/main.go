@@ -384,12 +384,13 @@ func run() error {
 		_, err := fmt.Fprintln(os.Stdout, buildVersion())
 		return err
 	}
-	if verb == "teams" && len(command) == 2 && (subcommand == "--help" || subcommand == "-h") || verb == "help" && subcommand == "teams" {
-		fmt.Println("gx teams\nChoose a Vercel team for AI Gateway.")
+	if verb == "teams" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) || verb == "help" && subcommand == "teams" {
+		fmt.Println("gx teams\n\nChoose the Vercel team used by AI Gateway\n\nUsage:\n  gx teams")
 		return nil
 	}
 	if verb == "teams" && len(command) != 1 {
-		return &usageError{"usage: gx teams"}
+		fmt.Fprintln(os.Stderr, "usage: gx teams")
+		return errors.Join(errReported, &usageError{"invalid arguments"})
 	}
 	if verb == "help" && subcommand == "usage" || verb == "usage" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
 		fmt.Println(usageHelp)
@@ -777,6 +778,10 @@ func run() error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.Signal(1))
 		defer stop()
 		teams, err := gateway.LoadTeams(ctx)
+		if errors.Is(err, gateway.ErrNoVercelLogin) {
+			fmt.Fprintln(os.Stderr, "gx teams: run gx login first")
+			return errReported
+		}
 		if err != nil {
 			return err
 		}
@@ -796,6 +801,9 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		if current == "" {
+			current = defaultProvider(*base)
+		}
 		team, err := teams.Apply(ctx, teams.Teams[idx].ID, preferred, current == "gateway", nil)
 		if err != nil {
 			return err
@@ -803,7 +811,7 @@ func run() error {
 		fmt.Printf("Selected Vercel team: %s (%s).\n", team.Name, team.Slug)
 		if team.Warning != "" {
 			fmt.Fprintln(os.Stderr, team.Warning)
-			return profile.SelectProvider(storage, "gateway", target.ConnectionID(), team.Model)
+			return nil
 		}
 		selection, err := gateway.ActivateVercelTeam(ctx, storage, target.ConnectionID())
 		if err != nil {
@@ -811,9 +819,6 @@ func run() error {
 		}
 		if selection.PassNotice != "" {
 			fmt.Println(selection.PassNotice)
-		}
-		if current == "" {
-			current = defaultProvider(*base)
 		}
 		if switched := providerSwitchNotice(current, "gateway", selection.Model); switched != "" {
 			fmt.Println(switched)

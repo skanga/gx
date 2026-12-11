@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"path/filepath"
-	"strings"
 
 	"gx/internal/filelock"
 	"gx/internal/profile"
@@ -88,6 +88,7 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, ac
 	}
 	candidate := s
 	stepUp := selected.Limited
+	committed := false
 	check := selected.check
 	if stepUp {
 		candidate, err = deviceGrant(ctx, s.Issuer, s.Client, id, notify)
@@ -96,7 +97,7 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, ac
 		}
 		// Registered before the file lock's defer so cleanup sees the committed login.
 		defer func() {
-			if resultErr != nil {
+			if resultErr != nil && !committed {
 				resultErr = errors.Join(resultErr, discardGrant(ctx, candidate))
 			}
 		}()
@@ -153,8 +154,9 @@ func (p *TeamSelection) Apply(ctx context.Context, id, preferredModel string, ac
 	if err := writeLogin(path, latest); err != nil {
 		return TeamSwitch{}, err
 	}
+	committed = true
 	if _, err := profile.SetGatewayCredentialSource(filepath.Dir(path), "fx_login"); err != nil {
-		warning = strings.TrimSpace(warning + "\nCould not save the Gateway credential preference: " + err.Error())
+		return TeamSwitch{}, fmt.Errorf("changed the Vercel team but could not save the Gateway credential preference: %w", err)
 	}
 	selected.check = check
 	return TeamSwitch{LoginTeam: selected, Model: model, Warning: warning, loginID: latest.ID}, nil

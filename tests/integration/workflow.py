@@ -397,7 +397,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if team_list_status != 200:
                 self.mcp_reply(team_list_status, b"{}")
                 return
-            assert self.headers["Authorization"] in ("Bearer device-native","Bearer team-grant","Bearer denied-team-grant")
+            assert self.headers["Authorization"] in ("Bearer device-native","Bearer team-grant","Bearer denied-team-grant","Bearer busy-team-fixture")
             result = (dict(teams=[dict(id="team_one", slug="first")], pagination=dict(next=99))
                       if self.path == "/v2/teams" else dict(teams=[
                           dict(id="team_two", slug="second", limited=team_step_up and (team_grant_limited or self.headers["Authorization"] != "Bearer team-grant"), saml=dict(enforced=True)),
@@ -405,6 +405,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, json.dumps(result).encode())
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
+            if self.headers.get("Authorization") == "Bearer busy-team-fixture":
+                self.mcp_reply(503, b"{}")
+                return
             if self.headers.get("Authorization") == "Bearer refresh-picker-fixture":
                 status, models = refresh_catalog_reply
                 self.mcp_reply(status, json.dumps({"data":[{"id":m} for m in models]}).encode())
@@ -13283,6 +13286,23 @@ if sys.platform.startswith("linux"):
     choose.expect(b"Vercel Token Pass is active.")
     choose.close(finished=True)
     assert json.loads(state.read_text())["team_id"] == "team_one"
+
+    busy_home = tmp / "teams-busy-profile"
+    busy_home.mkdir()
+    busy_state = busy_home / state.name
+    busy_state.write_text(json.dumps(dict(json.loads(state.read_text()), access_token="busy-team-fixture")))
+    busy_state.chmod(0o600)
+    prefs = {"provider": "codex", "models": {"gateway": "profile-model"},
+             "workspaces": {str(repo): {"provider": "gateway", "models": {"gateway": "workspace-model"}}}}
+    busy_settings = busy_home / "settings.json"
+    busy_settings.write_text(json.dumps(prefs))
+    choose = Terminal(extra_env=dict(gateway_env, GX_HOME=str(busy_home)), flags=("teams",),
+                      first_output="  › 1. first".encode())
+    os.write(choose.fd, b"2")
+    choose.expect(b"Keeping the current model.")
+    choose.close(finished=True)
+    assert json.loads(busy_settings.read_text()) == dict(prefs, credential_source="fx_login")
+    assert json.loads(busy_state.read_text())["team_id"] == "team_two"
 t = Terminal(extra_env=gateway_env, flags=("--full-access",))
 if sys.platform.startswith("linux"):
     t.send(b"/provider gateway oauth")
