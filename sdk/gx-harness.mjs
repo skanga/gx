@@ -1,7 +1,7 @@
 import { modelChoice } from './model-choice.mjs';
 import { durableEngine, durableSessionId } from './shared-engine.mjs';
 import { hostTools } from './host-tools.mjs';
-import { promptBlocks } from './prompt-input.mjs';
+import { checkPromptInput } from './prompt-input.mjs';
 
 
 // The snapshot wraps the opaque engine checkpoint with its journal position.
@@ -55,7 +55,7 @@ export function gxHarness(createEngine, normalizeInstructions) {
         if (instructions !== undefined) instructions = normalizeInstructions(instructions);
         if (model !== undefined || instructions !== undefined) return { model, instructions };
       },
-      checkPrompt(input) { promptBlocks(input, options.resizeImage !== undefined); },
+      checkPrompt(input) { checkPromptInput(input, options); },
       async open({ store, sessionId, ready, context, settings }) {
         // gx can run workspace tools itself. Wait before opening the engine so
         // both built-in and host tools execute only under a confirmed claim.

@@ -41,3 +41,25 @@ test('a failed asset download can be retried and its compiled module reused', as
   assert.equal(await loadModule(url), module);
   assert.equal(calls, 2);
 });
+
+test('prompt validation preserves image sources and the bounds of a typed view', () => {
+  const buffer = Uint8Array.of(0, 0xff, 0xd8, 0xff, 0);
+  const view = new DataView(buffer.buffer, 1, 3);
+  const blob = new Blob([view], {type:'image/jpeg'});
+  const images = [view, '/9j/', blob].map(data => ({type:'image', mimeType:'image/jpeg', data}));
+  const checked = wasm.checkPromptInput(images);
+  assert.deepEqual(checked.map(image => [image.source, image.byteLength]), [['bytes', 3], ['base64', 3], ['blob', 3]]);
+  assert.equal(checked[0].data.buffer, buffer.buffer);
+  assert.equal(checked[0].data.byteOffset, 1);
+  assert.equal(checked[1].data, '/9j/');
+  assert.equal(checked[2].data, blob);
+  assert.throws(() => wasm.checkPromptInput([{...images[0], data:{size:3, type:'image/jpeg'}}]), TypeError);
+});
+
+test('prompt validation omits oversized referenced pixels and defers resizing to execution', () => {
+  const image = {type:'image', mimeType:'image/png', sourceRef:'asset', data:new Uint8Array(4 * 1024 * 1024)};
+  assert.deepEqual(wasm.checkPromptInput([image]), [{type:'image', mimeType:'image/png', sourceRef:'asset'}]);
+  const [resizable] = wasm.checkPromptInput([image], {resizeImage:() => assert.fail('validation invoked resizeImage')});
+  assert.equal(resizable.byteLength, image.data.length);
+  assert.throws(() => wasm.checkPromptInput([{type:'resource', resource:{uri:'file:///a'}}]), /empty/);
+});
