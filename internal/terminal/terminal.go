@@ -4458,6 +4458,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				ev = inputEvent{submit: true}
 			}
+			if picker != nil && picker.label == "Fork" && ev.editsForkDraft() {
+				t.hide()
+				picker = nil
+				prefix = "gx> "
+				t.draw(prefix, &input)
+			}
 			if t.compactionFeedback != "" && done == nil && picker == nil && pager == nil && workspacePicker == nil && statusOffset < 0 && !ev.pasted && ev.key == 27 {
 				feedbackExpiry = nil
 				t.compactionFeedback = ""

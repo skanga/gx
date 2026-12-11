@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"gx/internal/model"
 )
@@ -49,6 +50,21 @@ func (t *Terminal) forkBefore(index int, bringChildren bool) (model.Message, err
 		return model.Message{}, nil
 	}
 	return draft, nil
+}
+
+// Prompt rows have no search field. An edit belongs to the source composer.
+func (ev inputEvent) editsForkDraft() bool {
+	if ev.submit || ev.notice != "" {
+		return false
+	}
+	if ev.pasted {
+		return ev.line != ""
+	}
+	switch ev.key {
+	case 21, 22, 25, 31, deleteWordLeft, deleteWordRight, del, redoEdit, selectAll, insertNewline:
+		return true
+	}
+	return ev.key >= ' ' && ev.key <= unicode.MaxRune && !unicode.IsControl(rune(ev.key))
 }
 
 func forkAnswer(ev inputEvent) (bring, answered bool) {

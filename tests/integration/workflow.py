@@ -3620,6 +3620,14 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
                                     ("edit", "add.go", "success", False, False)], files
         text = subprocess.check_output([binary, "session", source.stem], cwd=repo, env=inspect_env)
         assert b"file: read success add.go\nfile: edit success add.go\n" in text
+        for edit, draft in [("café".encode(), "café".encode()),
+                            (b"\x1b[200~pasted draft\x1b[201~", b"pasted draft")]:
+            t.send(b"/fork")
+            t.expect(b"Fork [3/3]> ")
+            os.write(t.fd, edit)
+            t.expect(b"gx> " + draft)
+            os.write(t.fd, b"\x15")
+            t.expect(b"gx> ")
         t.send(b"/fork")
         t.expect(b"Fork [3/3]> ")
         os.write(t.fd, b"\x1b[A")
