@@ -130,49 +130,85 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 	return f.Name(), nil
 }
 
-// The recent-call window and the problem list have independent limits in fx.
-// Walking backwards keeps older failures visible even after many successes.
-func toolTraceRows(operations []session.Operation) (recent, problems []any) {
-	type call struct {
-		Name    string `json:"name"`
-		ID      string `json:"call_id,omitempty"`
-		Outcome string `json:"outcome"`
-		Cause   string `json:"cause,omitempty"`
+type traceCall struct {
+	Type        string `json:"type,omitempty"`
+	Name        string `json:"name"`
+	ID          string `json:"call_id,omitempty"`
+	Outcome     string `json:"outcome"`
+	Cause       string `json:"cause,omitempty"`
+	FailureKept bool   `json:"failure_kept,omitempty"`
+}
+
+func traceOutcome(op *session.Operation) string {
+	if op.Call.ProviderExecuted {
+		return ""
 	}
-	for i := len(operations) - 1; i >= 0 && (len(recent) < 64 || len(problems) < 5); i-- {
+	switch op.Status {
+	case "completed", "success":
+		return "succeeded"
+	case "denied":
+		return "rejected"
+	case "error":
+		if op.CommandResult != nil {
+			return "command_failed"
+		}
+		return "tool_failed"
+	case "cancelled", "uncertain":
+		return "runtime_failed"
+	default:
+		return ""
+	}
+}
+
+func traceOutcomeCounts() map[string]int {
+	return map[string]int{"succeeded": 0, "rejected": 0, "command_failed": 0, "tool_failed": 0, "runtime_failed": 0}
+}
+
+// fx keeps independent windows for calls and failures. Count older calls
+// without retaining their rows so the summary describes the entire session.
+func toolTraceRows(operations []session.Operation) (rows, problems []any) {
+	const recentLimit, failureLimit, problemLimit = 64, 32, 5
+	var recent, failed []traceCall
+	window, lifetime := traceOutcomeCounts(), traceOutcomeCounts()
+	total := 0
+	for i := len(operations) - 1; i >= 0; i-- {
 		op := &operations[i]
-		if op.Call.ProviderExecuted {
+		outcome := traceOutcome(op)
+		if outcome == "" {
 			continue
 		}
-		row := call{Name: model.RedactDiagnostic(op.Call.Name), ID: model.RedactDiagnostic(op.Call.ID)}
-		switch op.Status {
-		case "completed", "success":
-			row.Outcome = "succeeded"
-		case "denied":
-			row.Outcome = "rejected"
-		case "error":
-			row.Outcome = "tool_failed"
-			if op.CommandResult != nil {
-				row.Outcome = "command_failed"
-			}
-			if (op.Call.MCPTool != "" || strings.HasPrefix(op.Call.Name, "mcp_")) && strings.HasPrefix(op.DisplayError, "arguments rejected:") {
-				row.Cause = model.RedactDiagnostic(op.DisplayError)
-			}
-		case "cancelled", "uncertain":
-			row.Outcome = "runtime_failed"
-		default:
+		total++
+		lifetime[outcome]++
+		keepFailure := outcome != "succeeded" && len(failed) < failureLimit
+		if len(recent) >= recentLimit && !keepFailure {
 			continue
 		}
-		if len(recent) < 64 {
-			recent = append(recent, struct {
-				Type string `json:"type"`
-				call
-			}{"tool_call", row})
+		row := traceCall{Name: model.RedactDiagnostic(op.Call.Name), ID: model.RedactDiagnostic(op.Call.ID), Outcome: outcome}
+		if outcome == "tool_failed" && (op.Call.MCPTool != "" || strings.HasPrefix(op.Call.Name, "mcp_")) && strings.HasPrefix(op.DisplayError, "arguments rejected:") {
+			row.Cause = model.RedactDiagnostic(op.DisplayError)
 		}
-		if row.Outcome != "succeeded" && len(problems) < 5 {
-			problems = append(problems, map[string]any{"type": "problem", "kind": "tool_call", "call": row})
+		if keepFailure {
+			if len(problems) < problemLimit {
+				problems = append(problems, map[string]any{"type": "problem", "kind": "tool_call", "call": row})
+			}
+			row.Type = "failed_tool_call"
+			failed = append(failed, row)
+		}
+		if len(recent) < recentLimit {
+			row.Type = "tool_call"
+			row.FailureKept = keepFailure && row.ID != ""
+			recent = append(recent, row)
+			window[outcome]++
 		}
 	}
-	slices.Reverse(recent)
-	return recent, problems
+	rows = append(rows, map[string]any{"type": "tool_calls", "retained": len(recent), "outcomes": window,
+		"session": map[string]any{"calls": total, "outcomes": lifetime}, "complete": total == len(recent),
+		"failed_retained": len(failed), "failed_complete": total-lifetime["succeeded"] == len(failed)})
+	for _, group := range [][]traceCall{recent, failed} {
+		slices.Reverse(group)
+		for _, row := range group {
+			rows = append(rows, row)
+		}
+	}
+	return rows, problems
 }
