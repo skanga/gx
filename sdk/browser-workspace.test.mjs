@@ -31,3 +31,32 @@ test('workspace snapshots require unambiguous file and directory names', () => {
     assert.throws(() => createWorkspaceFS(files), TypeError);
   }
 });
+
+test('writable files preserve open handles across replacement and snapshot copies', async () => {
+  const fs = createWorkspaceFS({'/work/old': 'before', '/work/tmp': 'after'}, {writable:true});
+  const call = (method, ...args) => new Promise((resolve, reject) =>
+    fs[method](...args, (err, value) => err ? reject(err) : resolve(value)));
+  const old = await call('open', '/work/old', 0, 0);
+  const linked = await call('open', '/work/tmp', fs.constants.O_RDWR, 0);
+  await call('link', '/work/tmp', '/work/same');
+  const reader = await call('open', '/work/same', 0, 0);
+  assert.equal(fs.gxTryLock(linked, false), true);
+  assert.equal(fs.gxTryLock(reader, true), false);
+  await call('rename', '/work/tmp', '/work/old');
+  await call('write', linked, Uint8Array.of(33), 0, 1, 5);
+  await call('close', linked);
+  assert.equal(fs.gxTryLock(reader, true), true);
+  const bytes = new Uint8Array(6);
+  await call('read', old, bytes, 0, 6, null);
+  assert.equal(new TextDecoder().decode(bytes), 'before');
+  await call('close', reader);
+  await call('close', old);
+  const snapshot = fs.snapshot();
+  assert.equal(new TextDecoder().decode(snapshot['/work/same']), 'after!');
+  snapshot['/work/old'].fill(0);
+  assert.equal(new TextDecoder().decode(fs.snapshot()['/work/old']), 'after!');
+  await assert.rejects(call('rename', '/work', '/work/sub'), {code:'EINVAL'});
+  await call('rename', '/work', '/moved');
+  assert.deepEqual(await call('readdir', '/moved'), ['same', 'old']);
+  await assert.rejects(call('rmdir', '/moved'), {code:'ENOTEMPTY'});
+});

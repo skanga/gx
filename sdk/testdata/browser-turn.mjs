@@ -3,7 +3,7 @@ import {createWorkspaceFS, createGxEngine, createGxAgent, createMemoryPersistenc
 export async function checkBrowserTurn(wasm) {
   const root = '/project';
   const secret = 'Read from the browser workspace.';
-  globalThis.fs = createWorkspaceFS({'/project/note.txt': secret});
+  globalThis.fs = createWorkspaceFS({'/project/note.txt': secret}, {writable:true});
   const originalFetch = globalThis.fetch;
   let requests = 0;
   globalThis.fetch = async (url, init) => {
@@ -48,6 +48,7 @@ export async function checkBrowserTurn(wasm) {
       }
     } finally { await agent.close(); }
     await checkToolHandoff(options);
+    await checkWorkspaceEdit(options);
   } finally {
     await engine?.close();
     globalThis.fetch = originalFetch;
@@ -104,6 +105,39 @@ async function checkToolHandoff(options) {
     if (resumed?.id !== 'lookup-turn' || (await resumed.result).stopReason !== 'end_turn' ||
         starts !== 2 || requests !== 2 || engine.resume() !== null) {
       throw new Error('browser engine did not finish the interrupted tool turn');
+    }
+  } finally { await engine.close(); }
+}
+
+async function checkWorkspaceEdit(options) {
+  const path = 'new/answer.txt';
+  const calls = [
+    ['write_file', {path, content:'original'}],
+    ['write_file', {path, content:'replaced'}],
+    ['read_file', {path}],
+  ];
+  let step = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/models')) return Response.json({data:[{id:'fixture'}]});
+    const body = JSON.parse(await new Response(init.body).text());
+    const call = calls[step++];
+    if (!call && !JSON.stringify(body.messages.filter(m => m.role === 'tool').at(-1)).includes('replaced')) {
+      throw new Error('model could not read the edited file');
+    }
+    const delta = call ? {tool_calls:[{index:0, id:'edit-' + step, type:'function',
+      function:{name:call[0], arguments:JSON.stringify(call[1])}}]} : {content:'Done.'};
+    const frame = {choices:[{delta, finish_reason:call ? 'tool_calls' : 'stop'}]};
+    return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n', {headers:{'content-type':'text/event-stream'}});
+  };
+  const engine = await createGxEngine(options);
+  try {
+    const turn = engine.prompt('Create, replace and read the file.');
+    for await (const event of turn) {
+      if (event.type === 'tool_end' && event.isError) throw new Error(event.name + ': ' + event.content);
+    }
+    const bytes = globalThis.fs.snapshot()['/project/' + path];
+    if ((await turn.result).stopReason !== 'end_turn' || step !== 4 || new TextDecoder().decode(bytes) !== 'replaced') {
+      throw new Error('host could not review the edited workspace');
     }
   } finally { await engine.close(); }
 }
