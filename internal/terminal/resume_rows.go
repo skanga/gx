@@ -96,7 +96,7 @@ func (p *sessionPicker) resumeRows(width, height int, palette syntax.Palette, no
 		indent = "  "
 	}
 	if len(p.items) == 0 {
-		return []string{indent + palette.Paint("dim", resumeCell("No sessions found.", width-len(indent)))}
+		return []string{indent + palette.Paint("dim", resumeCell(p.resumeStateText(), width-len(indent)))}
 	}
 	rows := make([]string, 0, height)
 	if height > 1 && p.resumeFailure != "" {

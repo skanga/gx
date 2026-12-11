@@ -2112,8 +2112,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	prefix := "gx> "
 	var workspacePicker *workspaceMenu
 	var picker *sessionPicker
+	resumeCatalog := resumeCatalogLoader{async: t.raw}
 	if t.PickSession {
-		picker = t.openResumePicker(false)
+		picker = t.openResumePicker(false, &resumeCatalog)
 	}
 	startupPicker := picker
 	waitingStartup := t.PickSession && t.instance != nil
@@ -3496,6 +3497,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			continue
 		}
 		select {
+		case page := <-resumeCatalog.result:
+			if resumeCatalog.receive(picker, page) {
+				prefix = picker.prefix()
+				if page.err != nil {
+					t.print("Unable to list saved sessions: " + gateway.SafeLine(page.err.Error()) + "\n")
+				}
+				redraw()
+			}
 		case now := <-watcherTick:
 			if t.Agent.UpdateRestart != nil && t.Agent.UpdateRestart.Pending() {
 				continue
@@ -5170,7 +5179,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				case done != nil:
 					t.print("Resume is unavailable until the response finishes.\n")
 				default:
-					picker = t.openResumePicker(true)
+					picker = t.openResumePicker(true, &resumeCatalog)
 					prefix = "gx> "
 				}
 				if picker != nil {
@@ -6008,7 +6017,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if fields := strings.Fields(line); len(fields) > 0 && (fields[0] == "/fork" || line == "/resume") {
 				if line == "/resume" {
-					picker = t.openResumePicker(false)
+					picker = t.openResumePicker(false, &resumeCatalog)
 				} else if line != "/fork" {
 					t.print("usage: /fork\n")
 				} else {

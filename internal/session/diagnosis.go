@@ -40,7 +40,7 @@ func DiagnoseSessions(ctx context.Context, root, repo string, deep bool) (Sessio
 	d.Directory = base
 	// Legacy roots are checked below and are not counted as converted sessions.
 	noLegacy := []legacyCatalogRow{}
-	d.Saved, err = readStoredCatalog(dir, canonical, true, 0, "", &noLegacy)
+	d.Saved, err = readStoredCatalog(dir, canonical, true, 0, "", &noLegacy, nil)
 	if err != nil {
 		return d, err
 	}

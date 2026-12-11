@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"gx/internal/googleauth"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +38,10 @@ type sessionPicker struct {
 	skillLayout                          skillMenuLayout
 	forkQuestion                         int
 	localRows, globalRows                []pickerItem
+	resumeSource                         resumeSource
+	resumeLoader                         *resumeCatalogLoader
+	resumeLoaded                         time.Time
+	resumeLoadError                      error
 	allWorkspaces                        bool
 	resumeFailure                        string
 	resumeFirst, resumePageSize          int
@@ -56,37 +59,14 @@ type sessionPicker struct {
 	childSpeed                           string
 }
 
-func (t *Terminal) openResumePicker(allWorkspaces bool) *sessionPicker {
-	p := &sessionPicker{label: "Resume", localRows: []pickerItem{}}
-	rows, err := session.AllSummaries(t.Storage, t.launchDirectory())
-	if err != nil {
-		t.print(err.Error() + "\n")
-		if t.Agent.Session.TranscriptPath() != "" {
-			return nil
-		}
-	}
-	for i := range rows {
-		s := &rows[i]
-		if s.ID == t.Agent.Session.ID() {
-			continue
-		}
-		item := pickerItem{text: resumeLabel(s.Title), id: s.ID, savedSession: s}
-		if s.Workspace == t.launchDirectory() {
-			p.localRows = append(p.localRows, item)
-		}
-		item.text += "  [" + resumeLabel(filepath.Base(resumeWorkspace(s))) + "]"
-		p.globalRows = append(p.globalRows, item)
-	}
-	p.allWorkspaces = allWorkspaces
-	p.all = p.localRows
-	if allWorkspaces {
-		p.all = p.globalRows
-	}
+func (t *Terminal) openResumePicker(allWorkspaces bool, loader *resumeCatalogLoader) *sessionPicker {
+	p := &sessionPicker{label: "Resume", allWorkspaces: allWorkspaces, localRows: []pickerItem{}, globalRows: []pickerItem{}, resumeSource: resumeSource{t.Storage, t.launchDirectory(), t.Agent.Session.ID()}, resumeLoader: loader}
 	height := 0
 	if t.raw {
 		_, height, _ = t.size()
 	}
 	p.resumePageSize = resumePageLimit(height)
+	p.selectResumeScope()
 	p.filter("")
 	scope := "Current workspace. Tab for all workspaces"
 	if allWorkspaces {
@@ -151,6 +131,9 @@ func (p *sessionPicker) showRows(t *Terminal) {
 	if (p.label == "Skills" || p.label == "Model" || p.label == "Resume") && t.raw {
 		return
 	}
+	if p.label == "Resume" && p.resumeLoadError != nil {
+		t.print("Unable to list saved sessions: " + gateway.SafeLine(p.resumeLoadError.Error()) + "\n")
+	}
 	if p.label == "Fork" {
 		render := func(width int) string { return forkPickerRows(p.items, width) }
 		t.mu.Lock()
@@ -187,6 +170,9 @@ func (p *sessionPicker) filter(query string) {
 		p.resumeFailure = ""
 		p.resumeFirst = 0
 		p.filterResume(query)
+		if p.resumeLoader != nil {
+			p.resumeLoader.request(p)
+		}
 		return
 	}
 	if p.label == "Model" || p.label == "Skills" {
@@ -240,6 +226,9 @@ func (p *sessionPicker) prefix() string {
 		}
 		return fmt.Sprintf("Bring %d %s into the fork? [Y/n] ", p.forkQuestion, label)
 	}
+	if p.label == "Resume" && len(p.items) == 0 && p.resumeLoaded.IsZero() && p.resumeLoader != nil && p.resumeLoader.result != nil {
+		return "Resume> "
+	}
 	index := 0
 	if len(p.items) > 0 {
 		index = p.selected + 1
@@ -262,7 +251,9 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	}
 	if t.raw && p.forkQuestion == 0 {
 		text := "No matches"
-		if p.loading {
+		if p.label == "Resume" && len(p.items) == 0 {
+			text = p.resumeStateText()
+		} else if p.loading {
 			text = "Loading models…"
 		}
 		if len(p.items) > 0 {
@@ -333,10 +324,7 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 				p.cycleSkillSource(direction)
 			case "Resume":
 				p.allWorkspaces = !p.allWorkspaces
-				p.all = p.localRows
-				if p.allWorkspaces {
-					p.all = p.globalRows
-				}
+				p.selectResumeScope()
 				p.filter(p.query)
 			}
 		case up, down, pageUp, pageDown, selectPageUp, selectPageDown:

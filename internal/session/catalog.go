@@ -281,7 +281,7 @@ func savedPage(root, repo string, all bool, limit int, after int64, afterID stri
 	if err != nil {
 		return p, err
 	}
-	p, err = readStoredCatalog(dir, repo, all, after, afterID, legacy)
+	p, err = readStoredCatalog(dir, repo, all, after, afterID, legacy, nil)
 	if err != nil {
 		return p, err
 	}
@@ -297,8 +297,21 @@ func savedPage(root, repo string, all bool, limit int, after int64, afterID stri
 
 // AllSummaries returns searchable picker rows from every workspace in activity order.
 func AllSummaries(root, repo string) ([]Summary, error) {
-	p, err := readCatalog(root, repo, true, 0, "")
-	return slices.DeleteFunc(p.Sessions, func(s Summary) bool { return s.omitFromPicker }), err
+	return PickerSummaries(root, repo, nil)
+}
+
+// PickerSummaries can publish modern sessions while the legacy journals are read.
+func PickerSummaries(root, repo string, initial func([]Summary)) ([]Summary, error) {
+	dir, repo, err := location(root, repo)
+	if err != nil {
+		return nil, err
+	}
+	p, err := readStoredCatalog(dir, repo, true, 0, "", nil, initial)
+	return pickerRows(p.Sessions), err
+}
+
+func pickerRows(rows []Summary) []Summary {
+	return slices.DeleteFunc(rows, func(s Summary) bool { return s.omitFromPicker })
 }
 
 func readCatalog(root, repo string, all bool, after int64, afterID string) (Page, error) {
@@ -307,10 +320,10 @@ func readCatalog(root, repo string, all bool, after int64, afterID string) (Page
 	if err != nil {
 		return p, err
 	}
-	return readStoredCatalog(dir, repo, all, after, afterID, nil)
+	return readStoredCatalog(dir, repo, all, after, afterID, nil, nil)
 }
 
-func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, legacy *[]legacyCatalogRow) (Page, error) {
+func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, legacy *[]legacyCatalogRow, initial func([]Summary)) (Page, error) {
 	p := Page{Kind: "sessions", Sessions: []Summary{}}
 	dirs, err := catalogDirs(dir)
 	if err != nil {
@@ -366,6 +379,11 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, 
 			include(summary)
 		}
 	}
+	if initial != nil && len(p.Sessions) > 0 {
+		rows := pickerRows(slices.Clone(p.Sessions))
+		sortSummaries(rows)
+		initial(rows)
+	}
 	var rows []legacyCatalogRow
 	if legacy != nil {
 		rows = *legacy
@@ -393,14 +411,19 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, 
 		}
 		include(row.summary)
 	}
-	sort.Slice(p.Sessions, func(i, j int) bool {
-		a, b := p.Sessions[i], p.Sessions[j]
+	sortSummaries(p.Sessions)
+	return p, nil
+}
+
+func sortSummaries(rows []Summary) {
+	sort.Slice(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
 		if a.Updated == b.Updated {
 			return a.ID > b.ID
 		}
 		return a.Updated > b.Updated
 	})
-	return p, nil
+
 }
 
 func readLegacyCatalog(base string, skip map[string]bool) ([]legacyCatalogRow, error) {
