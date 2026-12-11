@@ -96,7 +96,7 @@ func ConvertLegacySessions(root string) (ConversionReport, error) {
 		if _, err := os.Lstat(filepath.Join(base, child.ID)); err != nil {
 			continue
 		}
-		if reason := cleanOrDescribeLegacyChild(base, child.ID); reason != "" {
+		if reason, _ := describeLegacyChild(base, child.ID, true); reason != "" {
 			report.Kept = append(report.Kept, KeptSession{child.ID, reason})
 		}
 	}
@@ -274,10 +274,10 @@ func convertedChildReason(count uint64, file string) string {
 	return "fx converted it already, so anything an older fx added since stays only in this folder"
 }
 
-func cleanOrDescribeLegacyChild(base, id string) string {
+func describeLegacyChild(base, id string, cleanup bool) (string, bool) {
 	parent, _, err := legacyOwner(filepath.Join(base, id))
 	if err != nil {
-		return ""
+		return "", false
 	}
 	var parentReason string
 	var missingParent bool
@@ -301,8 +301,10 @@ func cleanOrDescribeLegacyChild(base, id string) string {
 		case header.Child:
 			parentReason = fmt.Sprintf("it is a subagent of the earlier subagent %s, which no fx opens", parent)
 		default:
-			// The legacy root still owns the family's conversion.
-			return ""
+			// A child of a remaining root is counted for omissions but is not a stray.
+			if cleanup {
+				return "", false
+			}
 		}
 	}
 
@@ -313,34 +315,48 @@ func cleanOrDescribeLegacyChild(base, id string) string {
 		if len(source.LeftOut) == 1 {
 			file = source.LeftOut[0].File
 		}
-		return convertedChildReason(source.omittedCount(), file)
+		if parentReason == "" && !missingParent {
+			return "", source.omittedCount() > 0
+		}
+		return convertedChildReason(source.omittedCount(), file), source.omittedCount() > 0
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Sprintf("fx can't read its converted copy (%s), so this folder stays as it is", fxConversionError(err))
+		if parentReason == "" && !missingParent {
+			return "", false
+		}
+		return fmt.Sprintf("fx can't read its converted copy (%s), so this folder stays as it is", fxConversionError(err)), false
 	}
-	if !missingParent {
-		return parentReason
+	if parentReason != "" {
+		return parentReason, false
 	}
 	saved, profile, ok := convertedLegacyChild(base, parent, id)
 	if ok {
 		source := filepath.Join(base, id)
-		cleanLegacyFamily(source, profile, parent, &saved, 1)
+		if !missingParent {
+			return "", len(saved.LegacyOmittedFiles) > 0
+		}
+		if cleanup {
+			cleanLegacyFamily(source, profile, parent, &saved, 1)
+		}
 		if _, err := os.Lstat(source); errors.Is(err, os.ErrNotExist) {
-			return ""
+			return "", false
 		}
 		var file string
 		if len(saved.LegacyOmittedFiles) == 1 {
 			file = saved.LegacyOmittedFiles[0]
 		}
-		return convertedChildReason(uint64(len(saved.LegacyOmittedFiles)), file)
+		return convertedChildReason(uint64(len(saved.LegacyOmittedFiles)), file), len(saved.LegacyOmittedFiles) > 0
+	}
+	if !missingParent {
+		return "", false
 	}
 	if _, root, err := readFXConversionSource(filepath.Join(base, "v2", parent), parent); err == nil {
 		if root {
-			return fmt.Sprintf("its parent %s does not list it, so no fx opens it", parent)
+			return fmt.Sprintf("its parent %s does not list it, so no fx opens it", parent), false
 		}
-		return fmt.Sprintf("it is a subagent of the earlier subagent %s, which no fx opens", parent)
+		return fmt.Sprintf("it is a subagent of the earlier subagent %s, which no fx opens", parent), false
 	}
-	return fmt.Sprintf("its parent session %s is gone, so no fx opens it", parent)
+	return fmt.Sprintf("its parent session %s is gone, so no fx opens it", parent), false
 }
 
 func (family *legacyFamilyImport) omit(member, file, cause, reason string) {

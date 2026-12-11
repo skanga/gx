@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"gx/internal/model"
 	"gx/internal/session"
@@ -303,4 +304,29 @@ func TestDoctorListsEverySkippedSkill(t *testing.T) {
 	if count != 5 {
 		t.Fatalf("expected five skill rows, got %d", count)
 	}
+}
+
+func TestDoctorCountsSessionsOutsideLaunchWorkspace(t *testing.T) {
+	repo, other, storage := t.TempDir(), t.TempDir(), t.TempDir()
+	s, err := session.Open(storage, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(model.Message{Role: "user", Content: "saved in another checkout"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var d diagnosis
+	d.sessions(context.Background(), storage, other, true)
+	if d.Failures != 0 {
+		t.Fatal(d.Checks)
+	}
+	for _, check := range d.Checks {
+		if check.Detail == "1 saved session(s); latest="+s.ID() {
+			return
+		}
+	}
+	t.Fatal(d.Checks)
 }

@@ -186,31 +186,23 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			return fmt.Errorf("legacy session contains %s, which gx cannot import yet", e.Name())
 		}
 	}
+	var journal io.Reader
 	if m.Version < 4 {
-		// Inline history has no per-turn completion times. fx timestamps these
-		// events at creation when converting them into a journal.
-		created := max(m.Created, 0)
-		read := func(emit legacyEventSink) error {
-			return m.readInlineTurns(true, func(_ int64, kind string, data json.RawMessage) error { return emit(created, kind, data) })
-		}
-		m.Created, m.Updated = created, created
-		if err := s.replayLegacyTurns(&state, fxArtifacts{dir: dir}, restoreLegacyImages, read); err != nil {
-			return err
-		}
+		// Inline turns have only the creation timestamp.
+		m.Created = max(m.Created, 0)
+		m.Updated = m.Created
 	} else {
 		f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
-		if err != nil && !((family.bulk || child != nil) && errors.Is(err, os.ErrNotExist)) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		var journal io.Reader = strings.NewReader("")
 		if f != nil {
 			defer f.Close()
 			journal = f
 		}
-
-		if err := s.readLegacyTurns(&state, dir, journal); err != nil {
-			return err
-		}
+	}
+	if err := s.replayLegacySource(&state, m, dir, journal, nil, false); err != nil {
+		return err
 	}
 	if err := (fxArtifacts{dir: dir}).restoreMovedRecords(&state); err != nil {
 		return err
@@ -261,8 +253,16 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	return s.saveWithSummary(state, activity, &displaySummary{Created: m.Created, Title: title, Turns: turns})
 }
 
-func (s *Session) readLegacyTurns(state *snapshot, dir string, f io.Reader) error {
-	return s.replayLegacyJournal(state, dir, f, nil, false)
+func (s *Session) replayLegacySource(state *snapshot, meta legacyHeader, dir string, journal io.Reader, boundary *int64, cut bool) error {
+	if meta.Version < 4 {
+		return s.replayLegacyTurns(state, fxArtifacts{dir: dir}, restoreLegacyImages, func(emit legacyEventSink) error {
+			return meta.readInlineTurns(true, func(_ int64, kind string, data json.RawMessage) error { return emit(meta.Created, kind, data) })
+		})
+	}
+	if journal == nil {
+		journal = strings.NewReader("")
+	}
+	return s.replayLegacyJournal(state, dir, journal, boundary, cut)
 }
 
 // A salvage scan records a boundary only after the frame and its effects have

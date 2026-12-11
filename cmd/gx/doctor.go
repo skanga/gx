@@ -251,39 +251,58 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 }
 
 func (d *diagnosis) sessions(ctx context.Context, storage, repo string, deep bool) {
-	cursor, count := "", 0
-	for {
-		page, err := session.SavedPage(storage, repo, false, 100, cursor)
-		if err != nil {
-			d.add("Sessions", "state", "fail", err.Error(), "check GX_HOME and its permissions")
-			return
-		}
-		if cursor == "" && page.Skipped > 0 {
-			d.add("Sessions", "sessions", "warn", fmt.Sprintf("%d unreadable session records", page.Skipped), "inspect the saved session files")
-		}
-		for _, s := range page.Sessions {
-			if ctx.Err() != nil {
-				d.add("Sessions", "sessions", "warn", "session check interrupted", "gx doctor --deep")
-				return
-			}
-			count++
-			if deep {
-				if _, err := session.Inspect(storage, repo, s.ID, 1); err != nil {
-					d.add("Sessions", "sessions", "fail", s.ID+": "+err.Error(), "gx session recover "+s.ID)
-				}
-			}
-		}
-		if !page.More {
-			break
-		}
-		cursor = page.Cursor
+	report, err := session.DiagnoseSessions(ctx, storage, repo, deep)
+	if err != nil && ctx.Err() == nil {
+		d.add("Sessions", "state", "fail", err.Error(), "check GX_HOME and its permissions")
+		return
 	}
-	d.add("Sessions", "state", "ok", "session catalog readable", "")
-	msg := "no saved sessions yet"
-	if count > 0 {
-		msg = fmt.Sprintf("%d saved sessions", count)
+	d.add("Sessions", "state", "ok", "sessions ready", "")
+	if report.Saved.Skipped > 0 {
+		d.add("Sessions", "sessions", "warn", fmt.Sprintf("%d unreadable session records", report.Saved.Skipped), "inspect the saved session files")
 	}
-	d.add("Sessions", "sessions", "ok", msg, "")
+	for _, id := range report.Damaged {
+		fix := "gx session recover " + id
+		d.add("Sessions", "session", "warn", fmt.Sprintf("session %s has a damaged log; `%s` copies its good turns", id, fix), fix)
+	}
+	for _, s := range report.NativeFailures {
+		d.add("Sessions", "session", "fail", s.ID+": "+s.Reason, "gx session recover "+s.ID)
+	}
+	for _, p := range report.Problems {
+		detail := fmt.Sprintf("session %s saved by an older fx can't be converted: %s; ", p.ID, p.Reason)
+		fix := ""
+		if p.WithoutRules || p.GoodTurns {
+			fix = "gx session recover " + p.ID
+			detail += "`" + fix + "` copies "
+			if p.WithoutRules {
+				detail += "its conversation without its saved permission rules"
+			} else {
+				detail += "its good turns"
+			}
+		} else {
+			detail += "nothing in it can be copied, so it is kept as it is"
+		}
+		d.add("Sessions", "session", "warn", detail, fix)
+	}
+	for _, child := range report.Kept {
+		d.add("Sessions", "session", "ok", fmt.Sprintf("session %s, a subagent an older fx saved, is kept as it is: %s", child.ID, child.Reason), "")
+	}
+	if ctx.Err() != nil {
+		d.add("Sessions", "sessions", "warn", "session check interrupted", "gx doctor --deep")
+	}
+	if report.Truncated {
+		d.add("Sessions", "session", "warn", fmt.Sprintf("session diagnostics truncated after %d session directories to keep doctor bounded", session.DoctorSessionLimit), "run gx session ID to check a session doctor did not reach")
+	}
+	if report.Retained > 0 {
+		d.add("Sessions", "sessions", "ok", fmt.Sprintf("%d earlier session folder(s) under %s keep files their conversion left out", report.Retained, report.Directory), "")
+	}
+	if report.Convertible > 0 {
+		d.add("Sessions", "sessions", "ok", fmt.Sprintf("%d session(s) saved by an older fx will be converted when first opened", report.Convertible), "")
+	}
+	if n := len(report.Saved.Sessions); n > 0 {
+		d.add("Sessions", "sessions", "ok", fmt.Sprintf("%d saved session(s); latest=%s", n, report.Saved.Sessions[0].ID), "")
+	} else if report.Convertible == 0 && len(report.Problems) == 0 && ctx.Err() == nil {
+		d.add("Sessions", "sessions", "ok", "no saved sessions yet", "")
+	}
 }
 
 func (d *diagnosis) tools(ctx context.Context, cwd string) {

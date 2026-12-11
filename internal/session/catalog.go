@@ -26,6 +26,7 @@ type displaySummary struct {
 }
 
 type Summary struct {
+	fxJournal      bool
 	interactiveAt  int64
 	omitFromPicker bool
 	displaySummary

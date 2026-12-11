@@ -129,7 +129,7 @@ func TestLegacyCoverageInsideEarlierTurn(t *testing.T) {
 	add("context_checkpoint", `{"covers_through_seq":5,"summary":"earlier evidence"}`)
 	state := snapshot{}
 	s := NewEphemeral(t.TempDir())
-	requireOK(t, s.readLegacyTurns(&state, t.TempDir(), log))
+	requireOK(t, s.replayLegacyJournal(&state, t.TempDir(), log, nil, false))
 	if len(state.Checkpoints) != 1 {
 		t.Fatal(state.Checkpoints)
 	}

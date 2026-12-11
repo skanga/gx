@@ -168,6 +168,7 @@ func fxCatalogSummary(base string, e fxCatalogEntry) (Summary, bool) {
 			s = actual
 		}
 	}
+	s.fxJournal = true
 	s.Turns = max(1, s.Turns)
 	if s.Title == "" {
 		s.Title = "Untitled session"
@@ -217,6 +218,15 @@ func readFXJournal(path, id string, visit func(fxRecord) error) (Summary, bool, 
 }
 
 func scanFXJournal(f io.Reader, size int64, id string, goodBytes *int64, visit func(fxRecord) error) (Summary, bool, error) {
+	s, root, err := scanFXJournalRecords(f, size, id, goodBytes, visit)
+	if err == nil && s.ID == "" {
+		err = ErrInvalidSessionFormat
+	}
+	return s, root, err
+}
+
+// Verification also accepts a log containing only an uncommitted tail.
+func scanFXJournalRecords(f io.Reader, size int64, id string, goodBytes *int64, visit func(fxRecord) error) (Summary, bool, error) {
 	var s Summary
 	var seq uint64
 	var role, original string
@@ -289,9 +299,6 @@ func scanFXJournal(f io.Reader, size int64, id string, goodBytes *int64, visit f
 		}
 		return nil
 	})
-	if err == nil && seq == 0 {
-		err = ErrInvalidSessionFormat
-	}
 	s.Origin = s.Workspace
 	return s, role == "root", err
 }

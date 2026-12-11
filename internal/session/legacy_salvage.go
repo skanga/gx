@@ -1,7 +1,6 @@
 package session
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -105,29 +104,28 @@ func recoverLegacy(root, id string) (RecoveryResult, error) {
 	var journal *os.File
 	if m.Version == 4 {
 		journal, err = openSnapshotFile(filepath.Join(dir, "events.jsonl"))
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return result, err
 		}
-		defer journal.Close()
+		if journal != nil {
+			defer journal.Close()
+		}
 	}
 	boundary := int64(0)
 	var cut bool
 	replay := func(dst *Session) (snapshot, error) {
 		state := m.initialSnapshot(m.Workspace)
-		if journal == nil {
-			err := dst.replayLegacyTurns(&state, fxArtifacts{dir: dir}, restoreLegacyImages, func(emit legacyEventSink) error {
-				return m.readInlineTurns(true, func(_ int64, kind string, data json.RawMessage) error { return emit(m.Created, kind, data) })
-			})
-			return state, err
+		var reader io.Reader
+		if journal != nil {
+			if _, err := journal.Seek(0, io.SeekStart); err != nil {
+				return state, err
+			}
+			reader = journal
+			if cut {
+				reader = io.LimitReader(journal, boundary)
+			}
 		}
-		if _, err := journal.Seek(0, io.SeekStart); err != nil {
-			return state, err
-		}
-		var reader io.Reader = journal
-		if cut {
-			reader = io.LimitReader(journal, boundary)
-		}
-		err := dst.replayLegacyJournal(&state, dir, reader, &boundary, cut)
+		err := dst.replayLegacySource(&state, m, dir, reader, &boundary, cut)
 		return state, err
 	}
 	if _, err = replay(probe); err != nil {

@@ -92,18 +92,23 @@ func verifyFXRecordBlobs(dir string, r fxRecord, verified map[string]bool) error
 	return nil
 }
 
-func verifyRecoveryBlob(dir, hash string) error {
+func openRecoveryBlob(dir, hash string) (*os.File, error) {
 	if !validArtifactDigest(hash) {
-		return ErrInvalidSessionFormat
+		return nil, ErrInvalidSessionFormat
 	}
 	base := filepath.Join(dir, "blobs")
 	if err := checkStoreDirectory(base); err != nil {
-		return err
+		return nil, err
 	}
 	f, err := openSnapshotFile(filepath.Join(base, hash))
 	if errors.Is(err, os.ErrNotExist) {
-		return ErrInvalidSessionFormat
+		return nil, ErrInvalidSessionFormat
 	}
+	return f, err
+}
+
+func verifyRecoveryBlob(dir, hash string) error {
+	f, err := openRecoveryBlob(dir, hash)
 	if err != nil {
 		return err
 	}
