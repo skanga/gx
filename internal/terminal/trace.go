@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	"gx/internal/agent"
 	"gx/internal/mcp"
+	"gx/internal/model"
+	"gx/internal/session"
 )
 
 func (t *Terminal) saveTrace(ctx context.Context) {
@@ -21,7 +25,7 @@ func (t *Terminal) saveTrace(ctx context.Context) {
 		if err == nil {
 			var path string
 			counts, recent, held := t.Agent.ReviewTraces()
-			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held)
+			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held, t.Agent.Session.Operations())
 			if err == nil {
 				t.print(traceNotice(ctx, runtime.GOOS, path) + "\n")
 				return
@@ -43,7 +47,7 @@ func traceNotice(ctx context.Context, platform, path string) string {
 	return "Clipboard copy failed. " + saved
 }
 
-func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace) (string, error) {
+func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStats, counts agent.ReviewCounts, recent, held []agent.ReviewTrace, operations []session.Operation) (string, error) {
 	now := time.Now().UTC()
 	events, dropped := mcp.SignInEvents()
 	latest := make(map[string]string)
@@ -53,6 +57,8 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 		}
 	}
 	network, problems := networkTraceRows()
+	toolCalls, toolProblems := toolTraceRows(operations)
+	problems = append(problems, toolProblems...)
 	for _, server := range servers {
 		if server.Issue == "" {
 			continue
@@ -100,6 +106,7 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 			}{group.kind, review})
 		}
 	}
+	rows = append(rows, toolCalls...)
 	rows = append(rows, network...)
 	rows = append(rows, map[string]any{"type": "end", "records": len(rows)})
 	f, err := os.CreateTemp("", fmt.Sprintf("gx-trace-%s-*.jsonl", now.Format("2006-01-02-150405")))
@@ -121,4 +128,51 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 		return "", err
 	}
 	return f.Name(), nil
+}
+
+// The recent-call window and the problem list have independent limits in fx.
+// Walking backwards keeps older failures visible even after many successes.
+func toolTraceRows(operations []session.Operation) (recent, problems []any) {
+	type call struct {
+		Name    string `json:"name"`
+		ID      string `json:"call_id,omitempty"`
+		Outcome string `json:"outcome"`
+		Cause   string `json:"cause,omitempty"`
+	}
+	for i := len(operations) - 1; i >= 0 && (len(recent) < 64 || len(problems) < 5); i-- {
+		op := &operations[i]
+		if op.Call.ProviderExecuted {
+			continue
+		}
+		row := call{Name: model.RedactDiagnostic(op.Call.Name), ID: model.RedactDiagnostic(op.Call.ID)}
+		switch op.Status {
+		case "completed", "success":
+			row.Outcome = "succeeded"
+		case "denied":
+			row.Outcome = "rejected"
+		case "error":
+			row.Outcome = "tool_failed"
+			if op.CommandResult != nil {
+				row.Outcome = "command_failed"
+			}
+			if (op.Call.MCPTool != "" || strings.HasPrefix(op.Call.Name, "mcp_")) && strings.HasPrefix(op.DisplayError, "arguments rejected:") {
+				row.Cause = model.RedactDiagnostic(op.DisplayError)
+			}
+		case "cancelled", "uncertain":
+			row.Outcome = "runtime_failed"
+		default:
+			continue
+		}
+		if len(recent) < 64 {
+			recent = append(recent, struct {
+				Type string `json:"type"`
+				call
+			}{"tool_call", row})
+		}
+		if row.Outcome != "succeeded" && len(problems) < 5 {
+			problems = append(problems, map[string]any{"type": "problem", "kind": "tool_call", "call": row})
+		}
+	}
+	slices.Reverse(recent)
+	return recent, problems
 }

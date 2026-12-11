@@ -14321,16 +14321,31 @@ assert protocol_err.read_bytes()==b"gx mcp call: MCP protocol error -32000: bad\
 assert wire.read_text().splitlines().count("tools/call")==1
 requests.clear()
 steps=[("toolbox",{"run":"mcp_fixture_echo","arguments":{"protocol":"params"}})]
-t=Terminal(flags=("--full-access",))
+reports=tmp/"mcp-cause-reports"
+reports.mkdir()
+trace_env={"TMPDIR":str(reports)}
+t=Terminal(flags=("--full-access",), extra_env=trace_env)
 exchange(t,"Check the rejected field.")
 seen=requests[-1]["messages"][-1]["content"]
 assert seen.startswith("MCP protocol error -32602: validating") and "; data=" in seen and "fixture-detail-only" in seen
 assert "data truncated:" in seen and len(seen)<16384
 cause = "Couldn't use Fixture to echo · arguments rejected: limit is a string, the schema wants a number".encode()
 assert cause in t.output and b"fixture-detail-only" not in t.output
+def check_cause_trace(t):
+    before=set(reports.glob("gx-trace-*.jsonl"))
+    t.send(b"/trace")
+    t.expect(b"Review and redact it before sharing.")
+    report,=set(reports.glob("gx-trace-*.jsonl"))-before
+    rows=[json.loads(line) for line in report.read_text().splitlines()]
+    detail="arguments rejected: limit is a string, the schema wants a number"
+    call,=[r for r in rows if r["type"]=="tool_call" and r.get("cause")==detail]
+    failure,=[r["call"] for r in rows if r["type"]=="problem" and r["kind"]=="tool_call" and r["call"].get("cause")==detail]
+    assert call["call_id"]==failure["call_id"] and call["outcome"]=="tool_failed"
+check_cause_trace(t)
 t.close()
-t=Terminal(resume=True)
+t=Terminal(resume=True, extra_env=trace_env)
 assert cause in t.output and b"fixture-detail-only" not in t.output
+check_cause_trace(t)
 t.close()
 steps=[]
 # Folder trust reviews the current hook files and starts approved project servers.
