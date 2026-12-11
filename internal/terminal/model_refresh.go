@@ -49,6 +49,9 @@ func (r *pickerRefresh) watch(ctx context.Context, p *sessionPicker) {
 }
 
 func (p *sessionPicker) refreshedModels(rows []provider.CatalogModel) *sessionPicker {
+	if len(rows) == 0 && p.modelClient != nil && p.modelClient.Connection != nil && len(p.modelEntries) > 0 {
+		rows = p.modelEntries
+	}
 	next := liveModelChoices(rows, p.modelCurrent, p.modelClient)
 	next.queryEditor = p.queryEditor
 	if len(p.modelTabs) > 0 {

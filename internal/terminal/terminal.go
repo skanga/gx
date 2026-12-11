@@ -2884,6 +2884,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.hide()
 		shortcutModel = true
 		picker = nil
+		if t.raw && client.Connection != nil {
+			picker = t.modelPicker(catalog)
+			if catalog == nil || time.Since(catalogLoaded) >= 5*time.Second {
+				picker.loading = catalog == nil
+				picker.retryCatalogAt = time.Now()
+			}
+			prefix = picker.prefix()
+			t.drawPicker(picker, prefix)
+			return
+		}
 		if catalog == nil || time.Since(catalogLoaded) >= 5*time.Second {
 			// Keep early filter keystrokes in the picker while the catalog loads.
 			picker = &sessionPicker{label: "Model", loading: true, all: []pickerItem{}}
@@ -3584,7 +3594,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			*activePicker = *next
 			if waiting == nil {
-				catalog, catalogLoaded = refreshed.rows, time.Now()
+				catalog, catalogLoaded = next.modelEntries, time.Now()
 				if settingsMenu != nil {
 					settingsMenu.catalog = catalog
 				} else {
@@ -6035,7 +6045,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
-			if line == "/model" && workingTurn && client != nil {
+			if line == "/model" && client != nil && (workingTurn || t.raw && client.Connection != nil) {
 				openModelCatalog()
 				continue
 			}

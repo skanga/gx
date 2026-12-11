@@ -106,7 +106,7 @@ func (p *sessionPicker) modelRows(width, height int, palette syntax.Palette) []s
 	if height >= 7 && p.modelPassCount > 0 && p.modelPassCount < len(p.all) {
 		total += 3 // Two headings and a blank line between the groups.
 	}
-	retryingFirstLoad := len(p.all) == 0 && !p.retryCatalogAt.IsZero()
+	retryingFirstLoad := !p.loading && len(p.all) == 0 && !p.retryCatalogAt.IsZero()
 	listHeight := min(height, 2+min(20, total))
 	rowCount := listHeight
 	if !retryingFirstLoad && p.catalogNotice != "" && listHeight+2 <= height {
