@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,6 +66,8 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 		{"spent retry budget", 5, "", "", false, true},
 		{"empty retired model", 5, "", "", false, true},
 		{"malformed saved arguments", 5, "", "", false, true},
+		{"saved file review", 5, "", "", false, true},
+		{"competing review sources", 5, "", "", true, false},
 		{"invalid command presentation", 5, "", "", true, false},
 		{"base64 UTF-8 partial", 5, "", "", true, false},
 		{"closed binary partial", 6, "", "", false, false},
@@ -107,6 +110,19 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 				step["assistant"] = 42
 			}
 			switch tc.name {
+			case "saved file review", "competing review sources":
+				call["name"], result["tool_name"] = "edit_file", "edit_file"
+				pack := []byte(`{"previous_content":"old\n","after_content":"new\n"}`)
+				source, digest := sha256.Sum256([]byte("same")), sha256.Sum256(pack)
+				handle := fmt.Sprintf("diff-%x-%x.json", source[:8], digest[:8])
+				store := filepath.Join(dir, "tool-results")
+				requireOK(t, os.MkdirAll(store, 0700))
+				requireOK(t, os.WriteFile(filepath.Join(store, handle), pack, 0600))
+				presentation := map[string]any{"path": "add.go", "kind": "edited", "lines": []any{}, "additions": 1, "deletions": 1, "truncated": true, "previous_content": nil, "after_content": nil, "lifecycle_id": nil, "content_handle": handle}
+				if tc.name == "competing review sources" {
+					presentation["previous_content"] = "different version"
+				}
+				result["committed_file_presentation"] = presentation
 			case "spent retry budget":
 				checkpoint["consumed_provider_attempts"] = 4
 				checkpoint["outstanding_reservation"] = true
@@ -153,12 +169,18 @@ func TestImportLegacyRecoveryCheckpoint(t *testing.T) {
 			if len(report.Skipped) != 0 {
 				t.Fatal(report)
 			}
-			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			if tc.name == "saved file review" {
+				// A reopened snapshot must render the diff without the fx profile.
+				requireOK(t, os.RemoveAll(dir))
+			} else if _, err := os.Stat(dir); !os.IsNotExist(err) {
 				t.Fatal("expected verified recovery source cleanup", err)
 			}
 			s, err = OpenStoredID(home, repo, id)
 			requireOK(t, err)
 			defer s.Close()
+			if tc.name == "saved file review" && !strings.Contains(s.Diff(), "-old\n+new\n") {
+				t.Fatalf("missing saved edit in diff: %q", s.Diff())
+			}
 			d, err := Inspect(home, repo, id, 0)
 			requireOK(t, err)
 			if len(d.History) != 2 || *d.History[0].Assistant != "first answer" {

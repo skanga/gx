@@ -7,6 +7,7 @@ import (
 	"gx/internal/jsonwire"
 )
 
+// A nil sink validates a discarded checkpoint without converting it to events.
 func (r *legacyRecovery) replay(stamp int64, workID string, send legacyEventSink) error {
 	if workID != "" && r.user["work_id"] == nil {
 		r.user["work_id"], _ = json.Marshal(workID)
@@ -15,11 +16,16 @@ func (r *legacyRecovery) replay(stamp int64, workID string, send legacyEventSink
 	if err != nil {
 		return err
 	}
-	if err := send(stamp, "user", user); err != nil {
-		return err
+	if send != nil {
+		if err := send(stamp, "user", user); err != nil {
+			return err
+		}
 	}
 	if err := r.execution.replay(stamp, r.archivedV3, send); err != nil {
 		return err
+	}
+	if send == nil {
+		return nil
 	}
 	var partial *string
 	if r.partial != "" || !r.archivedV3 {
@@ -33,6 +39,10 @@ func (r *legacyRecovery) replay(stamp int64, workID string, send legacyEventSink
 }
 
 func (x *recoveryExecution) replay(stamp int64, archived bool, send legacyEventSink) error {
+	publish := send != nil && !archived
+	if send == nil {
+		send = func(int64, string, json.RawMessage) error { return nil }
+	}
 	emit := func(kind string, value any) error {
 		data, err := json.Marshal(value)
 		if err != nil {
@@ -150,6 +160,16 @@ func (x *recoveryExecution) replay(stamp int64, archived bool, send legacyEventS
 			kind, result, err := recoveryResult(raw, x.Version, archived)
 			if err != nil {
 				return legacyCheckpointReadError{"InvalidRecoveryCheckpoint", err}
+			}
+			if raw, ok := result["committed_file_presentation"].(json.RawMessage); ok && len(raw) > 0 && string(raw) != "null" {
+				review, err := decodeCheckpointFileReview(raw, publish)
+				if err == ErrInvalidSessionFormat {
+					return legacyCheckpointReadError{"InvalidRecoveryCheckpoint", err}
+				}
+				if err != nil {
+					return err
+				}
+				result["committed_file_presentation"] = review
 			}
 			id := result["call_id"].(string)
 			if byID[id] != nil {

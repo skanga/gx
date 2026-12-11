@@ -330,7 +330,7 @@ func (h *legacyHeader) setV3Recovery(raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if err := r.replay(0, "", func(int64, string, json.RawMessage) error { return nil }); err != nil {
+	if err := r.replay(0, "", nil); err != nil {
 		return err
 	}
 	if r.historyOnly {

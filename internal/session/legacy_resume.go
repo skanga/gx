@@ -293,7 +293,7 @@ func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, 
 				if recovery != nil && !open {
 					// A finished journal wins, but fx still decodes a matching
 					// checkpoint before accepting the conversion.
-					return recovery.replay(lastStamp, "", func(int64, string, json.RawMessage) error { return nil })
+					return recovery.replay(lastStamp, "", nil)
 				}
 				if recovery != nil {
 					// A validated base64 user text contains non-UTF-8 bytes.

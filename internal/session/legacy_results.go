@@ -67,6 +67,10 @@ func importLegacyResult(artifacts fxArtifacts, c InspectCall, r InspectResult, o
 			op.Status = "deferred"
 		}
 	}
+	// The edit snapshots and the tool's text output have independent handles.
+	if artifacts.dir != "" && r.ResultMetadata != nil {
+		op.Legacy.DiffContent = loadFXDiffContent(artifacts, c.ID, r.Presentation)
+	}
 	if body != nil {
 		if len(*body) != r.StoredBytes || ResultHandle(*body) != r.Handle {
 			return op, msg, ErrInvalidSessionFormat
@@ -109,9 +113,6 @@ func importLegacyResult(artifacts fxArtifacts, c InspectCall, r InspectResult, o
 	}
 	if folder == "blobs" && !op.Legacy.HasBody {
 		return op, msg, fmt.Errorf("cannot restore fx tool result %s: %w", r.Handle, ErrInvalidSessionFormat)
-	}
-	if folder == "tool-results" {
-		op.Legacy.DiffContent = loadFXDiffContent(artifacts, c.ID, r.Presentation)
 	}
 	msg.Content = op.modelOutput()
 	return op, msg, nil
