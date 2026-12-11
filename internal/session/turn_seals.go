@@ -131,25 +131,35 @@ func (s *Session) EditorTranscript() ([]model.Message, []Operation, map[int]stri
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	notices := make(map[int]string)
-	start := 0
-	for _, seal := range s.state.TurnSeals {
-		if seal.End <= start || seal.End > len(s.state.Messages) {
-			break
-		}
-		if seal.Interrupted {
-			notice := "Cancelled"
-			if details := s.state.Messages[start].InterruptionDetails; details != nil && details.TerminalReason == "failed" {
-				notice = "Failed"
-			}
-			if summary := s.state.Messages[seal.End-1].TurnSummary; summary != nil && summary.Failed {
-				notice = "Failed"
-			}
-			notices[seal.End-1] = notice
-		}
-		start = seal.End
-	}
-	if s.state.stoppedBeforeFinish() && start < len(s.state.Messages) {
+	end := s.state.visitInterruptedTurns(func(last int, status string) { notices[last] = status })
+	if s.state.stoppedBeforeFinish() && end < len(s.state.Messages) {
 		notices[len(s.state.Messages)-1] = "gx stopped before this turn finished"
 	}
 	return s.cloneMessages(), s.cloneOperations(), notices
+}
+
+// The saved turn boundary also identifies a cancellation before the first reply.
+// Annotate only display copies so provider history and journal digests stay stable.
+func (s snapshot) markTranscriptInterruptions(messages []model.Message) {
+	s.visitInterruptedTurns(func(last int, status string) { messages[last].TranscriptInterruption = status })
+}
+
+func (s snapshot) visitInterruptedTurns(visit func(last int, status string)) int {
+	start := 0
+	for _, seal := range s.TurnSeals {
+		if seal.End <= start || seal.End > len(s.Messages) {
+			break
+		}
+		if seal.Interrupted {
+			status := "Cancelled"
+			last := &s.Messages[seal.End-1]
+			details := s.Messages[start].InterruptionDetails
+			if (details != nil && details.TerminalReason == "failed") || (last.TurnSummary != nil && last.TurnSummary.Failed) {
+				status = "Failed"
+			}
+			visit(seal.End-1, status)
+		}
+		start = seal.End
+	}
+	return start
 }

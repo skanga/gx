@@ -1240,7 +1240,9 @@ func (s *Session) TranscriptSince(prior uint64) (uint64, []model.Message, []Oper
 	if revision == prior {
 		return revision, nil, nil
 	}
-	return revision, s.cloneMessages(), s.cloneOperations()
+	messages := s.cloneMessages()
+	s.state.markTranscriptInterruptions(messages)
+	return revision, messages, s.cloneOperations()
 }
 
 // BeginTurn saves the recovery record with the prompt before the agent can send it.

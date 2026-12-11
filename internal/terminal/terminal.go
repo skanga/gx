@@ -867,8 +867,7 @@ func (t *Terminal) transcript() {
 		t.resumeWrites.begin()
 		defer t.resumeWrites.end()
 	}
-	messages := t.Agent.Session.Messages()
-	ops := t.Agent.Session.Operations()
+	_, messages, ops := t.Agent.Session.TranscriptSince(0)
 	byID := map[string]session.Operation{}
 	questions := map[string]session.Operation{}
 	for _, op := range ops {
@@ -990,9 +989,10 @@ func (t *Terminal) transcript() {
 		if m.InterruptedReply != "" {
 			t.flushGroup()
 			t.replayAssistant(m.InterruptedReply)
-			if (m.TurnSummary == nil || m.TurnSummary.CancellationOrigin != "compaction") && (i+1 == len(messages) || messages[i+1].Role != "steering") {
-				t.print("[interrupted]\n")
-			}
+		}
+		if notice := restoredInterruptionNotice(messages, i, op); notice != "" {
+			t.flushGroup()
+			t.print(notice + "\n")
 		}
 		if m.TurnSummary != nil {
 			if t.raw && m.Role == "assistant" {

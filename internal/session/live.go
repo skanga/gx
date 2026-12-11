@@ -370,5 +370,6 @@ func (a LiveAgent) Transcript(previous os.FileInfo) (os.FileInfo, []model.Messag
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	state.markTranscriptInterruptions(state.Messages)
 	return info, state.Messages, state.Operations, nil
 }

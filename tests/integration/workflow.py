@@ -3535,7 +3535,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
         assert len(snapshots) == 1
         source = snapshots[0]
         original_snapshot = source.read_bytes()
-        assert b"assistant> Streaming now" in t.output and b"[interrupted]" in t.output
+        assert b"assistant> Streaming now" in t.output and b"Cancelled" in t.output.split(b"assistant> Streaming now", 1)[1]
         inspected = subprocess.run([binary, "session", source.stem, "--tail", "1", "--json"],
                                    cwd=repo, env=dict(os.environ, GX_HOME=str(repo.parent / "state")),
                                    capture_output=True, check=True)

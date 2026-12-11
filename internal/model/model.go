@@ -207,6 +207,9 @@ type Message struct {
 	ImportedInterruption bool                 `json:",omitempty"`
 	InterruptionDetails  *InterruptionDetails `json:",omitempty"`
 
+	// TranscriptInterruption is the display status of a sealed interrupted turn.
+	TranscriptInterruption string `json:"-"`
+
 	// InterruptedReply is the streamed response following this message when a turn stopped.
 	InterruptedReply string           `json:",omitempty"`
 	SkillSpans       []SkillSpan      `json:",omitempty"`

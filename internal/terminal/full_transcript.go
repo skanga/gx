@@ -241,13 +241,34 @@ func cancelledFXRow(op session.Operation) string {
 		return row
 	}
 	if name == "shell" || name == "run_command" || name == "ask_user_question" {
-		return "[interrupted]"
+		return cancelledCommandNotice
 	}
 	if op.Legacy.CancelledWait {
 		if op.Legacy.WaitedFor != "" {
 			return "Cancelled wait for " + op.Legacy.WaitedFor
 		}
 		return "Cancelled wait"
+	}
+	return ""
+}
+
+func restoredInterruptionNotice(messages []model.Message, i int, op session.Operation) string {
+	m := messages[i]
+	if (m.TurnSummary != nil && m.TurnSummary.CancellationOrigin == "compaction") ||
+		(i+1 < len(messages) && messages[i+1].Role == "steering") {
+		return ""
+	}
+	if m.TranscriptInterruption == "Failed" {
+		return "▪ Failed"
+	}
+	if m.TranscriptInterruption == "Cancelled" {
+		if op.Status == "cancelled" || op.InterruptedBeforeResult() {
+			return ""
+		}
+		return cancelledCommandNotice
+	}
+	if m.InterruptedReply != "" {
+		return "[interrupted]"
 	}
 	return ""
 }
@@ -393,9 +414,9 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		}
 		if m.InterruptedReply != "" {
 			flush(m.InterruptedReply, false)
-			if (m.TurnSummary == nil || m.TurnSummary.CancellationOrigin != "compaction") && (i+1 == len(messages) || messages[i+1].Role != "steering") {
-				add("[interrupted]")
-			}
+		}
+		if notice := restoredInterruptionNotice(messages, i, ops[m.ToolCallID]); notice != "" {
+			add(notice)
 		}
 		if summary := m.TurnSummary; summary != nil {
 			flush("", false)

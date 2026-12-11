@@ -369,3 +369,43 @@ func TestInterruptedLargeEditCheckpointTranscript(t *testing.T) {
 		})
 	}
 }
+
+func TestReopenTurnCancelledBeforeFirstReply(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s, err := session.Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := s.ID()
+	if err := s.BeginTurn(model.Message{Role: "user", Content: "Check the edit"}, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkInterrupted(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = session.OpenStoredID(root, repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var scrollback strings.Builder
+	term := Terminal{Agent: &agent.Agent{Session: s}, Out: &scrollback}
+	term.transcript()
+	_, messages, ops := s.TranscriptSince(0)
+	var full strings.Builder
+	for _, entry := range transcriptEntries(messages, ops) {
+		fmt.Fprintln(&full, entry.text)
+	}
+	for _, text := range []string{scrollback.String(), full.String()} {
+		prompt, notice := strings.Index(text, "Check the edit"), strings.Index(text, cancelledCommandNotice)
+		if prompt < 0 || notice <= prompt || strings.Count(text, cancelledCommandNotice) != 1 {
+			t.Fatal(text)
+		}
+	}
+	if s.Messages()[0].TranscriptInterruption != "" {
+		t.Fatal("display status leaked into conversation history")
+	}
+}
