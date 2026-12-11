@@ -14345,11 +14345,16 @@ def check_cause_trace(t):
     assert call["failure_kept"] and kept["cause"]==detail
     assert call["result_bytes"]==kept["result_bytes"] and kept["result_bytes"]>2000
     assert "fixture-detail-only" in kept["result"] and "fixture-detail-only" not in json.dumps(failure)
-check_cause_trace(t)
+    timing = (call["at"], call["at_ms"], call["duration_ms"])
+    assert timing[1]>0 and timing[2]>=0
+    for row in (failure,kept):
+        assert (row["at"],row["at_ms"],row["duration_ms"])==timing
+    return timing
+live_timing=check_cause_trace(t)
 t.close()
 t=Terminal(resume=True, extra_env=trace_env)
 assert cause in t.output and b"fixture-detail-only" not in t.output
-check_cause_trace(t)
+assert check_cause_trace(t)==live_timing
 t.close()
 steps=[]
 # Folder trust reviews the current hook files and starts approved project servers.

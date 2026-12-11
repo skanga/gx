@@ -92,3 +92,35 @@ func TestTraceMasksCredentialsAcrossCutsAndLineBreaks(t *testing.T) {
 		}
 	}
 }
+
+func TestToolTraceTiming(t *testing.T) {
+	ops := []session.Operation{
+		{Status: "completed"}, // Imported before gx recorded times.
+		{Status: "error", StartedAtMS: 1700000000123, FinishedAtMS: 1700000000143},
+	}
+	rows, problems := toolTraceRows(ops)
+	row := rows[2].(traceCall)
+	if row.At != "2023-11-14T22:13:20.123Z" || row.AtMS != ops[1].StartedAtMS || row.DurationMS == nil || *row.DurationMS != 20 {
+		t.Fatal(row)
+	}
+	row.Type = ""
+	row.FailureKept = false
+	if problem := problems[0].(map[string]any)["call"].(traceCall); problem != row {
+		t.Fatal(problem)
+	}
+	if rows[0].(map[string]any)["total_ms"] != nil || rows[1].(traceCall).DurationMS != nil {
+		t.Fatal("reported unknown timings")
+	}
+	for range 63 {
+		ops = append(ops, session.Operation{Status: "completed", StartedAtMS: 100, FinishedAtMS: 103})
+	}
+	rows, _ = toolTraceRows(ops)
+	summary := rows[0].(map[string]any)
+	if summary["total_ms"] != int64(209) || summary["session"].(map[string]any)["total_ms"] != nil {
+		t.Fatal(summary)
+	}
+	rows, _ = toolTraceRows(ops[1:])
+	if rows[0].(map[string]any)["session"].(map[string]any)["total_ms"] != int64(209) {
+		t.Fatal(rows[0])
+	}
+}

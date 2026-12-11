@@ -145,6 +145,9 @@ func TestFinishAndSkipAreDurable(t *testing.T) {
 	if len(ops) != 2 || ops[0].Result != "yes" || ops[1].Approval != "declined" || ops[1].Status != "denied" {
 		t.Fatal(ops)
 	}
+	if ops[0].StartedAtMS <= 0 || ops[0].FinishedAtMS < ops[0].StartedAtMS || ops[1].StartedAtMS <= 0 || ops[1].StartedAtMS != ops[1].FinishedAtMS {
+		t.Fatalf("missing or invalid tool timestamps: %+v", ops)
+	}
 	if got := s.Messages(); len(got) != 3 || got[2].ToolCallID != held.ID {
 		t.Fatal(got)
 	}

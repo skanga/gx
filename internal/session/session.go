@@ -27,6 +27,8 @@ import (
 )
 
 type Operation struct {
+	StartedAtMS              int64                     `json:",omitempty"`
+	FinishedAtMS             int64                     `json:",omitempty"`
 	CheckpointCommand        *checkpointCommandDetails `json:",omitempty"`
 	CheckpointFileReview     json.RawMessage           `json:",omitempty"`
 	RecoveryAnswered         bool                      `json:",omitempty"`
@@ -1906,6 +1908,7 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 		if r.ChildTask != nil {
 			op.ChildSessionID = r.ChildTask.ChildID
 		}
+		op.FinishedAtMS = max(op.StartedAtMS, time.Now().UnixMilli())
 		op.CommandResult = r.CommandResult
 		op.Status, op.Result, op.DisplayError = status, result, r.DisplayError
 		if op.Call.Name == "shell" {
@@ -2016,6 +2019,10 @@ func (s *snapshot) insertRecoveryReceipt(msg model.Message) {
 }
 
 func (s *Session) recordOperation(next *snapshot, operation Operation) error {
+	operation.StartedAtMS = time.Now().UnixMilli()
+	if operation.Status != "started" {
+		operation.FinishedAtMS = operation.StartedAtMS
+	}
 	call := operation.Call
 	if call.ID == "" {
 		return errors.New("empty tool call ID")

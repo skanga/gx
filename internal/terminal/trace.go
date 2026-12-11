@@ -131,6 +131,9 @@ func writeTrace(version string, servers []mcp.ServerDiagnostic, stats renderStat
 }
 
 type traceCall struct {
+	At            string `json:"at,omitempty"`
+	AtMS          int64  `json:"at_ms,omitempty"`
+	DurationMS    *int64 `json:"duration_ms,omitempty"`
 	Args          string `json:"args,omitempty"`
 	ArgsTail      string `json:"args_tail,omitempty"`
 	ArgsBytes     int    `json:"args_bytes,omitempty"`
@@ -155,7 +158,7 @@ func traceOutcome(op *session.Operation) string {
 	switch op.Status {
 	case "completed", "success":
 		return "succeeded"
-	case "denied":
+	case "invalid", "denied":
 		return "rejected"
 	case "error":
 		if op.CommandResult != nil {
@@ -180,6 +183,8 @@ func toolTraceRows(operations []session.Operation) (rows, problems []any) {
 	var recent, failed []traceCall
 	window, lifetime := traceOutcomeCounts(), traceOutcomeCounts()
 	total := 0
+	var windowMS, totalMS int64
+	windowTimed, sessionTimed := true, true
 	for i := len(operations) - 1; i >= 0; i-- {
 		op := &operations[i]
 		outcome := traceOutcome(op)
@@ -188,11 +193,28 @@ func toolTraceRows(operations []session.Operation) (rows, problems []any) {
 		}
 		total++
 		lifetime[outcome]++
+		// Imported receipts and crash recovery can lack one or both timestamps.
+		validStart := op.StartedAtMS > 0 && op.StartedAtMS <= 253402300799999
+		timed := validStart && op.FinishedAtMS >= op.StartedAtMS && op.FinishedAtMS <= 253402300799999
+		var elapsed int64
+		if timed {
+			elapsed = op.FinishedAtMS - op.StartedAtMS
+			totalMS += elapsed
+		} else {
+			sessionTimed = false
+		}
 		keepFailure := outcome != "succeeded" && len(failed) < failureLimit
 		if len(recent) >= recentLimit && !keepFailure {
 			continue
 		}
 		row := traceCall{Name: model.RedactDiagnostic(op.Call.Name), ID: model.RedactDiagnostic(op.Call.ID), Outcome: outcome}
+		if validStart {
+			row.AtMS = op.StartedAtMS
+			row.At = time.UnixMilli(row.AtMS).UTC().Format("2006-01-02T15:04:05.000Z")
+		}
+		if timed {
+			row.DurationMS = &elapsed
+		}
 		if outcome == "tool_failed" && (op.Call.MCPTool != "" || strings.HasPrefix(op.Call.Name, "mcp_")) && (strings.HasPrefix(op.DisplayError, "arguments rejected:") || op.DisplayError == "the server rejected the call's parameters (-32602)") {
 			row.Cause = model.RedactDiagnostic(op.DisplayError)
 		}
@@ -208,11 +230,21 @@ func toolTraceRows(operations []session.Operation) (rows, problems []any) {
 			row.FailureKept = keepFailure && row.ID != ""
 			recent = append(recent, row.withPayload(op, false))
 			window[outcome]++
+			windowMS += elapsed
+			windowTimed = windowTimed && timed
 		}
 	}
-	rows = append(rows, map[string]any{"type": "tool_calls", "retained": len(recent), "outcomes": window,
-		"session": map[string]any{"calls": total, "outcomes": lifetime}, "complete": total == len(recent),
-		"failed_retained": len(failed), "failed_complete": total-lifetime["succeeded"] == len(failed)})
+	sessionTotals := map[string]any{"calls": total, "outcomes": lifetime}
+	summary := map[string]any{"type": "tool_calls", "retained": len(recent), "outcomes": window,
+		"session": sessionTotals, "complete": total == len(recent),
+		"failed_retained": len(failed), "failed_complete": total-lifetime["succeeded"] == len(failed)}
+	if windowTimed {
+		summary["total_ms"] = windowMS
+	}
+	if sessionTimed {
+		sessionTotals["total_ms"] = totalMS
+	}
+	rows = append(rows, summary)
 	for _, group := range [][]traceCall{recent, failed} {
 		slices.Reverse(group)
 		for _, row := range group {
