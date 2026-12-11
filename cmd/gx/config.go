@@ -123,7 +123,7 @@ func storedConfigEntries(root, key string, global, workspace, effective bool) ([
 				continue
 			}
 			switch name {
-			case "theme", profile.UpdateChannel, "provider", "models", "model", "codex_model", "grok_model":
+			case profile.AutoUpgrade, profile.RexResumeRule, profile.SandboxProject, profile.SandboxTeam, "theme", profile.UpdateChannel, "provider", "models", "model", "codex_model", "grok_model":
 				add(name, value)
 				continue
 			}
@@ -517,7 +517,8 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
-		if key == "" || global || workspace || inspected || modelKey || key == "provider" || key == "theme" || key == profile.UpdateChannel || placementKey || statusKey || key == "prompt_history" || key == historyKey || profile.WorkspaceBoolPreference(key) {
+		launchPreference := sandboxKey(key) || key == profile.AutoUpgrade || key == profile.RexResumeRule
+		if key == "" || launchPreference || global || workspace || inspected || modelKey || key == "provider" || key == "theme" || key == profile.UpdateChannel || placementKey || statusKey || key == "prompt_history" || key == historyKey || profile.WorkspaceBoolPreference(key) {
 			rawEntries, err := storedConfigEntries(root, key, global, workspace, op == "get" && !global && !workspace)
 			if err != nil {
 				return err
@@ -625,21 +626,34 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		if !workspace && (key == "" || sandboxKey(key)) {
-			team, project, err := profile.SandboxDestination(root)
-			if err != nil {
-				return err
-			}
-			for _, entry := range []configEntry{{Key: profile.SandboxTeam, Value: team}, {Key: profile.SandboxProject, Value: project}} {
-				if (key == "" || key == entry.Key) && entry.Value != "" {
-					entry.Origin = "global"
-					entry.File = filepath.Join(root, profile.SettingsFile)
-					entries = append(entries, entry)
-				}
-			}
-		}
 		if op == "get" && !global && !workspace {
 			switch key {
+			case profile.AutoUpgrade, profile.RexResumeRule, profile.SandboxTeam, profile.SandboxProject:
+				repo, err := canonicalLaunchDirectory()
+				if err != nil {
+					return err
+				}
+				prefs, err := profile.ReadLaunchPreferences(root, repo)
+				if err != nil {
+					return err
+				}
+				pref, set := prefs[key]
+				entry := configEntry{Key: key, Value: true, Origin: "default"}
+				if set {
+					origin := "global"
+					if pref.Workspace != "" {
+						origin = "workspace"
+					}
+					entry = configEntry{Key: key, Value: pref.Value, Origin: origin, Workspace: pref.Workspace, File: configSettingsPath(root)}
+					if key == profile.AutoUpgrade && pref.Value == false && profile.AutoUpgradeDisabledByEnv() {
+						entry = configEntry{Key: key, Value: false, Origin: "env", Variable: "GX_AUTO_UPGRADE"}
+					}
+				}
+				if !set && sandboxKey(key) {
+					entries = slices.DeleteFunc(entries, func(e configEntry) bool { return e.Key == key })
+				} else {
+					entries = append(entries, entry)
+				}
 			case "theme":
 				entries = slices.DeleteFunc(entries, func(e configEntry) bool {
 					name, ok := e.Value.(string)
@@ -696,18 +710,6 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				return err
 			}
 			entries = append(entries, flags...)
-		}
-		for _, name := range []string{profile.AutoUpgrade, profile.RexResumeRule} {
-			if workspace || key != "" && key != name {
-				continue
-			}
-			value, set, err := profile.JSONBoolSetting(root, name)
-			if err != nil {
-				return err
-			}
-			if set {
-				entries = append(entries, configEntry{Key: name, Value: value, Origin: "global", File: filepath.Join(root, profile.SettingsFile)})
-			}
 		}
 		if op == "list" && !global && !workspace && profile.AutoUpgradeDisabledByEnv() {
 			entries = append(entries, configEntry{Key: profile.AutoUpgrade, Value: false, Origin: "env", Variable: "GX_AUTO_UPGRADE"})
@@ -920,7 +922,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				entries = append(entries, configEntry{key, v, "default", "", "", ""})
 			}
-			if inspected && head != "providers" || agentSetting || key == "provider" {
+			if inspected && head != "providers" || agentSetting || launchPreference || key == "provider" {
 				positions := make(map[string]int)
 				unique := entries[:0]
 				for _, e := range entries {

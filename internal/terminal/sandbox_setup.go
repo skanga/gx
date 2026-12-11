@@ -24,7 +24,7 @@ func sandboxSetup(storage, workspace string, args []string) (prompt, notice stri
 	if !enabled {
 		return "", "Remote commands are off. Turn them on with `gx config set experimental.sandbox_execution true`."
 	}
-	team, project, err := profile.SandboxDestination(storage)
+	team, project, err := profile.SandboxDestination(storage, workspace)
 	if err != nil {
 		return "", readError
 	}

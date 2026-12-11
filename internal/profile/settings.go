@@ -573,7 +573,9 @@ func SetJSONBoolSetting(root, key string, value *bool) (bool, error) {
 	}
 	return editSettings(root, nil, value != nil, func(node map[string]any) (bool, error) {
 		migrated := false
-		if WorkspaceBoolPreference(key) {
+		if key == AutoUpgrade || key == RexResumeRule {
+			migrated = removeWorkspaceOverrides(key, node)
+		} else if WorkspaceBoolPreference(key) {
 			var err error
 			migrated, err = migrateWorkspaceBool(root, key, node)
 			if err != nil {

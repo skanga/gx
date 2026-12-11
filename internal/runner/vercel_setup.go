@@ -115,7 +115,7 @@ func (s *Setup) discover(ctx context.Context, storage, root string, login vercel
 	if !boundedName(user.ID, 128) || user.DefaultTeamID != "" && !boundedName(user.DefaultTeamID, 128) {
 		return nil, setupFailure("user", "unexpected reply")
 	}
-	setting, project, err := profile.SandboxDestination(storage)
+	setting, project, err := profile.SandboxDestination(storage, root)
 	if err != nil {
 		return nil, err
 	}

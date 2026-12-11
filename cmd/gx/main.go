@@ -980,12 +980,12 @@ func run() error {
 		fmt.Fprintf(os.Stdout, "gx has been updated to %s\n", buildVersion())
 	}
 	if !profile.AutoUpgradeDisabledByEnv() {
-		enabled, _, settingsErr := profile.JSONBoolSetting(storage, profile.AutoUpgrade)
+		prefs, settingsErr := profile.ReadLaunchPreferences(storage, first.Agent.Workspace.LaunchDirectory)
 		if settingsErr != nil {
 			first.Agent.Session.Close()
 			return settingsErr
 		}
-		if enabled {
+		if prefs.Enabled(profile.AutoUpgrade) {
 			channel, err := profile.SavedUpdateChannel(storage)
 			if err != nil {
 				first.Agent.Session.Close()

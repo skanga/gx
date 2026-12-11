@@ -195,7 +195,8 @@ func Install(ctx context.Context, storage, workspace, sessions string) bool {
 	if !ok {
 		return false
 	}
-	enabled, _, err := profile.JSONBoolSetting(storage, profile.RexResumeRule)
+	prefs, err := profile.ReadLaunchPreferences(storage, workspace)
+	enabled := prefs.Enabled(profile.RexResumeRule)
 	if err != nil {
 		return false
 	}

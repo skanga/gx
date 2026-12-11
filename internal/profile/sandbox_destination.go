@@ -1,7 +1,6 @@
 package profile
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 )
@@ -15,25 +14,11 @@ func ValidSandboxName(name string) bool {
 	return name != "." && name != ".." && resourceName.MatchString(name)
 }
 
-// SandboxDestination reads the two profile-wide settings as a pair. An invalid
-// member invalidates the selection, so it cannot select a different destination.
-func SandboxDestination(root string) (team, project string, err error) {
-	raw, err := SettingsJSON(root)
-	if err != nil || raw == nil {
-		return "", "", err
-	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return "", "", err
-	}
-	for key, target := range map[string]*string{SandboxTeam: &team, SandboxProject: &project} {
-		if field, ok := doc[key]; ok {
-			if json.Unmarshal(field, target) != nil || !ValidSandboxName(*target) {
-				return "", "", nil
-			}
-		}
-	}
-	return team, project, nil
+func SandboxDestination(root, workspace string) (team, project string, err error) {
+	settings, err := ReadLaunchPreferences(root, workspace)
+	team, _ = settings[SandboxTeam].Value.(string)
+	project, _ = settings[SandboxProject].Value.(string)
+	return team, project, err
 }
 
 func SetSandboxName(root, key string, value *string) (bool, error) {
@@ -44,12 +29,13 @@ func SetSandboxName(root, key string, value *string) (bool, error) {
 		return false, fmt.Errorf("invalid value for %s (use 1 to 100 letters, digits, -, _, or .; the names . and .. are not allowed)", key)
 	}
 	return editSettings(root, nil, value != nil, func(doc map[string]any) (bool, error) {
+		cleared := removeWorkspaceOverrides(key, doc)
 		old, present := doc[key]
 		if value == nil {
 			delete(doc, key)
-			return present, nil
+			return present || cleared, nil
 		}
 		doc[key] = *value
-		return old != *value, nil
+		return old != *value || cleared, nil
 	})
 }
