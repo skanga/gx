@@ -66,21 +66,21 @@ func TestResumeOutputPausesInViewer(t *testing.T) {
 	}
 	out.submitted("gx> continue")
 	fmt.Fprint(&out, "gx> continue\r\nassistant> next\r\n")
-	out.advance("", 20, true)
+	out.advance(resumeFooter{width: 20, height: 24, showActivity: true})
 	if !strings.HasPrefix(tape.data.String(), "\x1b[?2026h") || !strings.HasSuffix(tape.data.String(), "gx> continue\x1b[?2026l") || strings.Contains(tape.data.String(), "assistant>") {
 		t.Fatal("live prompt missing from first history slice")
 	}
 	out.alternateScreen(true)
 	fmt.Fprint(&out, enterTranscriptScreen, "transcript viewer")
 	before := tape.data.String()
-	out.advance("", 20, true)
+	out.advance(resumeFooter{width: 20, height: 24, showActivity: true})
 	if out.tick() != nil || before != tape.data.String() || !strings.HasSuffix(before, "transcript viewer") {
 		t.Fatal("viewer output was delayed or overwritten")
 	}
 	fmt.Fprint(&out, leaveTranscriptScreen)
 	out.alternateScreen(false)
 	for out.tick() != nil {
-		out.advance("", 20, true)
+		out.advance(resumeFooter{width: 20, height: 24, showActivity: true})
 	}
 	main := strings.NewReplacer("\x1b[?2026h", "", "\x1b[?2026l", "").Replace(tape.data.String())
 	main = strings.ReplaceAll(main, "gx> continue\r\x1b[K", "")
@@ -123,7 +123,7 @@ func TestResumeToolProgressReplacesOldPaints(t *testing.T) {
 	if out.live.Len() != 0 || tape.data.Len() != 0 {
 		t.Fatal("temporary progress updates forced scrollback to drain")
 	}
-	out.advance("", 80, true)
+	out.advance(resumeFooter{width: 80, height: 24, showActivity: true})
 	if !strings.Contains(tape.data.String(), "gx> run tests\r\n• Reading record 9999") {
 		t.Fatal("latest tool progress missing from replay frame")
 	}
@@ -145,7 +145,7 @@ func TestResumeToolProgressReplacesOldPaints(t *testing.T) {
 	shell.WriteOutput("one", false, []byte{0xe7})
 	shell.WriteOutput("one", false, []byte{0x95, 0x8c, '\n'})
 	start := tape.data.Len()
-	out.advance("", 80, true)
+	out.advance(resumeFooter{width: 80, height: 24, showActivity: true})
 	if !strings.Contains(tape.data.String()[start:], "gx> run tests\r\n● check 界") {
 		t.Fatal("fragmented shell output or stream identity lost")
 	}
@@ -153,7 +153,7 @@ func TestResumeToolProgressReplacesOldPaints(t *testing.T) {
 	term.clearProgressLocked()
 	start = tape.data.Len()
 	for out.tick() != nil {
-		out.advance("", 80, true)
+		out.advance(resumeFooter{width: 80, height: 24, showActivity: true})
 	}
 	if strings.Contains(tape.data.String()[start:], "check 界") || strings.Contains(tape.data.String()[start:], "Reading record") {
 		t.Fatal("finished tool left a stale progress row")

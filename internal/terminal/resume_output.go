@@ -2,7 +2,9 @@ package terminal
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,6 +26,7 @@ type resumeOutput struct {
 	partial       bool
 	alternate     bool
 	prompt        string
+	interrupted   string
 	err           error
 }
 
@@ -103,7 +106,13 @@ func (w *resumeOutput) erasePreview() {
 	}
 }
 
-func (w *resumeOutput) advance(draft string, width int, showActivity bool) {
+type resumeFooter struct {
+	width, height int
+	draft, hint   string
+	showActivity  bool
+}
+
+func (w *resumeOutput) advance(footer resumeFooter) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.timer == nil || w.alternate {
@@ -126,25 +135,45 @@ func (w *resumeOutput) advance(draft string, width int, showActivity bool) {
 	frame.WriteString(w.erase)
 	w.erase = ""
 	frame.Write(slice)
-	row := ""
-	if complete && width > 1 {
+	if complete && footer.width > 1 && footer.height > 0 {
+		rows := make([]string, 0, 3)
+		if w.interrupted != "" {
+			rows = append(rows, w.interrupted)
+		}
+		row := footer.draft
 		if w.prompt != "" {
-			draft = w.prompt
+			row = w.prompt
 		}
-		row = clipPanelText(draft, width-1)
-		frame.WriteString(row)
 		if row != "" {
-			w.erase = "\r\x1b[K"
+			rows = append(rows, row)
 		}
-		activity := w.progress
-		if shell := w.shell.Load(); showActivity && shell != nil {
-			if line := shell.line(); line != "" {
-				activity = "● " + line
+		activity := ""
+		if footer.showActivity {
+			activity = w.progress
+			if shell := w.shell.Load(); shell != nil {
+				if line := shell.line(); line != "" {
+					activity = "● " + line
+				}
 			}
 		}
-		if showActivity && activity != "" {
-			frame.WriteString("\r\n" + clipPanelText(activity, width-1) + "\r\x1b[A")
+		if footer.hint != "" {
+			activity = footer.hint
+		} else if w.interrupted != "" && w.prompt == "" {
+			activity = "Interrupted."
+		}
+		if activity != "" {
+			rows = append(rows, activity)
+		}
+		rows = rows[max(0, len(rows)-footer.height):]
+		for i, row := range rows {
+			rows[i] = clipPanelText(row, footer.width-1)
+		}
+		frame.WriteString(strings.Join(rows, "\r\n"))
+		if len(rows) > 1 {
+			fmt.Fprintf(&frame, "\r\x1b[%dA", len(rows)-1)
 			w.erase = "\r\x1b[J"
+		} else if len(rows) == 1 {
+			w.erase = "\r\x1b[K"
 		}
 	}
 	if synchronized {
@@ -201,6 +230,17 @@ func (w *resumeOutput) submitted(prompt string) {
 	}
 }
 
+func (w *resumeOutput) interrupt() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.timer != nil && w.prompt != "" {
+		w.interrupted, w.prompt = w.prompt, ""
+	}
+}
+
 // Temporary progress paints replace one another. Keep only the current
 // label while scrollback is filling, including when a tool clears its row.
 func (w *resumeOutput) deferProgress(label string) bool {
@@ -235,7 +275,7 @@ func (w *resumeOutput) finishLocked() {
 	if shell := w.shell.Swap(nil); shell != nil {
 		shell.Close()
 	}
-	w.prompt = ""
+	w.prompt, w.interrupted = "", ""
 	w.partial = false
 }
 

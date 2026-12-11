@@ -3379,11 +3379,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case <-t.resumeWrites.tick():
 			width, height, _ := t.size()
-			draft := ""
+			footer := resumeFooter{width: width, height: height, showActivity: height >= 2 && !t.collapseTools}
 			if prefix == "gx> " && loginPaste == nil && waiting == nil && picker == nil && pager == nil && statusOffset < 0 {
-				draft = prefix + statusLine(string(input.text[:min(len(input.text), 180)]), 180)
+				footer.draft = prefix + statusLine(string(input.text[:min(len(input.text), 180)]), 180)
+				footer.hint = t.escapeHint
 			}
-			t.resumeWrites.advance(draft, width, height >= 2 && !t.collapseTools)
+			t.resumeWrites.advance(footer)
 		case <-titleDone:
 		// Refresh the tab and status line on the next pass.
 		case <-retryTick:
@@ -3761,6 +3762,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			redraw()
 		case err := <-done:
 			if errors.Is(err, context.Canceled) {
+				if workingTurn {
+					t.resumeWrites.interrupt()
+				}
 				if shortcutCatalog != nil && shortcutModel && picker != nil && picker.loading {
 					shortcutModel, picker, prefix = false, nil, "gx> "
 				}

@@ -3733,6 +3733,44 @@ def check_long_resume():
             rows = re.findall(rb"saved-row-\d{4}", main)
             assert rows == [row.encode() for row in history], (len(rows), rows[-10:])
             assert sum(sent_prompt(req) for req in requests) == 1
+        first, second = "Hold this resumed turn.", "Answer the replacement prompt."
+        held, release = threading.Event(), threading.Event()
+        suspended_requests[first] = held, release
+        steps[:] = ["Replacement finished."] * (len(requests) + 1)
+        try:
+            resumed = Terminal(flags=("--resume", record.stem, first), extra_env=env,
+                               first_output=b"/help for commands", second_http=True)
+            resumed.wait_for(held.is_set, "first resumed request reached provider")
+            resumed.expect(first.encode())
+            os.write(resumed.fd, b"\x1b[27u")
+            resumed.expect(b"esc again to interrupt")
+            os.write(resumed.fd, b"\x1b[27u")
+            resumed.expect(b"Interrupted.")
+            release.set()
+            resumed.send(second.encode())
+            resumed.expect(second.encode())
+            resumed.expect(history[-1].encode())
+            resumed.expect(b"Replacement finished.")
+            resumed.close()
+        finally:
+            release.set()
+            del suspended_requests[first]
+        tape = resumed.output
+        frames = re.findall(rb"\x1b\[\?2026h(.*?)\x1b\[\?2026l", tape, re.S)
+        frames = [frame for frame in frames if b"saved-row-" in frame]
+        armed = next(i for i, frame in enumerate(frames) if b"esc again to interrupt" in frame)
+        stopped = next(i for i, frame in enumerate(frames) if b"Interrupted." in frame)
+        replaced = next(i for i, frame in enumerate(frames) if second.encode() in frame)
+        assert armed < stopped < replaced
+        assert all(first.encode() in frame for frame in frames[armed:])
+        assert re.findall(rb"saved-row-\d{4}", tape) == [row.encode() for row in history]
+        settled = tape.split(history[-1].encode(), 1)[1]
+        settled = re.sub(rb"\x1b\[[0-9;:]*m", b"", settled)
+        cards = re.findall("┃ ".encode() + rb"([^\x1b\r\n]+)", settled)
+        assert [p for p in cards if p in (first.encode(), second.encode())] == [first.encode(), second.encode()]
+        saved = json.loads(record.read_text())["Messages"]
+        prompts = [m["Content"] for m in saved if m["Role"] == "user"]
+        assert prompts[-2:] == [first, second] and prompts.count(first) == prompts.count(second) == 1
     finally:
         steps[:], requests[:] = original_steps, original_requests
 
