@@ -34,7 +34,9 @@ func TestTypoCLI(t *testing.T) {
 		output, err := cmd.CombinedOutput()
 		var exit *exec.ExitError
 		want := "gx: " + tc.want + "\n"
-		if tc.args[0] == "ask" {
+		if strings.HasPrefix(tc.want, "unknown flag") && tc.args[0] != "ask" && tc.args[0] != "session" {
+			want += globalLaunchUsage + "\n"
+		} else if tc.args[0] == "ask" {
 			want = "gx ask: " + tc.want + "\nusage: " + askUsage + "\n"
 		} else if tc.args[0] == "completion" {
 			want = "gx completion: " + tc.want + "\nusage: " + completionUsage + "\n"

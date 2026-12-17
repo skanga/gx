@@ -136,6 +136,15 @@ func TestGlobalLaunchOverrides(t *testing.T) {
 		code   int
 		prefix string
 	}{
+		{[]string{"--full-access=false"}, 2, "gx: --full-access doesn't take a value\n" + globalLaunchUsage},
+		{[]string{"---full-access"}, 2, "gx: unknown flag ---full-access"},
+		{[]string{"--auto=true", "ask", "hello"}, 2, "gx: --auto doesn't take a value"},
+		{[]string{"--provider-strict=false"}, 2, "gx: --provider-strict doesn't take a value"},
+		{[]string{"--model"}, 2, "gx: --model needs a value"},
+		{[]string{"--modle"}, 2, "gx: unknown flag --modle (did you mean --model?)"},
+		{[]string{"--effort=!"}, 2, "gx: --effort value is not a valid reasoning effort"},
+		{[]string{"--permission-mode", "invalid"}, 2, "gx: --permission-mode accepts ask, auto, or full-access"},
+		{[]string{"session", "resume", "last", "--json"}, 2, "gx: unknown flag --json\n" + globalLaunchUsage},
 		{[]string{"--context-limit"}, 2, "gx: --context-limit needs a value"},
 		{[]string{"--context-limit", "unknown=1", "ask", "--help"}, 2, "gx: invalid global launch option: UnknownContextLimit"},
 		{[]string{"session", "resume", "last", "--context-limit=skill_chunk_bytes="}, 2, "gx: invalid global launch option: InvalidContextLimitOverride"},

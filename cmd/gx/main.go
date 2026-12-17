@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/signal"
@@ -207,13 +206,11 @@ func run() error {
 		})
 	}
 	var instances int
-	var instanceError error
+
 	cli.Func("instances", "start this many independent interactive conversations", func(raw string) error {
 		count, err := strconv.ParseUint(raw, 10, strconv.IntSize-1)
 		if err != nil || count == 0 {
-			instanceError = &usageError{"--instances takes a whole number of at least 1"}
-			cli.SetOutput(io.Discard)
-			return instanceError
+			return errors.New("--instances takes a whole number of at least 1")
 		}
 		instances = int(count)
 		return nil
@@ -291,15 +288,18 @@ func run() error {
 	} else {
 		launch, command, parseErr = parseLaunch(cli, args)
 	}
-	if instanceError != nil && !isAsk {
-		return instanceError
-	}
+
 	if err := parseErr; err != nil {
 		if err == flag.ErrHelp {
 			if isAsk {
 				return writeCLIHelp(askOutput{file: os.Stdout}, cli, true)
 			}
 			return writeCLIHelp(os.Stdout, cli, false)
+		}
+		var resume resumeDiagnostic
+		if errors.As(err, &resume) {
+			fmt.Fprintln(os.Stderr, resume)
+			return errors.Join(errReported, err)
 		}
 		return err
 	}
