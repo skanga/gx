@@ -36,6 +36,12 @@ func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan str
 	readTerminalInput(in, raw, events, stop, nil)
 }
 
+const escapeWait = 30 * time.Millisecond
+
+func controlLetter(r rune) bool {
+	return r >= 1 && r <= 26 && r != 8 && r != 9 && r != 10 && r != 13
+}
+
 func readTerminalInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan struct{}, tape *terminalTape) {
 	send := func(event inputEvent) bool {
 		select {
@@ -78,6 +84,7 @@ func readTerminalInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-
 	for {
 		modePrefix := strings.HasPrefix(esc, "\x1b[?55") && (strings.HasPrefix("\x1b[?5522;", esc) || strings.HasPrefix(esc, "\x1b[?5522;"))
 		source.timed = modePrefix
+		previousRead := source.readAt
 		r, _, err := reader.ReadRune()
 		source.timed = false
 		if modePrefix && err == os.ErrDeadlineExceeded {
@@ -88,6 +95,17 @@ func readTerminalInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-
 			err = discardClipboardSuffix(reader)
 			if err == nil {
 				continue
+			}
+		}
+		// An unfinished CSI or SS3 report expires silently. Compare read
+		// timestamps so bytes already buffered together never time out.
+		if len(esc) >= 2 && esc != "\x1b\x1b" && !modePrefix {
+			timeout := escapeWait
+			if strings.HasPrefix(esc, "\x1b[<") {
+				timeout = 250 * time.Millisecond
+			}
+			if source.readAt.Sub(previousRead) >= timeout {
+				esc = ""
 			}
 		}
 		if escapeTimer != nil {
@@ -115,9 +133,17 @@ func readTerminalInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-
 			if reader.Buffered() == 0 {
 				complete := make(chan struct{})
 				delivered = complete
-				escapeTimer = time.AfterFunc(70*time.Millisecond, func() { defer close(complete); send(inputEvent{key: 27}) })
+				escapeTimer = time.AfterFunc(escapeWait, func() { defer close(complete); send(inputEvent{key: 27}) })
 			}
 			continue
+		}
+		// A control chord immediately after Escape belongs to the next
+		// input handler, even when both arrived in one read.
+		if esc == "\x1b" && controlLetter(r) {
+			if !sendKey(inputEvent{key: 27}) {
+				return
+			}
+			esc = ""
 		}
 		if esc != "" {
 			introducer := esc == "\x1b" || esc == "\x1b\x1b"
@@ -208,7 +234,7 @@ func readTerminalInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-
 			continue
 		}
 		ev := inputEvent{key: key(r)}
-		if r >= 1 && r <= 26 && r != 8 && r != 9 && r != 10 && r != 13 {
+		if controlLetter(r) {
 			ev.chord = "ctrl+" + string('a'+r-1)
 		}
 		if !sendKey(ev) {
@@ -384,6 +410,37 @@ func cursorPositionReport(sequence string) *screenPoint {
 
 // A keyboard report with no binding still ends a pending double press.
 func escapeKeyReport(sequence string) (inputEvent, bool) {
+	meta := strings.HasPrefix(sequence, "\x1b\x1b")
+	if meta {
+		// A second Escape marks a Meta-prefixed key. It modifies movement
+		// without assigning a configurable chord to the combined report.
+		seq := sequence[1:]
+		if len(seq) == 2 {
+			k, ok := escapeKeys[seq]
+			return inputEvent{key: k}, ok
+		}
+		if len(seq) >= 3 && (seq[1] == '[' || seq[1] == 'O') {
+			final := seq[len(seq)-1]
+			if name := navigationShortcut[final]; strings.ContainsRune("ABCDHF", rune(final)) {
+				params := seq[2 : len(seq)-1]
+				bits := 2
+				if params != "" {
+					code, mod, ok := strings.Cut(params, ";")
+					n, err := strconv.ParseUint(mod, 10, 16)
+					if !ok || code != "1" || err != nil || n == 0 {
+						return inputEvent{}, false
+					}
+					bits |= int(n - 1)
+				}
+				return inputEvent{key: navigationKey(name, bits)}, true
+			}
+			if len(seq) == 3 && seq[1] == 'O' {
+				k, ok := escapeKeys[seq]
+				return inputEvent{key: k}, ok
+			}
+		}
+		sequence = seq
+	}
 	if len(sequence) == 2 && sequence[1] >= 32 && sequence[1] < 127 {
 		return inputEvent{ignoredKey: true}, true
 	}
@@ -397,6 +454,13 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 			return inputEvent{}, false
 		}
 		fields, code, _ = strings.Cut(fields, ";")
+	case 'Z':
+		if code == "1" {
+			if mod, err := strconv.ParseUint(fields, 10, 16); err == nil && mod > 1 {
+				return inputEvent{key: backTab}, true
+			}
+		}
+		return inputEvent{}, false
 	case 'u':
 	default:
 		return inputEvent{}, false
@@ -425,11 +489,22 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 		}
 	}
 	bits := (modifier - 1) & 63
+	if meta {
+		switch n {
+		case 'd', 'D':
+			return inputEvent{key: deleteWordRight}, true
+		case 'o', 'O', ' ':
+			return inputEvent{ignoredKey: true}, true
+		}
+	}
 	if fallback := reportedTextKey(n, bits); fallback != 0 {
 		return inputEvent{key: fallback}, true
 	}
 	if bits <= 15 {
 		if name := kittyNavigation[n]; name != "" {
+			if meta && (name == "up" || name == "down" || name == "left" || name == "right") {
+				bits |= 2
+			}
 			return inputEvent{key: navigationKey(name, int(bits))}, true
 		}
 		switch n {
@@ -466,7 +541,7 @@ func escapeKeyReport(sequence string) (inputEvent, bool) {
 		}
 		return inputEvent{key: 13}, true
 	}
-	if bits <= 1 {
+	if !meta && bits <= 1 {
 		switch {
 		case n >= 57399 && n <= 57408:
 			return inputEvent{key: key('0' + n - 57399)}, true
@@ -596,8 +671,6 @@ var escapeKeys = map[string]key{
 	"\x1bOu": '5', "\x1bOv": '6', "\x1bOw": '7', "\x1bOx": '8', "\x1bOy": '9',
 	"\x1bOj": '*', "\x1bOk": '+', "\x1bOl": ',', "\x1bOm": '-', "\x1bOn": '.', "\x1bOo": '/',
 	"\x1bOX": '=', "\x1bOM": '\r', "\x1bOA": up, "\x1bOB": down, "\x1bOC": right, "\x1bOD": left,
-	"\x1b\x1b[A": paragraphUp, "\x1b\x1b[B": paragraphDown,
-	"\x1b\x1bOA": paragraphUp, "\x1b\x1bOB": paragraphDown,
 	"\x1b[1;2D": selectLeft, "\x1b[1;2C": selectRight, "\x1b[1;2A": selectUp, "\x1b[1;2B": selectDown,
 	"\x1b[57417;2u": selectLeft, "\x1b[57418;2u": selectRight, "\x1b[57419;2u": selectUp, "\x1b[57420;2u": selectDown,
 	"\x1b[1;4D": selectWordLeft, "\x1b[1;4C": selectWordRight, "\x1b[1;6D": selectWordLeft, "\x1b[1;6C": selectWordRight,
@@ -609,15 +682,13 @@ var escapeKeys = map[string]key{
 	"\x1b[122;9u": 31, "\x1b[27;9;122~": 31,
 	"\x1b[122;10u": redoEdit, "\x1b[27;10;122~": redoEdit,
 	"\x1b[95;5u": 31, "\x1b[27;5;95~": 31,
-	"\x1bd": deleteWordRight, "\x1b\x1bd": deleteWordRight,
+	"\x1bd":    deleteWordRight,
 	"\x1b\x7f": deleteWordLeft, "\x1b\b": deleteWordLeft,
 	"\x1b[3;3~": deleteWordRight, "\x1b[3;5~": deleteWordRight,
 	"\x1b[127;3u": deleteWordLeft, "\x1b[127;5u": deleteWordLeft,
 	"\x1b[100;3u": deleteWordRight, "\x1b[27;3;100~": deleteWordRight,
 	"\x1b[27;3;127~": deleteWordLeft, "\x1b[27;5;127~": deleteWordLeft,
 	"\x1b[57426;3u": deleteWordRight, "\x1b[57426;5u": deleteWordRight,
-	"\x1b\x1b[D": wordLeft, "\x1b\x1b[C": wordRight,
-	"\x1b\x1bb": wordLeft, "\x1b\x1bf": wordRight,
 	"\x1bb": wordLeft, "\x1bf": wordRight,
 	"\x1b[1;3D": wordLeft, "\x1b[1;3C": wordRight,
 	"\x1b[1;5D": wordLeft, "\x1b[1;5C": wordRight,
