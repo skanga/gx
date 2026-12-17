@@ -52,6 +52,39 @@ func TestGrokSubscriptionCatalog(t *testing.T) {
 	}
 }
 
+func TestGrokCatalogDeadlineAndCancellation(t *testing.T) {
+	path, session := savedGrokTestSession(t, "catalog-token", "account")
+	expires := time.Now().Add(time.Hour).UnixMilli()
+	session.Expires = &expires
+	saveGrokFixture(t, path, session)
+	t.Setenv("GX_HOME", filepath.Dir(path))
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+		want   CatalogError
+	}{
+		{"timeout", false, "TransportFailure"},
+		{"cancel", true, "Cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			http.DefaultTransport = transportFunc(func(r *http.Request) (*http.Response, error) {
+				if tc.cancel {
+					cancel()
+				}
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			})
+			if _, err := FetchGrokCatalog(ctx); err != tc.want {
+				t.Fatalf("got %v, want %s", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestMalformedGrokInventory(t *testing.T) {
 	for _, body := range []string{
 		strings.Replace(grokInventoryFixture, "second", strings.Repeat("x", 1025), 1),

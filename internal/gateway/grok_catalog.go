@@ -17,8 +17,8 @@ import (
 const grokModelsURL = "https://cli-chat-proxy.grok.com/v1/models"
 const grokModalitiesURL = "https://api.x.ai/v1/language-models"
 
-func FetchGrokCatalog(ctx context.Context) ([]CatalogEntry, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+func FetchGrokCatalog(parent context.Context) ([]CatalogEntry, error) {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	path, err := ProfileKeyPath("grok-auth.json")
 	if err != nil {
@@ -26,7 +26,7 @@ func FetchGrokCatalog(ctx context.Context) ([]CatalogEntry, error) {
 	}
 	session, err := currentGrokSession(ctx, path)
 	if ctx.Err() != nil {
-		return nil, CatalogError("Cancelled")
+		return nil, grokCatalogContextError(ctx)
 	}
 	if err != nil {
 		return nil, CatalogError("AuthenticationRejected")
@@ -40,14 +40,21 @@ func FetchGrokCatalog(ctx context.Context) ([]CatalogEntry, error) {
 		return nil, err
 	}
 	metadata, _ := grokCatalogBody(ctx, grokModalitiesURL, session)
-	if ctx.Err() != nil {
-		return nil, CatalogError("Cancelled")
+	if parent.Err() != nil {
+		return nil, grokCatalogContextError(parent)
 	}
 	vision := grokVision(metadata)
 	for i := range entries {
 		entries[i].Vision = vision[entries[i].ID]
 	}
 	return entries, nil
+}
+
+func grokCatalogContextError(ctx context.Context) CatalogError {
+	if ctx.Err() == context.DeadlineExceeded {
+		return CatalogError("TransportFailure")
+	}
+	return CatalogError("Cancelled")
 }
 
 func grokCatalogBody(ctx context.Context, endpoint string, session grokSession) ([]byte, error) {
@@ -67,7 +74,7 @@ func grokCatalogBody(ctx context.Context, endpoint string, session grokSession) 
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, CatalogError("Cancelled")
+			return nil, grokCatalogContextError(ctx)
 		}
 		return nil, CatalogError("TransportFailure")
 	}
@@ -87,7 +94,7 @@ func grokCatalogBody(ctx context.Context, endpoint string, session grokSession) 
 	const limit = 1 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if ctx.Err() != nil {
-		return nil, CatalogError("Cancelled")
+		return nil, grokCatalogContextError(ctx)
 	}
 	if err != nil || len(body) > limit || !utf8.Valid(body) {
 		return nil, CatalogError("MalformedResponse")

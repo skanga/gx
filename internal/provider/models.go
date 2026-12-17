@@ -160,7 +160,7 @@ func (c *Client) CatalogNotice() string {
 }
 
 func (c *Client) loadModels(ctx context.Context, browse bool) ([]CatalogModel, error) {
-	if c.Connection == nil {
+	if c.Connection == nil && !c.grok() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
