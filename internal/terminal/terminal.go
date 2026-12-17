@@ -2020,6 +2020,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var themeNotice string
 	var themeTick <-chan time.Time
+	var themeScan <-chan []profile.ThemeOption
 	if interactiveTTY {
 		t.themeSettings.Watch(filepath.Join(t.Storage, profile.SettingsFile))
 		timer := time.NewTicker(2 * time.Second)
@@ -3710,7 +3711,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
-			if input.refreshServerMenu() {
+			if input.refreshSlashMenu() {
 				redraw()
 			}
 		case <-instanceNotice:
@@ -3822,7 +3823,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		case <-monitor.timeout:
 			monitor.sample = nil
 			monitor.settle()
+		case options := <-themeScan:
+			themeScan = nil
+			if input.refreshThemeMenu(options, t.currentTheme()) {
+				redraw()
+			}
 		case <-themeTick:
+			if themeScan == nil && input.slash.command == "/theme" {
+				// Keep filesystem scans off the event loop. A buffered result
+				// lets the worker exit even if the terminal closes mid-scan.
+				done := make(chan []profile.ThemeOption, 1)
+				themeScan = done
+				go func(storage string) { done <- profile.ThemeCatalog(storage) }(t.Storage)
+			}
 			if picker == nil && t.refreshTheme() {
 				redraw()
 			}

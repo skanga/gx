@@ -524,7 +524,7 @@ func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) 
 
 const serverCompletionInterval = 500 * time.Millisecond
 
-func (c *composer) refreshServerMenu() bool {
+func (c *composer) refreshSlashMenu() bool {
 	m := &c.slash
 	before, selected, first := m.items, m.selected, m.first
 	m.update(c)

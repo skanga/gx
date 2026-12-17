@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gx/internal/profile"
 )
 
 func TestThemeMenuBrokenSelectionAndRepair(t *testing.T) {
@@ -26,7 +28,7 @@ func TestThemeMenuBrokenSelectionAndRepair(t *testing.T) {
 	c.set("/theme a")
 	check := func(first, second string, current bool) {
 		t.Helper()
-		c.slash.update(&c)
+
 		var names []string
 		for _, row := range c.slash.items {
 			if row.name == "amber" || row.name == "azure" {
@@ -40,8 +42,32 @@ func TestThemeMenuBrokenSelectionAndRepair(t *testing.T) {
 			t.Errorf("got %v, want %s then %s", names, first, second)
 		}
 	}
+	c.slash.update(&c)
 	check("azure", "amber", false)
+	refresh := func() bool { return c.refreshThemeMenu(profile.ThemeCatalog(term.Storage), term.currentTheme()) }
+	if refresh() {
+		t.Fatal("unchanged menu redrawn")
+	}
 	write("amber", valid)
-	c.set("/theme a")
+	if !refresh() || c.slash.selectedCompletion().name != "azure" {
+		t.Fatal("repair should preserve selection across reordering")
+	}
 	check("amber", "azure", true)
+	c.set("/theme zed")
+	c.slash.update(&c)
+	write("zed", valid)
+	if !refresh() || len(c.slash.items) != 1 || c.slash.items[0].name != "zed" {
+		t.Fatal("new file did not appear")
+	}
+	if err := os.Remove(filepath.Join(dir, "zed.json")); err != nil {
+		t.Fatal(err)
+	}
+	if !refresh() || len(c.slash.items) != 0 {
+		t.Fatal("deleted file still visible")
+	}
+	c.set("/sound ")
+	c.slash.update(&c)
+	if refresh() || c.slash.command != "/sound" {
+		t.Fatal("late scan replaced another menu")
+	}
 }

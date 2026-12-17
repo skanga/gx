@@ -35,9 +35,19 @@ func (t *Terminal) displayPalette(original syntax.Palette) syntax.Palette {
 }
 
 func (t *Terminal) themeOptions() []slashCommand {
-	options := profile.ThemeCatalog(t.Storage)
+	return themeMenuRows(profile.ThemeCatalog(t.Storage), t.currentTheme())
+}
+
+func (c *composer) refreshThemeMenu(options []profile.ThemeOption, current string) bool {
+	if c.slash.command != "/theme" {
+		return false
+	}
+	c.slash.themeRows = themeMenuRows(options, current)
+	return c.refreshSlashMenu()
+}
+
+func themeMenuRows(options []profile.ThemeOption, current string) []slashCommand {
 	rows := make([]slashCommand, 0, len(options))
-	current := t.currentTheme()
 	// Keep broken files discoverable after all usable themes.
 	for _, invalid := range []bool{false, true} {
 		for _, item := range options {

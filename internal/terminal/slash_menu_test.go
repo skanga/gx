@@ -210,10 +210,10 @@ func TestServerCompletionRefreshPreservesSelection(t *testing.T) {
 	c.slash.selected = 1
 	rows[1].Description = "ready, 2 tools"
 	c.slash.loaded = time.Time{}
-	if !c.refreshServerMenu() || c.slash.selected != 1 || c.slash.items[1].description != "ready, 2 tools" {
+	if !c.refreshSlashMenu() || c.slash.selected != 1 || c.slash.items[1].description != "ready, 2 tools" {
 		t.Fatal(c.slash.items, c.slash.selected)
 	}
-	if c.refreshServerMenu() {
+	if c.refreshSlashMenu() {
 		t.Fatal("unchanged menu requested a repaint")
 	}
 }
