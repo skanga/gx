@@ -928,7 +928,7 @@ func TestAgentProfileSettings(t *testing.T) {
 	}
 }
 
-func TestMalformedLimitsAndSound(t *testing.T) {
+func TestMalformedWorkspacePreferences(t *testing.T) {
 	home, repo := t.TempDir(), t.TempDir()
 	repo, err := filepath.EvalSymlinks(repo)
 	if err != nil {
@@ -938,7 +938,7 @@ func TestMalformedLimitsAndSound(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
 		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_SOUND=", "GX_PROVIDER=chat", "GX_MODEL=test-model", "GX_API_KEY=fixture", "GX_MODELS_FIXTURE=1")
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_SOUND=", "GX_REVIEW_MODEL=", "GX_PROVIDER=chat", "GX_MODEL=test-model", "GX_API_KEY=fixture", "GX_MODELS_FIXTURE=1")
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
 		data, err := cmd.Output()
@@ -947,7 +947,23 @@ func TestMalformedLimitsAndSound(t *testing.T) {
 		}
 		return string(data), stderr.String()
 	}
+	for _, tc := range []struct{ key, global, malformed, want string }{
+		{"first_call_tool_choice", `"none"`, "null", "none"},
+		{"review_model", `"openai/test"`, "false", "openai/test"},
+		{"ultrafast_mode", "true", `"wrong"`, "true"},
+	} {
+		data := fmt.Sprintf(`{%q:%s,"workspaces":{%q:{%q:%s}}}`, tc.key, tc.global, repo, tc.key, tc.malformed)
+		if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, diag := run("config", "get", tc.key); got != tc.want+"\n" || !strings.Contains(diag, "malformed_settings") {
+			t.Fatalf("%s: %q %q", tc.key, got, diag)
+		}
+	}
 	for _, tc := range []struct{ fields, key, stored, diagnostic string }{
+		{`"first_call_tool_choice":null`, "first_call_tool_choice", "null", "malformed_settings"},
+		{`"review_model":false`, "review_model", "false", "malformed_settings"},
+		{`"ultrafast_mode":"wrong"`, "ultrafast_mode", "wrong", "malformed_settings"},
 		{`"context_limits":null`, "context_limits", "null", "invalid_context_limits"},
 		{`"context_limits":{"skill_file_bytes":-1}`, "context_limits.skill_file_bytes", "-1", "invalid_context_limits"},
 		{`"sound":{"max":"yes","turn_end":true}`, "sound.max", "yes", "malformed_settings"},

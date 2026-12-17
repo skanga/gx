@@ -569,20 +569,6 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				entries = append(entries, configEntry{Key: "permission_mode", Value: mode, Origin: "env", Variable: env})
 			}
 		}
-		if key == profile.FirstCallToolChoice && !global && !workspace {
-			choice := configEntry{Key: key, Value: "auto", Origin: "default"}
-			for _, e := range entries {
-				raw, _ := e.Value.(string)
-				if v := profile.ParseFirstToolChoice(raw); v != "" {
-					if raw == v {
-						choice = e
-					} else {
-						choice = configEntry{Key: key, Value: v, Origin: "default"}
-					}
-				}
-			}
-			entries = []configEntry{choice}
-		}
 		if key == "" || routingKey {
 			layers, err := profile.RoutingLayers(root, ".", global, workspace)
 			if err != nil {
@@ -793,7 +779,11 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
-		if key == "" || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || soundKey || limitKey || key == "skill_symlink_authorities" {
+		effectiveChoice := key == profile.FirstCallToolChoice && !global && !workspace
+		if effectiveChoice {
+			entries = []configEntry{{Key: key, Value: "auto", Origin: "default"}}
+		}
+		if effectiveChoice || key == "" || key == profile.ReviewModelSetting || key == "effort" || key == profile.UltrafastSetting || soundKey || limitKey || key == "skill_symlink_authorities" {
 			repo, err := canonicalLaunchDirectory()
 			if err != nil {
 				return err
@@ -819,6 +809,17 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				if layer.Origin == "workspace" {
 					entry.Workspace = repo
 				}
+				if effectiveChoice {
+					if choice := profile.ParseFirstToolChoice(layer.FirstToolChoice); choice != "" {
+						if choice == layer.FirstToolChoice {
+							entry.Key, entry.Value, entry.File = key, choice, configSettingsPath(root)
+							entries[0] = entry
+						} else {
+							entries[0] = configEntry{Key: key, Value: choice, Origin: "default"}
+						}
+					}
+					continue
+				}
 				if (key == "" || key == profile.ReviewModelSetting) && layer.ReviewModel != nil {
 					review := entry
 					review.Key, review.Value, review.File = profile.ReviewModelSetting, layer.ReviewModel, configSettingsPath(root)
@@ -836,7 +837,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					}
 				}
 				if (key == "" || key == profile.UltrafastSetting) && layer.Ultrafast != nil {
-					entry.Key, entry.Value = profile.UltrafastSetting, *layer.Ultrafast
+					entry.Key, entry.Value = profile.UltrafastSetting, layer.Ultrafast
 					entries = append(entries, entry)
 				}
 				if layer.SoundValue != nil && (key == "" || key == "sound") {

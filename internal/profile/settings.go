@@ -198,10 +198,10 @@ func (layer SettingsLayer) Reviewer() string {
 }
 
 type SettingsLayer struct {
-	FirstToolChoice         json.RawMessage
+	FirstToolChoice         string
 	ReviewModel             json.RawMessage
 	Routing                 GatewayRouting
-	Ultrafast               *bool
+	Ultrafast               json.RawMessage
 	Sound                   map[string]json.RawMessage
 	SoundValue              json.RawMessage
 	LimitValue              json.RawMessage
@@ -223,7 +223,7 @@ type settingsLayer struct {
 	RoutingSettings
 	Sound         json.RawMessage `json:"sound"`
 	Permission    json.RawMessage `json:"permission"`
-	Ultrafast     *bool           `json:"ultrafast_mode"`
+	Ultrafast     json.RawMessage `json:"ultrafast_mode"`
 	PromptHistory json.RawMessage `json:"prompt_history"`
 	StatusLine    json.RawMessage `json:"status_line"`
 	Directories   json.RawMessage `json:"additional_directories"`
@@ -272,14 +272,14 @@ func readSettingsLayers(storage, root string) ([]settingsLayer, error) {
 const UltrafastSetting = "ultrafast_mode"
 
 func UltrafastDefault(root, repo string) (bool, error) {
-	layers, err := readSettingsLayers(root, repo)
+	layers, err := SettingsLayers(root, repo)
 	if err != nil {
 		return false, err
 	}
 	enabled := false
 	for _, layer := range layers {
 		if layer.Ultrafast != nil {
-			enabled = *layer.Ultrafast
+			enabled = string(layer.Ultrafast) == "true"
 		}
 	}
 	return enabled, nil
@@ -353,7 +353,18 @@ func StoredSettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	var layers []SettingsLayer
 	for index, layer := range settings {
 		origin := []string{"global", "workspace"}[index]
-		entry := SettingsLayer{FirstToolChoice: layer.FirstToolChoice, ReviewModel: layer.ReviewModel, Routing: layer.RoutingSettings.Effective(), Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		entry := SettingsLayer{ReviewModel: layer.ReviewModel, Routing: layer.RoutingSettings.Effective(), Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
+		if raw := layer.FirstToolChoice; len(raw) > 0 {
+			if raw[0] != '"' || json.Unmarshal(raw, &entry.FirstToolChoice) != nil {
+				entry.Diagnostic = "config user: malformed_settings"
+			}
+		}
+		if len(layer.ReviewModel) > 0 && layer.ReviewModel[0] != '"' {
+			entry.Diagnostic = "config user: malformed_settings"
+		}
+		if raw := string(layer.Ultrafast); raw != "" && raw != "true" && raw != "false" {
+			entry.Diagnostic = "config user: malformed_settings"
+		}
 		if len(layer.Sound) > 0 {
 			if layer.Sound[0] != '{' {
 				entry.SoundValue = layer.Sound
