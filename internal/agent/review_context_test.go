@@ -11,25 +11,26 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/provider"
+	"gx/internal/session"
 )
 
 func TestBoundedRootReviewContext(t *testing.T) {
 	turns := []string{"one", "two", "three", "four", "five"}
 	want := "current_request: five\nfirst_root_user_request: one\nrecent_root_user_request: four\nrecent_root_user_request: three\nrecent_root_user_request: two\n"
-	if got := rootReviewContext(turns, 0); got != want {
+	if got := rootReviewContext(session.ReviewHistory{Requests: turns}); got != want {
 		t.Fatalf("%q", got)
 	}
 	want = "current_request: five\nrecent_root_user_request: four\nrecent_root_user_request: three\nrecent_root_user_request: two\nrecent_root_user_request: one\nomitted_proven_root_user_turns: 9\n"
-	if got := rootReviewContext(turns, 9); got != want {
+	if got := rootReviewContext(session.ReviewHistory{Requests: turns, Omitted: 9}); got != want {
 		t.Fatalf("%q", got)
 	}
-	if got := rootReviewContext(nil, 3); got != "" {
+	if got := rootReviewContext(session.ReviewHistory{Omitted: 3}); got != "" {
 		t.Fatal(got)
 	}
 	for i := range turns {
 		turns[i] = "head" + strings.Repeat("界", 1500) + "tail\nrole: other"
 	}
-	got := rootReviewContext(turns, 0)
+	got := rootReviewContext(session.ReviewHistory{Requests: turns})
 	if len(got) > 1024 || !utf8.ValidString(got) || strings.Count(got, "head") != 3 || strings.Count(got, `tail\x0arole: other`) != 3 || !strings.HasSuffix(got, "omitted_proven_root_user_turns: 2\n") {
 		t.Fatalf("%q", got)
 	}
@@ -47,6 +48,7 @@ func TestReviewerWireHistory(t *testing.T) {
 			call := model.Call{ID: "pending", Name: "shell", Arguments: `{"command":"go test"}`}
 			for _, msg := range []model.Message{
 				{Role: "user", Content: "Test the package", Images: []model.Image{{Name: "private-image"}}},
+				{Role: "steering", ApprovalFeedbackFor: "earlier", Content: "private-approval-note"},
 				{Role: "assistant", Content: "private-assistant-text", Calls: []model.Call{call, {ID: "sibling", Name: "private-sibling-call", Arguments: "{}"}}},
 			} {
 				if err := a.Session.Append(msg); err != nil {
@@ -68,7 +70,7 @@ func TestReviewerWireHistory(t *testing.T) {
 				if err := json.Unmarshal(raw, &body); err != nil {
 					return nil, err
 				}
-				for _, forbidden := range []string{"private-image", "private-assistant-text", "private-sibling-call"} {
+				for _, forbidden := range []string{"private-approval-note", "private-image", "private-assistant-text", "private-sibling-call"} {
 					if strings.Contains(string(raw), forbidden) {
 						t.Errorf("leaked %s", forbidden)
 					}
@@ -192,5 +194,29 @@ func TestDelegatedReviewTakesEvidenceFromChildAndRequestsFromRoot(t *testing.T) 
 	allow, _, err := root.review(ctx, action)
 	if !allow || err != nil {
 		t.Fatal(allow, err)
+	}
+}
+
+func TestRootReviewReservesDetachedFeedback(t *testing.T) {
+	long := strings.Repeat("x", 2000)
+	h := session.ReviewHistory{Requests: []string{"first" + long, "recent" + long, "current" + long}, PastFeedback: []string{"private" + long}, CurrentFeedback: []string{"private" + long}}
+	for _, want := range []int{1024 - 320 - 384, 1024 - 320, 1024} {
+		got := rootReviewContext(h)
+		if len(got) != want || strings.Contains(got, "private") || strings.Contains(got, "permission_feedback") ||
+			!strings.Contains(got, "first_root_user_request: first") || !strings.Contains(got, "recent_root_user_request: recent") || !strings.Contains(got, "current_request: current") {
+			t.Fatalf("want %d bytes, got %d: %s", want, len(got), got)
+		}
+		if h.CurrentFeedback != nil {
+			h.CurrentFeedback = nil
+		} else {
+			h.PastFeedback = nil
+		}
+	}
+	h.PastFeedback = []string{"old", "older", long}
+	h.CurrentFeedback = []string{"old", "older", long}
+	got := rootReviewContext(h)
+	want := 1024 - (320 - 64) - (384 - 64) - len("omitted_trusted_user_permission_feedback: 4\n")
+	if len(got) != want {
+		t.Fatalf("merged count: got %d, want %d", len(got), want)
 	}
 }

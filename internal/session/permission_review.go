@@ -95,9 +95,16 @@ func (s *Session) PermissionReviewContext(ctx context.Context, callID string) (r
 	return request, results, olderOmitted
 }
 
-// ReviewRootRequests returns retained human prompts from the root session.
+// ReviewHistory keeps approval amendments separate from human requests.
+// They count against the context budget but never authorize another action.
+type ReviewHistory struct {
+	Requests                      []string
+	Omitted                       int
+	PastFeedback, CurrentFeedback []string
+}
+
 // A checkpoint's summary belongs to the model and cannot supply user intent.
-func (s *Session) ReviewRootRequests(ctx context.Context) (requests []string, omitted int) {
+func (s *Session) RootReviewHistory(ctx context.Context) (h ReviewHistory) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cut := 0
@@ -107,7 +114,7 @@ func (s *Session) ReviewRootRequests(ctx context.Context) (requests []string, om
 		if c.WithinTurn {
 			for i := cut - 1; i >= 0; i-- {
 				if ctx.Err() != nil {
-					return nil, 0
+					return ReviewHistory{}
 				}
 				if s.state.Messages[i].Role == "user" {
 					cut = i
@@ -117,21 +124,33 @@ func (s *Session) ReviewRootRequests(ctx context.Context) (requests []string, om
 		}
 		for _, turn := range s.state.TurnSeals {
 			if ctx.Err() != nil {
-				return nil, 0
+				return ReviewHistory{}
 			}
 			if turn.End <= cut {
-				omitted++
+				h.Omitted++
 			}
 		}
-		omitted = max(1, omitted)
+		h.Omitted = max(1, h.Omitted)
 	}
-	for _, m := range s.state.Messages[cut:] {
+	sealed := 0
+	if n := len(s.state.TurnSeals); n > 0 {
+		sealed = s.state.TurnSeals[n-1].End
+	}
+	for i := range s.state.Messages {
 		if ctx.Err() != nil {
-			return nil, 0
+			return ReviewHistory{}
 		}
-		if m.IsHumanPrompt() && m.ChildWorkID == "" && m.Content != "" {
-			requests = append(requests, m.Content)
+		m := &s.state.Messages[i]
+		if m.Role == "steering" && m.ApprovalFeedbackFor != "" && !m.ChildMail && m.Content != "" {
+			if i < sealed {
+				h.PastFeedback = append(h.PastFeedback, m.Content)
+			} else {
+				h.CurrentFeedback = append(h.CurrentFeedback, m.Content)
+			}
+		}
+		if i >= cut && m.IsHumanPrompt() && m.ChildWorkID == "" && m.Content != "" {
+			h.Requests = append(h.Requests, m.Content)
 		}
 	}
-	return requests, omitted
+	return h
 }

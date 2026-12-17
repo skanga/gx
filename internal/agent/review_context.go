@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/provider"
+	"gx/internal/session"
 )
 
 // Only the ends of a long root prompt can survive the 1024-byte context budget.
@@ -23,12 +25,65 @@ func escapedRootReviewText(text string) string {
 	return escapedReviewText(text[:limit]) + escapedReviewText(text[len(text)-limit:])
 }
 
-// Preserve the current request, first proven prompt and most recent earlier
-// prompt before spending the remaining bytes on other retained turns.
-func rootReviewContext(turns []string, omitted int) string {
-	if len(turns) == 0 {
+const rootOmission = " [... omitted ...] "
+
+func reviewExcerpt(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	if limit <= len(rootOmission) {
+		return rootOmission[:limit]
+	}
+	keep := limit - len(rootOmission)
+	head, tail := (keep+1)/2, len(text)-keep/2
+	for head > 0 && !utf8.RuneStart(text[head]) {
+		head--
+	}
+	for tail < len(text) && !utf8.RuneStart(text[tail]) {
+		tail++
+	}
+	return text[:head] + rootOmission + text[tail:]
+}
+
+// fx budgets the newest feedback first and combines both omission counts.
+// Measure the detached lines without putting their contents on the wire.
+func feedbackSize(items []string, limit int) (used, omitted int) {
+	const overhead = len("trusted_user_permission_feedback: ") + 1
+	for i := len(items) - 1; i >= 0; i-- {
+		room := limit - used - overhead
+		if i > 0 {
+			room -= 64
+		}
+		if room < len(rootOmission) {
+			return used, i + 1
+		}
+		used += overhead + len(reviewExcerpt(escapedRootReviewText(items[i]), room))
+	}
+	return used, 0
+}
+
+func rootReviewContext(h session.ReviewHistory) string {
+	if len(h.Requests) == 0 {
 		return ""
 	}
+	marker := func(n int) int {
+		if n == 0 {
+			return 0
+		}
+		return len(fmt.Sprintf("omitted_trusted_user_permission_feedback: %d\n", n))
+	}
+	past, prior := feedbackSize(h.PastFeedback, 320)
+	current, extra := feedbackSize(h.CurrentFeedback, 384)
+	text, retained := boundedRequests(h.Requests, h.Omitted, 1024-past-marker(prior), h.Omitted == 0)
+	if budget := 1024 - past - current - marker(prior+extra); len(text) > budget {
+		text, _ = boundedRequests(retained, h.Omitted+len(h.Requests)-len(retained), budget, h.Omitted == 0)
+	}
+	return text
+}
+
+// Preserve the current request, first proven prompt and newest recent prompt.
+// Return the retained excerpts in chronological order for same-turn rebudgeting.
+func boundedRequests(turns []string, omitted, budget int, proven bool) (string, []string) {
 	const current = "current_request: "
 	const recent = "recent_root_user_request: "
 	const markerReserve = 64
@@ -43,7 +98,7 @@ func rootReviewContext(turns []string, omitted int) string {
 	last := len(turns) - 1
 	add(current, turns[last])
 	first := 0
-	if omitted == 0 && last > 0 {
+	if proven && last > 0 {
 		add("first_root_user_request: ", turns[0])
 		first++
 	}
@@ -52,7 +107,7 @@ func rootReviewContext(turns []string, omitted int) string {
 		add(recent, turns[middle])
 		middle--
 	}
-	room := 1024
+	room := budget
 	if middle >= first || omitted > 0 {
 		room -= markerReserve
 	}
@@ -78,39 +133,23 @@ func rootReviewContext(turns []string, omitted int) string {
 		}
 	}
 	var out strings.Builder
+	var retained []string
 	write := func(label, text string, limit int) {
+		excerpt := reviewExcerpt(text, limit)
+		retained = append(retained, excerpt)
 		out.WriteString(label)
-		if len(text) <= limit {
-			out.WriteString(text)
-		} else {
-			const mark = " [... omitted ...] "
-			if limit <= len(mark) {
-				out.WriteString(mark[:limit])
-			} else {
-				keep := limit - len(mark)
-				head, tail := (keep+1)/2, len(text)-keep/2
-				for head > 0 && !utf8.RuneStart(text[head]) {
-					head--
-				}
-				for tail < len(text) && !utf8.RuneStart(text[tail]) {
-					tail++
-				}
-				out.WriteString(text[:head])
-				out.WriteString(mark)
-				out.WriteString(text[tail:])
-			}
-		}
+		out.WriteString(excerpt)
 		out.WriteByte('\n')
 	}
 	for _, a := range anchors {
 		write(a.label, a.text, a.size)
 	}
 	for ; middle >= first; middle-- {
-		room := 1024 - out.Len() - len(recent) - 1
+		room := budget - out.Len() - len(recent) - 1
 		if middle > first || omitted > 0 {
 			room -= markerReserve
 		}
-		if room < len(" [... omitted ...] ") {
+		if room < len(rootOmission) {
 			break
 		}
 		write(recent, escapedRootReviewText(turns[middle]), room)
@@ -118,7 +157,12 @@ func rootReviewContext(turns []string, omitted int) string {
 	if count := omitted + middle - first + 1; count > 0 {
 		fmt.Fprintf(&out, "omitted_proven_root_user_turns: %d\n", count)
 	}
-	return out.String()
+	// Output order is current, optional first, then newest to oldest.
+	if first == 1 {
+		retained[0], retained[1] = retained[1], retained[0]
+	}
+	slices.Reverse(retained[first:])
+	return out.String(), retained
 }
 
 // reviewHistory builds a private request for one action. Its trusted root
@@ -135,8 +179,8 @@ func (a *Agent) reviewHistory(ctx context.Context, packet *reviewPacket, pending
 		wirePacket.Request = ""
 		packet.Request = ""
 		if origin == "subagent" || pending.Name == "shell" || packet.Schema != "" {
-			turns, omitted := a.rootAgent().Session.ReviewRootRequests(ctx)
-			if root := rootReviewContext(turns, omitted); root != "" {
+			h := a.rootAgent().Session.RootReviewHistory(ctx)
+			if root := rootReviewContext(h); root != "" {
 				view = "contextual"
 				packet.Request = root
 				contextMessage = "review_context_kind: contextual\ntrusted_root_context:\n" + root

@@ -17,7 +17,8 @@ func TestReviewRootRequestsUseRetainedHumanPrompts(t *testing.T) {
 	}}}
 	check := func(want []string, count int) {
 		t.Helper()
-		got, n := s.ReviewRootRequests(context.Background())
+		h := s.RootReviewHistory(context.Background())
+		got, n := h.Requests, h.Omitted
 		if !slices.Equal(want, got) || n != count {
 			t.Fatalf("got %q and %d omitted, want %q and %d", got, n, want, count)
 		}
@@ -55,7 +56,7 @@ func TestSavedFXAuthorInPermissionReview(t *testing.T) {
 				s, err := OpenStoredID(root, repo, id)
 				requireOK(t, err)
 				req, _, _ := s.PermissionReviewContext(context.Background(), "")
-				history, _ := s.ReviewRootRequests(context.Background())
+				history := s.RootReviewHistory(context.Background()).Requests
 				fork := s.Messages()[0].IsForkPrompt()
 				requireOK(t, s.Close())
 				if (req == "saved request") != tc.human || slices.Contains(history, "saved request") != tc.human || fork != tc.fork {
@@ -63,5 +64,25 @@ func TestSavedFXAuthorInPermissionReview(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReviewFeedbackAcrossCompaction(t *testing.T) {
+	s := Session{state: snapshot{
+		Messages: []model.Message{
+			{Role: "user", Content: "archived"},
+			{Role: "steering", ApprovalFeedbackFor: "prior", Content: "saved"},
+			{Role: "assistant", Content: "done"},
+			{Role: "user", Content: "current"},
+			{Role: "steering", Content: "ordinary steering"},
+			{Role: "steering", ChildMail: true, ApprovalFeedbackFor: "child", Content: "child"},
+			{Role: "steering", ApprovalFeedbackFor: "now", Content: "new"},
+		},
+		TurnSeals:   []turnSeal{{End: 3}},
+		Checkpoints: []Checkpoint{{End: 3}},
+	}}
+	h := s.RootReviewHistory(context.Background())
+	if !slices.Equal(h.Requests, []string{"current"}) || h.Omitted != 1 || !slices.Equal(h.PastFeedback, []string{"saved"}) || !slices.Equal(h.CurrentFeedback, []string{"new"}) {
+		t.Fatal(h)
 	}
 }
