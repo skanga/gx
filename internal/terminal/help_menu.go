@@ -1,9 +1,7 @@
 package terminal
 
 import (
-	"cmp"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/rivo/uniseg"
@@ -58,35 +56,14 @@ func openCommandHelp(mods, overDraft bool) *commandHelp {
 }
 
 func (p *commandHelp) filter() {
-	p.matches = p.matches[:0]
-	q := strings.ToLower(strings.TrimSpace(string(p.query.text)))
+	results := menuFilter[helpEntry]{rows: p.matches[:0]}
+	q := string(p.query.text)
 	for _, entry := range p.all {
-		if p.category != 0 && p.category != entry.group {
-			continue
+		if p.category == 0 || p.category == entry.group {
+			results.add(entry, q, 2, entry.name, slashAliases[entry.name], entry.usage, entry.description, helpGroups[entry.group-1].label)
 		}
-		if q != "" {
-			entry.rank = modelMatch(entry.name, q)
-			text := strings.ToLower(entry.usage + " " + entry.description + " " + helpGroups[entry.group-1].label)
-			if alias := slashAliases[entry.name]; alias != "" {
-				entry.rank = max(entry.rank, modelMatch(alias, q))
-				text += " " + alias
-			}
-			if entry.rank == 0 {
-				match := true
-				for _, word := range strings.Fields(q) {
-					if !strings.Contains(text, word) {
-						match = false
-						break
-					}
-				}
-				if !match {
-					continue
-				}
-			}
-		}
-		p.matches = append(p.matches, entry)
 	}
-	slices.SortStableFunc(p.matches, func(a, b helpEntry) int { return cmp.Compare(b.rank, a.rank) })
+	p.matches = results.rows
 	p.selected, p.first = 0, 0
 }
 
@@ -112,9 +89,10 @@ func (p *commandHelp) edit(ev inputEvent) {
 
 // selection returns a command to run or an argument-taking command to put in the draft.
 func (p *commandHelp) selection() (name string, stage bool) {
-	query := string(p.query.text)
+	query := strings.TrimRight(string(p.query.text), " \t")
+	nameToken := canonicalSlashName(query)
 	for _, cmd := range p.all {
-		if cmd.name == canonicalSlashName(query) {
+		if cmd.name == nameToken {
 			return query, false
 		}
 	}

@@ -39,6 +39,7 @@ var soundLevels = []string{"off", "on", "max"}
 var settingsCategories = []string{"All", "Interface", "Agent", "Notifications", "Advanced"}
 
 type settingsPanel struct {
+	values             map[string]string
 	catalog            []provider.CatalogModel
 	picker             *sessionPicker
 	attempted          bool
@@ -48,19 +49,30 @@ type settingsPanel struct {
 	query              composer
 }
 
+func (r settingRow) searchID() string {
+	switch r.key {
+	case "context", "session", "workspace":
+		return "statusline_" + r.key
+	case "fast", "ultrafast":
+		return r.key + "_mode"
+	case "history":
+		return "prompt_history"
+	}
+	return r.key
+}
+
 func (p *settingsPanel) rows() []settingRow {
-	var rows []settingRow
-	query := strings.ToLower(strings.TrimSpace(string(p.query.text)))
+	var results menuFilter[settingRow]
+	query := string(p.query.text)
 	for _, row := range settingsRows {
 		if p.statusOnly && !strings.HasPrefix(row.label, "Status line ") || p.category != 0 && settingsCategories[p.category] != row.category {
 			continue
 		}
-		if strings.Contains(strings.ToLower(row.label+" "+row.category+" "+row.description), query) {
-			rows = append(rows, row)
-		}
+		results.add(row, query, 2, row.label, row.searchID(), row.description, p.values[row.key])
 	}
-	return rows
+	return results.rows
 }
+
 func (p *settingsPanel) input(ev inputEvent) (close bool, change string) {
 	rows := p.rows()
 	switch {
@@ -227,7 +239,17 @@ func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
 		hint = "↑↓ navigate   tab category   ←→ change   esc close"
 	}
 	lines := []string{header}
+	// Use the same snapshot for filtering, drawing, and the next keystroke.
+	if p.values == nil {
+		p.values = make(map[string]string, len(settingsRows))
+	}
+	for _, row := range settingsRows {
+		if !p.statusOnly || strings.HasPrefix(row.label, "Status line ") {
+			p.values[row.key] = t.settingValue(p, row.key, history)
+		}
+	}
 	rows := p.rows()
+	p.selected = max(0, min(p.selected, len(rows)-1))
 	count := min(len(rows), max(1, h-4))
 	start := 0
 	if count > 0 {
@@ -243,7 +265,7 @@ func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
 		if i+start == p.selected {
 			marker = "> "
 		}
-		options := t.settingValue(p, row.key, history)
+		options := p.values[row.key]
 		if p.statusOnly {
 			if t.statusItems[row.key] {
 				options = "off  [on]"

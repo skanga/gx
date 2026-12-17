@@ -54,3 +54,58 @@ func TestHelpHeaderKeepsSelectedCategory(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpSearchAcrossFields(t *testing.T) {
+	p := openCommandHelp(false, false)
+	for query, want := range map[string]string{
+		"session rsm":  "/resume",
+		"account blnc": "/credits",
+		"PRDCT":        "",
+		"product":      "/feedback /trace",
+		"/img":         "/image",
+	} {
+		p.query.set(query)
+		p.filter()
+		var got []string
+		for _, entry := range p.matches {
+			got = append(got, entry.name)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%q got %v want %q", query, got, want)
+		}
+	}
+}
+
+func TestHelpPrefersLiteralMatchesInCatalogOrder(t *testing.T) {
+	p := commandHelp{all: []helpEntry{
+		{slashCommand: slashCommand{name: "/first", description: "manage abc"}, group: 1},
+		{slashCommand: slashCommand{name: "/alphabetic"}, group: 2},
+		{slashCommand: slashCommand{name: "/abc"}, group: 1},
+	}}
+	p.query.set("abc")
+	p.filter()
+	if len(p.matches) != 2 || p.matches[0].name != "/first" || p.matches[1].name != "/abc" {
+		t.Fatal(p.matches)
+	}
+	p.category = 2
+	p.filter()
+	if len(p.matches) != 1 || p.matches[0].name != "/alphabetic" {
+		t.Fatal(p.matches)
+	}
+}
+
+func TestHelpSelectExactWithTrailingWhitespace(t *testing.T) {
+	p := openCommandHelp(false, false)
+	for _, query := range []string{"/image ", "/img\t "} {
+		p.query.set(query)
+		p.filter()
+		if name, stage := p.selection(); name != strings.TrimSpace(query) || stage {
+			t.Errorf("%q selected %q stage=%v", query, name, stage)
+		}
+	}
+	p.query.set("session rsm")
+	p.filter()
+	if name, stage := p.selection(); name != "/resume" || stage {
+		t.Errorf("selected %q stage=%v", name, stage)
+	}
+}

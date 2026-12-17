@@ -32,8 +32,12 @@ func (m *mcpMenu) refresh(rows []mcp.ServerCompletion) {
 	if len(m.servers) > 0 {
 		name = m.servers[m.listIndex].Name
 	}
-	query := strings.ToLower(string(m.listFilter.text))
-	m.servers = slices.DeleteFunc(slices.Clone(rows), func(s mcp.ServerCompletion) bool { return modelMatch(s.Name, query) == 0 })
+	query := string(m.listFilter.text)
+	var servers menuFilter[mcp.ServerCompletion]
+	for _, server := range rows {
+		servers.add(server, query, 1, server.Name)
+	}
+	m.servers = servers.rows
 	slices.SortFunc(m.servers, func(a, b mcp.ServerCompletion) int {
 		if attention(a) != attention(b) {
 			if attention(a) {
@@ -97,13 +101,12 @@ func (m *mcpMenu) entries() []mcpMenuEntry {
 	if d.Source != "mod" {
 		add("Remove", "remove")
 	}
-	query := strings.ToLower(string(m.toolFilter.text))
+	query := string(m.toolFilter.text)
+	var tools menuFilter[mcpMenuEntry]
 	for _, tool := range d.Tools {
-		if modelMatch(tool.Name, query) > 0 || strings.Contains(strings.ToLower(tool.Description), query) {
-			rows = append(rows, mcpMenuEntry{tool.Name, tool.Description, ""})
-		}
+		tools.add(mcpMenuEntry{tool.Name, tool.Description, ""}, query, 1, tool.Name, tool.Description)
 	}
-	return rows
+	return append(rows, tools.rows...)
 }
 
 func (m *mcpMenu) back() bool {

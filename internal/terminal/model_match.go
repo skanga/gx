@@ -116,3 +116,23 @@ func menuMatch(query string, names int, fields ...string) int {
 	}
 	return tier*n - firstField
 }
+
+// menuFilter keeps source order. The first literal match discards earlier
+// fallback results and excludes subsequent word or subsequence matches.
+type menuFilter[T any] struct {
+	rows    []T
+	literal bool
+}
+
+func (f *menuFilter[T]) add(item T, query string, names int, fields ...string) {
+	score := menuMatch(query, names, fields...)
+	if score > 2*len(fields) {
+		if !f.literal {
+			f.rows = f.rows[:0]
+			f.literal = true
+		}
+	} else if score == 0 || f.literal {
+		return
+	}
+	f.rows = append(f.rows, item)
+}
