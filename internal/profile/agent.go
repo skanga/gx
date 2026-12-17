@@ -25,8 +25,11 @@ func (l NameList) Allows(name string) bool {
 }
 
 type AgentProfile struct {
-	FX             *FXProfileBinding `json:",omitempty"`
-	FXModeOverride string            `json:",omitempty"`
+	// Launch diagnostics are excluded from saved sessions.
+	Source, ModName string            `json:"-"`
+	IgnoredKeys     []string          `json:"-"`
+	FX              *FXProfileBinding `json:",omitempty"`
+	FXModeOverride  string            `json:",omitempty"`
 
 	Speed                             string `json:",omitempty"` // The speed selected for this child.
 	Provider                          string `json:",omitempty"` // The provider selected when a child was created.
@@ -83,6 +86,10 @@ func readAgent(name, dir, within string, fx bool) (AgentProfile, error) {
 		return p, err
 	}
 	p, err = parseAgentSettings(name, data, within != "", fx)
+	p.Source = "home"
+	if within != "" {
+		p.Source = "project"
+	}
 	if err != nil {
 		return p, err
 	}
@@ -119,6 +126,7 @@ func parseAgentSettings(name string, data []byte, project, fx bool) (AgentProfil
 			dst = &p.Model
 		case "permission_mode":
 			if project {
+				p.IgnoredKeys = append(p.IgnoredKeys, k)
 				continue
 			}
 			dst = &p.Mode
@@ -146,6 +154,7 @@ func parseAgentSettings(name string, data []byte, project, fx bool) (AgentProfil
 			}
 			continue
 		default:
+			p.IgnoredKeys = append(p.IgnoredKeys, k)
 			continue
 		}
 		if json.Unmarshal(raw, dst) != nil || *dst == "" {

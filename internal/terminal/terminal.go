@@ -2166,6 +2166,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	startupPicker := picker
 	waitingStartup := t.PickSession && t.instance != nil
 	launchProfile := t.Agent.Session.AgentProfile()
+	t.traceProfile(launchProfile)
 	pendingProfile := t.PickProfile && picker != nil
 	if picker != nil {
 		prefix = picker.prefix()

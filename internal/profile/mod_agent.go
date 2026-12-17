@@ -132,6 +132,7 @@ func loadModAgent(storage, name string, fx bool) (AgentProfile, bool, error) {
 		return empty, false, fmt.Errorf("profile '%s' is defined by multiple mods (%s); remove or disable one", name, strings.Join(names, ", "))
 	}
 	p, err := readAgent(name, filepath.Join(version, "agents", name), version, fx)
+	p.Source, p.ModName = "mod", names[0]
 	return p, true, err
 }
 
