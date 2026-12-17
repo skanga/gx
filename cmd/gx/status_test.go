@@ -91,6 +91,26 @@ func TestStatusCLI(t *testing.T) {
 
 }
 
+func TestStatusModelEnvironmentWhitespace(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"provider":"codex","models":{"codex":"saved"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ raw, model, origin string }{
+		{"  selected\t", "selected", "GX_MODEL"},
+		{" \t ", "saved", "settings"},
+	} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "status", "--json")
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_PROVIDER=  ", "GX_MODEL="+tc.raw)
+		raw, err := cmd.CombinedOutput()
+		var result map[string]any
+		if err != nil || json.Unmarshal(raw, &result) != nil || result["model"] != tc.model || result["model_origin"] != tc.origin {
+			t.Fatalf("%q: %v %s", tc.raw, err, raw)
+		}
+	}
+}
+
 func TestStatusProviderModelDefaults(t *testing.T) {
 	for _, tc := range []struct{ name, override, id, source string }{{"gateway", "", "google/gemini-4-neon", ""}, {"google", "", "gemini-4-neon", "Google"}, {"codex", "example", "example", "Codex subscription"}, {"grok", "example", "example", "Grok subscription"}} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "status", "--json")

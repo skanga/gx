@@ -631,6 +631,15 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 		return fail(1, err.Error(), err)
 	}
+	startupFailure := func(label, message string) error {
+		if o.json || o.events {
+			return o.inputFailure(1, label, message)
+		}
+		return fail(1, label, errors.New(message))
+	}
+	if !profile.ValidProviderName(client.Protocol) {
+		return startupFailure("InvalidProviderValue", "invalid provider value")
+	}
 	if !profile.ProviderAvailable(storage, names, client.Protocol) {
 		code := 1
 		if o.providerFlag {
@@ -683,21 +692,15 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	if err != nil {
 		if o.resume != "" {
-			resumeFailure := func(label, message string) error {
-				if o.json || o.events {
-					return o.inputFailure(1, label, message)
-				}
-				return fail(1, label, errors.New(message))
-			}
 			switch {
 			case errors.Is(err, session.ErrInvalidSessionFormat):
 				return fail(1, "InvalidSessionFormat", err)
 			case errors.Is(err, session.ErrNoSavedSessions):
-				return resumeFailure("NoSavedSessions", "no saved sessions")
+				return startupFailure("NoSavedSessions", "no saved sessions")
 			case errors.Is(err, session.ErrInvalidSessionID):
-				return resumeFailure("InvalidArgument", "invalid argument")
+				return startupFailure("InvalidArgument", "invalid argument")
 			case errors.Is(err, os.ErrNotExist):
-				return resumeFailure("SessionNotFound", "session not found")
+				return startupFailure("SessionNotFound", "session not found")
 			}
 		}
 		return fail(1, "SessionError", err)

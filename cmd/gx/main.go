@@ -153,7 +153,11 @@ func run() error {
 		return err
 	}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
-	protocol := cli.String("provider", os.Getenv("GX_PROVIDER"), "chat, codex, gateway, google, grok, or a configured connection name")
+	envProvider := os.Getenv("GX_PROVIDER")
+	if strings.Trim(envProvider, " \t\r\n") == "" {
+		envProvider = ""
+	}
+	protocol := cli.String("provider", envProvider, "chat, codex, gateway, google, grok, or a configured connection name")
 	var route profile.GatewayRouting
 	cli.Func("provider-order", "preferred Gateway providers, comma-separated", func(raw string) error {
 		order, err := profile.ParseProviderOrder(raw)
@@ -175,7 +179,7 @@ func run() error {
 		})
 	}
 	base := cli.String("base-url", os.Getenv("GX_BASE_URL"), "provider API base URL")
-	modelName := cli.String("model", os.Getenv("GX_MODEL"), "model name")
+	modelName := cli.String("model", strings.Trim(os.Getenv("GX_MODEL"), " \t\r\n"), "model name")
 	var fast, ultra *bool
 	for _, name := range []string{"fast", "no-fast", "ultrafast", "no-ultrafast"} {
 		cli.BoolFunc(name, "override "+strings.TrimPrefix(name, "no-")+" mode for this launch", func(raw string) error {
@@ -801,6 +805,9 @@ func run() error {
 	}
 	if !isAsk && !workflow && verb != "acp" && !profile.ProviderAvailable(storage, names, *protocol) {
 		if verb != "doctor" {
+			if !profile.ValidProviderName(*protocol) {
+				return errors.New("invalid provider value")
+			}
 			return provider.ErrUnknownConfiguredProvider
 		}
 		configErr = errors.Join(configErr, provider.ErrUnknownConfiguredProvider)
