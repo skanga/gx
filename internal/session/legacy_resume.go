@@ -76,6 +76,10 @@ func openV1Conversation(root, repo, id, source string, rebind bool, report *Conv
 			fresh = err == nil
 			if fresh && report != nil {
 				report.LeftOut = append(report.LeftOut, family.leftOut...)
+			} else if fresh {
+				for _, file := range family.leftOut {
+					s.conversionNotices = append(s.conversionNotices, file.notice(filepath.Dir(source)))
+				}
 			}
 		}
 	}
@@ -926,4 +930,22 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 	indexImportedCalls(state)
 
 	return nil
+}
+
+// Keep notices on the converted session until a host accepts the open.
+// A discarded picker result must never print into the previous conversation.
+func (s *Session) TakeConversionNotices() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	notices := s.conversionNotices
+	s.conversionNotices = nil
+	return notices
+}
+
+func (f ConversionFile) notice(base string) string {
+	name := f.File
+	if f.Member != f.ID {
+		name += " of its subagent " + f.Member
+	}
+	return fmt.Sprintf("This session was converted without %s because %s. Its earlier folder %s keeps it.", name, f.Reason, filepath.Join(base, f.Member))
 }

@@ -862,6 +862,9 @@ func (t *Terminal) awaitQuestion(q question) (string, error) {
 }
 
 func (t *Terminal) transcript() {
+	for _, notice := range t.Agent.Session.TakeConversionNotices() {
+		t.print(gateway.SafeLine(notice) + "\n")
+	}
 	t.mu.Lock()
 	t.group = toolGroup{}
 	t.display.resumedScrollback = t.raw

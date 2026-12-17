@@ -171,6 +171,7 @@ func NewMemorySession(repo string) (*Session, error) {
 }
 
 type Session struct {
+	conversionNotices  []string // Only for the open that converted this family.
 	titleCancel        context.CancelFunc
 	titleDone          <-chan struct{}
 	closing            bool

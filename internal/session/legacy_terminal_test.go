@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,16 @@ func TestResumeLegacyHostedTerminal(t *testing.T) {
 	}
 	s, err := OpenStoredID(home, repo, id)
 	requireOK(t, err)
+	notices := strings.Join(s.TakeConversionNotices(), "\n")
+	if !strings.Contains(notices, "converted without terminal/1/2/3/4/5/6/7/8 because it is nested deeper") || !strings.Contains(notices, filepath.Join("sessions", id)+" keeps it.") {
+		t.Fatal(notices)
+	}
+	if runtime.GOOS != "windows" && !strings.Contains(notices, "converted without terminal/link because it is not a file or folder") {
+		t.Fatal(notices)
+	}
+	if len(s.TakeConversionNotices()) != 0 {
+		t.Fatal("repeated conversion notice")
+	}
 	requireOK(t, s.Close())
 	for path, data := range content {
 		read, err := os.ReadFile(filepath.Join(source, path))

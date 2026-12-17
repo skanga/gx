@@ -4684,6 +4684,43 @@ except BaseException:
     os.waitpid(t.pid, 0)
     raise
 
+# A conversion warning belongs to the opened session and is safe on the wire.
+def check_conversion_notice(pick):
+    home = tmp / ("convert-picker" if pick else "convert-direct")
+    session_id = "legacy-notice"
+    folder = home / "sessions" / session_id
+    (folder/"terminal").mkdir(parents=True)
+    (folder/"session.json").write_text(json.dumps({
+        "schema_version":2, "id":session_id, "created_at_ms":1, "updated_at_ms":2,
+        "workspace_root":str(repo.resolve()), "conversation_language":"en",
+        "history_len":1, "context_history_start":0,
+        "history":[{"kind":"assistant","user":{"text":"Earlier request","images":[]},"assistant":"Earlier reply"}],
+    }))
+    link = folder/"terminal"/"bad\x1b[31m\x1b]999;owned\x07link"
+    link.symlink_to(folder/"session.json")
+    env = {"GX_HOME":str(home), "NO_COLOR":"1"}
+    t = Terminal(pick=pick, flags=() if pick else ("--resume",session_id),
+                 first_output=b"Resume [1/1]> " if pick else b"gx> ", extra_env=env)
+    try:
+        if pick:
+            assert b"converted without" not in t.output
+            t.send(b"")
+            t.expect(b"gx> ")
+        assert t.output.count(b"converted without")==1,t.output[-1500:]
+        assert br"converted without terminal/bad\x1b[31m\x1b]999;owned\x07link" in t.output,t.output[-1500:]
+        assert b"bad\x1b[31m" not in t.output and b"\x1b]999;owned" not in t.output
+        assert link.is_symlink()
+    finally:
+        t.close()
+    t = Terminal(flags=("--resume",session_id),extra_env=env)
+    try:
+        assert b"converted without" not in t.output
+    finally:
+        t.close()
+
+check_conversion_notice(False)
+check_conversion_notice(True)
+
 # Opening the instance list dismisses /resume even when we return to the same root.
 t = Terminal(extra_env={"GX_HOME":str(tmp/"resume-instance-menu")}, flags=("--instances=2",), first_output=b"gx 1/2")
 try:
