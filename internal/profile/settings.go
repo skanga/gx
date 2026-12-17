@@ -204,6 +204,7 @@ type SettingsLayer struct {
 	Ultrafast               *bool
 	Sound                   map[string]bool
 	EffortWarning           string
+	EffortReset             bool // Explicit null clears an inherited level.
 	Effort                  string
 	EnabledMCP, DisabledMCP []string
 	AllMCP                  bool
@@ -313,7 +314,8 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(layer.Effort) > 0 && string(layer.Effort) != "null" {
+		entry.EffortReset = string(layer.Effort) == "null"
+		if len(layer.Effort) > 0 && !entry.EffortReset {
 			var raw string
 			err := json.Unmarshal(layer.Effort, &raw)
 			if err == nil {

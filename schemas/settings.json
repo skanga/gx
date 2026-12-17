@@ -54,6 +54,7 @@
     "theme": { "type": "string", "description": "Syntax theme for terminal Markdown: light, dark, off, or a theme from the profile themes directory. GX_THEME overrides this setting." },
     "sound": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "attention_required": {"type": "boolean"},
         "turn_end": {"type": "boolean"},
@@ -62,6 +63,7 @@
     },
     "status_line": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "context": {"type": "boolean", "default": false},
         "session": {"type": "boolean", "default": false},
@@ -106,7 +108,8 @@
       "description": "Manage the gx resume rule in Rex."
     },
     "effort": {
-      "$ref": "#/$defs/effort"
+      "description": "Reasoning effort for new sessions. Set null to use automatic effort.",
+      "anyOf": [{"$ref": "#/$defs/effort"}, {"type": "null"}]
     },
     "context_limits": {
       "$ref": "#/$defs/context_limits"
@@ -186,11 +189,14 @@
         "status_line": {
           "type": "object",
           "description": "Legacy overrides for context and session visibility.",
-          "properties": {"context": {"type": "boolean"}, "session": {"type": "boolean"}}
+          "additionalProperties": false,
+          "properties": {
+            "context": {"type": "boolean"},
+            "session": {"type": "boolean"},
+            "workspace": {"type": "boolean", "description": "Stored legacy value. The footer uses the global workspace preference."}
+          }
         },
-        "effort": {
-          "$ref": "#/$defs/effort"
-        },
+        "effort": {"$ref": "#/properties/effort"},
         "context_limits": {
           "$ref": "#/$defs/context_limits"
         },

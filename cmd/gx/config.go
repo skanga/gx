@@ -837,8 +837,15 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 						entries = append(entries, entry)
 					}
 				}
-				if layer.Effort != "" && (key == "" || key == "effort") {
+				if (layer.EffortReset || layer.Effort != "") && (key == "" || key == "effort") {
 					entry.Key, entry.Value = "effort", layer.Effort
+					if layer.EffortReset {
+						if op == "get" && !global && !workspace {
+							entry = configEntry{Key: "effort", Value: "auto", Origin: "default"}
+						} else {
+							entry.Value = json.RawMessage("null")
+						}
+					}
 					entries = append(entries, entry)
 				}
 				if layer.Authorities != nil && (key == "" || key == "skill_symlink_authorities") {

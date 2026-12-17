@@ -177,7 +177,7 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 		if layer.EffortWarning != "" {
 			w.SettingsWarnings = append(w.SettingsWarnings, layer.EffortWarning)
 		}
-		if layer.Effort != "" {
+		if layer.EffortReset || layer.Effort != "" {
 			w.DefaultEffort = layer.Effort
 		}
 		if layer.Authorities != nil {

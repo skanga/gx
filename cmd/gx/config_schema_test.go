@@ -298,6 +298,26 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 		return result.Session
 	}
 	id := ask("high")
+	reset := fmt.Sprintf(`{"effort":"high","workspaces":{%q:{"effort":null}}}`, root)
+	if err := os.WriteFile(settingsPath, []byte(reset), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkStatus("auto")
+	checkStatus("high", "--effort", "high")
+	ask("default", "--no-save")
+	ask("high", "--resume", id)
+	if got := run(0, "config", "get", "effort", "--workspace"); got != "null\n" {
+		t.Fatal(got)
+	}
+	if got := run(0, "config", "get", "effort", "--global"); got != "high\n" {
+		t.Fatal(got)
+	}
+	if got := run(0, "config", "get", "effort", "--json"); !strings.Contains(got, `"value":"auto","origin":"default"`) {
+		t.Fatal(got)
+	}
+	if got := run(0, "config", "list", "--workspace", "--json"); !strings.Contains(got, `"key":"effort","value":null`) {
+		t.Fatal(got)
+	}
 	raw, err := json.Marshal(map[string]any{"effort": "high", "unrelated": "keep", "workspaces": map[string]any{root: map[string]string{"effort": "low"}}})
 	if err != nil {
 		t.Fatal(err)
