@@ -84,11 +84,11 @@
           {"description": "Run a single gx slash command such as /effort low.", "type": "string", "pattern": "^/", "minLength": 2, "maxLength": 1024},
           {
             "type": "object",
-            "description": "Switch provider, model, effort and fast mode together.",
+            "description": "Select a model, effort and fast mode on the active provider.",
             "required": ["provider", "model", "effort", "fast_mode"],
             "additionalProperties": false,
             "properties": {
-              "provider": {"enum": ["gateway", "codex", "google", "grok", "chat", "responses"]},
+              "provider": {"type": "string", "description": "Active provider name, case-insensitive.", "examples": ["gateway", "codex", "google", "grok", "chat", "responses"], "pattern": "^([gG][aA][tT][eE][wW][aA][yY]|[cC][oO][dD][eE][xX]|[gG][oO][oO][gG][lL][eE]|[gG][rR][oO][kK]|[cC][hH][aA][tT]|[rR][eE][sS][pP][oO][nN][sS][eE][sS])$"},
               "model": {"type": "string", "minLength": 1, "maxLength": 1024},
               "effort": {"$ref": "#/$defs/effort"},
               "fast_mode": {"type": "boolean"}

@@ -39,3 +39,31 @@ func TestShortcutReloadKeepsCompleteLastGoodMap(t *testing.T) {
 		t.Fatalf("corrected bindings %v, notice %q", b.Keys, got)
 	}
 }
+
+func TestShortcutProviderCase(t *testing.T) {
+	root := t.TempDir()
+	preset := map[string]any{"provider": "CoDeX", "model": "fixture", "effort": "high", "fast_mode": false}
+	if _, err := SetShortcut(root, "ctrl+2", preset); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := Shortcuts(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys["ctrl+2"].(map[string]any)["provider"] != "CoDeX" {
+		t.Fatal("saved provider spelling changed")
+	}
+	var b ShortcutBindings
+	if notice := b.Reload(root, true); notice != "" {
+		t.Fatal(notice)
+	}
+	if b.Keys["ctrl+2"].(map[string]any)["provider"] != "codex" {
+		t.Fatal("preset did not resolve the active protocol")
+	}
+	for _, bad := range []string{"custom", "groK", "codex "} {
+		preset["provider"] = bad
+		if ValidateShortcut(preset) == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

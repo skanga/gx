@@ -1274,6 +1274,13 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	if asJSON {
 		return json.NewEncoder(out).Encode(map[string]any{"kind": "config", "action": op, "key": key, "value": value, "changed": changed, "file": file})
 	}
+	if preset, ok := value.(map[string]any); shortcutKey && ok {
+		encoded, err := json.Marshal(preset)
+		if err != nil {
+			return err
+		}
+		value = string(encoded)
+	}
 	if value == nil && !changed {
 		_, err = fmt.Fprintf(out, "%s isn't set in %s.\n", key, file)
 	} else if value != nil && !changed {

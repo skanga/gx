@@ -257,6 +257,11 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 	if err := os.WriteFile(settings, original, 0600); err != nil {
 		t.Fatal(err)
 	}
+	const presetJSON = `{"effort":"high","fast_mode":false,"model":"fixture","provider":"CoDeX"}`
+	if got := run(0, "config", "set", "shortcuts.ctrl+2", presetJSON); !strings.Contains(got, "set to "+presetJSON+" in ") {
+		t.Fatal(got)
+	}
+	run(0, "config", "unset", "shortcuts.ctrl+2")
 	run(0, "config", "set", "shortcuts.Alt+Ctrl+K", "/model")
 	settingsPath := filepath.Join(home, "settings.json")
 	before, err := os.ReadFile(settingsPath)

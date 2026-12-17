@@ -137,7 +137,7 @@ func validateShortcut(value any) (field, reason string, err error) {
 			}
 		}
 		provider, _ := v["provider"].(string)
-		if !slices.Contains([]string{"chat", "responses", "gateway", "codex", "google", "grok"}, provider) {
+		if len(provider) != utf8.RuneCountInString(provider) || !slices.Contains([]string{"chat", "responses", "gateway", "codex", "google", "grok"}, strings.ToLower(provider)) {
 			return "provider", "", errors.New("invalid shortcut provider")
 		}
 		id, _ := v["model"].(string)
@@ -294,6 +294,12 @@ func (b *ShortcutBindings) Reload(root string, startup bool) string {
 		var keys map[string]any
 		keys, err = documentShortcuts(raw)
 		if err == nil {
+			// Preserve spelling in config output, but dispatch on protocol IDs.
+			for _, action := range keys {
+				if preset, ok := action.(map[string]any); ok {
+					preset["provider"] = strings.ToLower(preset["provider"].(string))
+				}
+			}
 			b.Keys = keys
 			return ""
 		}
