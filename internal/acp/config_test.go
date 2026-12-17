@@ -173,3 +173,48 @@ func TestSpeedRejectionWire(t *testing.T) {
 		t.Fatal("rejected speed was saved")
 	}
 }
+
+func TestProviderSelectionPreservesRouteOnFailure(t *testing.T) {
+	storage := t.TempDir()
+	t.Setenv("GX_HOME", storage)
+	t.Setenv("HOME", storage)
+	saved, err := session.Open(storage, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saved.Close()
+	current := &provider.Client{Protocol: "gateway", Model: "original"}
+	if err := saved.SetModel(current.SessionConnectionID(), current.Model); err != nil {
+		t.Fatal(err)
+	}
+	v := &active{a: &agent.Agent{Session: saved, Provider: current, Mode: "ask"}, catalog: []provider.CatalogModel{{ID: "original"}}}
+	var constructed []string
+	s := server{opts: Options{Storage: storage, ProviderNames: []string{"gateway", "codex", "grok", "Team"}, NewProvider: func(id string) *provider.Client {
+		constructed = append(constructed, id)
+		return &provider.Client{Protocol: id, AuthPath: storage + "/absent.json"}
+	}}}
+	for _, tc := range []struct {
+		name    string
+		code    int
+		message string
+	}{
+		{"Gateway", 0, ""},
+		{"a b", -32602, "Invalid provider"},
+		{"", -32602, "Invalid provider"},
+		{"team", -32602, "Unknown or changed configured provider"},
+		{"google", -32602, "Unknown or changed configured provider"},
+		{"CODEX", -32600, "gx needs a Codex subscription login for this model. Run gx login codex."},
+		{"Grok", -32600, "gx needs a Grok subscription login for this model. Run gx login grok."},
+	} {
+		issue := s.selectRoute(context.Background(), v, "provider", tc.name)
+		if tc.code == 0 && issue != nil || tc.code != 0 && (issue == nil || issue.Code != tc.code || issue.Message != tc.message) {
+			t.Fatalf("%q: %+v", tc.name, issue)
+		}
+		if v.a.Provider != current || current.Model != "original" || saved.SavedModel(current.SessionConnectionID()) != "original" || v.a.PermissionMode() != "ask" || len(v.catalog) != 1 || v.catalog[0].ID != "original" {
+			t.Fatalf("%q changed the active route", tc.name)
+		}
+	}
+	if strings.Join(constructed, ",") != "codex,grok" {
+		t.Fatal(constructed)
+	}
+}

@@ -263,8 +263,12 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 	selected := value
 	catalog := v.catalog
 	if key == "provider" {
-		if !slices.Contains(s.opts.ProviderNames, value) {
+		if !profile.ValidProviderName(value) {
 			return &rpcError{-32602, "Invalid provider"}
+		}
+		value = profile.CanonicalProvider(value)
+		if !slices.Contains(s.opts.ProviderNames, value) {
+			return &rpcError{-32602, "Unknown or changed configured provider"}
 		}
 		if value == client.Protocol {
 			return nil
@@ -275,6 +279,9 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 		return &rpcError{-32602, "Invalid session model"}
 	}
 	if err := target.CheckSelectionAuth(ctx); err != nil {
+		if help := target.MissingCredentialHelp(s.opts.Storage); help != "" {
+			return &rpcError{-32600, help}
+		}
 		return &rpcError{-32600, err.Error()}
 	}
 	if key == "provider" {
