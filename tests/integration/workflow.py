@@ -3775,6 +3775,70 @@ for protocol, crash, ask in [
     assert edited.stat().st_mtime_ns == edit_time and note.read_bytes() == original
     assert (repo / "count").read_text() == "invoked\n"
 
+# Port fx's tui-interrupt-recovery cases. Hold the stream open until the
+# replacement reply arrives so a client waiting for EOF cannot pass.
+repair_steps = steps
+for protocol in ("chat", "codex"):
+    repo = tmp / ("interrupt-" + protocol) / "repo"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    requests, reviews, steps = [], [], []
+    stream_interrupted = threading.Event()
+    t = Terminal(second_http=True)
+    try:
+        t.send(b"Stream until interrupted.")
+        t.expect(b"Streaming now")
+        started = time.monotonic()
+        t.send(b"Focus on the build failure instead.")
+        t.expect(b"Session continued.")
+        assert time.monotonic() - started < 10, "steering waited for stream timeout"
+        t.expect(b"gx> ")
+    finally:
+        stream_interrupted.set()
+        t.close()
+    assert len(requests) == 1 and requests[0]["tools"]
+    history = json.dumps(requests[0].get("messages") or requests[0]["input"])
+    assert "Streaming now" in history and "<user_steering>" in history, history
+    assert history.count("Focus on the build failure instead.") == 1
+    assert "<turn_aborted>" not in history and "The previous response ended before completion." not in history
+
+    # Submit in the same burst as cancellation, before the worker unwinds.
+    requests = []
+    stream_interrupted = threading.Event()
+    t = Terminal(second_http=True)
+    try:
+        t.send(b"Stream until interrupted.")
+        t.expect(b"Streaming now")
+        os.write(t.fd, b"\x03Explain the partial result.\r")
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+    finally:
+        stream_interrupted.set()
+        t.close()
+    assert len(requests) == 1
+    history = json.dumps(requests[0].get("messages") or requests[0]["input"])
+    assert "Streaming now" in history and history.count("Explain the partial result.") == 1, history
+
+    # Deliver both keys together while the foreground command is still live.
+    requests = []
+    steps = [("shell", {"command": "echo $$ > held.pid; exec sleep 60", "yield_time_ms": 30000})]
+    t = Terminal(flags=("-mode", "full-access"))
+    t.send(b"Run the held exit command.")
+    pid_file = repo / "held.pid"
+    t.wait_for(lambda: pid_file.exists() and pid_file.read_text().strip(), "held command pid")
+    held_pid = int(pid_file.read_text())
+    os.write(t.fd, b"\x03\x03")
+    t.close(finished=True, timeout=5)
+    try:
+        os.kill(held_pid, 0)
+    except ProcessLookupError:
+        pass
+    else:
+        raise AssertionError("double Ctrl-C left the foreground command running")
+    print(protocol, "stream steering and double Ctrl-C passed")
+steps = repair_steps
+requests, reviews = [], []
+
 # The recall store is workspace-scoped and independent of session transcripts.
 protocol = "chat"
 repo = tmp / "history" / "repo"
