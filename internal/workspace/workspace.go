@@ -46,6 +46,7 @@ type Workspace struct {
 	DirectoryLaunch       profile.DirectoryLaunch
 	SavedDirectories      []string
 	AdditionalDirectories []string
+	DirectoryRows         []profile.DirectoryRow // Last observed availability for read-only listings during a turn.
 	MCP                   *mcp.Runtime
 	LaunchDirectory       string
 	Routing               profile.GatewayRouting
@@ -1085,5 +1086,6 @@ func (w *Workspace) RefreshDirectories() ([]profile.DirectoryRow, error) {
 		}
 	}
 	w.AdditionalDirectories = active
+	w.DirectoryRows = rows
 	return rows, nil
 }

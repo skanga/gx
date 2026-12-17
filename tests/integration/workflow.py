@@ -3822,11 +3822,21 @@ for protocol in ("chat", "codex"):
     # Deliver both keys together while the foreground command is still live.
     requests = []
     steps = [("shell", {"command": "echo $$ > held.pid; exec sleep 60", "yield_time_ms": 30000})]
-    t = Terminal(flags=("-mode", "full-access"))
+    observed = repo.parent / "observed"
+    observed.mkdir()
+    t = Terminal(flags=("-mode", "full-access", "--add-dir", str(observed)))
     t.send(b"Run the held exit command.")
     pid_file = repo / "held.pid"
     t.wait_for(lambda: pid_file.exists() and pid_file.read_text().strip(), "held command pid")
     held_pid = int(pid_file.read_text())
+    # A busy listing must leave the running turn's directory snapshot alone.
+    observed.rmdir()
+    t.send(b"/workspace list")
+    t.expect(b"command_line=true available=true active=true")
+    t.send(b"/workspace clear")
+    t.expect(b"Workspace changes are unavailable until the active and queued work finishes.")
+    t.send(b"/workspace list")
+    t.expect(b"command_line=true available=true active=true")
     os.write(t.fd, b"\x03\x03")
     t.close(finished=True, timeout=5)
     try:

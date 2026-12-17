@@ -268,14 +268,29 @@ func TestLateSearchSuccessAfterInterrupt(t *testing.T) {
 	if term.progress.phase != "Searching needle" {
 		t.Fatal(term.progress.phase)
 	}
-	term.acknowledgeExplorationInterrupt()
+	term.acknowledgeToolInterrupt()
 	if !strings.Contains(out.String(), "What can gx do differently?") {
 		t.Fatal(out.String())
 	}
 	term.observeTool(call, "", "completed", "match", nil, true)
-	term.acknowledgeExplorationInterrupt()
+	term.acknowledgeToolInterrupt()
 	got := out.String()
 	if strings.Count(got, "What can gx do differently?") != 1 || !strings.Contains(got, "Searched needle") || strings.Contains(got, "Cancelled") {
+		t.Fatal(got)
+	}
+}
+
+func TestShellInterruptBeforeWorkerExit(t *testing.T) {
+	var out strings.Builder
+	term := &Terminal{raw: true, Out: &out, fd: ^uintptr(0)}
+	call := model.Call{Name: "shell", Arguments: `{"command":"sleep 60"}`}
+	term.observeTool(call, "", "started", "", nil, true)
+	term.acknowledgeToolInterrupt()
+	if !strings.Contains(out.String(), cancelledCommandNotice) {
+		t.Fatal(out.String())
+	}
+	term.observeTool(call, "", "cancelled", "context canceled", nil, true)
+	if got := out.String(); strings.Count(got, cancelledCommandNotice) != 1 || !strings.Contains(got, "Cancelled sleep") {
 		t.Fatal(got)
 	}
 }

@@ -1542,7 +1542,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		workspace.ReloadShellStartup()
 		t.print("The next command reloads your shell startup files. Remembered command approvals were reset.\n")
 	case "/workspace":
-		t.workspaceCommand(strings.TrimSpace(strings.TrimPrefix(line, "/workspace")))
+		t.workspaceCommand(strings.TrimSpace(strings.TrimPrefix(line, "/workspace")), false)
 	case "/hook", "/hooks":
 		var output strings.Builder
 		args, err := commandArgs(line)
@@ -2295,7 +2295,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if cancelTurn != nil {
 			if turnCtx.Err() == nil {
 				t.playSound("press")
-				t.acknowledgeExplorationInterrupt()
+				t.acknowledgeToolInterrupt()
 			}
 			cancelTurn(agent.ErrUserInterrupt)
 		} else if cancel != nil {
@@ -5693,6 +5693,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			spans := input.skillSpans(line)
 			fieldsForSwitch := strings.Fields(line)
+			if waiting == nil && localCommand && len(fieldsForSwitch) > 0 && fieldsForSwitch[0] == "/workspace" &&
+				(done != nil || t.Agent.Session.HasPendingTurn() || t.Agent.Session.HasPendingForegroundWork()) {
+				t.hide()
+				t.workspaceCommand(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "/workspace")), true)
+				input.clear()
+				t.draw(prefix, &input)
+				continue
+			}
 			freshSession := workingTurn && len(fieldsForSwitch) == 1 &&
 				(fieldsForSwitch[0] == "/new" || fieldsForSwitch[0] == "/clear" || fieldsForSwitch[0] == "/reset")
 			switchWhileDelegating := workingTurn && len(fieldsForSwitch) > 0 &&
@@ -6256,7 +6264,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 }
 
-func (t *Terminal) workspaceCommand(args string) {
+func (t *Terminal) workspaceCommand(args string, busy bool) {
 	w := t.Agent.Workspace
 	fields := strings.Fields(args)
 	action := "list"
@@ -6280,10 +6288,19 @@ func (t *Terminal) workspaceCommand(args string) {
 		t.print("usage: /workspace [list|add PATH|remove PATH|clear]\n")
 		return
 	}
-	before, err := w.RefreshDirectories()
-	if err != nil {
-		t.print(err.Error() + "\n")
-		return
+	before := w.DirectoryRows
+	if busy {
+		if action != "list" {
+			t.print("Workspace changes are unavailable until the active and queued work finishes.\n")
+			return
+		}
+	} else {
+		var err error
+		before, err = w.RefreshDirectories()
+		if err != nil {
+			t.print(err.Error() + "\n")
+			return
+		}
 	}
 	rows := before
 	var out strings.Builder

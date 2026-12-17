@@ -30,16 +30,17 @@ func (c turnClock) elapsed(now time.Time) time.Duration {
 }
 
 type turnStatus struct {
-	exploring     bool
-	clock         turnClock
-	compacting    time.Time
-	summary       compactionProgress
-	stopping      bool
-	openPrompts   int
-	phase         string
-	preview       string
-	input, output uint64
-	painted       string
+	shellInterruptShown bool
+	interruptNotice     string
+	clock               turnClock
+	compacting          time.Time
+	summary             compactionProgress
+	stopping            bool
+	openPrompts         int
+	phase               string
+	preview             string
+	input, output       uint64
+	painted             string
 }
 
 func (t *Terminal) startTurnClock() {

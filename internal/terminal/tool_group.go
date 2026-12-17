@@ -31,6 +31,7 @@ type toolGroup struct {
 	mcpRows                  map[string]mcpToolRow
 	previewingRow            bool
 	cancellationNotices      []string
+	shellInterruptShown      bool
 	palette                  syntax.Palette
 	exploration              map[string]*explorationRow
 	webRows                  map[int]bool
@@ -620,12 +621,13 @@ func (t *Terminal) previewRow(index int, text string) {
 
 // A local search may finish successfully after the interrupt. Acknowledge
 // input immediately without assigning a result to the pending call.
-func (t *Terminal) acknowledgeExplorationInterrupt() {
+func (t *Terminal) acknowledgeToolInterrupt() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.progress.exploring {
-		t.progress.exploring = false
-		t.printWithLayoutLocked("What can gx do differently?\n", nil)
+	if notice := t.progress.interruptNotice; notice != "" {
+		t.progress.interruptNotice = ""
+		t.printWithLayoutLocked(notice+"\n", nil)
+		t.progress.shellInterruptShown = notice == cancelledCommandNotice
 	}
 }
 
@@ -633,9 +635,17 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if live && t.raw {
-		switch c.Name {
-		case "read_file", "grep_files", "glob_files":
-			t.progress.exploring = status == "started"
+		t.progress.interruptNotice = ""
+		if status == "started" {
+			t.progress.shellInterruptShown = false
+			switch c.Name {
+			case "read_file", "grep_files", "glob_files":
+				t.progress.interruptNotice = "What can gx do differently?"
+			case "shell":
+				if shellRunForDisplay(c.Arguments).Action == "run" {
+					t.progress.interruptNotice = cancelledCommandNotice
+				}
+			}
 		}
 	}
 	if t.group.previewingRow {
@@ -728,6 +738,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		t.group.count("search").n++
 		t.group.explore(handle, "Searched web results for", query, query, "")
 	} else {
+		t.group.shellInterruptShown = live && t.progress.shellInterruptShown
 		t.group.add(c, target, status, result, edit)
 	}
 	if live && t.raw && !t.collapseTools && !t.viewerOpen {

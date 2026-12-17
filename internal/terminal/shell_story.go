@@ -172,7 +172,9 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 	switch {
 	case cancelledShellRun(run, status, result, outcome.State):
 		row = "Cancelled " + name + cancelledOutputDetail(statusLine(outcome.Output, 150), outcome.FullOutput, outcome.ReplayError)
-		g.cancellationNotices = append(g.cancellationNotices, cancelledCommandNotice)
+		if !g.shellInterruptShown {
+			g.cancellationNotices = append(g.cancellationNotices, cancelledCommandNotice)
+		}
 	case status == "interrupted":
 		row = "Failed " + name + " · " + g.palette.Paint("tool_stderr", statusLine(result, 150))
 	case failed:
