@@ -79,3 +79,49 @@ func TestEditorRecoveryUpdates(t *testing.T) {
 		t.Fatalf("unexpected recovery updates: %s", raw)
 	}
 }
+
+// Cancel on the first retry notification, before the provider can retry.
+type cancelOnWait struct {
+	bytes.Buffer
+	active *active
+}
+
+func (w *cancelOnWait) Write(p []byte) (int, error) {
+	n, err := w.Buffer.Write(p)
+	if bytes.Contains(p, []byte(`"state":"waiting"`)) {
+		w.active.cancel(agent.ErrEditorPromptCancelled)
+	}
+	return n, err
+}
+
+func TestCancelClearsRecoveryBeforeReply(t *testing.T) {
+	w, err := workspace.Open(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := session.Open(t.TempDir(), w.Root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saved.Close()
+	v := &active{a: &agent.Agent{Session: saved, Provider: new(retryingEditorProvider), Workspace: w, Mode: "ask"}}
+	wire := &cancelOnWait{active: v}
+	s := server{initialized: true, active: v, out: json.NewEncoder(wire)}
+	params, _ := json.Marshal(object{"sessionId": saved.ID(), "prompt": []object{{"type": "text", "text": "fix tests"}}})
+	if _, issue := s.dispatch(context.Background(), packet{ID: json.RawMessage("1"), Method: "session/prompt", Params: params}); issue != nil {
+		t.Fatal(issue)
+	}
+	s.workers.Wait()
+	raw := wire.String()
+	rest := wire.Bytes()
+	for _, part := range []string{`"state":"waiting"`, `"modelResponseRecovery":null`, `"title":"fix tests"`, `"stopReason":"cancelled"`} {
+		_, tail, found := bytes.Cut(rest, []byte(part))
+		if !found {
+			t.Fatalf("missing or out of order %s in %s", part, raw)
+		}
+		rest = tail
+	}
+	if v.recoveryVisible {
+		t.Fatal("retry status survived cancellation")
+	}
+}

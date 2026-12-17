@@ -1,10 +1,24 @@
 package acp
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
+
+var fallbackMessageID atomic.Uint64
+
+func newMessageID() string {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return fmt.Sprintf("%032x", fallbackMessageID.Add(1))
+	}
+	return hex.EncodeToString(id[:])
+}
 
 // Fallback notices share the assistant text stream. Track trailing line
 // breaks across deltas so a notice occupies its own paragraph.
@@ -13,6 +27,14 @@ type editorText struct {
 	update      func(object)
 	breaks      int
 	afterNotice bool
+	messageID   string
+	noticeID    bool
+}
+
+func (t *editorText) finish() {
+	t.mu.Lock()
+	t.messageID = ""
+	t.mu.Unlock()
 }
 
 func (t *editorText) chunk(text string, notice bool) {
@@ -40,7 +62,10 @@ func (t *editorText) chunk(text string, notice bool) {
 		t.breaks = min(2, trailing)
 		t.afterNotice = notice
 	}
-	t.update(object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": text}})
+	if t.messageID == "" || t.noticeID != notice {
+		t.messageID, t.noticeID = newMessageID(), notice
+	}
+	t.update(object{"sessionUpdate": "agent_message_chunk", "messageId": t.messageID, "content": object{"type": "text", "text": text}})
 }
 
 // Convert OSC-8 links to Markdown and remove terminal escape sequences.

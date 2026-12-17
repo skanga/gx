@@ -298,6 +298,9 @@ func TestEditorSession(t *testing.T) {
 		t.Fatal(changed)
 	}
 	write(object{"method": "session/cancel", "params": object{"sessionId": id}})
+	if u := read()["params"].(object)["update"].(object); u["sessionUpdate"] != "session_info_update" || u["title"] != "inspect" || strings.Contains(u["updatedAt"].(string), ".") {
+		t.Fatal(u)
+	}
 	if m := read(); m["result"].(map[string]any)["stopReason"] != "cancelled" {
 		t.Fatal(m)
 	}

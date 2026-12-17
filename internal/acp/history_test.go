@@ -250,3 +250,24 @@ func TestReadFirstCommandsOutputAfterSecondCommandAndReload(t *testing.T) {
 		t.Fatalf("missing %s in %s", encoded, wire.Bytes())
 	}
 }
+
+func TestEditorMessageBoundaries(t *testing.T) {
+	var ids []string
+	output := editorText{breaks: 2, update: func(event object) { ids = append(ids, event["messageId"].(string)) }}
+	output.chunk("hello", false)
+	output.chunk(" there", false)
+	output.chunk("notice", true)
+	output.chunk("answer", false)
+	output.finish()
+	output.chunk("next", false)
+	if len(ids) != 5 || ids[0] != ids[1] {
+		t.Fatal(ids)
+	}
+	seen := map[string]bool{}
+	for _, id := range ids[1:] {
+		if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" || seen[id] {
+			t.Fatal(ids)
+		}
+		seen[id] = true
+	}
+}

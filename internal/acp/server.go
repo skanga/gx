@@ -1213,7 +1213,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				issue = &rpcError{-32603, journalErr.Error()}
 			}
 		}
-		if s.embeddedClient || (issue == nil && reason != "cancelled") {
+		explicitCancel := errors.Is(context.Cause(turn), agent.ErrEditorPromptCancelled)
+		if explicitCancel && v.recoveryVisible {
+			v.a.RetryStatus(model.RetryStatus{})
+		}
+		if s.embeddedClient || (issue == nil && (reason != "cancelled" || explicitCancel)) {
 			s.sessionInfo(v.a.Session)
 		}
 		if window, ok := v.a.Provider.(interface{ ContextWindow() uint32 }); ok && contextUsed > 0 && window.ContextWindow() > 0 {
@@ -1310,6 +1314,7 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	a.Print = func(string) {}
 	output := &editorText{update: update, breaks: 2}
 	a.AssistantText = func(text string) { output.chunk(text, false) }
+	a.AssistantTextDone = output.finish
 	publishNotice := func(text string) {
 		if s.notices {
 			text = plainEditorText(text)

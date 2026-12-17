@@ -132,7 +132,7 @@ func (q *editorSteering) place(s *server, v *active, partial string) (bool, erro
 	for i, msg := range batch {
 		inputs[i] = model.Message{Content: msg.text, ClientTurnID: msg.inputID}
 	}
-	first, err := v.a.Session.PlaceSteering(inputs, partial)
+	_, err := v.a.Session.PlaceSteering(inputs, partial)
 	if err != nil {
 		q.mu.Unlock()
 		return false, err
@@ -146,8 +146,8 @@ func (q *editorSteering) place(s *server, v *active, partial string) (bool, erro
 	}
 	q.mu.Unlock()
 	id := v.a.Session.ID()
-	for i, msg := range batch {
-		err := s.update(id, object{"sessionUpdate": "user_message_chunk", "messageId": fmt.Sprintf("%s-%d-user_message_chunk", id, first+i), "content": object{"type": "text", "text": msg.text}, "_meta": steeringMetadata(msg.id, msg.inputID)})
+	for _, msg := range batch {
+		err := s.update(id, object{"sessionUpdate": "user_message_chunk", "messageId": newMessageID(), "content": object{"type": "text", "text": msg.text}, "_meta": steeringMetadata(msg.id, msg.inputID)})
 		if err != nil {
 			return true, err
 		}

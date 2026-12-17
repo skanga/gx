@@ -2,7 +2,6 @@ package acp
 
 import (
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"time"
 
@@ -55,12 +54,16 @@ func (s *server) list(params json.RawMessage) (any, *rpcError) {
 }
 
 func (s *server) update(id string, data object) error {
+	// Standalone notices are separate messages from the assistant reply.
+	if data["sessionUpdate"] == "agent_message_chunk" && data["messageId"] == nil {
+		data["messageId"] = newMessageID()
+	}
 	return s.send(object{"method": "session/update", "params": object{"sessionId": id, "update": data}})
 }
 
 func (s *server) sessionInfo(saved *session.Session) error {
 	title, updated := saved.DisplayMetadata()
-	update := object{"sessionUpdate": "session_info_update", "title": title, "updatedAt": updated.UTC().Format(time.RFC3339Nano)}
+	update := object{"sessionUpdate": "session_info_update", "title": title, "updatedAt": updated.UTC().Format(time.RFC3339)}
 	if s.embeddedClient {
 		id, pending, last := saved.ClientTurns()
 		details := object{"resumable": pending, "turnId": id, "lastTurnId": last, "nextFollowUp": saved.NextFollowUp().ID}
@@ -127,9 +130,12 @@ func (s *server) replay(saved *session.Session) error {
 		return update(status, result)
 	}
 	for i, m := range messages {
-		messageID := fmt.Sprintf("%s-%d", id, i)
+		var messageID, messageKind string
 		chunk := func(kind string, content object) error {
-			update := object{"sessionUpdate": kind, "messageId": messageID + "-" + kind, "content": content}
+			if messageKind != kind {
+				messageKind, messageID = kind, newMessageID()
+			}
+			update := object{"sessionUpdate": kind, "messageId": messageID, "content": content}
 			if kind == "user_message_chunk" && m.Role == "steering" && !m.ChildMail {
 				update["_meta"] = steeringMetadata(nil, m.ClientTurnID)
 			}
