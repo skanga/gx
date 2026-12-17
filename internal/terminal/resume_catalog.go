@@ -68,6 +68,7 @@ func (l *resumeCatalogLoader) receive(p *sessionPicker, page resumeCatalogPage) 
 		return false
 	}
 	if page.err != nil {
+		p.selected = min(p.selected, max(0, len(p.items)-1))
 		p.resumeLoadError = page.err
 		return true
 	}
@@ -104,6 +105,7 @@ func (p *sessionPicker) replaceResumeRows(rows []session.Summary) {
 		selected = p.items[p.selected].id
 	}
 	count := len(p.items)
+	waitingForMore := count > 0 && p.selected == count
 	p.localRows = p.localRows[:0]
 	p.globalRows = p.globalRows[:0]
 	for i := range rows {
@@ -124,9 +126,12 @@ func (p *sessionPicker) replaceResumeRows(rows []session.Summary) {
 	index := slices.IndexFunc(p.resumeMatches, func(item pickerItem) bool { return item.id == selected })
 	count = min(len(p.resumeMatches), max(count, len(p.items), index+1))
 	p.items = p.resumeMatches[:count]
+	if waitingForMore && p.selected >= len(p.items) && p.hasMoreSessions() {
+		p.loadResumePage()
+	}
 	if index >= 0 {
 		p.selected = index
 	} else {
-		p.selected = max(0, min(p.selected, count-1))
+		p.selected = max(0, min(p.selected, len(p.items)-1))
 	}
 }

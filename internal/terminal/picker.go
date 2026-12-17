@@ -123,6 +123,17 @@ func (p *sessionPicker) hasMoreSessions() bool {
 	return len(p.resumeMatches) > len(p.items)
 }
 
+// Local pages can expand immediately. Once those are exhausted, the
+// catalog worker may still be merging older sessions into the list.
+func (p *sessionPicker) loadingMoreSessions() bool {
+	return len(p.items) > 0 && !p.hasMoreSessions() && p.resumeLoaded.IsZero() &&
+		p.resumeLoader != nil && p.resumeLoader.result != nil
+}
+
+func (p *sessionPicker) onLoadingRow() bool {
+	return p.selected == len(p.items) && p.loadingMoreSessions()
+}
+
 func (p *sessionPicker) loadResumePage() {
 	count := min(len(p.items)+max(10, p.resumePageSize), len(p.resumeMatches))
 	p.items = p.resumeMatches[:count]
@@ -236,6 +247,9 @@ func (p *sessionPicker) prefix() string {
 	if p.label == "Resume" && len(p.items) == 0 && p.resumeLoaded.IsZero() && p.resumeLoader != nil && p.resumeLoader.result != nil {
 		return "Resume> "
 	}
+	if p.onLoadingRow() {
+		return "Resume> "
+	}
 	index := 0
 	if len(p.items) > 0 {
 		index = p.selected + 1
@@ -266,7 +280,9 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 		} else if p.loading {
 			text = "Loading models…"
 		}
-		if len(p.items) > 0 {
+		if p.onLoadingRow() {
+			text = "↓ Loading more…"
+		} else if len(p.items) > 0 {
 			text = p.items[p.selected].text
 			if p.label == "Fork" {
 				width := t.display.width
@@ -391,6 +407,8 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 			step := verticalDelta(ev.key, ev.pageRows)
 			if p.label == "Model" {
 				p.selected = wrapSelection(p.selected, step, len(p.items))
+			} else if p.loadingMoreSessions() {
+				p.selected = max(0, min(len(p.items), p.selected+step))
 			} else if step > 0 && p.hasMoreSessions() && p.selected+step >= len(p.items)-1 {
 				p.selected = min(len(p.items), p.selected+step)
 				p.loadResumePage()
@@ -423,6 +441,9 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 		if ev.key != '\n' && ev.key != '\r' {
 			return false, nil
 		}
+	}
+	if p.onLoadingRow() {
+		return false, nil
 	}
 	if p.loading || len(p.all) == 0 && !p.retryCatalogAt.IsZero() {
 		return false, nil

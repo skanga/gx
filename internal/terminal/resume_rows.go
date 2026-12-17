@@ -103,13 +103,25 @@ func (p *sessionPicker) resumeRows(width, height int, palette syntax.Palette, no
 		rows = append(rows, indent+palette.Paint("tool_stderr", resumeCell(p.resumeFailure, width-len(indent))))
 	}
 	available := height - len(rows)
-	showMore := p.hasMoreSessions() && available > 1
+	more, style := "↓ Load more", "dim"
+	if p.loadingMoreSessions() {
+		more = "↓ Loading more…"
+	}
+	focus := p.selected
+	if p.onLoadingRow() {
+		style = "selected_completion"
+		focus--
+		if available == 1 {
+			return append(rows, indent+palette.Paint(style, resumeCell(more, width-len(indent))))
+		}
+	}
+	showMore := (p.hasMoreSessions() || p.loadingMoreSessions()) && available > 1
 	if showMore {
 		available--
 	}
 	capacity := min(len(p.items), available)
-	p.resumeFirst = min(p.resumeFirst, p.selected, len(p.items)-capacity)
-	p.resumeFirst = max(p.resumeFirst, p.selected-capacity+1)
+	p.resumeFirst = min(p.resumeFirst, focus, len(p.items)-capacity)
+	p.resumeFirst = max(p.resumeFirst, focus-capacity+1)
 	// Measure all loaded matches so the metadata stays aligned as the window scrolls.
 	visible := make([]resumeFields, 0, capacity)
 	var titleWidth, workspaceWidth, ageWidth, turnsWidth int
@@ -155,7 +167,7 @@ func (p *sessionPicker) resumeRows(width, height int, palette syntax.Palette, no
 		rows = append(rows, indent+palette.Paint(style, row))
 	}
 	if showMore {
-		rows = append(rows, indent+palette.Paint("dim", resumeCell("↓ Load more", width-len(indent))))
+		rows = append(rows, indent+palette.Paint(style, resumeCell(more, width-len(indent))))
 	}
 	return rows
 }
