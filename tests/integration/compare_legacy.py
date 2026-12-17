@@ -85,7 +85,20 @@ def check_journals(workspace, gx_binary, fx, reference):
             continue
         logs = [root / "sessions" / "v2" / key / "log.jsonl"
                 for root in (workspace / ".fx", profile)]
-        damaged = logs[0].read_bytes() + b"invalid record\n"
+        original = logs[0].read_bytes()
+        # The v1 converter writes preferences after the transcript. A torn
+        # first prefs record leaves no complete settings for inspection.
+        lines = original.splitlines(keepends=True)
+        index = next(i for i, line in enumerate(lines) if json.loads(line).get("key") == "prefs")
+        partial = b"".join(lines[:index]) + lines[index][:-1]
+        for log in logs:
+            log.write_bytes(partial)
+        for reader in (fx, gx):
+            status, problem = reader("session", key)
+            if status != 1 or problem.get("code") != "InvalidSessionFormat":
+                raise AssertionError(f"accepted incomplete preferences for {key}")
+
+        damaged = original + b"invalid record\n"
         for log in logs:
             log.write_bytes(damaged)
         for reader in (fx, gx):

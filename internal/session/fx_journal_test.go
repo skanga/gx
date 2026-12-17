@@ -42,6 +42,11 @@ func TestFXCatalogJournalAndInterruptedDetail(t *testing.T) {
 		frame(`{"v":1,"seq":4,"ts":4,"kind":"item","turn":1,"type":"user","data":{"text":"hello","images":[]}`) +
 		frame(`{"v":1,"seq":5,"ts":5,"kind":"turn_interrupted","turn":1,"reason":"cancel"`)
 	write(log, journal+"partial")
+	if _, err := inspectFXJournal(dir, id, 0); !errors.Is(err, ErrInvalidSessionFormat) {
+		t.Fatalf("missing preferences: %v", err)
+	}
+	journal += frame(`{"v":1,"seq":6,"ts":6,"kind":"set","key":"prefs","value":{"model":"fixture","effort":"auto","fast_mode":false}`)
+	write(log, journal+"partial")
 	entries, err := fxCatalog(base)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("missing index: %v %v", entries, err)

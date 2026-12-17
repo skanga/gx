@@ -44,6 +44,7 @@ func TestFXContinuationHistory(t *testing.T) {
 			appendRecord := func(body string) { records = append(records, body) }
 			ws, _ := json.Marshal(repo)
 			appendRecord(fmt.Sprintf(`"kind":"session_created","id":%q,"workspace":%s,"role":"root","host":"app"`, id, ws))
+			appendRecord(`"kind":"set","key":"prefs","value":{"model":"fixture","effort":"auto","fast_mode":false}`)
 			turn := 0
 			start := func() { turn++; appendRecord(fmt.Sprintf(`"kind":"turn_started","turn":%d`, turn)) }
 			item := func(kind, data string) {

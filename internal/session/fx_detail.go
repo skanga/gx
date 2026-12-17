@@ -179,6 +179,7 @@ func projectFXTurns(dir, id string, observe func(fxRecord) error, apply func(fxR
 
 func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, apply func(fxRecord, string, json.RawMessage) error) (Summary, bool, error) {
 	dir := v.dir
+	var preferences json.RawMessage
 	var crashes uint8
 	var open uint64
 	var hasUser, hasItem, closing, yielded, cleanRecord bool
@@ -208,6 +209,16 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 			}
 		}
 		switch r.Kind {
+		case "set":
+			if r.Key == "prefs" {
+				preferences = r.Value
+			}
+		case "snapshot":
+			var saved struct{ Prefs json.RawMessage }
+			if json.Unmarshal(r.State, &saved) != nil {
+				return ErrInvalidSessionFormat
+			}
+			preferences = saved.Prefs
 		case "turn_started":
 			if open != 0 || r.Turn == 0 {
 				return ErrInvalidSessionFormat
@@ -333,6 +344,11 @@ func (v fxJournalView) projectTurns(id string, observe func(fxRecord) error, app
 		}
 		return nil
 	})
+	// Full inspection needs the latest preferences. A fork or recovery
+	// can end at a verified turn before the converter wrote them.
+	if err == nil && observe == nil && !v.bounded {
+		_, err = restoreFXPreferences(&snapshot{}, preferences, !root)
+	}
 	summary.Turns -= empty
 	if err == nil && open != 0 {
 		if end != "" {

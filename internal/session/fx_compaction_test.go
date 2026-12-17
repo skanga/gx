@@ -29,6 +29,7 @@ func TestFXCompactedResume(t *testing.T) {
 		return digest
 	}
 	record(fmt.Sprintf(`"kind":"session_created","role":"root","host":"app","workspace":%q,"id":%q`, repo, id))
+	record(`"kind":"set","key":"prefs","value":{"model":"fixture","effort":"auto","fast_mode":false}`)
 	var movedHandle, movedDigest string
 	for i := 1; i <= 3; i++ {
 		record(fmt.Sprintf(`"kind":"turn_started","turn":%d`, i))
