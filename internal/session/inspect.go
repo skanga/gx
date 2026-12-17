@@ -102,9 +102,10 @@ type TurnExecution struct {
 	Steps             []InspectStep      `json:"tool_steps"`
 }
 
+// IsEmpty reports whether there is execution evidence for session inspection.
 // fx keeps model calls in the journal and full transcript only. Context
 // notes count as execution evidence even though their text stays private.
-func (e *TurnExecution) empty() bool {
+func (e *TurnExecution) IsEmpty() bool {
 	return !e.hasContextNotes && len(e.Steps) == 0 && len(e.Steering) == 0 && len(e.WorkspaceCaptures) == 0 && len(e.Files) == 0
 }
 
@@ -145,7 +146,7 @@ func (t InspectTurn) MarshalJSON() ([]byte, error) {
 		tools.Call = &call
 		t.InterruptedTools = &tools
 	}
-	if t.Kind == "interrupted" && t.Execution != nil && t.Execution.empty() {
+	if t.Kind == "interrupted" && t.Execution != nil && t.Execution.IsEmpty() {
 		t.Execution = nil
 	}
 	type plain InspectTurn
@@ -221,7 +222,7 @@ func (t *InspectTurn) interrupt(operations map[string]Operation) {
 	if !explicit {
 		t.InterruptedTools = &InterruptedTools{Completed: []string{}}
 	}
-	if t.Execution.empty() && len(t.Execution.ModelCalls) == 0 {
+	if t.Execution.IsEmpty() && len(t.Execution.ModelCalls) == 0 {
 		t.Execution = nil
 		return
 	}

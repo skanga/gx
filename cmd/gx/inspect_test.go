@@ -668,3 +668,44 @@ func TestInspectLegacyTextSession(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestInspectInterruptedSessionText(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s, err := session.Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, update := range []string{"", "private runtime update"} {
+		if err := s.BeginTurn(model.Message{Role: "user", Content: "fix tests", RuntimeUpdate: update}, "", false); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordModelCall(model.CallRecord{Purpose: "turn", Outcome: "failed", Failure: "offline"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.MarkInterrupted(""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out strings.Builder
+	if err := inspectSession(root, repo, sessionTarget{id: s.ID(), tail: 2}, &out); err != nil {
+		t.Fatal(err)
+	}
+	const want = `
+[turn 1]
+[user]
+fix tests
+[interrupted]
+tool: (none)
+
+[turn 2]
+[user]
+fix tests
+[execution]
+[interrupted]
+tool: (none)
+`
+	if !strings.HasSuffix(out.String(), want) {
+		t.Fatal(out.String())
+	}
+}

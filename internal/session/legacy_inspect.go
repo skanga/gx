@@ -827,7 +827,7 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			if interrupted.Files != nil {
 				turn.Execution.Files = interrupted.Files
 			}
-			if turn.Execution.empty() {
+			if turn.Execution.IsEmpty() {
 				turn.Execution = nil
 			}
 			result.History = append(result.History, *turn)

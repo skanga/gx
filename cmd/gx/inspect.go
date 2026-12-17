@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"gx/internal/filelock"
-	"gx/internal/model"
 	"gx/internal/session"
 )
 
@@ -251,43 +250,20 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 		for _, im := range t.User.Images {
 			fmt.Fprintf(&b, " - %s (%s)\n", transcriptLabel(im.Path), transcriptLabel(im.MediaType))
 		}
-		var steps []session.InspectStep
-		if t.Execution != nil {
-			steps = t.Execution.Steps
-		}
-		if len(steps) > 0 {
+		if e := t.Execution; e != nil && !e.IsEmpty() {
 			b.WriteString("[execution]\n")
-		}
-		var records []model.CallRecord
-		if t.Execution != nil {
-			records = t.Execution.ModelCalls
-		}
-		for boundary := 0; boundary <= len(steps); boundary++ {
-			for len(records) > 0 && records[0].AfterSteps <= boundary {
-				r := records[0]
-				fmt.Fprintf(&b, "model_call: %s %s %s %s (%d ms)", transcriptLabel(r.Purpose), transcriptLabel(r.Provider), transcriptLabel(r.Model), transcriptLabel(r.Outcome), r.ElapsedMS)
-				if r.Failure != "" {
-					fmt.Fprintf(&b, " %s", transcriptLabel(r.Failure))
+			for _, step := range e.Steps {
+				if step.Assistant != nil {
+					fmt.Fprintf(&b, "assistant:\n%s\n", transcriptText(*step.Assistant))
 				}
-				b.WriteByte('\n')
-				records = records[1:]
+				for _, c := range step.Calls {
+					fmt.Fprintf(&b, "tool_call: %s %s\narguments:\n%s\n", transcriptLabel(c.ID), transcriptLabel(c.Name), transcriptText(c.Arguments))
+				}
+				for _, r := range step.Results {
+					fmt.Fprintf(&b, "tool_result: %s %s %s\noutput:\n%s\n", transcriptLabel(r.ID), transcriptLabel(r.Name), transcriptLabel(r.Status), transcriptText(r.Output))
+				}
 			}
-			if boundary == len(steps) {
-				break
-			}
-			step := steps[boundary]
-			if step.Assistant != nil && *step.Assistant != "" {
-				fmt.Fprintf(&b, "assistant:\n%s\n", transcriptText(*step.Assistant))
-			}
-			for _, c := range step.Calls {
-				fmt.Fprintf(&b, "tool_call: %s %s\narguments:\n%s\n", transcriptLabel(c.ID), transcriptLabel(c.Name), transcriptText(c.Arguments))
-			}
-			for _, r := range step.Results {
-				fmt.Fprintf(&b, "tool_result: %s %s %s\noutput:\n%s\n", transcriptLabel(r.ID), transcriptLabel(r.Name), transcriptLabel(r.Status), transcriptText(r.Output))
-			}
-		}
-		if t.Execution != nil {
-			for _, file := range t.Execution.Files {
+			for _, file := range e.Files {
 				fmt.Fprintf(&b, "file: %s %s %s\n", transcriptLabel(file.Action), transcriptLabel(file.Status), transcriptLabel(file.Path))
 			}
 		}
