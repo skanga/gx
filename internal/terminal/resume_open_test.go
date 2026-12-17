@@ -1,0 +1,93 @@
+package terminal
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"gx/internal/model"
+	"gx/internal/session"
+	"gx/internal/syntax"
+	"gx/internal/testutil"
+)
+
+func TestResumeOpenWhileFiltering(t *testing.T) {
+	var op resumeOpen
+	defer op.stop()
+	p := sessionPicker{label: "Resume"}
+	rows := []session.Summary{{ID: "one"}, {ID: "two"}}
+	rows[0].Title = "First"
+	rows[1].Title = "Second"
+	p.replaceResumeRows(rows)
+	release := make(chan struct{})
+	defer close(release)
+	op.start(&p, "one", func() (*session.Session, error) { <-release; return nil, nil })
+	first := op.result
+	op.start(&p, "two", func() (*session.Session, error) { return nil, nil })
+	if first != op.result {
+		t.Fatal("duplicate open")
+	}
+	render := func() []string { return p.resumeRows(80, 4, syntax.Palette{}, time.Now()) }
+	lit := render()
+	if len(lit) != 2 || !strings.Contains(lit[0], "• Opening…") || strings.Contains(lit[1], "Opening") {
+		t.Fatal(lit)
+	}
+	p.input(inputEvent{pasted: true, line: "Second"})
+	if got := render(); len(got) != 1 || strings.Contains(got[0], "Opening") {
+		t.Fatal(got)
+	}
+	p.filter("")
+	p.openingLit = false
+	dark := render()
+	if strings.Replace(lit[0], "•", " ", 1) != dark[0] {
+		t.Fatal(lit, dark)
+	}
+	op.stop()
+	if op.tick != nil || op.result != nil || strings.Contains(render()[0], "Opening") {
+		t.Fatal("opening survived cancellation")
+	}
+}
+
+func TestResumeAbandonedOpenReleasesLock(t *testing.T) {
+	storage, repo := t.TempDir(), testutil.Workspace(t)
+	s, err := session.Open(storage, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(model.Message{Role: "user", Content: "saved"}); err != nil {
+		t.Fatal(err)
+	}
+	id := s.ID()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var op resumeOpen
+	defer op.stop()
+	p := sessionPicker{label: "Resume"}
+	held := make(chan error, 1)
+	release := make(chan struct{})
+	op.start(&p, id, func() (*session.Session, error) {
+		next, err := session.OpenID(storage, repo, id)
+		held <- err
+		<-release
+		return next, err
+	})
+	err = <-held
+	op.stop()
+	close(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		next, err := session.OpenID(storage, repo, id)
+		if err == nil {
+			next.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

@@ -7658,8 +7658,11 @@ def check_feedback_batch(messages):
 check_feedback_batch(requests[-1]["messages"])
 requests.clear()
 steps = []
-t = Terminal(True,extra_env=approval_home)
+t = Terminal(pick=True, first_output=b"Resume [1/1]> ", extra_env=approval_home)
 try:
+    t.send(b"")
+    t.expect("• Opening…".encode())
+    t.expect(b"gx> ")
     t.send(b"Recall the approval feedback.")
     t.expect(b"Session continued.")
     check_feedback_batch(requests[-1]["messages"])

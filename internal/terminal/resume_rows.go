@@ -150,7 +150,23 @@ func (p *sessionPicker) resumeRows(width, height int, palette syntax.Palette, no
 	for index, fields := range visible {
 		i := p.resumeFirst + index
 		row := resumeCell(fields.title, width-len(indent))
-		if i == p.selected && height == 1 && p.resumeFailure != "" {
+		if p.openingID != "" && p.items[i].id == p.openingID {
+			marker := "  Opening…"
+			if p.openingLit {
+				marker = "• Opening…"
+			}
+			budget := width - len(indent)
+			col := min(budget-gap-displaywidth.Width(marker), titleWidth, 60)
+			if room >= 12 {
+				col = min(col, room)
+			}
+			if col > 0 {
+				title := resumeCell(fields.title, col)
+				row = title + strings.Repeat(" ", col-displaywidth.Width(title)+gap) + marker
+			} else {
+				row = resumeCell(marker, budget)
+			}
+		} else if i == p.selected && height == 1 && p.resumeFailure != "" {
 			const suffix = " · retry"
 			row = resumeCell(fields.title, width-len(indent)-displaywidth.Width(suffix)) + resumeCell(suffix, width-len(indent))
 		} else if room >= 12 {

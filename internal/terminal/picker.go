@@ -44,6 +44,8 @@ type sessionPicker struct {
 	resumeLoaded                         time.Time
 	resumeLoadError                      error
 	allWorkspaces                        bool
+	openingID                            string
+	openingLit                           bool
 	resumeFailure                        string
 	resumeFirst, resumePageSize          int
 	resumeMatches                        []pickerItem

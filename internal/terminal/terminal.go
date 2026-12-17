@@ -1048,6 +1048,10 @@ func (t *Terminal) resume(id string) error {
 			return err
 		}
 	}
+	return t.presentResumedSession()
+}
+
+func (t *Terminal) presentResumedSession() error {
 	if err := t.clearSessionScreen(); err != nil {
 		return err
 	}
@@ -2157,6 +2161,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var workspacePicker *workspaceMenu
 	var picker *sessionPicker
 	resumeCatalog := resumeCatalogLoader{async: t.raw}
+	var opening resumeOpen
+	defer opening.stop()
 	client, _ := t.Agent.Provider.(*provider.Client)
 	if t.PickSession {
 		picker = t.openResumePicker(false, &resumeCatalog)
@@ -3564,7 +3570,34 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			redraw()
 			continue
 		}
+		if opening.owner != nil && opening.owner != picker {
+			opening.stop()
+		}
 		select {
+		case <-opening.tick:
+			picker.openingLit = !picker.openingLit
+			redraw()
+		case opened := <-opening.result:
+			opening.stop()
+			t.hide()
+			err := opened.err
+			if err == nil {
+				err = t.switchSession(opened.next)
+			}
+			if err != nil {
+				picker.resumeFailure = resumeFailureText(err)
+				redraw()
+				continue
+			}
+			picker = nil
+			prefix = "gx> "
+			input.clear()
+			input.killed = killedText{}
+			t.images = nil
+			if err := t.presentResumedSession(); err != nil {
+				return err
+			}
+			t.draw(prefix, &input)
 		case page := <-resumeCatalog.result:
 			if resumeCatalog.receive(picker, page) {
 				prefix = picker.prefix()
@@ -5311,6 +5344,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if picker != nil {
+				if ev.key == 27 && opening.owner == picker {
+					opening.stop()
+					redraw()
+					continue
+				}
 				if ev.key == 3 || ev.key == 4 || ev.key == 27 || shortcutModel && ev.key == 21 && picker.previous != nil {
 					interrupt()
 					continue
@@ -5455,7 +5493,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 					draft, err = t.forkBefore(picker.selected, bringChildren)
 				} else {
-					err = t.resume(picker.items[picker.selected].id)
+					id := picker.items[picker.selected].id
+					if t.raw && id != t.Agent.Session.ID() {
+						storage, repo := t.Storage, t.launchDirectory()
+						opening.start(picker, id, func() (*session.Session, error) {
+							return session.OpenID(storage, repo, id)
+						})
+						t.drawPicker(picker, prefix)
+						continue
+					}
+					err = t.resume(id)
 					if err != nil {
 						picker.resumeFailure = resumeFailureText(err)
 						if !t.raw {
