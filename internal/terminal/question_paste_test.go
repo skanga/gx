@@ -60,3 +60,18 @@ func TestQuestionPasteTakesFocus(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionMultilineBoundaries(t *testing.T) {
+	for _, keys := range [][2]key{{home, end}, {1, 5}, {draftStart, draftEnd}} {
+		b := choiceBatch(agent.Question{Options: []agent.QuestionOption{{Label: "A"}}}, 0)
+		b.choicesOnly = false
+		b.input(inputEvent{key: up})
+		b.input(inputEvent{pasted: true, line: "alpha\nbeta"})
+		for _, k := range []key{keys[0], 'X', keys[1], 'Y', 21, 21, 'Z', '\r'} {
+			b.input(inputEvent{key: k})
+		}
+		if b.answers[0] != "XalphaZ" {
+			t.Errorf("keys %v got %q", keys, b.answers[0])
+		}
+	}
+}

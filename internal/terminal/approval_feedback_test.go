@@ -105,3 +105,15 @@ func TestApprovalAmendmentEditorAliases(t *testing.T) {
 		t.Fatal(feedback)
 	}
 }
+
+func TestApprovalFeedbackDraftBoundaries(t *testing.T) {
+	menu := newApprovalMenu("shell")
+	menu.setFeedback = func(string) {}
+	menu.selected = 0
+	for _, k := range []key{'\t', 'a', 'b', draftStart, 'X', draftEnd, 'Y'} {
+		menu.editFeedback(inputEvent{key: k})
+	}
+	if got := menu.feedbackDraft().expandedDraft(); got != "XabY" {
+		t.Fatalf("feedback %q", got)
+	}
+}

@@ -47,14 +47,10 @@ func (m *approvalMenu) editFeedback(ev inputEvent) bool {
 	case up, down:
 		m.editing = false
 		m.moveChoice(ev.key)
-	case left, right, wordLeft, wordRight, home, end, 8, 127, del, deleteWordLeft, deleteWordRight, 1, 2, 4, 5, 6, 11, 21, 23:
-		draft.edit(ev.key)
 	case '\r', '\n', 27, 3, 24, pageUp, pageDown, wheelUp, wheelDown, 26:
 		return false
 	default:
-		if ev.key >= 32 && ev.key <= 0x10ffff {
-			draft.edit(ev.key)
-		}
+		draft.editDecision(ev.key)
 		return ev.key != 0
 	}
 	return true

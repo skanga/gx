@@ -381,18 +381,7 @@ func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
 		return false, false
 	case ev.key == '\r':
 	case at == len(opts):
-		k := ev.key
-		if motion, ok := selectionMotion[k]; ok {
-			k = motion
-		}
-		switch k {
-		case left, right, wordLeft, wordRight, home, end, draftStart, draftEnd, 8, 127, del, deleteWordLeft, deleteWordRight, 1, 2, 4, 5, 6, 11, 21, 23:
-			draft.edit(k)
-		default:
-			if k >= 32 && k <= 0x10ffff {
-				draft.edit(k)
-			}
-		}
+		draft.editDecision(ev.key)
 		return false, false
 	case ev.key == left || ev.key == wordLeft:
 		if i > 0 {
@@ -698,4 +687,24 @@ func questionHint(width, index, total, choices int, free bool) string {
 		}
 	}
 	return clipPanelText(finish, width)
+}
+
+// Decision prompts use whole-answer boundaries for Home and End.
+// Kill commands still stop at the current logical line.
+func (d *composer) editDecision(k key) {
+	if motion, ok := selectionMotion[k]; ok {
+		k = motion
+	}
+	switch k {
+	case home, 1:
+		d.edit(draftStart)
+	case end, 5:
+		d.edit(draftEnd)
+	case left, right, wordLeft, wordRight, draftStart, draftEnd, 8, 127, del, deleteWordLeft, deleteWordRight, 2, 4, 6, 11, 21, 23:
+		d.edit(k)
+	default:
+		if k >= 32 && k <= 0x10ffff {
+			d.edit(k)
+		}
+	}
 }

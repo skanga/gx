@@ -7077,11 +7077,13 @@ try:
     t.expect(b"Answer: ")
     fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 72, 0, 0))
     t.expect("↑↓ cursor · shift+↑↓ options · enter answer · esc cancel".encode())
-    os.write(t.fd,b"\x05Z\x02\x0b\r")
+    os.write(t.fd,b"\x05\x1b[200~\nsecond\x1b[201~")
+    t.expect(b"        second")
+    os.write(t.fd,b"\x01!\x05Z\x02\x0b\r")
     t.expect(b"Session continued.")
     answer = json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"]
     pos = len(long_answer)-39
-    assert answer == (long_answer[:pos]+b"X"+long_answer[pos:]).decode(), answer
+    assert answer == (b"!"+long_answer[:pos]+b"X"+long_answer[pos:]+b"\nsecond").decode(), answer
 finally:
     t.close()
 
