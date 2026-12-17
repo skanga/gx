@@ -251,14 +251,16 @@ func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Pale
 	start := max(0, selected-n+1)
 	var rows []string
 	for i := start; i < start+n; i++ {
-		label := fmt.Sprintf("[%d] %s", i+1, m.choiceLabel(i, width-6))
 		marker, slot := "  ", "dim"
 		if i == selected {
 			marker, slot = "❯ ", "tag"
 		}
-		lines := []string{marker + label}
-		clipPanelLines(lines, width)
-		rows = append(rows, palette.Paint(slot, lines[0]))
+		prefix := fmt.Sprintf("%s[%d] ", marker, i+1)
+		line, active := m.feedbackRow(i, prefix, width)
+		if !active {
+			line = clipPanelText(prefix+m.choiceLabel(i, width-6), width)
+		}
+		rows = append(rows, palette.Paint(slot, line))
 	}
 	if len(rows) < height {
 		hint := []string{"↑↓ choose · Enter confirm · Esc cancel"}
@@ -365,7 +367,12 @@ func (t *Terminal) paintFileReview(m *approvalMenu, width, height int, typed, he
 		if i == selected {
 			marker, slot = "❯ ", "tag"
 		}
-		for _, row := range wrapRows(fmt.Sprintf("%s%d  %s", marker, i+1, m.choiceLabel(i, width-6)), width) {
+		prefix := fmt.Sprintf("%s%d  ", marker, i+1)
+		if line, active := m.feedbackRow(i, prefix, width); active {
+			controls = append(controls, palette.Paint(slot, line))
+			continue
+		}
+		for _, row := range wrapRows(prefix+m.choiceLabel(i, width-6), width) {
 			controls = append(controls, palette.Paint(slot, row))
 		}
 	}

@@ -117,3 +117,19 @@ func TestApprovalFeedbackDraftBoundaries(t *testing.T) {
 		t.Fatalf("feedback %q", got)
 	}
 }
+
+func TestApprovalFeedbackCursor(t *testing.T) {
+	m := newApprovalMenu("shell")
+	m.setFeedback = func(string) {}
+	m.selected = 0
+	m.editFeedback(inputEvent{key: '\t'})
+	m.editFeedback(inputEvent{pasted: true, line: strings.Repeat("a", 200) + "界e\u0301"})
+	for _, want := range []string{"界e\u0301\x1b[7m \x1b[27m", "界\x1b[7me\u0301\x1b[27m", "\x1b[7m界\x1b[27m"} {
+		line, ok := m.feedbackRow(0, "❯ [1] ", 22)
+		plain := strings.NewReplacer("\x1b[7m", "", "\x1b[27m", "").Replace(line)
+		if !ok || !strings.Contains(line, want) || blockWidth(plain) != 22 {
+			t.Fatalf("expected %q in 22 cells, got %q", want, line)
+		}
+		m.editFeedback(inputEvent{key: left})
+	}
+}

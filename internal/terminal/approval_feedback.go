@@ -1,6 +1,10 @@
 package terminal
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/rivo/uniseg"
+)
 
 func (m *approvalMenu) feedbackDraft() *composer {
 	if !m.editing || m.setFeedback == nil {
@@ -72,12 +76,33 @@ func (m *approvalMenu) choiceLabel(index, width int) string {
 		return choice.label + ", and tell gx what to do differently"
 	}
 	prefix := choice.label + ", "
-	text, back := draft.viewport(max(1, width-blockWidth(prefix)-1))
-	if m.editing && index == m.selected {
-		split := len(clipPanelText(text, max(0, blockWidth(text)-back)))
-		text = text[:split] + "▏" + text[split:]
-	}
+	text, _ := draft.viewport(max(1, width-blockWidth(prefix)))
 	return prefix + text
+}
+
+// Paint after measuring the row so clipping never counts terminal escapes.
+// At the end of a draft the cursor needs a cell of its own.
+func (m *approvalMenu) feedbackRow(index int, marker string, width int) (string, bool) {
+	d := m.feedbackDraft()
+	if index != m.selected || d == nil || len(d.text) == 0 {
+		return "", false
+	}
+	prefix := clipPanelText(marker+m.choices[index].label+", ", max(0, width-1))
+	space := width - blockWidth(prefix)
+	if d.cursor == len(d.text) {
+		space--
+	}
+	start, stop := d.viewportBounds(d.cursor, max(0, space))
+	left := displayText(d.text[start:d.cursor])
+	right := displayText(d.text[d.cursor:stop])
+	cell := " "
+	if right != "" {
+		g := uniseg.NewGraphemes(right)
+		g.Next()
+		cell = g.Str()
+		right = right[len(cell):]
+	}
+	return prefix + left + "\x1b[7m" + cell + "\x1b[27m" + right, true
 }
 
 func (m *approvalMenu) submitFeedback(answer string) {
