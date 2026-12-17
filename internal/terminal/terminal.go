@@ -4415,9 +4415,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				redraw()
 				continue
 			}
+			if menu != nil {
+				if menu.decisionKey(ev) {
+					redraw()
+					continue
+				}
+				// Ctrl+C refuses just this operation. Escape interrupts the turn.
+				if ev.key == 3 {
+					ev = inputEvent{key: '\r'}
+				}
+			}
 			if !ev.pasted && ev.key >= '1' && ev.key <= '9' {
 				index := int(ev.key - '1')
-				if menu != nil && (menu.hasReview() || menu.setFeedback != nil) && index < len(menu.choices) && (pager != nil || len(input.text) == 0) {
+				if menu != nil && index < len(menu.choices) && (pager != nil || len(input.text) == 0) {
 					menu.selected = index
 					ev = inputEvent{key: '\r'}
 					digitChoiceAt = time.Now()

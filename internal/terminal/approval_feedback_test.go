@@ -1,6 +1,9 @@
 package terminal
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestApprovalPasteFocusFollowsDraft(t *testing.T) {
 	var feedback string
@@ -45,5 +48,60 @@ func TestForkConfirmationBlocksPaste(t *testing.T) {
 	p.forkQuestion = 0
 	if focusedPasteTarget(nil, p, nil, false).blocked {
 		t.Fatal("fork list still blocked")
+	}
+}
+
+func TestApprovalTypedChoices(t *testing.T) {
+	for text, want := range map[string]string{"y": "yes", "YES": "yes", "n": "no", "No": "no", "session": "session"} {
+		m := newApprovalMenu("shell")
+		for _, r := range text {
+			if !m.decisionKey(inputEvent{key: key(r)}) {
+				t.Fatalf("unhandled %q", r)
+			}
+		}
+		if m.decisionKey(inputEvent{key: '\r'}) || m.answer("") != want {
+			t.Errorf("%s selected %s", text, m.answer(""))
+		}
+	}
+	m := newApprovalMenu("shell")
+	if !m.decisionKey(inputEvent{pasted: true, line: "yes"}) || m.answer("") != "no" {
+		t.Fatal("paste selected an answer")
+	}
+	for _, r := range "not yes" {
+		m.decisionKey(inputEvent{key: key(r)})
+	}
+	if m.answer("") != "no" || !m.decisionKey(inputEvent{key: '\r'}) {
+		t.Fatal("unrelated typing became an answer")
+	}
+}
+
+// Port the focused editor sequence in fx's tui-decision-prompts tests.
+func TestApprovalAmendmentEditorAliases(t *testing.T) {
+	m := newApprovalMenu("shell")
+	var feedback string
+	m.setFeedback = func(s string) { feedback = s }
+	m.editFeedback(inputEvent{key: '\t'})
+	for _, step := range []struct{ input, want string }{
+		{"alpha beta gamma\x01[\x05]\x02B\x06F", "[alpha beta gammaB]F"},
+		{"\x15alpha beta gamma\x17W", "alpha beta W"},
+		{"\x15alpha beta\x01\x1bd", "beta"},
+		{"\x05\x1b\x7f", ""},
+		{"left right\x01\x06\x0b", "l"},
+	} {
+		queue := make(chan inputEvent, len(step.input)+1)
+		readInput(strings.NewReader(step.input), true, queue, nil)
+		close(queue)
+		for ev := range queue {
+			if !ev.eof && !m.editFeedback(ev) {
+				t.Fatalf("unhandled %+v", ev)
+			}
+		}
+		if got := string(m.feedbackDraft().text); got != step.want {
+			t.Fatalf("after %q got %q want %q", step.input, got, step.want)
+		}
+	}
+	m.submitFeedback("no")
+	if feedback != "l" {
+		t.Fatal(feedback)
 	}
 }

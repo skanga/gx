@@ -8670,6 +8670,31 @@ finally:
     t.close()
 requests.clear()
 
+# Plain typing is not an approval amendment. Ctrl+C denies the request
+# without submitting either draft, while the rest of the turn continues.
+for refusal in (b"\x03", b"\x1b[99;5u"):
+    requests.clear()
+    steps = [("shell", {"command":"echo ran > unexpected-approval"})]
+    t = Terminal(flags=("--ask",), extra_env=dict(clip_env, GX_HOME=str(tmp / "deny-approval")))
+    try:
+        t.send(b"Request permission for the command.")
+        t.expect(b"  $ echo ran")
+        os.write(t.fd,b"typing a reply\t")
+        t.expect(b"and tell gx what to do next")
+        assert b"typing a reply" not in t.output
+        os.write(t.fd,b"discard-yes\x1b[A\tdiscard-no\n")
+        t.expect(b"No, discard-no")
+        assert len(requests)==1
+        os.write(t.fd,refusal)
+        t.expect(b"Session continued.")
+        messages=requests[-1]["messages"]
+        assert messages[-1]["role"]=="tool" and "user_denied" in messages[-1]["content"]
+        assert "discard-yes" not in str(messages) and "discard-no" not in str(messages)
+        assert not (repo / "unexpected-approval").exists()
+    finally:
+        t.close()
+requests.clear()
+
 # Paste events belong to the selected freeform answer. A delayed reply
 # must never become text in a different question.
 steps = [("ask_user_question", {"questions": [

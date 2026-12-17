@@ -15,6 +15,7 @@ func (m *approvalMenu) editFeedback(ev inputEvent) bool {
 	}
 	answer := m.choices[m.selected].answer
 	if ev.key == '\t' && !ev.pasted {
+		m.typedChoice = ""
 		if answer == "session" {
 			m.moveChoice(down)
 			return true

@@ -21,14 +21,16 @@ type mcpReview struct {
 }
 
 type approvalMenu struct {
-	choices     []approvalChoice
-	selected    int
-	review      *fileReview
-	command     *commandReview
-	mcp         *mcpReview
-	setFeedback func(string)
-	drafts      map[string]*composer
-	editing     bool
+	choices      []approvalChoice
+	selected     int
+	review       *fileReview
+	command      *commandReview
+	mcp          *mcpReview
+	setFeedback  func(string)
+	drafts       map[string]*composer
+	editing      bool
+	typedChoice  string
+	beforeTyping int
 }
 
 func newApprovalMenu(scope string) *approvalMenu {
@@ -106,6 +108,63 @@ func toolApprovalMenu(p agent.ApprovalPrompt) *approvalMenu {
 	}
 	menu.choices[len(menu.choices)-1].label = refusal
 	return menu
+}
+
+// Keep gx's typed answers local to the decision. Ordinary typing never
+// enters the prompt composer or prevents Tab from opening the amendment.
+func (m *approvalMenu) decisionKey(ev inputEvent) (consume bool) {
+	if ev.pasted {
+		return true
+	}
+	if ev.key == 3 {
+		m.drafts = nil
+		m.editing = false
+		m.typedChoice = ""
+		m.selected = len(m.choices) - 1
+		return false
+	}
+	if ev.key == '\n' {
+		return true
+	}
+	if m.editing || ev.submit || ev.key == 0 {
+		return false
+	}
+	switch ev.key {
+	case '\r':
+		invalid := m.typedChoice != "" && m.match(m.typedChoice) < 0
+		m.typedChoice = ""
+		return invalid
+	case '1', '2', '3':
+		m.typedChoice = ""
+		return int(ev.key-'1') >= len(m.choices)
+	case up, down, left, right, wordLeft, wordRight, '\t':
+		m.typedChoice = ""
+		return false
+	case 8, 127, 21:
+		if m.typedChoice != "" {
+			m.selected = m.beforeTyping
+			m.typedChoice = ""
+		}
+		return true
+	}
+	if ev.key < 32 || ev.key > 0x10ffff {
+		return false
+	}
+	if m.typedChoice == "" {
+		m.beforeTyping = m.selected
+	}
+	candidate := m.typedChoice + strings.ToLower(string(ev.key))
+	if strings.HasPrefix("yes", candidate) || strings.HasPrefix("no", candidate) || len(m.choices) == 3 && strings.HasPrefix("session", candidate) {
+		m.typedChoice = candidate
+	} else {
+		// Never interpret a suffix of an unrelated word as an answer.
+		m.typedChoice = "?"
+	}
+	m.selected = m.beforeTyping
+	if i := m.match(m.typedChoice); i >= 0 {
+		m.selected = i
+	}
+	return true
 }
 
 func (m *approvalMenu) moveChoice(k key) bool {

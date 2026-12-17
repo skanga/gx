@@ -4,11 +4,13 @@ gx defaults to **auto**. In **ask**, each tool call requires approval unless a g
 
 Short shell commands show the proposed command and working directory in the inline approval prompt. Enter runs the command once by default. A numbered key selects the matching choice immediately. When offered, the second choice remembers the exact command for this session. A command that exceeds the terminal height opens in a full-screen review at its first line. Use the wheel or Page Up and Page Down to read it. The choices stay visible while you scroll. Escape interrupts the request.
 
-To give the agent instructions with a decision, highlight the one-time approval or denial choice, press Tab, type the comment, and press Enter. Digits are text while editing. Up and Down switch choices and preserve each draft. gx sends the submitted comment after all tool results from that batch and retains it when you resume the session.
+To give the agent instructions with a decision, highlight the one-time approval or denial choice, press Tab, type or paste the comment, and press Enter. Digits are text while editing. Up and Down switch choices and preserve each draft. gx sends the submitted comment after all tool results from that batch and retains it when you resume the session.
+
+At a tool approval on the main screen, Ctrl+C denies the operation, discards both comment drafts, and lets the agent continue. Escape interrupts the turn. A paste alone cannot choose an option.
 
 A file edit opens a review screen at the end of the proposed diff. Use the wheel or Page Up and Page Down to inspect changes and earlier turns. Scroll back to the file name and choices to approve. Enter confirms the highlighted choice, initially **Apply once** or **Reveal once**. Pressing a numbered key chooses that option immediately. Escape cancels the request.
 
-At an inline tool prompt, use the arrow keys to highlight an approval choice and press Enter, or type its number and press Enter. The initial selection is **No**. **Yes** approves one call. When gx offers **Yes, for this session**, the prompt shows the scope of the grant. You can also type `y`, `n`, or `session` and press Enter.
+At an inline tool prompt, use the arrow keys to highlight an approval choice and press Enter, or press its number to choose it immediately. The initial selection is **No**. **Yes** approves one call. When gx offers **Yes, for this session**, the prompt shows the scope of the grant. You can also type `y`, `n`, or `session` and press Enter.
 
 The interactive `/permissions remember` and `/permissions revoke` commands open with **Confirm** selected. Press Enter to apply the displayed rule change, or choose **Cancel** to keep the current rules. Use `/permissions` to find the rule ID for revocation.
 
