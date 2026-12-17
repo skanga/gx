@@ -8640,6 +8640,36 @@ t.send(b"/quit")
 t.expect(b"\x1b[?5522l")
 t.close(finished=True)
 
+# A clipboard transfer cannot authorize an action or follow the selection
+# from the Yes amendment into the No amendment.
+requests.clear()
+steps = [("shell", {"command":"echo ran > unexpected-approval"})]
+t = Terminal(flags=("--ask",), extra_env=dict(clip_env, GX_HOME=str(tmp / "paste-approval")))
+try:
+    t.send(b"Review the command before running it.")
+    t.expect(b"  $ echo ran")
+    offer_clipboard(b"text/plain")
+    t.expect(b"this prompt doesn't take pasted text")
+    os.write(t.fd, b"\t")
+    t.expect(b"and tell gx what to do next")
+    offer_clipboard(b"text/plain")
+    t.expect(paste_read(b"text/plain"))
+    os.write(t.fd, b"\x1b[A\t")
+    t.expect(b"and tell gx what to do differently")
+    paste_reply(b"text/plain", b"stale-approval")
+    offer_clipboard(b"image/png text/plain")
+    t.expect(paste_read(b"text/plain"))
+    paste_reply(b"text/plain", b"Keep\tthe\r\noriginal.")
+    t.expect(b"No, Keep the original.")
+    assert len(requests) == 1 and b"stale-approval" not in t.output
+    os.write(t.fd,b"\r")
+    t.expect(b"Session continued.")
+    assert requests[-1]["messages"][-1]["content"] == "Keep the original."
+    assert not (repo / "unexpected-approval").exists()
+finally:
+    t.close()
+requests.clear()
+
 # Paste events belong to the selected freeform answer. A delayed reply
 # must never become text in a different question.
 steps = [("ask_user_question", {"questions": [

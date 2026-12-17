@@ -2,6 +2,13 @@ package terminal
 
 import "strings"
 
+func (m *approvalMenu) feedbackDraft() *composer {
+	if !m.editing || m.setFeedback == nil {
+		return nil
+	}
+	return m.drafts[m.choices[m.selected].answer]
+}
+
 func (m *approvalMenu) editFeedback(ev inputEvent) bool {
 	if m.setFeedback == nil {
 		return false
@@ -21,10 +28,10 @@ func (m *approvalMenu) editFeedback(ev inputEvent) bool {
 		m.editing = true
 		return true
 	}
-	if !m.editing {
+	draft := m.feedbackDraft()
+	if draft == nil {
 		return false
 	}
-	draft := m.drafts[answer]
 	if ev.pasted {
 		text := strings.Map(func(r rune) rune {
 			if r == '\n' || r == '\t' {

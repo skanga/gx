@@ -91,7 +91,7 @@ func parseClipboardPacket(raw string) (p clipboardPacket) {
 }
 
 // A paste listing and its eventual payload must belong to the same field.
-// A freeform question takes focus over any underlying login or picker.
+// An answer or approval amendment takes focus over a login or picker.
 type pasteTarget struct {
 	answer  *composer
 	picker  *sessionPicker
@@ -104,6 +104,14 @@ func focusedPasteTarget(q *question, picker *sessionPicker, login *loginInput, b
 		if b := q.batch; b != nil && !b.choicesOnly && b.selected[b.current] == len(b.entries[b.current].Options) {
 			return pasteTarget{answer: &b.drafts[b.current]}
 		}
+		if q.batch == nil && q.approval != nil {
+			if draft := q.approval.feedbackDraft(); draft != nil {
+				return pasteTarget{answer: draft}
+			}
+		}
+		return pasteTarget{blocked: true}
+	}
+	if picker != nil && picker.forkQuestion > 0 {
 		return pasteTarget{blocked: true}
 	}
 	return pasteTarget{picker: picker, login: login, blocked: blocked}

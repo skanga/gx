@@ -4349,7 +4349,63 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					menu = pager.agents.approval.approval
 				}
 			}
-			if menu != nil && (pager != nil || len(input.text) == 0) && menu.editFeedback(ev) {
+			feedbackFocused := menu != nil && (pager != nil || len(input.text) == 0)
+			// Decode terminal pastes before dispatch so every focused editor
+			// handles them the same way as bracketed paste.
+			if ev.wire != nil {
+				if wireClipboard.timer == nil && !pasteEvents {
+					continue
+				}
+				target := focusedPasteTarget(waiting, picker, loginPaste, workspacePicker != nil || statusOffset >= 0)
+				if pager != nil && menu == nil || waiting != nil && waiting.approval != nil && (!feedbackFocused || menu != waiting.approval) {
+					target = pasteTarget{blocked: true}
+				}
+				result := wireClipboard.receiveAt(*ev.wire, target)
+				if result.disableEvents {
+					pasteEvents = false
+					if err := t.writeClipboardControl("\x1b[?5522l"); err != nil {
+						t.print("couldn't turn off paste events; restart gx if pastes stop working\n")
+					}
+				}
+				if offer := result.offer; offer != nil && pasteEvents {
+					terminalClipboardProven = true
+					if target.blocked {
+						t.print("this prompt doesn't take pasted text\n")
+						continue
+					}
+					mime, request := offer.readRequest(target == (pasteTarget{}))
+					if mime == "" {
+						if len(strings.Fields(string(offer.mimes))) == 0 {
+							t.print("clipboard is empty\n")
+						} else {
+							t.print("the clipboard holds nothing gx can paste\n")
+						}
+						continue
+					}
+					wireClipboard.target = target
+					wireClipboard.eventMIME = mime
+					wireClipboard.wait(time.Minute)
+					if err := t.writeClipboardControl(request); err != nil {
+						wireClipboard.reset()
+						t.print("failed to read clipboard paste; paste again\n")
+					}
+				}
+				if result.notice != "" {
+					t.print(result.notice + "\n")
+				}
+				if result.image != nil {
+					attachClipboardImage(result.image)
+					t.draw(prefix, &input)
+				}
+				if result.text == "" {
+					continue
+				}
+				ev = inputEvent{pasted: true, line: result.text}
+			}
+			if feedbackFocused && menu.editFeedback(ev) {
+				if wireClipboard.target.answer != nil && wireClipboard.target.answer != menu.feedbackDraft() {
+					wireClipboard.abandon()
+				}
 				if ev.notice != "" {
 					t.print(ev.notice + "\n")
 				} else if draft := menu.drafts[menu.choices[menu.selected].answer]; draft != nil && draft.limitRejected {
@@ -4753,57 +4809,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pagerTick = pagerTimer.C
 				}
 				continue
-			}
-			if ev.wire != nil {
-				if wireClipboard.timer == nil && !pasteEvents {
-					continue
-				}
-				target := focusedPasteTarget(waiting, picker, loginPaste, workspacePicker != nil || statusOffset >= 0)
-				result := wireClipboard.receiveAt(*ev.wire, target)
-				if result.disableEvents {
-					pasteEvents = false
-					if err := t.writeClipboardControl("\x1b[?5522l"); err != nil {
-						t.print("couldn't turn off paste events; restart gx if pastes stop working\n")
-					}
-				}
-				if offer := result.offer; offer != nil && pasteEvents {
-					terminalClipboardProven = true
-					if target.blocked {
-						t.print("this prompt doesn't take pasted text\n")
-						continue
-					}
-					mime, request := offer.readRequest(target == (pasteTarget{}))
-					if mime == "" {
-						if len(strings.Fields(string(offer.mimes))) == 0 {
-							t.print("clipboard is empty\n")
-						} else {
-							t.print("the clipboard holds nothing gx can paste\n")
-						}
-						continue
-					}
-					wireClipboard.target = target
-					wireClipboard.eventMIME = mime
-					wireClipboard.wait(time.Minute)
-					if err := t.writeClipboardControl(request); err != nil {
-						wireClipboard.reset()
-						t.print("failed to read clipboard paste; paste again\n")
-					}
-				}
-				if result.notice != "" {
-					t.print(result.notice + "\n")
-				}
-				if result.image != nil {
-					attachClipboardImage(result.image)
-					t.draw(prefix, &input)
-				}
-				if result.text == "" {
-					continue
-				}
-				ev = inputEvent{pasted: true, line: result.text}
-				if target.login != nil {
-					acceptLoginInput(ev)
-					continue
-				}
 			}
 			if ev.key != 27 && t.escapeHint != "" {
 				disarmEscape()
