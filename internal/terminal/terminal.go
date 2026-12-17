@@ -1065,15 +1065,12 @@ func (t *Terminal) switchSession(next *session.Session) error {
 			return err
 		}
 		if target != current {
-			return t.activateSessionWithProvider(next, target.SavedModel(next), target)
+			return t.activateSessionWithProvider(next, target.SavedModel(next), target, "")
 		}
 	}
 	id := t.resumedModel(next)
 	if c, ok := t.Agent.Provider.(*provider.Client); ok && provider.OverridesSessionConnection(next.SavedConnection(), t.ExplicitProvider) {
-		if err := next.SetModel(c.SessionConnectionID(), id); err != nil {
-			next.Close()
-			return err
-		}
+		return t.activateSessionWithProvider(next, id, c, c.SessionConnectionID())
 	}
 	return t.activateSession(next, id)
 }
@@ -1116,10 +1113,10 @@ func (t *Terminal) resumedModel(next *session.Session) string {
 
 func (t *Terminal) activateSession(next *session.Session, modelID string) error {
 	client, _ := t.Agent.Provider.(*provider.Client)
-	return t.activateSessionWithProvider(next, modelID, client)
+	return t.activateSessionWithProvider(next, modelID, client, "")
 }
 
-func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID string, client *provider.Client) error {
+func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID string, client *provider.Client, newBinding string) error {
 	if err := next.TrackLive(modelID); err != nil {
 		next.Close()
 		return err
@@ -1133,6 +1130,29 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 			return err
 		}
 	}
+	w := t.Agent.Workspace
+	hadMonitors := w != nil && w.Monitors != nil && w.Monitors.Count() > 0
+	if hadMonitors {
+		if err := w.Monitors.StopAll(context.Background()); err != nil {
+			next.Close()
+			return err
+		}
+	}
+	// A failed switch must not rebind either conversation to a different provider.
+	if newBinding != "" {
+		if err := next.SetModel(newBinding, modelID); err != nil {
+			next.Close()
+			return err
+		}
+	}
+	t.settingCheck.stop()
+	previous := t.Agent.Session
+	t.sessionHooks.End(t.Agent, "other")
+	if w != nil && w.Monitors != nil {
+		t.monitorsStopped = t.monitorsStopped || hadMonitors
+		w.Monitors = workspace.NewMonitors(t.Storage, next.ID())
+		t.monitorCount = 0
+	}
 	if client != nil {
 		if current, _ := t.Agent.Provider.(*provider.Client); current != client {
 			client.Routing = t.Agent.Workspace.Routing.With(client.Routing)
@@ -1144,19 +1164,6 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 		client.SelectModel(modelID)
 	}
 	t.Model = modelID
-	t.settingCheck.stop()
-	previous := t.Agent.Session
-	t.sessionHooks.End(t.Agent, "other")
-	if w := t.Agent.Workspace; w != nil && w.Monitors != nil {
-		hadMonitors := w.Monitors.Count() > 0
-		if err := w.Monitors.StopAll(context.Background()); err != nil {
-			next.Close()
-			return err
-		}
-		t.monitorsStopped = t.monitorsStopped || hadMonitors
-		w.Monitors = workspace.NewMonitors(t.Storage, next.ID())
-		t.monitorCount = 0
-	}
 	_ = commandmonitor.NewLogDirectory(t.Storage, previous.ID()).Remove()
 	t.Agent.Workspace.RebindShellReplays(next.NewShellReplay)
 	t.Agent.MCP.Close()

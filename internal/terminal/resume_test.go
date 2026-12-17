@@ -2,11 +2,13 @@ package terminal
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
 	"gx/internal/agent"
 	"gx/internal/model"
+	"gx/internal/provider"
 	"gx/internal/session"
 )
 
@@ -70,5 +72,41 @@ func TestResumedTitlePreservesJoinedEmojiAndEscapesTerminalControls(t *testing.T
 	term.showSessionNotice("resumed")
 	if got := output.String(); got != "* session resumed: Repair 👩‍💻 \\u{009b}31m\n" {
 		t.Fatalf("resume notice: %q", got)
+	}
+}
+
+func TestFailedResumePreservesTargetConnection(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	target, err := session.Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := target.SetModel("codex", "original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.Append(model.Message{Role: "user", Content: "saved prompt"}); err != nil {
+		t.Fatal(err)
+	}
+	current := session.NewEphemeral(repo)
+	client := &provider.Client{Protocol: "chat", Model: "active"}
+	joinErr := errors.New("could not join subagent")
+	term := &Terminal{
+		Agent:            &agent.Agent{Session: current, Provider: client},
+		ExplicitProvider: "chat", Model: "active", profileModel: "active",
+		joinForSessionSwitch: func() (int, error) { return 0, joinErr },
+	}
+	if err := term.switchSession(target); !errors.Is(err, joinErr) {
+		t.Fatalf("switch returned %v", err)
+	}
+	if term.Agent.Session != current || term.Agent.Provider != client || term.Model != "active" {
+		t.Fatal("failed switch replaced the active session or model")
+	}
+	reopened, err := session.OpenID(root, repo, target.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.SavedConnection() != "codex" || reopened.SavedModel("codex") != "original" {
+		t.Fatal("failed switch changed the saved provider or model")
 	}
 }
