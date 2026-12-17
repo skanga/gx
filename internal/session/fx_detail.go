@@ -365,6 +365,7 @@ func joinFXDetail(head InspectTurn, tail *InspectTurn) {
 	last.Steps = append(first.Steps, last.Steps...)
 	last.Steering = append(first.Steering, last.Steering...)
 	last.Files = append(first.Files, last.Files...)
+	last.hasContextNotes = first.hasContextNotes || last.hasContextNotes
 	last.ModelCalls = append(first.ModelCalls, last.ModelCalls...)
 	last.WorkspaceCaptures = append(first.WorkspaceCaptures, last.WorkspaceCaptures...)
 }

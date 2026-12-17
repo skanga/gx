@@ -3113,6 +3113,13 @@ def check_interactive_streams():
 check_interactive_streams()
 
 
+def journal_calls(home, session_id):
+    # Model-call diagnostics stay in the saved session and full transcript.
+    snapshot, = (Path(home) / "sessions").glob(f"*/{session_id}.json")
+    return [msg.get("ModelCalls", []) for msg in json.loads(snapshot.read_text())["Messages"]
+            if msg["Role"] == "user"]
+
+
 class Terminal:
     def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None, second_http=False, job_shell=False):
         request_read, request_write = os.pipe()
@@ -3679,10 +3686,10 @@ for protocol, crash, ask in [
         turn = json.loads(inspected.stdout)["history"][0]
         assert (turn["kind"], turn["assistant"], turn["tool_call"], turn["completed_tool_names"]) == (
             "interrupted", "Streaming now", None, [])
-        cancelled, = turn["execution"]["model_calls"]
+        assert "execution" not in turn
+        cancelled, = journal_calls(repo.parent / "state", source.stem)[-1]
         assert (cancelled["purpose"], cancelled["outcome"], cancelled["showed_text"]) == ("turn", "cancelled", True)
         assert cancelled["after_tool_step_count"] == 0 and cancelled["elapsed_ms"] >= 0
-        assert turn["execution"]["tool_steps"] == []
         inspect_env = dict(os.environ, GX_HOME=str(repo.parent / "state"))
         detail = subprocess.check_output([binary, "session", source.stem, "--json"], cwd=repo, env=inspect_env)
         files = json.loads(detail)["history"][0]["execution"]["files"]
@@ -5748,7 +5755,7 @@ assert 'from="steer-images/AGENTS.md"' in steer_text["text"] and steer_text["tex
 assert "RULE_BEFORE_STEERING" not in str(requests)
 detail = subprocess.check_output([binary, "session", sid, "--json"], env=dict(env, **steer_home), cwd=repo)
 saved_execution = json.loads(detail)["history"][0]["execution"]
-assert [(r["after_tool_step_count"], r["after_steering_count"]) for r in saved_execution["model_calls"]] == [(0, 0), (1, 1)]
+assert [(r["after_tool_step_count"], r["after_steering_count"]) for r in journal_calls(steer_home["GX_HOME"], sid)[0]] == [(0, 0), (1, 1)]
 assert saved_execution["steering"] == [
     {"text":"Use the updated result in the summary.", "assistant_prefix":None, "after_tool_step_count":1}]
 steps = []
@@ -13377,7 +13384,8 @@ def check_gateway_message_resume():
     assert b"private-replay" not in t.output
     saved=json.loads(subprocess.check_output([binary,"session",result["session_id"],"--json"],cwd=repo,
                                              env={**os.environ, **search_env}))
-    call,=saved["history"][0]["execution"]["model_calls"]
+    assert "model_calls" not in saved["history"][0].get("execution", {})
+    call,=journal_calls(search_state,result["session_id"])[0]
     assert call["generation_id"]=="gen_01ARZ3NDEKTSV4RRFFQ69G5FAV", call
     t=Terminal(model="native-model",extra_env=search_env,flags=("ask","--auto","--json","--resume",result["session_id"],"Recall the provider messages."),first_output=b"release notes")
     t.close(finished=True)
@@ -14107,7 +14115,8 @@ assert len(requests) == 2 and requests[0] == requests[1] and not (repo / "wrong-
 sid = result["session_id"]
 def recorded_calls(session_id):
     detail = subprocess.check_output([binary, "session", session_id, "--json"], cwd=repo, env=env)
-    return [t["execution"]["model_calls"] for t in json.loads(detail)["history"]]
+    assert all("model_calls" not in t.get("execution", {}) for t in json.loads(detail)["history"])
+    return journal_calls(env["GX_HOME"], session_id)
 failed, recovered = recorded_calls(sid)[0]
 assert (failed["outcome"], failed["failure"], failed["next_try"]) == ("failed", "unreadable", 2)
 assert (recovered["outcome"], recovered["finish"], recovered["resent_as_try"], recovered["recovered_on_try"]) == ("completed", "stop", 2, 2)

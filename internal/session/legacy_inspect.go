@@ -741,7 +741,9 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			if !step.addLegacyCall(data) {
 				return badFrame()
 			}
-		case "runtime_context", "context_note", "turn_effort", "toolbox_menu", "toolbox_noted":
+		case "context_note":
+			turn.Execution.hasContextNotes = true
+		case "runtime_context", "turn_effort", "toolbox_menu", "toolbox_noted":
 			return nil
 		case "tool_result", "legacy_recovery_result", "legacy_archived_result":
 			if !step.addLegacyResult(data) {
@@ -825,7 +827,7 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 			if interrupted.Files != nil {
 				turn.Execution.Files = interrupted.Files
 			}
-			if len(turn.Execution.Steps)+len(turn.Execution.Steering)+len(turn.Execution.Files) == 0 {
+			if turn.Execution.empty() {
 				turn.Execution = nil
 			}
 			result.History = append(result.History, *turn)

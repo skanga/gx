@@ -93,13 +93,21 @@ type InspectSteering struct {
 	After  int     `json:"after_tool_step_count"`
 }
 type TurnExecution struct {
+	hasContextNotes   bool
 	WorkspaceCaptures []json.RawMessage  `json:"workspace_captures,omitempty"`
 	SchemaVersion     int                `json:"schema_version"`
-	ModelCalls        []model.CallRecord `json:"model_calls,omitempty"`
+	ModelCalls        []model.CallRecord `json:"-"`
 	Steering          []InspectSteering  `json:"steering"`
 	Files             []FileEvidence     `json:"files"`
 	Steps             []InspectStep      `json:"tool_steps"`
 }
+
+// fx keeps model calls in the journal and full transcript only. Context
+// notes count as execution evidence even though their text stays private.
+func (e *TurnExecution) empty() bool {
+	return !e.hasContextNotes && len(e.Steps) == 0 && len(e.Steering) == 0 && len(e.WorkspaceCaptures) == 0 && len(e.Files) == 0
+}
+
 type InterruptedTools struct {
 	Call      *InspectCall `json:"tool_call"`
 	Completed []string     `json:"completed_tool_names"`
@@ -136,6 +144,9 @@ func (t InspectTurn) MarshalJSON() ([]byte, error) {
 		call.ProviderResult = nil
 		tools.Call = &call
 		t.InterruptedTools = &tools
+	}
+	if t.Kind == "interrupted" && t.Execution != nil && t.Execution.empty() {
+		t.Execution = nil
 	}
 	type plain InspectTurn
 	return json.Marshal(plain(t))
@@ -210,7 +221,7 @@ func (t *InspectTurn) interrupt(operations map[string]Operation) {
 	if !explicit {
 		t.InterruptedTools = &InterruptedTools{Completed: []string{}}
 	}
-	if len(t.Execution.Steps) == 0 && len(t.Execution.Steering) == 0 && len(t.Execution.ModelCalls) == 0 && len(t.Execution.WorkspaceCaptures) == 0 && len(t.Execution.Files) == 0 {
+	if t.Execution.empty() && len(t.Execution.ModelCalls) == 0 {
 		t.Execution = nil
 		return
 	}
@@ -529,6 +540,9 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 				})
 			}
 			turn.Execution.Steps = append(turn.Execution.Steps, step)
+		}
+		if turn != nil && (m.RuntimeUpdate != "" || m.ContextNote != "" || len(m.BoundaryNotes) > 0) {
+			turn.Execution.hasContextNotes = true
 		}
 		if turn != nil && m.TurnSummary != nil && !m.TurnSummary.FXJournalOrigin {
 			turn.CancellationOrigin = m.TurnSummary.CancellationOrigin
