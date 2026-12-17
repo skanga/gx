@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"gx/internal/jsonwire"
@@ -99,12 +99,18 @@ func readAgent(name, dir, within string, fx bool) (AgentProfile, error) {
 
 func parseAgentSettings(name string, data []byte, project, fx bool) (AgentProfile, error) {
 	p := AgentProfile{Name: name}
-	var fields map[string]json.RawMessage
-	if !utf8.Valid(data) || fx && !jsonwire.ValidWithinDepth(string(data), 128) || json.Unmarshal(data, &fields) != nil || fields == nil {
-		return p, fmt.Errorf("profile %q: profile.json must be a JSON object", name)
+	depth := 10000 // encoding/json nesting limit
+	if fx {
+		depth = 128
+	}
+	if !utf8.Valid(data) || !jsonwire.ValidWithinDepth(string(data), depth) {
+		return p, fmt.Errorf("profile '%s': profile.json is not valid JSON", name)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(string(data)), "{") {
+		return p, fmt.Errorf("profile '%s': profile.json must be a JSON object", name)
 	}
 	var description, promptMode string
-	for k, raw := range fields {
+	for k, raw := range jsonwire.ObjectFields(data) {
 		var dst *string
 		switch k {
 		case "description":
@@ -123,11 +129,11 @@ func parseAgentSettings(name string, data []byte, project, fx bool) (AgentProfil
 		case "tools", "mcp_servers":
 			var list NameList
 			if json.Unmarshal(raw, &list) != nil || list == nil {
-				return p, fmt.Errorf("profile %q: %s must be a list of names", name, k)
+				return p, fmt.Errorf("profile '%s': %s must be a list of names", name, k)
 			}
 			for i, v := range list {
 				if v == "" || len(v) > 256 {
-					return p, fmt.Errorf("profile %q: invalid %s entry", name, k)
+					return p, fmt.Errorf("profile '%s': %s must be a list of names", name, k)
 				}
 				if k == "tools" {
 					list[i] = canonicalToolRule(v)
@@ -143,35 +149,33 @@ func parseAgentSettings(name string, data []byte, project, fx bool) (AgentProfil
 			continue
 		}
 		if json.Unmarshal(raw, dst) != nil || *dst == "" {
-			return p, fmt.Errorf("profile %q: %s must be a non-empty string", name, k)
+			return p, fmt.Errorf("profile '%s': %s must be a non-empty string", name, k)
 		}
-	}
-	if p.Effort != "" {
-		level, err := model.ParseEffort(p.Effort)
-		if err != nil {
-			return p, err
+		switch k {
+		case "model":
+			if !model.ValidModelID(p.Model) {
+				return p, fmt.Errorf("profile '%s': model must be 1 to 1024 bytes of valid text with no control character and no space at either end", name)
+			}
+		case "permission_mode":
+			mode := CanonicalPermissionMode(p.Mode)
+			if mode == "" {
+				return p, fmt.Errorf("profile '%s': unknown permission_mode '%s'", name, escapedSetting(p.Mode))
+			}
+			p.Mode = mode
+		case "effort":
+			level, err := model.ParseEffort(p.Effort)
+			if err != nil {
+				return p, fmt.Errorf("profile '%s': unknown effort '%s'", name, escapedSetting(p.Effort))
+			}
+			p.Effort = level
+		case "prompt":
+			if promptMode != "append" && promptMode != "replace" {
+				return p, fmt.Errorf("profile '%s': prompt must be 'append' or 'replace'", name)
+			}
 		}
-		p.Effort = level
 	}
 	if description == "" {
-		return p, fmt.Errorf("profile %q needs a description", name)
-	}
-	if p.Model != "" && (len(p.Model) > 1024 || strings.TrimSpace(p.Model) != p.Model || strings.IndexFunc(p.Model, unicode.IsControl) >= 0) {
-		return p, fmt.Errorf("profile %q: invalid model", name)
-	}
-	if fx {
-		switch strings.ToLower(p.Mode) {
-		case "yolo", "full access", "full-access":
-			p.Mode = "full-access"
-		case "ask", "auto":
-			p.Mode = strings.ToLower(p.Mode)
-		}
-	}
-	if p.Mode != "" && !ValidMode(p.Mode) {
-		return p, fmt.Errorf("profile %q: unknown permission mode %q", name, p.Mode)
-	}
-	if promptMode != "" && promptMode != "append" && promptMode != "replace" {
-		return p, fmt.Errorf("profile %q: prompt must be append or replace", name)
+		return p, fmt.Errorf("profile '%s' needs a description", name)
 	}
 	p.Replace = promptMode == "replace"
 	return p, nil
@@ -217,4 +221,9 @@ func canonicalToolRule(name string) string {
 		return "!" + CanonicalToolName(n)
 	}
 	return CanonicalToolName(name)
+}
+
+func escapedSetting(value string) string {
+	quoted := strconv.Quote(value)
+	return quoted[1 : len(quoted)-1]
 }

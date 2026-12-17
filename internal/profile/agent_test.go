@@ -176,3 +176,33 @@ func TestMissingAgentListsChoices(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestProfilePermissionAliases(t *testing.T) {
+	for raw, want := range map[string]string{"yolo": "full-access", "Full access": "full-access", "ASK": "ask", "Auto": "auto"} {
+		data := []byte(`{"description":"probe","permission_mode":"` + raw + `"}`)
+		p, err := parseAgentSettings("probe", data, false, false)
+		if err != nil || p.Mode != want {
+			t.Errorf("%s: mode %q, error %v", raw, p.Mode, err)
+		}
+		p, err = parseAgentSettings("probe", data, true, false)
+		if err != nil || p.Mode != "" {
+			t.Errorf("project %s: mode %q, error %v", raw, p.Mode, err)
+		}
+	}
+}
+
+func TestProfileValidationOrder(t *testing.T) {
+	for data, want := range map[string]string{
+		`{"description":"a","description":"b"}`:  "profile.json is not valid JSON",
+		`[]`:                                     "profile.json must be a JSON object",
+		`{"permission_mode":"bad","tools":null}`: "unknown permission_mode 'bad'",
+		`{"tools":[""],"permission_mode":"bad"}`: "tools must be a list of names",
+		`{"effort":"bad!"}`:                      "unknown effort 'bad!'",
+		`{"prompt":"bad"}`:                       "prompt must be 'append' or 'replace'",
+	} {
+		_, err := parseAgentSettings("probe", []byte(data), false, false)
+		if err == nil || err.Error() != "profile 'probe': "+want {
+			t.Errorf("%s: got %v, want %s", data, err, want)
+		}
+	}
+}
