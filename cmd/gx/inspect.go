@@ -372,11 +372,12 @@ func sessionLookupError(out io.Writer, asJSON bool, kind string, err error) erro
 	if errors.Is(err, session.ErrUnsupportedVersion) {
 		code = "UnsupportedSessionSchema"
 	}
+	message := transcriptLabel(err.Error())
 	if !asJSON {
-		fmt.Fprintln(os.Stderr, "gx session:", transcriptLabel(err.Error()))
+		fmt.Fprintln(os.Stderr, "gx session:", message)
 		return errReported
 	}
-	if err := json.NewEncoder(out).Encode(map[string]string{"kind": kind, "error": err.Error(), "code": code}); err != nil {
+	if err := json.NewEncoder(out).Encode(map[string]string{"kind": kind, "error": message, "code": code}); err != nil {
 		return err
 	}
 	return errReported

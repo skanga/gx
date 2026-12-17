@@ -259,15 +259,16 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 }
 
 func inspectAddress(root, repo, address string, tail int) (Detail, error) {
-	parts := strings.Split(address, "/")
+	// Keep the root, each allowed child, and one overflow component.
+	parts := strings.SplitN(address, "/", maxChildDepth+2)
 	id := parts[0]
 	if !sessionIDPattern.MatchString(id) || id == "." || id == ".." || strings.EqualFold(id, "v2") {
 		return Detail{}, ErrInvalidSessionID
 	}
-	if len(parts)-1 > maxChildDepth {
-		return Detail{}, &AgentAddressError{"InvalidAgentAddress", address + " goes more than 4 agents deep"}
-	}
-	for _, name := range parts[1:] {
+	for depth, name := range parts[1:] {
+		if depth == maxChildDepth {
+			return Detail{}, &AgentAddressError{"InvalidAgentAddress", address + " goes more than 4 agents deep"}
+		}
 		if name == "" {
 			return Detail{}, &AgentAddressError{"InvalidAgentAddress", address + " has an empty agent name"}
 		}
