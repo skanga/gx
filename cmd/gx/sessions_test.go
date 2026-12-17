@@ -68,7 +68,7 @@ func TestSavedSessionsCLI(t *testing.T) {
 		t.Fatal(first)
 	}
 	item := first.Sessions[0]
-	if item.Title != "Review the changes" || item.Turns != 1 || item.Preview == nil || *item.Preview != "Review the changes\nand test them" || item.Created <= 0 || item.Updated < item.Created {
+	if item.Title != "Review the changes" || item.Turns != 1 || item.Preview != nil || item.Created <= 0 || item.Updated < item.Created {
 		t.Fatal(item)
 	}
 	next := page("--cursor", first.Cursor, "--json")

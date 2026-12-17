@@ -46,15 +46,41 @@ type Page struct {
 	Sessions []Summary `json:"sessions"`
 }
 
-func capped(s string) string {
-	if len(s) <= 240 {
-		return s
+// Native session listings store only a title. Imported display metadata
+// can also carry a preview, which is read separately from the saved summary.
+func promptTitle(prompt string) string {
+	var title strings.Builder
+	line, _, _ := strings.Cut(prompt, "\n")
+	for n := 0; n < 8; n++ {
+		line = strings.TrimLeft(line, " \t\r\v\f")
+		end := strings.IndexAny(line, " \t\r\v\f")
+		if end < 0 {
+			end = len(line)
+		}
+		remaining := 240 - title.Len()
+		if title.Len() > 0 {
+			remaining--
+		}
+		if remaining <= 0 {
+			break
+		}
+		take := min(end, remaining)
+		for take > 0 && take < len(line) && !utf8.RuneStart(line[take]) {
+			take--
+		}
+		if take == 0 {
+			break
+		}
+		if title.Len() > 0 {
+			title.WriteByte(' ')
+		}
+		title.WriteString(line[:take])
+		line = line[end:]
 	}
-	end := 240
-	for !utf8.RuneStart(s[end]) {
-		end--
+	if title.Len() == 0 {
+		return "Untitled session"
 	}
-	return s[:end]
+	return title.String()
 }
 
 func summarize(s snapshot, created int64) *displaySummary {
@@ -68,7 +94,7 @@ func summarize(s snapshot, created int64) *displaySummary {
 		if found {
 			continue
 		}
-		prompt := strings.TrimSpace(m.Content)
+		prompt := strings.Trim(m.Content, " \t\r\n")
 		if prompt == "" || model.ImagePlaceholdersOnly(m.Content, m.Images) || (strings.HasPrefix(prompt, "/") && !strings.Contains(prompt, "\n")) {
 			if len(m.Images) > 0 {
 				d.Title = "Image session"
@@ -77,18 +103,7 @@ func summarize(s snapshot, created int64) *displaySummary {
 			continue
 		}
 		found = true
-		var lines []string
-		for len(prompt) > 0 && len(lines) < 2 {
-			var line string
-			line, prompt, _ = strings.Cut(prompt, "\n")
-			if line = strings.TrimSpace(line); line != "" {
-				lines = append(lines, capped(line))
-			}
-		}
-		words := strings.Fields(lines[0])
-		d.Title = capped(strings.Join(words[:min(8, len(words))], " "))
-		preview := capped(strings.Join(lines, "\n"))
-		d.Preview = &preview
+		d.Title = promptTitle(prompt)
 	}
 	if d.Turns == 0 && len(s.Checkpoints) > 0 {
 		d.Turns = 1
