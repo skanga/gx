@@ -149,10 +149,10 @@ func (s *server) reportChange(v *active, refusal string, notices []hooks.Notice)
 	return nil
 }
 
-func (s *server) selectConfig(ctx context.Context, v *active, key, value string) *rpcError {
+func (s *server) selectConfig(ctx context.Context, v *active, key, value string) (*provider.ModelOptionError, *rpcError) {
 	c, ok := v.a.Provider.(*provider.Client)
 	if !ok {
-		return &rpcError{-32602, "Unknown config option"}
+		return nil, &rpcError{-32602, "Unknown config option"}
 	}
 	caps := routeCapabilities(v.catalog, c, c.Model)
 	var err error
@@ -160,36 +160,38 @@ func (s *server) selectConfig(ctx context.Context, v *active, key, value string)
 	case "effort":
 		level, parseErr := model.ParseEffort(value)
 		if parseErr != nil {
-			return &rpcError{-32602, "Invalid reasoning effort"}
+			return nil, &rpcError{-32602, "Invalid reasoning effort"}
 		}
 		if len(caps.Efforts) == 0 {
-			return &rpcError{-32602, "Reasoning effort is unavailable for the active model"}
+			return nil, &rpcError{-32602, "Reasoning effort is unavailable for the active model"}
 		}
 		if level != "auto" && !slices.Contains(caps.Efforts, level) {
-			return &rpcError{-32602, "Reasoning effort is not available for the active model"}
+			return nil, &rpcError{-32602, "Reasoning effort is not available for the active model"}
 		}
 		current := v.a.Session.ReasoningEffort()
 		if current == "" {
 			current = "auto"
 		}
 		if issue := s.checkConfigChange(ctx, v, "effort", "effort", current, level); issue != nil {
-			return issue
+			return nil, issue
 		}
 		err = v.a.Session.SetEffort(level)
 	case "fast", "ultrafast":
+		label, supported := "Fast", caps.Fast
+		if key == "ultrafast" {
+			label, supported = "Ultrafast", caps.Ultrafast
+		}
 		enabled := value == "true"
 		if !enabled && value != "false" {
-			return &rpcError{-32602, "Expected a boolean speed setting"}
+			return nil, &rpcError{-32602, label + " mode must be true or false"}
+		}
+		if enabled && !supported {
+			detail := &provider.ModelOptionError{Code: "LIBFX_MODEL_UNSUPPORTED_" + strings.ToUpper(key), Model: c.Model, Capability: key}
+			return detail, &rpcError{-32602, fmt.Sprintf(`%s mode is not available for model "%s"`, label, c.Model)}
 		}
 		current := editorFastMode(v, c)
 		if key == "ultrafast" {
 			current = v.a.EditorUltrafastMode()
-		}
-		if enabled && key == "fast" && !caps.Fast {
-			return &rpcError{-32602, "Fast mode is unavailable for the active model"}
-		}
-		if enabled && key == "ultrafast" && !caps.Ultrafast {
-			return &rpcError{-32602, "Ultrafast mode is unavailable for the active model"}
 		}
 		if current != enabled {
 			oldValue, newValue := "off", "on"
@@ -197,7 +199,7 @@ func (s *server) selectConfig(ctx context.Context, v *active, key, value string)
 				oldValue, newValue = "on", "off"
 			}
 			if issue := s.checkConfigChange(ctx, v, "settings", key+"_mode", oldValue, newValue); issue != nil {
-				return issue
+				return nil, issue
 			}
 		}
 		if key == "fast" {
@@ -209,12 +211,12 @@ func (s *server) selectConfig(ctx context.Context, v *active, key, value string)
 			v.a.EditorUltrafastOverride.Store(nil)
 		}
 	default:
-		return s.selectRoute(ctx, v, key, value)
+		return nil, s.selectRoute(ctx, v, key, value)
 	}
 	if err != nil {
-		return &rpcError{-32603, err.Error()}
+		return nil, &rpcError{-32603, err.Error()}
 	}
-	return nil
+	return nil, nil
 }
 
 func validModel(id string) bool {

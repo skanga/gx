@@ -957,7 +957,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32602, "Missing value"}
 			}
 			if *configID != "mode" {
-				if issue := s.selectConfig(ctx, v, *configID, *configValue); issue != nil {
+				if detail, issue := s.selectConfig(ctx, v, *configID, *configValue); issue != nil {
+					if detail != nil {
+						return detail, issue
+					}
 					return nil, issue
 				}
 				_, options := s.configOptions(ctx, v)

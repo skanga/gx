@@ -111,6 +111,15 @@ func TestEditorConfigHookBeforeMutation(t *testing.T) {
 			}
 		}
 	}
+	// Reject an unsupported change before invoking the settings hook.
+	v.catalog[0].Capabilities.Fast = false
+	if issue := run("fast", "true"); issue == nil || issue.Code != -32602 || !strings.Contains(issue.Message, c.Model) {
+		t.Fatal(issue)
+	}
+	v.catalog[0].Capabilities.Fast = true
+	if after, err := os.ReadFile(filepath.Join(root, "events")); err != nil || !bytes.Equal(after, raw) {
+		t.Fatal("unsupported speed triggered a hook", err)
+	}
 	// Selecting a model has its own before/after events. A repeated selection
 	// and a refused switch have no after event.
 	modelHooks := `{"hooks":{"PreModelSwitch":[{"hooks":[{"id":"pre","type":"command","command":"cat >> switches; echo >> switches; if test -f deny; then echo pinned >&2; exit 2; fi"}]}],"PostModelSwitch":[{"hooks":[{"id":"post","type":"command","command":"cat >> switches; echo >> switches; echo '{\"systemMessage\":\"applied\"}'"}]}]}}`

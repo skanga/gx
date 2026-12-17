@@ -1,7 +1,9 @@
 package acp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -30,7 +32,7 @@ func TestEditorSpeedSettingsFollowModelCapabilities(t *testing.T) {
 	ctx := context.Background()
 	set := func(key, value string) {
 		t.Helper()
-		if failure := s.selectConfig(ctx, v, key, value); failure != nil {
+		if _, failure := s.selectConfig(ctx, v, key, value); failure != nil {
 			t.Fatal(failure)
 		}
 	}
@@ -54,7 +56,7 @@ func TestEditorSpeedSettingsFollowModelCapabilities(t *testing.T) {
 	if saved.FastMode(nil, false) || !saved.UltrafastMode(nil) {
 		t.Fatal("speed modes overlap")
 	}
-	if err := s.selectConfig(ctx, v, "ultrafast", "on"); err == nil {
+	if _, err := s.selectConfig(ctx, v, "ultrafast", "on"); err == nil {
 		t.Fatal("accepted invalid bool")
 	}
 	set("model", "second")
@@ -67,7 +69,7 @@ func TestEditorSpeedSettingsFollowModelCapabilities(t *testing.T) {
 			t.Fatal(option)
 		}
 	}
-	if err := s.selectConfig(ctx, v, "fast", "true"); err == nil {
+	if _, err := s.selectConfig(ctx, v, "fast", "true"); err == nil {
 		t.Fatal("enabled unsupported speed")
 	}
 }
@@ -104,7 +106,7 @@ func TestEditorSelectsNewlyListedSubscriptionModel(t *testing.T) {
 	v := &active{a: &agent.Agent{Session: saved, Provider: client}, catalog: []provider.CatalogModel{{ID: client.Model}}, catalogChecked: time.Now()}
 	s := server{opts: Options{Storage: storage, NewProvider: func(string) *provider.Client { return client }}}
 	ctx := context.Background()
-	if failure := s.selectConfig(ctx, v, "model", added); failure == nil || failure.Code != -32602 || requests != 0 {
+	if _, failure := s.selectConfig(ctx, v, "model", added); failure == nil || failure.Code != -32602 || requests != 0 {
 		t.Fatalf("unexpected selection before refresh: %v, requests %d", failure, requests)
 	}
 	v.catalogChecked = time.Now().Add(-time.Minute)
@@ -122,7 +124,52 @@ func TestEditorSelectsNewlyListedSubscriptionModel(t *testing.T) {
 	if !listed {
 		t.Fatal("refreshed model absent from editor options")
 	}
-	if failure := s.selectConfig(ctx, v, "model", added); failure != nil || client.Model != added || requests != 1 {
+	if _, failure := s.selectConfig(ctx, v, "model", added); failure != nil || client.Model != added || requests != 1 {
 		t.Fatalf("selection after refresh: %v, model %s, requests %d", failure, client.Model, requests)
+	}
+}
+
+func TestSpeedRejectionWire(t *testing.T) {
+	saved, err := session.Open(t.TempDir(), t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saved.Close()
+	c := &provider.Client{Model: "plain", Protocol: "gateway"}
+	v := &active{a: &agent.Agent{Session: saved, Provider: c}, catalogChecked: time.Now()}
+	var wire bytes.Buffer
+	s := server{active: v, initialized: true, out: json.NewEncoder(&wire)}
+	for key, label := range map[string]string{"fast": "Fast", "ultrafast": "Ultrafast"} {
+		for _, value := range []string{"true", "on"} {
+			args, _ := json.Marshal(object{"sessionId": saved.ID(), "configId": key, "value": value})
+			result, issue := s.dispatch(context.Background(), packet{Method: "session/set_config_option", Params: args})
+			if err := s.reply(json.RawMessage("7"), result, issue); err != nil {
+				t.Fatal(err)
+			}
+			var response struct {
+				Error struct {
+					Code    int
+					Message string
+					Data    *provider.ModelOptionError
+				}
+			}
+			if err := json.NewDecoder(&wire).Decode(&response); err != nil {
+				t.Fatal(err)
+			}
+			e := response.Error
+			if e.Code != -32602 {
+				t.Fatal(e)
+			}
+			if value == "on" {
+				if e.Message != label+" mode must be true or false" || e.Data != nil {
+					t.Fatal(e)
+				}
+			} else if e.Message != label+` mode is not available for model "plain"` || e.Data == nil || e.Data.Code != "LIBFX_MODEL_UNSUPPORTED_"+strings.ToUpper(key) || e.Data.Capability != key || e.Data.Model != c.Model {
+				t.Fatal(e, e.Data)
+			}
+		}
+	}
+	if saved.FastMode(nil, false) || saved.UltrafastMode(nil) {
+		t.Fatal("rejected speed was saved")
 	}
 }
