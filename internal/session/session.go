@@ -87,6 +87,8 @@ type snapshot struct {
 	LegacyCleanupFingerprint string                  `json:",omitempty"`
 	// A named fx child can exist before its first journal entry.
 	FXMissingChildLog bool `json:",omitempty"`
+	// A fork made before the first reply has a catalog entry but no copied prompt.
+	EmptyLiveFork bool `json:",omitempty"`
 
 	ImportedCheckpointMeta *CheckpointMeta            `json:",omitempty"`
 	ImportedUsage          *model.Usage               `json:",omitempty"` // Provider usage recorded outside the retained messages (imports and cache warming).
@@ -777,7 +779,23 @@ func (s *Session) saveWithSummary(next snapshot, activity int64, imported *displ
 			return err
 		}
 	}
+	previousSeals := len(next.TurnSeals)
 	next.sealFinishedTurns()
+	if len(next.TurnSeals) > 0 {
+		next.EmptyLiveFork = false
+	}
+	if s.state.TurnRunning && len(next.TurnSeals) > previousSeals {
+		// Publish a language change only when its prompt enters the transcript.
+		end := next.TurnSeals[len(next.TurnSeals)-1].End
+		for i := end - 1; i >= 0; i-- {
+			if m := next.Messages[i]; m.Role == "user" {
+				if tag := promptLanguage(m.Content); tag != "" {
+					next.Language = tag
+				}
+				break
+			}
+		}
+	}
 	next.Language = next.conversationLanguage()
 	if imported != nil {
 		next.Summary = imported
@@ -1421,7 +1439,7 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 		}
 		next.PendingProgress = nil
 		next.Interrupted = false
-		if tag := promptLanguage(m.Content); tag != "" {
+		if tag := promptLanguage(m.Content); tag != "" && (!next.TurnRunning || len(next.TurnSeals) == 0) {
 			next.Language = tag
 		}
 	}

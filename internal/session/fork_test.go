@@ -271,3 +271,55 @@ func TestForkWorkingChildOwnsHistoryAndOwesNoReport(t *testing.T) {
 		t.Fatal(parent.PendingChildTasks())
 	}
 }
+
+func TestLiveForkCatalogFollowsFinishedTurns(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s, err := Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check := func(id, title, language string, turns int) {
+		t.Helper()
+		page, err := SavedPage(root, repo, false, 100, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range page.Sessions {
+			if row.ID == id {
+				if row.Title != title || row.Turns != turns || row.Language != language || row.Preview != nil {
+					t.Fatalf("unexpected summary: %+v", row)
+				}
+				return
+			}
+		}
+		t.Fatal("missing session", id)
+	}
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "fix tests"}, "", false))
+	check(s.ID(), "Untitled session", "und-Latn", 1)
+	fork, err := ForkID(root, repo, s.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(fork.ForkID, "Untitled session", "und-Latn", 1)
+	detail, err := Inspect(root, repo, fork.ForkID, 1)
+	if err != nil || fork.Turns != 0 || len(detail.History) != 0 {
+		t.Fatal(detail, err)
+	}
+	requireOK(t, s.MarkInterrupted(""))
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "你好世界"}, "", false))
+	check(s.ID(), "fix tests", "und-Latn", 1)
+	second, err := ForkID(root, repo, s.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(second.ForkID, "fix tests (fork)", "und-Latn", 1)
+	requireOK(t, s.MarkInterrupted(""))
+	check(s.ID(), "fix tests", "und-Hani", 2)
+	third, err := ForkID(root, repo, s.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(third.ForkID, "fix tests (fork)", "und-Latn", 2)
+	check(fork.ForkID, "Untitled session", "und-Latn", 1)
+}

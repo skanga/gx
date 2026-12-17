@@ -806,7 +806,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	client.FastMode = func() bool { return s.FastMode(fast, defaultFast) }
 	s.SetLaunchEffort(runEffort)
 	client.ReasoningEffort = s.ReasoningEffort
-	if err = s.TrackLive(client.Model); err != nil {
+	if err = s.TrackLive(cmp.Or(s.SavedModel(s.SavedConnection()), client.Model)); err != nil {
 		return fail(1, "SessionError", err)
 	}
 	result.Session = s.ID()

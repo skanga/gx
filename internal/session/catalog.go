@@ -85,6 +85,15 @@ func promptTitle(prompt string) string {
 
 func summarize(s snapshot, created int64) *displaySummary {
 	d := &displaySummary{Title: "Untitled session", Created: created}
+	// During a request the catalog describes the last finished turn. The
+	// first pending request still needs a discoverable session entry.
+	if s.TurnRunning {
+		end := 0
+		if n := len(s.TurnSeals); n > 0 {
+			end = s.TurnSeals[n-1].End
+		}
+		s.Messages = s.Messages[:min(end, len(s.Messages))]
+	}
 	found := false
 	for _, m := range s.Messages {
 		if m.Role != "user" {
@@ -105,7 +114,7 @@ func summarize(s snapshot, created int64) *displaySummary {
 		found = true
 		d.Title = promptTitle(prompt)
 	}
-	if d.Turns == 0 && len(s.Checkpoints) > 0 {
+	if d.Turns == 0 && (len(s.Checkpoints) > 0 || s.TurnRunning || s.EmptyLiveFork) {
 		d.Turns = 1
 	}
 	if s.Title != "" {

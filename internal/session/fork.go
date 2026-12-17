@@ -55,6 +55,9 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 	if turns > 0 {
 		end = state.TurnSeals[turns-1].End
 	}
+	if turns == 0 && state.TurnRunning {
+		state.EmptyLiveFork = true
+	}
 	fork, complete, err := copyForkPrefix(root, root, id, state, end, forkWithChildren)
 	if err != nil {
 		return result, err
@@ -343,7 +346,9 @@ func (state *snapshot) trimForkHistory(sourceID string, end int) {
 			break
 		}
 	}
-	if end < len(state.Messages) {
+	if language := state.forkBoundary(end).ForkLanguage; language != "" {
+		state.Language = language
+	} else if end < len(state.Messages) && !state.EmptyLiveFork {
 		state.Language = ""
 	}
 	state.Messages = state.Messages[:end]

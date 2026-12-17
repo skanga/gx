@@ -15,11 +15,14 @@ type forkChild struct {
 }
 
 type turnSeal struct {
-	FinishedAt  int64       `json:",omitempty"`
-	Children    []forkChild `json:",omitempty"`
-	End         int
-	Digest      string
-	Interrupted bool `json:",omitempty"`
+	// fx writes a changed language after committing the turn. Forks stop
+	// at the commit and inherit the preference in effect at that boundary.
+	ForkLanguage string      `json:",omitempty"`
+	FinishedAt   int64       `json:",omitempty"`
+	Children     []forkChild `json:",omitempty"`
+	End          int
+	Digest       string
+	Interrupted  bool `json:",omitempty"`
 }
 
 // Hash messages and their tool ledger together, including edits and full
@@ -87,7 +90,7 @@ func (s *snapshot) sealFinishedTurns() {
 			ops = s.operationIndex()
 			s.TurnSeals = slices.Clip(s.TurnSeals)
 		}
-		item := turnSeal{End: end, Interrupted: interrupted, FinishedAt: s.ActiveAt}
+		item := turnSeal{End: end, Interrupted: interrupted, FinishedAt: s.ActiveAt, ForkLanguage: s.Language}
 		item.Children = s.forkRoster()
 		item.Digest = s.turnDigest(start, item, ops)
 		s.TurnSeals = append(s.TurnSeals, item)
