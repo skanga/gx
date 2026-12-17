@@ -131,7 +131,7 @@ func parseModelSettings(data json.RawMessage) (ModelSettings, error) {
 	return fields, nil
 }
 
-func canonicalProvider(name string) string {
+func CanonicalProvider(name string) string {
 	switch lower := strings.ToLower(name); lower {
 	case "codex", "gateway", "grok", "google":
 		return lower
@@ -174,7 +174,7 @@ func ReadModelLayers(root, workspace string) (global, local ModelSettings, err e
 func (fields ModelSettings) modelID(name string) string {
 	for i := len(fields) - 1; i >= 0; i-- {
 		k, ok := strings.CutPrefix(fields[i].Key, "models.")
-		if ok && canonicalProvider(k) == name {
+		if ok && CanonicalProvider(k) == name {
 			return fields[i].Value
 		}
 	}
@@ -274,10 +274,10 @@ func WorkspaceProvider(root, workspace string) (string, error) {
 		return "", err
 	}
 	if name := local.Value("provider"); name != "" {
-		return canonicalProvider(name), nil
+		return CanonicalProvider(name), nil
 	}
 	if name := fields.Value("provider"); name != "" {
-		return canonicalProvider(name), nil
+		return CanonicalProvider(name), nil
 	}
 	return LegacyProvider(root)
 }

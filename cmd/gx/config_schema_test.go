@@ -679,6 +679,30 @@ func TestPlacementLookup(t *testing.T) {
 	}
 }
 
+func TestConfigModelEnvironment(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	data := `{"provider":"grok","models":{"codex":"saved","grok":"other"}}`
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ provider, args, want string }{
+		{"CODEX", "get provider --show-origin", "env:GX_PROVIDER\tcodex"},
+		{"codex", "get models", "models.codex=selected\nmodels.grok=other"},
+		{"codex", "get models.codex --global", "saved"},
+		{"", "get models.grok --show-origin", "env:GX_MODEL\tselected"},
+		{"local", "get models.local", "selected"},
+	} {
+		args := append([]string{"-test.run=^TestAskProcess$", "--", "config"}, strings.Fields(tc.args)...)
+		cmd := exec.Command(os.Args[0], args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_MODEL= selected ", "GX_PROVIDER="+tc.provider)
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != tc.want {
+			t.Fatalf("%s: %v %q", tc.args, err, out)
+		}
+	}
+}
+
 func TestConfigProviderEntriesAndWorkspaceMetadata(t *testing.T) {
 	dir, home := t.TempDir(), t.TempDir()
 	data := fmt.Sprintf(`{"$schema":"editor-hint","providers":{"local":{"model":"old","protocol":"chat"}},"workspaces":{%q:{"providers":{"local":{"model":"new"}}},"other":{"providers":{"local":{"model":"other"}}}}}`, dir)

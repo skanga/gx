@@ -724,6 +724,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				entries = append([]configEntry{entry}, entries...)
 			}
 		}
+		envProvider := profile.CanonicalProvider(strings.TrimSpace(os.Getenv("GX_PROVIDER")))
 		if !workspace && (key == "" || key == "provider") {
 			hasProvider := func(e configEntry) bool { return e.Key == "provider" || strings.HasPrefix(e.Key, "provider.") }
 			if !slices.ContainsFunc(entries, func(e configEntry) bool { return e.Origin == "global" && hasProvider(e) }) {
@@ -734,8 +735,31 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				if selected != "" {
 					entry := configEntry{"provider", selected, "global", filepath.Join(root, profile.ModelsFile), "", ""}
 					entries = append([]configEntry{entry}, entries...)
-				} else if key == "provider" && !global && !slices.ContainsFunc(entries, hasProvider) {
+				} else if key == "provider" && envProvider == "" && !global && !slices.ContainsFunc(entries, hasProvider) {
 					entries = append(entries, configEntry{"provider", defaultProvider(os.Getenv("GX_BASE_URL")), "default", "", "", ""})
+				}
+			}
+		}
+		if !global && !workspace && (key == "" || key == "provider" || modelKey) {
+			selected := envProvider
+			if profile.ValidProviderName(selected) {
+				if key == "" || key == "provider" {
+					entries = append(entries, configEntry{Key: "provider", Value: selected, Origin: "env", Variable: "GX_PROVIDER"})
+				}
+			} else {
+				selected = ""
+			}
+			id := strings.Trim(os.Getenv("GX_MODEL"), " \t\r\n")
+			if model.ValidModelID(id) && key != "provider" {
+				if selected == "" {
+					selected, _ = profile.SelectedProvider(root)
+					if selected == "" {
+						selected = defaultProvider(os.Getenv("GX_BASE_URL"))
+					}
+				}
+				full := "models." + selected
+				if key == "" || key == "models" || key == full {
+					entries = append(entries, configEntry{Key: full, Value: id, Origin: "env", Variable: "GX_MODEL"})
 				}
 			}
 		}
@@ -902,7 +926,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		agentSetting := key == "context" || key == "fast_mode" || profile.NumericSetting(key)
 		if op == "get" {
 			if len(entries) == 0 || agentSetting && !global && !workspace && !slices.ContainsFunc(entries, func(e configEntry) bool { return e.Key == key }) {
-				if key == "theme" || inspected || savedExperiment(key) || workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
+				if key == "provider" || key == "theme" || inspected || savedExperiment(key) || workspace || global || key == profile.ReviewModelSetting || sandboxKey(key) || modelKey || key == "sound" || key == "status_line" || shortcutKey || limitKey || placementKey || key == "skill_symlink_authorities" {
 					return fail("ConfigKeyNotSet", key+" isn't set")
 				}
 				var v any = key != "provider_strict" && key != "fast_mode" && key != profile.UltrafastSetting && profile.DefaultJSONBool(key) && !statusKey
@@ -921,7 +945,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				entries = append(entries, configEntry{key, v, "default", "", "", ""})
 			}
-			if inspected && head != "providers" || agentSetting || launchPreference || key == "provider" {
+			if inspected && head != "providers" || agentSetting || launchPreference || key == "provider" || modelKey {
 				positions := make(map[string]int)
 				unique := entries[:0]
 				for _, e := range entries {
@@ -933,7 +957,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					}
 				}
 				entries = unique
-			} else if head == "providers" || shortcutKey || key == "prompt_history" || experimentalKey || modelKey || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey {
+			} else if head == "providers" || shortcutKey || key == "prompt_history" || experimentalKey || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i
@@ -977,7 +1001,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || agentSetting && (len(entries) > 1 || e.Key != key) || shortcutKey && len(entries) > 1 || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || modelKey || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey && (len(entries) > 1 || e.Key != key) {
+			if op == "list" || agentSetting && (len(entries) > 1 || e.Key != key) || shortcutKey && len(entries) > 1 || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey && (len(entries) > 1 || e.Key != key) {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)
@@ -1063,7 +1087,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	var err error
 	if shortcutKey {
 		if chord == "" {
-			return fail("InvalidConfigValue", "select a shortcut with shortcuts.<chord>")
+			return fail("RefusedConfigSetting", "can't change shortcuts with gx config; set shortcuts.<chord> to a command such as /fast or a model preset, or unset it")
 		}
 		if op == "set" {
 			value = words[2]
