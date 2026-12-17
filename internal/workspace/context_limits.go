@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -57,23 +56,9 @@ func (limits *ContextLimits) Set(spec string) error {
 }
 
 func (limits *ContextLimits) set(key, value, source string) error {
-	switch key {
-	case instructionFile, instructionTotal, skillDescription, skillCatalog, skillChunk, skillFile, "mcp_server_instructions_bytes", "mcp_selected_schema_bytes", "mcp_search_result_bytes", "mcp_description_bytes", "image_adapter_output_bytes":
-	default:
-		return errors.New("UnknownContextLimit")
-	}
-	n := uint64(emergencyContextBytes)
-	if !strings.EqualFold(value, "off") {
-		var err error
-		digits := value
-		// fx accepts runs of underscores between decimal digits.
-		if !strings.HasPrefix(value, "_") && !strings.HasSuffix(value, "_") {
-			digits = strings.ReplaceAll(value, "_", "")
-		}
-		n, err = strconv.ParseUint(digits, 10, strconv.IntSize)
-		if err != nil {
-			return errors.New("InvalidContextLimitValue")
-		}
+	n, err := profile.ParseContextLimit(key, value)
+	if err != nil {
+		return err
 	}
 	if *limits == nil {
 		*limits = ContextLimits{}

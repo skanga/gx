@@ -927,3 +927,43 @@ func TestAgentProfileSettings(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestMalformedLimitsAndSound(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	repo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, string) {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_SOUND=", "GX_PROVIDER=chat", "GX_MODEL=test-model", "GX_API_KEY=fixture", "GX_MODELS_FIXTURE=1")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		data, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v: %v %s", args, err, stderr.String())
+		}
+		return string(data), stderr.String()
+	}
+	for _, tc := range []struct{ fields, key, stored, diagnostic string }{
+		{`"context_limits":null`, "context_limits", "null", "invalid_context_limits"},
+		{`"context_limits":{"skill_file_bytes":-1}`, "context_limits.skill_file_bytes", "-1", "invalid_context_limits"},
+		{`"sound":{"max":"yes","turn_end":true}`, "sound.max", "yes", "malformed_settings"},
+	} {
+		data := fmt.Sprintf(`{"effort":"high","workspaces":{%q:{"effort":"low",%s}}}`, repo, tc.fields)
+		if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, diag := run("config", "get", tc.key, "--workspace"); got != tc.stored+"\n" || diag != "" {
+			t.Fatalf("%s: %q %q", tc.key, got, diag)
+		}
+		if got, diag := run("config", "get", "effort"); got != "high\n" || !strings.Contains(diag, tc.diagnostic) {
+			t.Fatalf("%s: %q %q", tc.key, got, diag)
+		}
+		if got, diag := run("status", "--json"); !strings.Contains(got, `"effort":"high"`) || !strings.Contains(diag, tc.diagnostic) {
+			t.Fatalf("%s: %q %q", tc.key, got, diag)
+		}
+	}
+}

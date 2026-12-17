@@ -174,8 +174,8 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 		if id := layer.Reviewer(); id != "" {
 			w.ReviewModel = id
 		}
-		if layer.InvalidAuthorities != nil {
-			w.SettingsWarnings = append(w.SettingsWarnings, profile.InvalidAuthorityDiagnostic)
+		if layer.Diagnostic != "" {
+			w.SettingsWarnings = append(w.SettingsWarnings, layer.Diagnostic)
 		}
 		if layer.EffortWarning != "" {
 			w.SettingsWarnings = append(w.SettingsWarnings, layer.EffortWarning)

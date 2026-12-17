@@ -1,7 +1,6 @@
 package profile
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
@@ -35,49 +34,22 @@ func (s Sound) Level() string {
 	return "on"
 }
 
-func soundFields(raw json.RawMessage) (map[string]bool, error) {
-	if len(raw) == 0 || raw[0] != '{' {
-		return nil, nil
-	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return nil, err
-	}
-	fields := map[string]bool{}
-	for _, key := range []string{"turn_end", "attention_required", "max"} {
-		if v, ok := obj[key]; ok {
-			switch string(v) {
-			case "true":
-				fields[key] = true
-			case "false":
-				fields[key] = false
-			default:
-				return nil, fmt.Errorf("sound.%s must be a boolean", key)
-			}
-		}
-	}
-	return fields, nil
-}
-
 func SoundPreferences(storage, repo string) (Sound, error) {
 	level := DefaultSound()
-	layers, err := readSettingsLayers(storage, repo)
+	layers, err := SettingsLayers(storage, repo)
 	if err != nil {
 		return level, err
 	}
 	for _, layer := range layers {
-		fields, err := soundFields(layer.Sound)
-		if err != nil {
-			return level, err
-		}
+		fields := layer.Sound
 		if v, ok := fields["turn_end"]; ok {
-			level.TurnEnd = v
+			level.TurnEnd = string(v) == "true"
 		}
 		if v, ok := fields["attention_required"]; ok {
-			level.Attention = v
+			level.Attention = string(v) == "true"
 		}
 		if v, ok := fields["max"]; ok {
-			level.Max = v
+			level.Max = string(v) == "true"
 		}
 	}
 	if env, ok := SoundEnvironment(); ok {

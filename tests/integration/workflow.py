@@ -14538,8 +14538,12 @@ refused = subprocess.run([binary, "config", "set", limit_key, "10", "--json"], c
 assert refused.returncode == 2 and json.loads(refused.stdout)["code"] == "RefusedConfigSetting"
 
 profile_settings.write_text('{"context_limits":{"skill_chunk_bytes":false}}')
-invalid = subprocess.run([binary, "ask", "--no-save", "ping"], cwd=repo, env=env, capture_output=True)
-assert invalid.returncode and b"skill_chunk_bytes" in invalid.stderr
+assert configure("get", "context_limits.skill_chunk_bytes")["entries"][0]["value"] is False
+requests.clear()
+steps = []
+t = Terminal(flags=("ask", "--no-save", "ping"), first_output=b"Session continued.")
+t.close(finished=True)
+assert b"invalid_context_limits" in t.output and len(requests) == 1
 
 profile_settings.unlink()
 skill_file = skill_dir / "SKILL.md"

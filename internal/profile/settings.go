@@ -202,7 +202,10 @@ type SettingsLayer struct {
 	ReviewModel             json.RawMessage
 	Routing                 GatewayRouting
 	Ultrafast               *bool
-	Sound                   map[string]bool
+	Sound                   map[string]json.RawMessage
+	SoundValue              json.RawMessage
+	LimitValue              json.RawMessage
+	Diagnostic              string
 	EffortWarning           string
 	EffortReset             bool // Explicit null clears an inherited level.
 	Effort                  string
@@ -302,13 +305,39 @@ func ValidAuthority(path string) bool {
 	return filepath.IsAbs(path) && !strings.Contains("/"+filepath.ToSlash(path)+"/", "/../")
 }
 
+// ParseContextLimit shares value validation between profile data and CLI overrides.
+// The workspace applies its emergency cap even when a user disables a limit.
+func ParseContextLimit(key, value string) (uint64, error) {
+	switch key {
+	case "project_instruction_file_bytes", "project_instructions_total_bytes", "skill_description_bytes", "skill_catalog_bytes", "skill_chunk_bytes", "skill_file_bytes", "mcp_server_instructions_bytes", "mcp_selected_schema_bytes", "mcp_search_result_bytes", "mcp_description_bytes", "image_adapter_output_bytes":
+	default:
+		return 0, errors.New("UnknownContextLimit")
+	}
+	n := uint64(1<<64 - 1)
+	if !strings.EqualFold(value, "off") {
+		var err error
+		digits := value
+		// fx accepts runs of underscores between decimal digits.
+		if !strings.HasPrefix(value, "_") && !strings.HasSuffix(value, "_") {
+			digits = strings.ReplaceAll(value, "_", "")
+		}
+		n, err = strconv.ParseUint(digits, 10, strconv.IntSize)
+		if err != nil {
+			return 0, errors.New("InvalidContextLimitValue")
+		}
+	}
+	return n, nil
+}
+
+const InvalidLimitDiagnostic = `config user: invalid_context_limits; context_limits keys must be documented limit names with a non-negative integer or "off" value`
+
 const InvalidAuthorityDiagnostic = "config user: invalid_skill_symlink_authorities; skill_symlink_authorities must be an array of at most 32 absolute directory paths without .. components"
 
 func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	layers, err := StoredSettingsLayers(storage, root)
 	for i, layer := range layers {
-		if layer.InvalidAuthorities != nil {
-			layers[i] = SettingsLayer{Origin: layer.Origin, InvalidAuthorities: layer.InvalidAuthorities}
+		if layer.Diagnostic != "" {
+			layers[i] = SettingsLayer{Origin: layer.Origin, Diagnostic: layer.Diagnostic}
 		}
 	}
 	return layers, err
@@ -325,9 +354,24 @@ func StoredSettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	for index, layer := range settings {
 		origin := []string{"global", "workspace"}[index]
 		entry := SettingsLayer{FirstToolChoice: layer.FirstToolChoice, ReviewModel: layer.ReviewModel, Routing: layer.RoutingSettings.Effective(), Ultrafast: layer.Ultrafast, Origin: origin, EnabledMCP: layer.EnabledMCP, DisabledMCP: layer.DisabledMCP, AllMCP: layer.AllMCP}
-		entry.Sound, err = soundFields(layer.Sound)
-		if err != nil {
-			return nil, err
+		if len(layer.Sound) > 0 {
+			if layer.Sound[0] != '{' {
+				entry.SoundValue = layer.Sound
+			} else {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(layer.Sound, &fields); err != nil {
+					return nil, err
+				}
+				entry.Sound = make(map[string]json.RawMessage)
+				for _, k := range []string{"attention_required", "max", "turn_end"} {
+					if v, ok := fields[k]; ok {
+						entry.Sound[k] = v
+						if string(v) != "true" && string(v) != "false" {
+							entry.Diagnostic = "config user: malformed_settings"
+						}
+					}
+				}
+			}
 		}
 		entry.EffortReset = string(layer.Effort) == "null"
 		if len(layer.Effort) > 0 && !entry.EffortReset {
@@ -342,13 +386,26 @@ func StoredSettingsLayers(storage, root string) ([]SettingsLayer, error) {
 		}
 		if layer.Limits != nil {
 			if json.Unmarshal(layer.Limits, &entry.Limits) != nil || entry.Limits == nil {
-				return nil, fmt.Errorf("%s: %s context_limits must be an object", SettingsFile, origin)
+				entry.LimitValue = layer.Limits
+				entry.Diagnostic = InvalidLimitDiagnostic
+			} else {
+				for k, v := range entry.Limits {
+					value := string(v)
+					if v[0] == '"' {
+						_ = json.Unmarshal(v, &value)
+					}
+					if _, err := ParseContextLimit(k, value); err != nil {
+						entry.Diagnostic = InvalidLimitDiagnostic
+						break
+					}
+				}
 			}
 		}
 		if layer.Authorities != nil {
 			var paths []string
 			if err := json.Unmarshal(layer.Authorities, &paths); err != nil || paths == nil || len(paths) > 32 || slices.ContainsFunc(paths, func(p string) bool { return !ValidAuthority(p) }) {
 				entry.InvalidAuthorities = layer.Authorities
+				entry.Diagnostic = InvalidAuthorityDiagnostic
 			} else {
 				entry.Authorities = paths
 			}

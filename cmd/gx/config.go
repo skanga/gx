@@ -798,17 +798,22 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			if err != nil {
 				return err
 			}
-			readLayers := profile.SettingsLayers
-			if op == "list" || global || workspace {
-				readLayers = profile.StoredSettingsLayers
-			}
-			layers, err := readLayers(root, repo)
+			effective := op == "get" && !global && !workspace
+			layers, err := profile.StoredSettingsLayers(root, repo)
 			if err != nil {
 				return err
 			}
 			for _, layer := range layers {
 				if (global && layer.Origin != "global") || (workspace && layer.Origin != "workspace") {
 					continue
+				}
+				if effective && layer.Diagnostic != "" {
+					if !asJSON {
+						fmt.Fprintln(os.Stderr, "gx:", layer.Diagnostic)
+					}
+					if !limitKey && !soundKey && key != "skill_symlink_authorities" {
+						continue
+					}
 				}
 				entry := configEntry{Origin: layer.Origin, File: filepath.Join(root, profile.SettingsFile)}
 				if layer.Origin == "workspace" {
@@ -834,11 +839,26 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					entry.Key, entry.Value = profile.UltrafastSetting, *layer.Ultrafast
 					entries = append(entries, entry)
 				}
+				if layer.SoundValue != nil && (key == "" || key == "sound") {
+					entry.Key, entry.Value = "sound", layer.SoundValue
+					entries = append(entries, entry)
+				}
+				if layer.LimitValue != nil && (key == "" || key == "context_limits") {
+					entry.Key, entry.Value = "context_limits", layer.LimitValue
+					entries = append(entries, entry)
+				}
 				for _, k := range slices.Sorted(maps.Keys(layer.Sound)) {
 					full := "sound." + k
 					if key == "" || key == "sound" || key == full {
-						entry.Key, entry.Value = full, layer.Sound[k]
-						entries = append(entries, entry)
+						soundEntry := entry
+						soundEntry.Key, soundEntry.Value = full, layer.Sound[k]
+						if effective && layer.Diagnostic != "" {
+							if slices.ContainsFunc(entries, func(e configEntry) bool { return e.Key == full }) {
+								continue
+							}
+							soundEntry = configEntry{Key: full, Value: profile.DefaultSound().Fields()[k], Origin: "default"}
+						}
+						entries = append(entries, soundEntry)
 					}
 				}
 				if (layer.EffortReset || layer.Effort != "") && (key == "" || key == "effort") {
@@ -853,9 +873,6 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					entries = append(entries, entry)
 				}
 				if layer.InvalidAuthorities != nil {
-					if op == "get" && !asJSON && !global && !workspace {
-						fmt.Fprintln(os.Stderr, "gx:", profile.InvalidAuthorityDiagnostic)
-					}
 					if key == "" || key == "skill_symlink_authorities" {
 						entry.Key, entry.Value = "skill_symlink_authorities", layer.InvalidAuthorities
 						entries = append(entries, entry)
@@ -874,13 +891,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					if key != "" && key != "context_limits" && key != full {
 						continue
 					}
-					var value any
-					decoder := json.NewDecoder(strings.NewReader(string(layer.Limits[name])))
-					decoder.UseNumber()
-					if err := decoder.Decode(&value); err != nil {
-						return err
-					}
-					entry.Key, entry.Value = full, value
+					entry.Key, entry.Value = full, layer.Limits[name]
 					entries = append(entries, entry)
 				}
 			}
@@ -1020,7 +1031,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				fmt.Fprintf(&line, "%s\t", source)
 			}
-			if op == "list" || agentSetting && (len(entries) > 1 || e.Key != key) || shortcutKey && len(entries) > 1 || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey && (len(entries) > 1 || e.Key != key) {
+			if op == "list" || agentSetting && (len(entries) > 1 || e.Key != key) || shortcutKey && len(entries) > 1 || key == "prompt_history" || (inspected && e.Key != key) || key == "experimental" || key == "models" || key == "shortcuts" || key == "sound" || key == "status_line" || (key == "context_limits" || placementKey) && (len(entries) > 1 || e.Key != key) {
 				fmt.Fprintf(&line, "%s=", e.Key)
 			}
 			display := fmt.Sprint(e.Value)
