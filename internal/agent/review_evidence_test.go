@@ -15,34 +15,35 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/permissions"
+	"gx/internal/workspace"
 )
 
 func TestReviewEditsUseBoundedEncodedRows(t *testing.T) {
 	prefix := strings.Repeat("same\n", 12)
 	edit := model.Edit{Before: prefix + "old\n", After: prefix + "new\n"}
-	rows, ok := reviewEdit(context.Background(), edit)
-	if !ok || rows != "…\n"+strings.Repeat(" same\n", 5)+"-old\n+new\n" {
-		t.Fatal(rows, ok)
+	rows, counts := reviewEdit(context.Background(), edit)
+	if counts == nil || rows != "…\n"+strings.Repeat(" same\n", 5)+"-old\n+new\n" {
+		t.Fatal(rows, counts)
 	}
 	size := reviewFieldLimit - len("review[addition]: \n")
 	for _, n := range []int{size, size + 1} {
-		_, complete := reviewEdit(context.Background(), model.Edit{After: strings.Repeat("x", n)})
-		if complete != (n == size) {
-			t.Fatal(n, complete)
+		_, counts := reviewEdit(context.Background(), model.Edit{After: strings.Repeat("x", n)})
+		if (counts != nil) != (n == size) {
+			t.Fatal(n, counts)
 		}
 	}
 	if n := reviewFieldSize("a\n\u202ebé"); n != 1+4+8+1+2 {
 		t.Fatal(n)
 	}
-	if _, ok := reviewEdit(context.Background(), model.Edit{After: strings.Repeat("\t", size/4+1)}); ok {
+	if _, counts := reviewEdit(context.Background(), model.Edit{After: strings.Repeat("\t", size/4+1)}); counts != nil {
 		t.Fatal("escaped controls must count toward the limit")
 	}
-	if _, ok := reviewEdit(context.Background(), model.Edit{After: strings.Repeat("x\n", 4000)}); ok {
+	if _, counts := reviewEdit(context.Background(), model.Edit{After: strings.Repeat("x\n", 4000)}); counts != nil {
 		t.Fatal("review row labels must count toward the limit")
 	}
-	rows, ok = reviewEdit(context.Background(), model.Edit{Before: strings.Repeat("unchanged\n", 17000) + "old", After: strings.Repeat("unchanged\n", 17000) + "new"})
-	if !ok || rows != "…\n"+strings.Repeat(" unchanged\n", 5)+"-old\n+new\n" {
-		t.Fatal(rows, ok)
+	rows, counts = reviewEdit(context.Background(), model.Edit{Before: strings.Repeat("unchanged\n", 17000) + "old", After: strings.Repeat("unchanged\n", 17000) + "new"})
+	if counts == nil || rows != "…\n"+strings.Repeat(" unchanged\n", 5)+"-old\n+new\n" {
+		t.Fatal(rows, counts)
 	}
 }
 
@@ -191,6 +192,35 @@ func TestReviewPushBranchEvidence(t *testing.T) {
 		wire, err := json.Marshal(packet)
 		if err != nil || packet.ProvenCurrentBranch != tc.want || strings.Contains(string(wire), `"proven_current_branch"`) != (tc.want != "") {
 			t.Fatalf("%s: %s %v", tc.command, wire, err)
+		}
+	}
+}
+
+func TestReviewEditCountsOnWire(t *testing.T) {
+	for _, tc := range []struct {
+		before, after  string
+		added, deleted int
+	}{
+		{"", "a\nb\n", 2, 0},
+		{"a\n", "", 0, 1},
+		{"same", "same", 0, 0},
+		{"a", "a\n", 1, 0},
+		{strings.Repeat("same\n", 17000) + "old", strings.Repeat("same\n", 17000) + "new", 1, 1},
+	} {
+		packet, err := reviewProposal(context.Background(), "", &workspace.Action{Edit: &model.Edit{Before: tc.before, After: tc.after}}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(packet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["Additions"]) != strconv.Itoa(tc.added) || string(fields["Deletions"]) != strconv.Itoa(tc.deleted) {
+			t.Fatalf("want +%d -%d, got %s", tc.added, tc.deleted, data)
 		}
 	}
 }

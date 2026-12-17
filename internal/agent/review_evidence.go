@@ -82,16 +82,31 @@ func (e *editEvidence) context(run diff.ContextRun, _, _ int, _, _, _ bool) bool
 	return true
 }
 
-func reviewEdit(ctx context.Context, edit model.Edit) (string, bool) {
+type editCounts struct {
+	Additions int
+	Deletions int
+}
+
+func reviewEdit(ctx context.Context, edit model.Edit) (string, *editCounts) {
+	counts := &editCounts{}
 	var evidence editEvidence
-	add := func(kind, text string, _ int) bool { return evidence.add(kind, text) }
-	if !diff.WalkReview(ctx, edit.Before, edit.After, add, evidence.context) {
-		return "", false
+	add := func(kind, text string, _ int) bool {
+		switch kind {
+		case "addition":
+			counts.Additions++
+		case "deletion":
+			counts.Deletions++
+		}
+		return evidence.add(kind, text)
 	}
-	return evidence.rows.String(), true
+	if !diff.WalkReview(ctx, edit.Before, edit.After, add, evidence.context) {
+		return "", nil
+	}
+	return evidence.rows.String(), counts
 }
 
 type reviewPacket struct {
+	*editCounts
 	ProvenCurrentBranch string `json:"proven_current_branch,omitempty"`
 	Request             string `json:",omitempty"`
 	Target              string
@@ -118,12 +133,11 @@ func reviewProposal(ctx context.Context, request string, action *workspace.Actio
 		if action.Edit.Created {
 			review.Preimage = "absent"
 		}
-		var complete bool
-		review.Diff, complete = reviewEdit(ctx, *action.Edit)
+		review.Diff, review.editCounts = reviewEdit(ctx, *action.Edit)
 		if cause := context.Cause(ctx); cause != nil {
 			return nil, cause
 		}
-		if !complete {
+		if review.editCounts == nil {
 			return nil, permissions.ErrIncompleteReview
 		}
 	case action.Call.Name == "shell":
