@@ -182,7 +182,7 @@ func TestAskImageResume(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if invoke("high", "--resume", id, "recall") != id || invoke("", "--resume", id, "--effort", "default", "recall") != id {
+			if invoke("", "--resume", id, "recall") != id || invoke("", "--resume", id, "--effort", "default", "recall") != id {
 				t.Fatal("session changed")
 			}
 		})

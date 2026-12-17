@@ -111,8 +111,10 @@ func TestCustomSessionConnectionAcrossClients(t *testing.T) {
 	if out := run(0, true, "", "ask", "--resume", first.ID, "--provider", "other", "switch"); !strings.Contains(out, "done") {
 		t.Fatal(out)
 	}
-	if out := run(0, true, "", "ask", "--resume", first.ID, "continue"); !strings.Contains(out, "done") {
-		t.Fatal(out)
+	// A one-request override must not silently redirect later history when
+	// the original connection is still missing.
+	if diag := run(1, false, "", "ask", "--resume", first.ID, "continue"); diag != "gx ask: "+provider.ErrConnectionRemoved.Error()+"\n" {
+		t.Fatal(diag)
 	}
 }
 

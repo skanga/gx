@@ -714,18 +714,12 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		}
 	}
 	client.Routing = w.Routing.With(client.Routing)
-	runEffort := o.overrides.effort
-	if effort != "" {
-		runEffort = ""
-	}
+	runEffort := cmp.Or(effort, o.overrides.effort)
 	if fast == nil {
 		fast = o.overrides.fast
 	}
 	if ultra == nil {
 		ultra = o.overrides.ultra
-	}
-	if effort == "" && o.resume == "" {
-		effort = w.DefaultEffort
 	}
 	signalCtx, stop := askContext()
 	ctx, cancel := context.WithCancelCause(signalCtx)
@@ -754,8 +748,8 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return err
 		}
 	}
-	if effort != "" {
-		if err = s.SetEffort(effort); err != nil {
+	if o.resume == "" && w.DefaultEffort != "" {
+		if err = s.SetEffort(w.DefaultEffort); err != nil {
 			return fail(1, "SessionError", err)
 		}
 	}
@@ -778,11 +772,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			}
 		}
 	}
-	// Keep a resumed connection's saved model when a run pins another
-	// model. Switching connections records the new endpoint binding.
-	savedConnection := s.SavedConnection()
-	bindConnection := savedConnection == "" || provider.OverridesSessionConnection(savedConnection, o.explicitProvider)
-	if bindConnection && (client.Model != "" || client.Connection != nil) {
+	// Seed unbound sessions once. A resumed request can override the provider
+	// and model without changing where later requests resume.
+	if s.SavedConnection() == "" && (client.Model != "" || client.Connection != nil) {
 		savedModel := startupModel
 		if savedModel == "" {
 			savedModel = client.Model
@@ -812,10 +804,8 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		return fail(1, "ConfigError", err)
 	}
 	client.FastMode = func() bool { return s.FastMode(fast, defaultFast) }
+	s.SetLaunchEffort(runEffort)
 	client.ReasoningEffort = s.ReasoningEffort
-	if runEffort != "" {
-		client.ReasoningEffort = func() string { return runEffort }
-	}
 	if err = s.TrackLive(client.Model); err != nil {
 		return fail(1, "SessionError", err)
 	}

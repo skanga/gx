@@ -373,6 +373,7 @@ func TestResumeRestoresBoundChatAfterProfileSwitch(t *testing.T) {
 		{[]string{"--model", "override"}, "answered by override"},
 		{nil, "answered by original"},
 		{[]string{"--provider", "codex"}, "default"},
+		{nil, "answered by original"},
 	} {
 		selected := "codex"
 		args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--json"}
@@ -399,12 +400,16 @@ func TestResumeRestoresBoundChatAfterProfileSwitch(t *testing.T) {
 
 func TestResumedCodexEffortFollowsModel(t *testing.T) {
 	repo, profile := t.TempDir(), t.TempDir()
-	for i, tc := range []struct{ model, want string }{{"test-model", "low"}, {"gpt-5.6-luna", "default"}, {"medium-model", "medium"}, {"test-model", "low"}} {
+	if err := os.WriteFile(filepath.Join(profile, "settings.json"), []byte(`{"effort":"medium"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct{ model, want string }{{"test-model", "high"}, {"gpt-5.6-luna", "default"}, {"medium-model", "medium"}, {"test-model", "low"}, {"test-model", "high"}, {"test-model", "low"}} {
 		args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--json", "--model", tc.model}
-		if i == 0 {
-			args = append(args, "--effort", "medium")
-		} else {
+		if i > 0 {
 			args = append(args, "--resume", "last")
+		}
+		if i == 0 || i == 4 {
+			args = append(args, "--effort", "high")
 		}
 		cmd := exec.Command(os.Args[0], append(args, "continue")...)
 		cmd.Dir = repo
