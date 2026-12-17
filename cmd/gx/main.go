@@ -880,12 +880,36 @@ func run() error {
 	default:
 		return fmt.Errorf("unknown command %q (use gx -h)", verb)
 	}
-	if os.Getenv("TERM") == "dumb" && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
-		return errors.New("TERM=dumb can't show the interactive session; use gx ask, or run gx in a terminal that supports cursor movement")
-	}
 	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
+	}
+	// Resolve the requested profile before starting the terminal or opening a session.
+	var initialProfile profile.AgentProfile
+	if agentName != "" && restored == nil {
+		initialProfile, err = profile.LoadAgent(storage, cwd, agentName)
+		if err != nil {
+			return err
+		}
+	}
+	interactive := term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd())
+	if !interactive {
+		if os.Getenv("GX_LINE_MODE") != "1" {
+			fmt.Fprintln(os.Stderr, "gx requires an interactive terminal (TTY).")
+			return errReported
+		}
+	} else {
+		if os.Getenv("TERM") == "dumb" {
+			return errors.New("TERM=dumb can't show the interactive session; use gx ask, or run gx in a terminal that supports cursor movement")
+		}
+		cols, rows, err := term.GetSize(os.Stdout.Fd())
+		if err != nil || cols <= 0 || rows <= 0 {
+			return errors.New("unable to read terminal size")
+		}
+		if rows < 5 {
+			fmt.Fprintln(os.Stderr, "gx needs at least 5 terminal rows.")
+			return nil
+		}
 	}
 	repo := repositoryRoot(cwd)
 	launchDefaults := terminal.LaunchDefaults{Profile: agentName, Model: *modelName, ModelOverride: modelFlag || *modelName != "", Effort: effort, Connection: client.ConnectionID()}
@@ -900,7 +924,7 @@ func run() error {
 			return missing
 		}
 	}
-	openInstance := func(launch launchOptions, agentName, resumeID string, programResume *terminal.ProgramResume) (*terminal.Terminal, error) {
+	openInstance := func(launch launchOptions, agentName, resumeID string, programResume *terminal.ProgramResume, initialProfile profile.AgentProfile) (*terminal.Terminal, error) {
 		client := newClient(*protocol)
 		client.Model = launchDefaults.Model
 		w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, directories)
@@ -908,7 +932,7 @@ func run() error {
 			return nil, err
 		}
 		warnings := append(settingsWarnings(storage), w.SettingsWarnings...)
-		if runtime.GOOS == "windows" || !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
+		if runtime.GOOS == "windows" || !interactive {
 			for _, warning := range warnings {
 				fmt.Fprintln(os.Stderr, "gx:", warning)
 			}
@@ -970,7 +994,11 @@ func run() error {
 		storedGroupProfile := resumeID != "" && !launch.resume && ap.Name == agentName
 		loadProfile := agentName != "" && !storedGroupProfile
 		if loadProfile {
-			ap, err = profile.LoadAgent(storage, w.Root, agentName)
+			if initialProfile.Name == agentName {
+				ap = initialProfile
+			} else {
+				ap, err = profile.LoadAgent(storage, w.Root, agentName)
+			}
 			if err == nil {
 				err = s.SetAgentProfile(ap)
 			}
@@ -1016,14 +1044,14 @@ func run() error {
 			firstProfile = ""
 		}
 	}
-	first, err := openInstance(launch, firstProfile, resumeID, programResume)
+	first, err := openInstance(launch, firstProfile, resumeID, programResume, initialProfile)
 	if err != nil {
 		return err
 	}
 	var restart terminal.RelaunchRequest
 	var restartExe string
 	if relaunched {
-		if term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
+		if interactive {
 			// The old process leaves the conversation visible until this
 			// one is ready to redraw it from the restored session.
 			fmt.Fprint(os.Stdout, "\x1b[2J\x1b[3J\x1b[H")
@@ -1062,7 +1090,7 @@ func run() error {
 		if id == "" && name == "" {
 			name = agentName
 		}
-		return openInstance(launchOptions{}, name, id, nil)
+		return openInstance(launchOptions{}, name, id, nil, profile.AgentProfile{})
 	})
 	if err != nil || len(restart.Members) == 0 {
 		return err

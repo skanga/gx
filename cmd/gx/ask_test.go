@@ -180,6 +180,8 @@ func TestAskProcess(t *testing.T) {
 			break
 		}
 	}
+	// The subprocess fixture drives interactive conversations through pipes.
+	t.Setenv("GX_LINE_MODE", "1")
 	http.DefaultTransport = &askFixture{}
 	if os.Getenv("GX_TEST_CUSTOM_REPLAY") != "" {
 		http.DefaultTransport = customReplayFixture{}

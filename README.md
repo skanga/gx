@@ -2,6 +2,8 @@
 
 gx is an interactive Go coding agent. Start it in a project, describe a change, and follow the tool calls and diffs in your terminal. Press Ctrl-C to stop a turn. Restart with `gx -c` to continue your last interactive conversation in the workspace, or `gx -r` to choose a saved session.
 
+Interactive sessions require a terminal on both standard input and standard output with at least five rows. Use `gx ask` for a single piped request. To drive the line-oriented session through pipes, set `GX_LINE_MODE=1`. This opt-in applies only when input or output is redirected.
+
 ## Install
 
 Build from the gx project root with Go 1.23 or later. The build produces one executable with no runtime dependencies. Shell tools use the programs installed on your machine.

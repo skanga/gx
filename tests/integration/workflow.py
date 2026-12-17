@@ -3073,6 +3073,32 @@ def editor_crash_during_mcp():
         assert sum(m.get("content") == "Call the held MCP tool." for m in messages) == 1
 
 
+def check_interactive_streams():
+    env = dict(os.environ, GX_HOME=str(tmp / "tty-check"), TERM="xterm-256color")
+    env.pop("GX_LINE_MODE", None)
+    master, slave = pty.openpty()
+    try:
+        for stdin, stdout in [(subprocess.DEVNULL, subprocess.PIPE),
+                              (slave, subprocess.PIPE), (subprocess.DEVNULL, slave)]:
+            for flags in [(), ("--resume", "last"), ("session", "resume", "missing")]:
+                result = subprocess.run([binary, *flags], env=env, cwd=tmp, stdin=stdin,
+                                        stdout=stdout, stderr=subprocess.PIPE, timeout=5)
+                assert result.returncode == 1 and not result.stdout, result
+                assert result.stderr == b"gx requires an interactive terminal (TTY).\n", result
+        for rows, code, error in [(0, 1, b"gx: unable to read terminal size"),
+                                  (4, 0, b"gx needs at least 5 terminal rows.")]:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, 80, 0, 0))
+            result = subprocess.run([binary], env=env, cwd=tmp, stdin=slave, stdout=slave,
+                                    stderr=subprocess.PIPE, timeout=5)
+            assert result.returncode == code and result.stderr.strip() == error, result
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+check_interactive_streams()
+
+
 class Terminal:
     def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None, second_http=False, job_shell=False):
         request_read, request_write = os.pipe()
@@ -3119,6 +3145,7 @@ class Terminal:
                 os.execve("/bin/sh", ["sh", "-i"], dict(env, PS1="gx-job-shell> ", ENV=""))
             os.execve(binary, [str(binary)] + (["-r"] if pick else ["-resume"] if resume else []) + list(flags), env)
         os.close(ready)
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
         self.original_mode = termios.tcgetattr(self.fd)
         os.write(start, b"1")
         os.close(start)
@@ -3135,7 +3162,6 @@ class Terminal:
             os.close(reply_write)
         self.buf = b""
         self.output = b""
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
         if job_shell:
             self.expect(b"gx-job-shell> ")
             self.send(("saved=$(stty -g); " + shlex.quote(str(binary))).encode())
@@ -9235,7 +9261,7 @@ settings_path.unlink()
 # selection changes the latest session in this workspace.
 remember_home = {"GX_HOME": str(tmp / "remembered-profile")}
 def continue_error(option, message):
-    run = subprocess.run([binary, option], env=dict(env, **remember_home), cwd=repo,
+    run = subprocess.run([binary, option], env=dict(env, GX_LINE_MODE="1", **remember_home), cwd=repo,
                          capture_output=True, timeout=5)
     assert run.returncode == 1 and message in run.stderr, run
 

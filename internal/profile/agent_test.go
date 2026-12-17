@@ -160,3 +160,19 @@ func TestAgentCompletionLimits(t *testing.T) {
 	}
 	check()
 }
+
+func TestMissingAgentListsChoices(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	for _, dir := range []string{filepath.Join(home, "agents", "tester"), filepath.Join(repo, ".gx", "agents", "reviewer")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "profile.json"), []byte(`{"description":"test"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := LoadAgent(home, repo, "missing")
+	if err == nil || err.Error() != "no profile named 'missing'. Profiles: agent, main, reviewer, tester" {
+		t.Fatal(err)
+	}
+}

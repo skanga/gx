@@ -65,7 +65,15 @@ func loadAgent(storage, repo, name, projectDir string) (AgentProfile, error) {
 	if name == "agent" {
 		return p, nil
 	}
-	return p, fmt.Errorf("no profile named %q", name)
+	profiles, limited := AgentCompletions(storage, repo)
+	var names []string
+	for _, candidate := range profiles {
+		names = append(names, candidate.Name)
+	}
+	if limited {
+		names = append(names, "…")
+	}
+	return p, fmt.Errorf("no profile named '%s'. Profiles: %s", name, strings.Join(names, ", "))
 }
 
 func readAgent(name, dir, within string, fx bool) (AgentProfile, error) {
