@@ -12,15 +12,17 @@ import (
 var helpGroups = []struct {
 	label, commands string
 }{
-	{"General", "/help /clear /status /feedback /trace /version /quit"},
-	{"Session", "/new /reset /launch /agents /close /resume /rename /fork /undo /copy /diff /compact"},
-	{"Account", "/login /logout /provider /usage /credits /stats"},
+	{"General", "/help /clear /status /version /quit"},
+	{"Session", "/new /reset /resume /launch /close /agents /rename /fork /undo /copy /diff /compact"},
+	{"Account", "/login /logout /provider /stats /usage /credits"},
 	{"Model", "/model /effort /fast /ultrafast"},
 	{"Appearance", "/settings /statusline /theme /sound"},
 	{"Security", "/permissions /allowlist /mode"},
 	{"Workspace", "/workspace /shell /sandbox"},
 	{"Media", "/image /images /paste"},
-	{"Extensions", "/mcp /mods /skills /hook /trust"},
+	{"Agents", ""},
+	{"Extensions", "/mcp /hook /mods /skills /trust"},
+	{"Product", "/feedback /trace"},
 }
 
 type helpEntry struct {
@@ -133,23 +135,39 @@ func (entry slashCommand) takesArguments() bool {
 	return strings.Contains(entry.usage, " ")
 }
 
-func (t *Terminal) drawHelp(p *commandHelp) {
-	w, h, err := t.size()
-	if err != nil || w < 2 || h < 4 {
-		w, h = 80, 24
-	}
+func (p *commandHelp) header(width int) string {
 	tabs := []string{"All"}
 	for _, g := range helpGroups {
 		tabs = append(tabs, g.label)
 	}
 	tabs[p.category] = "[" + tabs[p.category] + "]"
-	header := fmt.Sprintf("Commands %d  ", len(p.matches))
-	if uniseg.StringWidth(header+strings.Join(tabs, "  ")) >= w {
-		header += tabs[p.category]
-	} else {
-		header += strings.Join(tabs, "  ")
+	title := fmt.Sprintf("Commands %d  ", len(p.matches))
+	full := title + strings.Join(tabs, "  ")
+	if uniseg.StringWidth(full) <= width {
+		return full
 	}
-	lines := []string{header}
+	// Keep the active tab visible even when only the first few tabs fit.
+	for n := len(tabs) - 1; n > 0; n-- {
+		row := title + strings.Join(tabs[:n], "  ") + "  …"
+		if p.category >= n {
+			row += "  " + tabs[p.category]
+		}
+		if uniseg.StringWidth(row) <= width {
+			return row
+		}
+	}
+	if row := title + tabs[p.category]; uniseg.StringWidth(row) <= width {
+		return row
+	}
+	return clipPanelText(tabs[p.category], width)
+}
+
+func (t *Terminal) drawHelp(p *commandHelp) {
+	w, h, err := t.size()
+	if err != nil || w < 2 || h < 4 {
+		w, h = 80, 24
+	}
+	lines := []string{p.header(w)}
 	count := min(len(p.matches), 20, max(1, h-5))
 	p.first = max(0, min(p.first, p.selected))
 	if count > 0 && p.selected >= p.first+count {
@@ -166,7 +184,7 @@ func (t *Terminal) drawHelp(p *commandHelp) {
 		lines = append(lines, "No commands found.")
 	}
 	lines = append(lines, "↑↓ navigate   tab category   enter open   esc close")
-	clipPanelLines(lines, w-1)
+	clipPanelLines(lines[1:], w-1)
 	q, back := p.query.viewport(max(0, w-3))
 	lines = append(lines, "> "+q)
 	t.drawPanelAt(lines, len(lines)-1, min(w-1, 2+uniseg.StringWidth(q)-back), w, h)
