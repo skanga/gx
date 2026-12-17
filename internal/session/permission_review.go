@@ -34,7 +34,7 @@ func (s *Session) PermissionReviewContext(ctx context.Context, callID string) (r
 		if ctx.Err() != nil {
 			return "", nil, false
 		}
-		if messages[i].Role == "user" && !messages[i].ChildMail {
+		if messages[i].IsHumanPrompt() {
 			request = messages[i].Content
 			break
 		}
@@ -129,7 +129,7 @@ func (s *Session) ReviewRootRequests(ctx context.Context) (requests []string, om
 		if ctx.Err() != nil {
 			return nil, 0
 		}
-		if m.IsForkPrompt() && m.ChildWorkID == "" && m.ParentFeedbackID == "" && !m.RuntimeNote && !m.CompactionHandoff && m.Content != "" {
+		if m.IsHumanPrompt() && m.ChildWorkID == "" && m.Content != "" {
 			requests = append(requests, m.Content)
 		}
 	}

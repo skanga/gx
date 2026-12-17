@@ -124,6 +124,12 @@ func TestParentMessagesQueueBehindDirectChildTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	if request, _, _ := c.PermissionReviewContext(context.Background(), ""); request != "Direct request." {
+		t.Fatalf("queued delegation replaced the last human request: %q", request)
+	}
+	if direct, typed := c.ChildMessageInput(true); direct || len(typed) > 0 {
+		t.Fatalf("parent instructions attributed to user: %v %q", direct, typed)
+	}
 	if got := c.CurrentChildWork().Reporting(); got != "never" {
 		t.Fatalf("refused message changed report rule to %q", got)
 	}

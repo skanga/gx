@@ -986,7 +986,7 @@ func turnStarter(task session.ChildTask, msgs []model.Message) session.ChildTask
 	if task.UserStarted {
 		for i := len(msgs) - 1; i >= 0; i-- {
 			if msgs[i].Role == "user" && msgs[i].ChildWorkID == task.WorkID {
-				task.UserStarted = !msgs[i].ChildMail
+				task.UserStarted = msgs[i].IsHumanPrompt()
 				break
 			}
 		}

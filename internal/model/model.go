@@ -181,6 +181,7 @@ type Message struct {
 	ApprovalFeedbackFor  string            `json:",omitempty"`
 	ParentFeedbackID     string            `json:",omitempty"` // Parent tool call that supplied feedback to the running child.
 	ChildWorkID          string            `json:",omitempty"` // Parent tool call that started this child turn.
+	ParentAuthored       bool              `json:",omitempty"` // Delegated task, distinct from a human typing directly to a child.
 	ChildMail            bool              `json:",omitempty"` // Child-authored steering retains its untrusted message frame.
 	TurnSummary          *TurnSummary      `json:",omitempty"`
 	SentAtMS             int64             `json:",omitempty"` // Local transcript metadata for user and steering messages.
@@ -236,6 +237,11 @@ func (m Message) EndsTurn() bool {
 // IsForkPrompt indicates that a user or parent agent opened the turn.
 func (m Message) IsForkPrompt() bool {
 	return m.Role == "user" && !m.ChildMail
+}
+
+// IsHumanPrompt excludes agent messages that use the user role for scheduling.
+func (m Message) IsHumanPrompt() bool {
+	return m.Role == "user" && !m.ParentAuthored && !m.ChildMail && m.ParentFeedbackID == "" && !m.RuntimeNote && !m.CompactionHandoff
 }
 
 type ChatReplay struct {

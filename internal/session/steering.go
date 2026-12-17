@@ -447,7 +447,7 @@ func (s *Session) ChildMessageInput(direct bool) (bool, []string) {
 		m := s.state.Messages[i]
 		first := m.Role == "user"
 		if first {
-			direct = direct && !m.ChildMail
+			direct = direct && m.IsHumanPrompt()
 		}
 		if ((first && direct) || m.Role == "steering") && !m.ChildMail && m.Content != "" && len(lines) < 8 {
 			end := min(len(m.Content), 2048)

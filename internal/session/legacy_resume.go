@@ -446,6 +446,7 @@ func (s *Session) replayLegacyTurns(state *snapshot, artifacts fxArtifacts, rest
 			}
 			var by string
 			known := jsonwire.Valid(data) && decodeFXFields(data, map[string]any{"by": &by})
+			prompt.ParentAuthored = known && by == "parent"
 			prompt.ChildMail = !known || (by != "parent" && by != "user")
 		case "child_report":
 			if n := len(messages); n > 0 && messages[n-1].Role == "steering" {
