@@ -49,3 +49,19 @@ func TestResumeFXTextSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestFXInvalidClientPromptOnlyBlocksEditor(t *testing.T) {
+	for _, raw := range []string{"[255]", "[27,91,50,74]"} {
+		root, repo := t.TempDir(), t.TempDir()
+		const id = "ClientTest"
+		fxFamilyFixture(t, root, repo)(id, "root", "", `"kind":"set","key":"client_prompt","value":`+raw)
+		for i := 0; i < 2; i++ {
+			s, err := OpenStoredID(root, repo, id)
+			requireOK(t, err)
+			if text, err := s.ClientPrompt(); text != "" || !errors.Is(err, ErrInvalidClientPrompt) {
+				t.Fatal(text, err)
+			}
+			requireOK(t, s.Close())
+		}
+	}
+}

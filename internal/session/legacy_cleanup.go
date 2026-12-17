@@ -208,8 +208,10 @@ func (source legacyCleanupSource) savedSideFiles(dir, profile, parent string, st
 		delete(source.sideFiles, "subagent/owner.json")
 	}
 	const prompt = "client/system-prompt.txt"
-	if original, ok := source.sideFiles[prompt]; ok && sha256.Sum256([]byte(state.ClientPrompt)) == original {
-		delete(source.sideFiles, prompt)
+	if original, ok := source.sideFiles[prompt]; ok {
+		if text, err := decodeClientPrompt(state.ClientPrompt); err == nil && sha256.Sum256([]byte(text)) == original {
+			delete(source.sideFiles, prompt)
+		}
 	}
 	const identities = "client/mcp-tool-identities.json"
 	if original, ok := source.sideFiles[identities]; ok && savedLegacyToolIdentities(filepath.Join(dir, filepath.FromSlash(identities)), original, state.ToolIdentities) {

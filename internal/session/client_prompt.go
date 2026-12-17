@@ -14,8 +14,6 @@ const MaxClientPromptBytes = 64 << 10
 
 var ErrInvalidClientPrompt = errors.New("Session client system prompt could not be restored")
 
-type clientPrompt string
-
 // DecodeClientText rejects invalid Unicode before encoding/json can replace it.
 func DecodeClientText(raw json.RawMessage) (string, bool) {
 	var value string
@@ -49,25 +47,42 @@ func DecodeClientText(raw json.RawMessage) (string, bool) {
 	return value, true
 }
 
-func (p *clientPrompt) UnmarshalJSON(raw []byte) error {
+// Other hosts preserve the setting without interpreting an editor's
+// instructions. Only an ACP load requires a usable prompt.
+func decodeClientPrompt(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
 	text, ok := DecodeClientText(raw)
 	if !ok || strings.Trim(text, " \t\r\n") == "" || len(text) > MaxClientPromptBytes {
-		return ErrInvalidClientPrompt
+		return "", ErrInvalidClientPrompt
 	}
-	*p = clientPrompt(text)
-	return nil
+	return text, nil
 }
 
-func (s *Session) ClientPrompt() string {
+func (s *Session) ClientPrompt() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return string(s.state.ClientPrompt)
+	return decodeClientPrompt(s.state.ClientPrompt)
 }
 
 func (s *Session) SetClientPrompt(text string) error {
+	if !utf8.ValidString(text) {
+		return ErrInvalidClientPrompt
+	}
+	raw, err := json.Marshal(text)
+	if err != nil {
+		return err
+	}
+	if _, err := decodeClientPrompt(raw); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if prior, err := decodeClientPrompt(s.state.ClientPrompt); err == nil && prior == text {
+		return nil
+	}
 	next := s.state
-	next.ClientPrompt = clientPrompt(text)
+	next.ClientPrompt = raw
 	return s.saveMetadata(next)
 }

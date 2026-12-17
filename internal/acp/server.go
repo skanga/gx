@@ -731,6 +731,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				}
 				return nil, &rpcError{-32602, err.Error()}
 			}
+			if _, err := run.Session.ClientPrompt(); err != nil {
+				run.Session.Close()
+				return nil, &rpcError{-32603, err.Error()}
+			}
 			if prompt != "" {
 				if err := run.Session.SetClientPrompt(prompt); err != nil {
 					run.Session.Close()

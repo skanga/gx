@@ -277,11 +277,7 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 			return errors.Join(ErrInvalidFXSetting, err)
 		}
 	}
-	if clientPrompt != nil {
-		if err := json.Unmarshal(clientPrompt, &state.ClientPrompt); err != nil {
-			return err
-		}
-	}
+	state.ClientPrompt = clientPrompt
 	if usageValue != nil {
 		var usage model.Usage
 		if json.Unmarshal(usageValue, &usage) != nil {

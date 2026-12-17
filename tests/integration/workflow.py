@@ -2559,8 +2559,22 @@ def editor_system_prompt():
     saved, = state.glob(f"sessions/*/{sid}.json")
     snapshot = json.loads(saved.read_text())
     assert snapshot["ClientPrompt"] == marker + "\n\nUse the browser."
+    def resume_outside_editor():
+        requests.clear()
+        t = Terminal(flags=("--resume",sid),workdir=workspace,extra_env={"GX_HOME":str(state)})
+        try:
+            t.send(b"Continue in the terminal.")
+            t.expect(b"Session continued.")
+            assert marker not in str(requests[0]["messages"])
+            assert "<client_instructions>" not in requests[0]["messages"][0]["content"]
+        finally:
+            t.close()
+    resume_outside_editor()
+    assert json.loads(saved.read_text())["ClientPrompt"] == snapshot["ClientPrompt"]
     for invalid in ([255], [27, 91, 50, 74], None):
         saved.write_text(json.dumps({**snapshot, "ClientPrompt": invalid}))
+        resume_outside_editor()
+        assert json.loads(saved.read_text())["ClientPrompt"] == invalid
         with editor_process(workspace, state, port) as (_, send, receive):
             send("session/load", {"cwd": str(workspace), "sessionId": sid}, 2)
             assert receive(2)[0]["error"] == {
@@ -3315,6 +3329,7 @@ editor_instruction_notice(True)
 editor_resource_context()
 editor_startup_rule_order()
 editor_attachment_rule_history()
+repo, protocol = tmp / "editor-client-instructions", "chat"
 editor_system_prompt()
 editor_image_references()
 editor_durable_recovery(1)

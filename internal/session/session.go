@@ -94,7 +94,7 @@ type snapshot struct {
 	UpdateTurn             *UpdateTurn                `json:",omitempty"`
 	MovedWebArtifacts      map[string]string          `json:",omitempty"`
 	ToolIdentities         map[string]MCPToolIdentity `json:",omitempty"`
-	ClientPrompt           clientPrompt               `json:",omitempty"`
+	ClientPrompt           json.RawMessage            `json:",omitempty"`
 	Children               map[string]string          `json:",omitempty"`
 	ChildOrder             []string                   `json:",omitempty"`
 	ChildWork              *ChildWork                 `json:",omitempty"`

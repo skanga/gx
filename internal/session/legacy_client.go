@@ -80,9 +80,7 @@ func restoreLegacyClient(dir string, state *snapshot) error {
 		if err != nil {
 			return err
 		}
-		if err := json.Unmarshal(raw, &state.ClientPrompt); err != nil {
-			return err
-		}
+		state.ClientPrompt = raw
 	}
 	raw, err := read("mcp-tool-identities.json", maxToolIdentityBytes)
 	if err == nil {

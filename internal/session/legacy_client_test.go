@@ -33,8 +33,8 @@ func TestLegacyClientSideFilesSurviveResume(t *testing.T) {
 	s, err = OpenStoredID(home, repo, id)
 	requireOK(t, err)
 	defer s.Close()
-	if s.ClientPrompt() != "Use the editor context." {
-		t.Fatalf("restored client prompt %q", s.ClientPrompt())
+	if text, err := s.ClientPrompt(); err != nil || text != "Use the editor context." {
+		t.Fatalf("restored client prompt %q: %v", text, err)
 	}
 	got, ok := s.MCPToolIdentity("mcp_mini_browser_read")
 	if !ok || got != (MCPToolIdentity{Server: "mini", Tool: "browser_read", Title: "Read page"}) {

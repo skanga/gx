@@ -1093,8 +1093,14 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	sharedInstructions := basePrompt + visionInstructions
 	basePrompt = sharedInstructions + menu
 	system := basePrompt + "\n" + instructions
-	if prompt := a.Session.ClientPrompt(); prompt != "" {
-		system += "\n\n<client_instructions>\n" + prompt + "\n</client_instructions>"
+	if a.HookSurface == "acp" {
+		prompt, err := a.Session.ClientPrompt()
+		if err != nil {
+			return err
+		}
+		if prompt != "" {
+			system += "\n\n<client_instructions>\n" + prompt + "\n</client_instructions>"
+		}
 	}
 	var teamNote string
 	if a.HookSurface != "acp" {
