@@ -3463,18 +3463,19 @@ def check_inline_effort():
 # previously approved shell command must never be run again on recovery.
 for protocol, crash, ask in [
     ("chat", False, False), ("codex", False, True),
+    ("chat", False, True), ("codex", False, False),
     ("chat", True, False), ("codex", True, False),
     ("chat", True, True), ("codex", True, True),
 ]:
     requests, reviews = [], []
-    repo = tmp / (protocol + ("-crash" if crash else "") + ("-ask" if crash and ask else "")) / "repo"
+    repo = tmp / (protocol + ("-crash" if crash else "") + ("-ask" if ask else "")) / "repo"
     shutil.copytree(root / "testdata/failing-test", repo)
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     note = repo / "README.md"
     note.write_text(note.read_text() + "User's unrelated edit.\n")
     original = note.read_bytes()
-    if protocol == "chat" and not crash:
+    if protocol == "chat" and not crash and not ask:
         gateway_port = server.server_port if server else 80
         t = Terminal(extra_env={"VERCEL_OIDC_TOKEN": "", "AI_GATEWAY_API_KEY": "credits-fixture",
                                  "GX_GATEWAY_BASE_URL": f"http://127.0.0.1:{gateway_port}"})
@@ -3493,7 +3494,7 @@ for protocol, crash, ask in [
         os.write(t.fd, b"\x15")
     else:
         t = Terminal(flags=("-mode", "ask") if ask else ())
-    if protocol == "chat" and not crash:
+    if protocol == "chat" and not crash and not ask:
         # Edit in the middle of a command, resize, then recall it from history.
         os.write(t.fd, b"/mde")
         t.expect(b"gx> /mde")
@@ -3504,7 +3505,7 @@ for protocol, crash, ask in [
         t.expect(b"Permission mode: ask")
         t.send(b"\x1b[A\x17auto")
         t.expect(b"Permission mode: auto")
-    if protocol == "codex" and not crash:
+    if protocol == "codex" and not crash and ask:
         check_inline_effort()
         check_inline_model()
     if protocol == "codex":
@@ -3628,7 +3629,7 @@ for protocol, crash, ask in [
     t.send(b"Summarize the result.")
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
-    if protocol == "chat" and not crash:
+    if protocol == "chat" and not crash and not ask:
         t.send(b"Stream until interrupted.")
         t.expect(b"Streaming now")
         os.write(t.fd, b"/hel")
@@ -3673,7 +3674,7 @@ for protocol, crash, ask in [
     subprocess.run(["go", "test", "-count=1", "./..."], cwd=repo, check=True)
     print(protocol, "crash" if crash else "interrupt", "ask" if ask else "auto", "passed")
 
-    if protocol == "chat" and not crash:
+    if protocol == "chat" and not crash and not ask:
         t = Terminal(True)
         snapshots = list((repo.parent / "state" / "sessions").glob("*/*.json"))
         assert len(snapshots) == 1
