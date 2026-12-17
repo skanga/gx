@@ -53,3 +53,14 @@ func (o *resumeOpen) stop() {
 	o.owner.openingID = ""
 	*o = resumeOpen{}
 }
+
+// A menu can dismiss the owner after the unbuffered handoff. In this
+// case the input loop owns the writer lock and must release it itself.
+func (o *resumeOpen) accept(p *sessionPicker, result resumeResult) bool {
+	active := o.owner != nil && o.owner == p
+	o.stop()
+	if !active && result.next != nil {
+		result.next.Close()
+	}
+	return active
+}

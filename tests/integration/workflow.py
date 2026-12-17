@@ -4684,6 +4684,28 @@ except BaseException:
     os.waitpid(t.pid, 0)
     raise
 
+# Opening the instance list dismisses /resume even when we return to the same root.
+t = Terminal(extra_env={"GX_HOME":str(tmp/"resume-instance-menu")}, flags=("--instances=2",), first_output=b"gx 1/2")
+try:
+    t.expect(b"gx> ")
+    t.send(b"/resume")
+    t.expect(b"Resume [0/0]> ")
+    os.write(t.fd,b"\x18")
+    t.expect(b"Enter switch")
+    os.write(t.fd,b"\x1b")
+    t.expect(b"gx 1/2")
+    t.expect(b"gx> ")
+    t.send(b"/resume")
+    t.expect(b"Resume [0/0]> ")
+    for direction, heading in [(b"\x1b[B",b"gx 2/2"),(b"\x1b[A",b"gx 1/2")]:
+        os.write(t.fd,b"\x18")
+        t.expect(b"Enter switch")
+        os.write(t.fd,direction+b"\r")
+        t.expect(heading)
+        t.expect(b"gx> ")
+finally:
+    t.close()
+
 # Agent navigation previews the selected transcript without submitting the
 # parent draft. Enter keeps the child visible and Escape returns to main.
 agent_list_env = dict(env, GX_HOME=str(tmp / "agent-list"), NO_COLOR="1")
@@ -4697,6 +4719,13 @@ t = Terminal(extra_env=agent_list_env)
 t.send(b"Delegate the inspection.")
 t.expect(b"Session continued.")
 t.expect(b"Session continued.")
+t.expect(b"gx> ")
+t.send(b"/resume")
+t.expect(b"Resume [")
+os.write(t.fd,b"\x18")
+t.expect(b"Agents 2")
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
 t.close()
 report_request = next(r for r in requests if str(r["messages"][-1].get("content")).startswith("Subagent report"))
 assert report_request["messages"][0] == requests[0]["messages"][0]

@@ -3160,9 +3160,22 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		return !t.Agent.Session.HasPendingTurn() && !t.Agent.Session.HasPendingForegroundWork() && len(t.Agent.ActiveSubagents()) == 0 && !t.Agent.Workspace.ShellJobsBlockRestart()
 	}
+	dismissResume := func() {
+		if picker != nil && picker.label == "Resume" {
+			opening.stop()
+			t.hide()
+			picker, prefix, launchPrompt = nil, "gx> ", ""
+		}
+	}
+	checkInstanceMenu := func() {
+		if t.instance != nil && t.instance.dismissResume.Swap(false) {
+			dismissResume()
+		}
+	}
 	var refreshPicker pickerRefresh
 	defer func() { refreshPicker.watch(turns, nil) }()
 	for {
+		checkInstanceMenu()
 		if draftSession != t.Agent.Session {
 			draftSession = t.Agent.Session
 			restored, err := restoreDraft()
@@ -3427,6 +3440,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input = *q.replyDraft
 			}
 			waiting = &q
+			dismissResume()
 			if q.showOnParent || shortcutModel {
 				picker, workspacePicker = nil, nil
 				shortcutModel = false
@@ -3578,7 +3592,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			picker.openingLit = !picker.openingLit
 			redraw()
 		case opened := <-opening.result:
-			opening.stop()
+			// The host can open its menu while the result is ready to deliver.
+			checkInstanceMenu()
+			if !opening.accept(picker, opened) {
+				continue
+			}
 			t.hide()
 			err := opened.err
 			if err == nil {
@@ -3738,6 +3756,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			closeTurns(agent.ErrSessionClosing)
 			return nil
 		case <-instanceRedraw:
+			checkInstanceMenu()
 			n, count := t.instance.position()
 			if n == 0 {
 				continue
@@ -4538,6 +4557,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				helpMenu = nil
 				browser = nil
 				usage.close()
+				dismissResume()
 				if ev.agentID != t.Agent.Session.ID() {
 					list := &agentList{drafts: childDrafts, selected: ev.agentID}
 					list.refresh(t)
@@ -4821,6 +4841,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pager.render(t, ev.key)
 				}
 				continue
+			}
+			if t.raw && ev.key == 24 && !ev.pasted && picker != nil && picker.label == "Resume" && len(t.Agent.Session.OpenChildNames()) > 0 {
+				dismissResume()
 			}
 			agentShortcut := ev.key == 24 || ev.key == down && len(input.text) == 0 && input.index == len(input.history) && len(t.images) == 0
 			if t.raw && t.instance != nil && agentShortcut && !ev.pasted && picker == nil && workspacePicker == nil && statusOffset < 0 && waiting == nil && input.files == nil && !usage.open {

@@ -66,6 +66,7 @@ type instanceHost struct {
 
 type terminalInstance struct {
 	removed       atomic.Bool
+	dismissResume atomic.Bool
 	rendered      *renderCounters
 	heldForUpdate sync.Map // session ID to the restart request which paused it
 	host          *instanceHost
@@ -636,6 +637,9 @@ func (h *instanceHost) focus(i *terminalInstance) {
 }
 
 func (h *instanceHost) showMenu() {
+	// Ctrl+X is consumed by the host. Signal the foreground loop before
+	// requesting its roster, even if focus returns to the same instance.
+	h.active.dismissResume.Store(true)
 	h.mu.Lock()
 	h.menu = true
 	h.mu.Unlock()

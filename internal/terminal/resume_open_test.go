@@ -91,3 +91,28 @@ func TestResumeAbandonedOpenReleasesLock(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestResumeDismissedDuringHandoff(t *testing.T) {
+	storage, repo := t.TempDir(), testutil.Workspace(t)
+	s, err := session.Open(storage, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(model.Message{Role: "user", Content: "switching agents"}); err != nil {
+		t.Fatal(err)
+	}
+	id := s.ID()
+	var op resumeOpen
+	p := sessionPicker{label: "Resume"}
+	op.start(&p, id, func() (*session.Session, error) { return s, nil })
+	result := <-op.result
+	op.stop()
+	if op.accept(nil, result) {
+		t.Fatal("installed session over the agent list")
+	}
+	reopened, err := session.OpenID(storage, repo, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened.Close()
+}
