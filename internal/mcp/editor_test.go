@@ -157,3 +157,19 @@ func TestDelegatedInventoryAcrossReloads(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEditorHTTPHeaderNames(t *testing.T) {
+	for _, name := range []string{"X-Key", "X-Key", "İname", "X-É", "Host", "MCP-Param-Name"} {
+		t.Run(name, func(t *testing.T) {
+			raw := json.RawMessage(`[{"name":"fixture","type":"http","url":"https://example.org","headers":[{"name":"` + name + `","value":"literal"}]}]`)
+			servers, err := ParseEditorServers(raw)
+			if name == "X-Key" {
+				if err != nil || len(servers) != 1 || servers[0].headers["x-key"] != "literal" {
+					t.Fatalf("valid header not normalized: %v", err)
+				}
+			} else if err == nil || err.Error() != "MCP server headers must be valid unique name/value string entries" {
+				t.Fatalf("invalid header returned %v", err)
+			}
+		})
+	}
+}

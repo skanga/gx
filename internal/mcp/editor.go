@@ -133,10 +133,12 @@ func editorPairs(raw json.RawMessage, headers bool) (map[string]string, bool) {
 			return nil, false
 		}
 		if headers {
-			name = strings.ToLower(name)
-			if _, dup := values[name]; dup || !validHTTPHeader(name, *value) {
+			// Unicode case conversion can turn invalid tokens such as K into ASCII.
+			key := strings.ToLower(name)
+			if _, dup := values[key]; dup || !validHTTPHeader(name, *value) {
 				return nil, false
 			}
+			name = key
 		} else if strings.ContainsAny(name, "=\x00") || strings.ContainsRune(*value, 0) {
 			return nil, false
 		}
