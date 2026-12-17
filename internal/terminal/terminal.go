@@ -6294,29 +6294,43 @@ func (t *Terminal) workspaceCommand(args string, busy bool) {
 			t.print("Workspace changes are unavailable until the active and queued work finishes.\n")
 			return
 		}
-	} else {
+	} else if action == "list" {
 		var err error
 		before, err = w.RefreshDirectories()
 		if err != nil {
-			t.print(err.Error() + "\n")
+			t.print("Workspace refresh rejected: " + err.Error() + "\n")
 			return
 		}
 	}
 	rows := before
 	var out strings.Builder
 	if action != "list" {
+		const reloadFailure = "Workspace settings are uncertain and could not be reloaded: "
 		originalFlags := len(w.DirectoryLaunch.Added)
-		paths, changed, err := w.DirectoryLaunch.Change(t.Storage, w.LaunchDirectory, action, path)
+		launch := w.DirectoryLaunch
+		paths, changed, err := launch.Change(t.Storage, w.LaunchDirectory, action, path)
 		if err != nil {
-			t.print("Workspace settings were not changed: " + err.Error() + "\n")
+			prefix := "Workspace settings were not changed: "
+			var failure *profile.DirectoryChangeError
+			if errors.As(err, &failure) {
+				switch failure.Phase {
+				case profile.DirectoryStage:
+					prefix = "Workspace update rejected: "
+				case profile.DirectoryReload:
+					prefix = reloadFailure
+				}
+			}
+			t.print(prefix + err.Error() + "\n")
 			return
 		}
+		rows, err = launch.Rows(paths)
+		if err != nil {
+			t.print(reloadFailure + err.Error() + "\n")
+			return
+		}
+		w.DirectoryLaunch = launch
 		w.SavedDirectories = paths
-		rows, err = w.RefreshDirectories()
-		if err != nil {
-			t.print(err.Error() + "\n")
-			return
-		}
+		w.InstallDirectoryRows(rows)
 		restore := originalFlags > len(w.DirectoryLaunch.Added)
 		fmt.Fprintf(&out, "[workspace] %s saved_changed=%t runtime_changed=%t launch_flag_can_restore=%t\n", args, changed, !slices.Equal(before, rows), restore)
 		if restore {

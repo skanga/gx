@@ -242,7 +242,31 @@ func (opts *DirectoryLaunch) removalPath(primary, operand string) (string, error
 	return "", &DirectoryError{"UnknownAdditionalDirectory", "directory is not configured as an additional workspace"}
 }
 
+// DirectoryChangeError distinguishes invalid input from a failed settings
+// write and from a successful write whose resulting access cannot be loaded.
+type DirectoryChangeError struct {
+	Phase DirectoryChangePhase
+	Err   error
+}
+
+type DirectoryChangePhase int
+
+const (
+	DirectoryStage DirectoryChangePhase = iota
+	DirectoryCommit
+	DirectoryReload
+)
+
+func (e *DirectoryChangeError) Error() string { return e.Err.Error() }
+func (e *DirectoryChangeError) Unwrap() error { return e.Err }
+
 func (opts *DirectoryLaunch) Change(storage, primary, action, operand string) (paths []string, changed bool, err error) {
+	phase := DirectoryStage
+	defer func() {
+		if err != nil {
+			err = &DirectoryChangeError{phase, err}
+		}
+	}()
 	var path string
 	next := *opts
 	next.primary = primary
@@ -364,6 +388,7 @@ func (opts *DirectoryLaunch) Change(storage, primary, action, operand string) (p
 		}
 		return true, nil
 	}
+	phase = DirectoryCommit
 	var reloadErr error
 	changed, err = editSettings(storage, []string{"workspaces", primary}, true, func(node map[string]any) (bool, error) {
 		dirty, err := update(node)
@@ -384,6 +409,7 @@ func (opts *DirectoryLaunch) Change(storage, primary, action, operand string) (p
 		return dirty, nil
 	})
 	if err == nil {
+		phase = DirectoryReload
 		err = reloadErr
 	}
 	if err == nil {

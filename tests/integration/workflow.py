@@ -3849,6 +3849,38 @@ for protocol in ("chat", "codex"):
 steps = repair_steps
 requests, reviews = [], []
 
+protocol = "chat"
+repo = tmp / "directory-errors" / "repo"
+repo.mkdir(parents=True)
+shared = repo.parent / "shared"
+shared.mkdir()
+t = Terminal()
+t.send(b"/workspace add missing")
+t.expect(b"Workspace update rejected: directory does not exist")
+t.send(("/workspace remove " + str(shared)).encode())
+t.expect(b"Workspace update rejected: directory is not configured as an additional workspace")
+# Another process adds a source that cannot be loaded as an additional directory.
+settings_file = t.profile / "settings.json"
+settings_file.parent.mkdir(parents=True, exist_ok=True)
+settings_file.write_text(json.dumps({"workspaces":{str(repo):{"additional_directories":[str(repo)]}}}))
+t.send(b"/workspace add ../shared")
+t.expect(b"Workspace settings are uncertain and could not be reloaded:")
+assert json.loads(settings_file.read_text())["workspaces"][str(repo)]["additional_directories"] == [str(repo), str(shared)]
+t.send(b"/workspace list")
+t.expect(b"additional directories: (none)")
+t.send(b"/workspace clear")
+t.expect(b"saved_changed=true runtime_changed=false")
+t.send(b"/workspace add ../shared")
+t.expect(b"saved=true command_line=false available=true active=true")
+shared.rmdir()
+t.send(b"/workspace list")
+t.expect(b"saved=true command_line=false available=false active=false")
+shared.mkdir()
+t.send(b"/workspace list")
+t.expect(b"saved=true command_line=false available=true active=true")
+t.close()
+print("workspace errors passed")
+
 # The recall store is workspace-scoped and independent of session transcripts.
 protocol = "chat"
 repo = tmp / "history" / "repo"

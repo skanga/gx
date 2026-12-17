@@ -1079,6 +1079,12 @@ func (w *Workspace) RefreshDirectories() ([]profile.DirectoryRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	w.InstallDirectoryRows(rows)
+	return rows, nil
+}
+
+// InstallDirectoryRows publishes a validated listing and its active roots together.
+func (w *Workspace) InstallDirectoryRows(rows []profile.DirectoryRow) {
 	var active []string
 	for _, row := range rows {
 		if row.Active {
@@ -1087,5 +1093,4 @@ func (w *Workspace) RefreshDirectories() ([]profile.DirectoryRow, error) {
 	}
 	w.AdditionalDirectories = active
 	w.DirectoryRows = rows
-	return rows, nil
 }
