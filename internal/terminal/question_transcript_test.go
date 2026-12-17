@@ -112,3 +112,31 @@ func TestFullTranscriptQuestionRows(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionAnswerWrapAndResize(t *testing.T) {
+	var d composer
+	d.set("abc界e\u0301x")
+	lines, row, col := questionAnswerRows(&d, 12, 4, syntax.Palette{})
+	if strings.Join(lines, "\n") != "Answer: abc\n        界e\u0301x" || row != 1 || col != 12 {
+		t.Fatalf("wrapped %q at %d,%d", lines, row, col)
+	}
+	lines, row, col = questionAnswerRows(&d, 20, 4, syntax.Palette{})
+	if len(lines) != 1 || row != 0 || col != 15 {
+		t.Fatalf("resized %q at %d,%d", lines, row, col)
+	}
+	d.set(strings.Repeat("a", 400))
+	d.cursor = 201
+	lines, row, col = questionAnswerRows(&d, 12, 3, syntax.Palette{})
+	if len(lines) != 7 || row != 3 || col != 9 {
+		t.Fatalf("window %q at %d,%d", lines, row, col)
+	}
+}
+
+func TestQuestionAnswerHints(t *testing.T) {
+	if got := questionHint(72, 0, 1, 3, true); got != "↑↓ cursor · shift+↑↓ options · enter answer · esc cancel" {
+		t.Fatal(got)
+	}
+	if got := questionHint(32, 0, 2, 3, true); !strings.HasPrefix(got, "enter answer · esc cancel") || !strings.HasSuffix(got, "1/2") {
+		t.Fatal(got)
+	}
+}

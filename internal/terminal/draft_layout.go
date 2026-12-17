@@ -19,7 +19,10 @@ type draftUnit struct {
 }
 
 func (c *composer) visualRows(cols, firstWidth int) []draftRow {
-	nextWidth := max(1, cols-2)
+	return c.wrapDraft(cols, firstWidth, max(1, cols-2), true)
+}
+
+func (c *composer) wrapDraft(cols, firstWidth, nextWidth int, wrapWords bool) []draftRow {
 	raw := string(c.text)
 	atoms := make(map[int]draftUnit, len(c.pastes)+len(c.bound))
 	atom := func(start, end int, visible string) {
@@ -58,8 +61,8 @@ func (c *composer) visualRows(cols, firstWidth int) []draftRow {
 		if c.text[i] == '\t' {
 			u.cells = draftTabWidth(cols-width, column, width)
 		}
-		wrap := column > 0 && u.cells > 0 && c.text[i] != ' ' && column+u.cells > width
-		if !wrap && column > 0 && wordStart && !u.separator && !u.atomic {
+		wrap := column > 0 && u.cells > 0 && (!wrapWords || c.text[i] != ' ') && column+u.cells > width
+		if wrapWords && !wrap && column > 0 && wordStart && !u.separator && !u.atomic {
 			w := u.cells
 			for j, k := i+u.runes, offset+u.bytes; j < len(c.text) && w <= nextWidth; {
 				next := unitAt(j, k)

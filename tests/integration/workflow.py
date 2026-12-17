@@ -7055,6 +7055,36 @@ assert """R2 (T1): "Which color?" [check: not the user's exact words]""" in chec
 assert 'R3 (turn 1): "Long"' in checkpoint.splitlines(), checkpoint
 t.close(terminate=True)
 
+# Wrapped answer editing stays on the freeform row until the cursor
+# crosses a boundary. Shift+arrow switches choices without losing the draft.
+requests.clear()
+steps = [("ask_user_question", {"questions": [batch[0]]})]
+t = Terminal(extra_env=dict(question_home, GX_HOME=str(tmp / "wrapped-answer")))
+try:
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 48, 0, 0))
+    t.send(b"Ask for a long answer.")
+    t.expect(b"Which format?")
+    os.write(t.fd,b"3")
+    t.expect(b"Answer: ")
+    long_answer = b"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789wraps-below"
+    os.write(t.fd,b"\x1b[200~"+long_answer+b"\x1b[201~")
+    t.expect(b"Answer: "+long_answer[:39])
+    t.expect(long_answer[39:78])
+    t.expect(long_answer[78:])
+    os.write(t.fd,b"\x1b[AX\x1b[1;2A")
+    t.expect("❯ [2] Long".encode())
+    os.write(t.fd,b"\x1b[B")
+    t.expect(b"Answer: ")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 72, 0, 0))
+    t.expect("↑↓ cursor · shift+↑↓ options · enter answer · esc cancel".encode())
+    os.write(t.fd,b"\x05Z\x02\x0b\r")
+    t.expect(b"Session continued.")
+    answer = json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"]
+    pos = len(long_answer)-39
+    assert answer == (long_answer[:pos]+b"X"+long_answer[pos:]).decode(), answer
+finally:
+    t.close()
+
 # Escape stops the turn without sending a synthetic answer. The cancelled
 # question is visible once on screen and again after reopening the session.
 for carried, escape in ((False,b"\x1b"), (True,b"\x1b[27u"), (False,b"\x03")):

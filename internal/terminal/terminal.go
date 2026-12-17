@@ -4946,10 +4946,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				return ev.err
 			}
-			if waiting != nil && waiting.modelPicker == nil && ev.pickerKey() != ev.key {
+			if waiting != nil && waiting.batch == nil && waiting.modelPicker == nil && ev.pickerKey() != ev.key {
 				continue
 			}
-			if picker != nil || settingsMenu != nil || browser != nil || helpMenu != nil || usage.open || waiting != nil && waiting.modelPicker != nil {
+			if waiting != nil && waiting.modelPicker != nil || waiting == nil && (picker != nil || settingsMenu != nil || browser != nil || helpMenu != nil || usage.open) {
 				ev.key = ev.pickerKey()
 			}
 			if waiting != nil && waiting.modelPicker != nil {

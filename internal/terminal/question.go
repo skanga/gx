@@ -362,20 +362,43 @@ func (b *questionBatch) input(ev inputEvent) (finished, cancelled bool) {
 	case ev.key == 27 || ev.key == 3:
 		return true, true
 	case ev.key == '\t':
+		draft.movingVertically = false
 		b.current = (i + 1) % len(b.entries)
+		b.drafts[b.current].movingVertically = false
 		return false, false
-	case ev.key == up || ev.key == down:
+	case ev.key == up || ev.key == down || ev.key == selectUp || ev.key == selectDown:
 		delta := 1
-		if ev.key == up {
+		if ev.key == up || ev.key == selectUp {
 			delta = -1
 		}
+		if at == len(opts) && (ev.key == up || ev.key == down) && draft.moveVisualRow(delta) {
+			return false, false
+		}
+		draft.movingVertically = false
 		b.selected[i] = (at + delta + count) % count
 		return false, false
 	case ev.key == '\n':
 		return false, false
 	case ev.key == '\r':
 	case at == len(opts):
-		draft.edit(ev.key)
+		k := ev.key
+		if motion, ok := selectionMotion[k]; ok {
+			k = motion
+		}
+		switch k {
+		case left, right, wordLeft, wordRight, home, end, draftStart, draftEnd, 8, 127, del, deleteWordLeft, deleteWordRight, 1, 2, 4, 5, 6, 11, 21, 23:
+			draft.edit(k)
+		default:
+			if k >= 32 && k <= 0x10ffff {
+				draft.edit(k)
+			}
+		}
+		return false, false
+	case ev.key == left || ev.key == wordLeft:
+		if i > 0 {
+			b.current--
+			b.drafts[b.current].movingVertically = false
+		}
 		return false, false
 	case ev.key >= '1' && ev.key <= '9' && ev.key < '1'+key(count):
 		at = int(ev.key - '1')
@@ -593,28 +616,86 @@ func (t *Terminal) drawQuestion(b *questionBatch) {
 	freeform := b.selected[i] == len(q.Options)
 	cursorColumn := 0
 	if freeform {
-		prefix := "Answer: "
-		if budget <= len(prefix) {
-			prefix = ""
-		}
-		text, back := b.drafts[i].viewport(budget - len(prefix))
-		selectedRow = len(rows)
-		rows = append(rows, palette.Paint("selected_completion", prefix+text))
-		cursorColumn = len(prefix) + uniseg.StringWidth(text) - back
+		answer, offset, column := questionAnswerRows(&b.drafts[i], budget, height, palette)
+		selectedRow = len(rows) + offset
+		rows = append(rows, answer...)
+		cursorColumn = column
 	}
 	end := len(rows)
-	if next := b.selected[i] + 1; next < len(starts) {
+	if freeform {
+		end = selectedRow + 1
+	} else if next := b.selected[i] + 1; next < len(starts) {
 		end = starts[next]
 	}
 	rows, selectedRow = questionWindow(b.heading, rows, starts, selectedRow, end, budget, height-1, palette)
-	hint := "↑↓ choose · Enter confirm · Tab next question · Esc cancel"
-	var c composer
-	c.set(hint)
-	c.cursor = 0
-	hint, _ = c.viewport(width - 1)
+	hint := questionHint(budget, i, len(b.entries), len(b.options), freeform)
 	cursorRow := 0
 	if freeform {
 		cursorRow = selectedRow
 	}
 	t.drawPanelAt(append(rows, palette.Paint("dim", hint)), cursorRow, cursorColumn, width, height)
+}
+
+// Keep the same cell boundaries for painting and vertical cursor movement.
+// Only render rows near the cursor, even when the user pasted a large answer.
+func questionAnswerRows(d *composer, width, height int, palette syntax.Palette) ([]string, int, int) {
+	prefix := "Answer: "
+	if width <= len(prefix) {
+		prefix = ""
+	}
+	content := width - len(prefix)
+	if d.rows == nil || d.layoutCols != width {
+		if d.layoutCols != width {
+			d.movingVertically = false
+		}
+		d.layoutCols = width
+		d.rows = d.wrapDraft(width, content, content, false)
+	}
+	at := draftRowAt(d.rows, d.cursor)
+	start, end := max(0, at-height), min(len(d.rows), at+height+1)
+	lines := make([]string, 0, end-start)
+	for i := start; i < end; i++ {
+		indent := strings.Repeat(" ", len(prefix))
+		if i == 0 {
+			indent = prefix
+		}
+		lines = append(lines, palette.Paint("selected_completion", indent+d.displayRow(d.rows[i], palette)))
+	}
+	col := len(prefix) + blockWidth(d.rowSegment(d.rows[at], d.cursor, palette))
+	return lines, at - start, min(width, col)
+}
+
+func questionHint(width, index, total, choices int, free bool) string {
+	tabs, shortTabs := "", ""
+	if total > 1 {
+		tabs = "tab questions    "
+		shortTabs = "tab questions · "
+	}
+	const finish = "enter answer · esc cancel"
+	hints := []string{fmt.Sprintf("1–%d choose now    ↑↓ options    %senter answer    esc cancel", choices, tabs), "↑↓ options · " + shortTabs + finish}
+	if free {
+		hints = []string{
+			"type answer    ↑↓←→ cursor    shift+↑↓ options    " + tabs + "enter answer    esc cancel",
+			"↑↓ cursor · shift+↑↓ options · " + shortTabs + finish,
+			"shift+↑↓ options · " + shortTabs + finish,
+		}
+	}
+	var counters []string
+	if total > 1 {
+		hints = append(hints, shortTabs+finish)
+		counters = []string{fmt.Sprintf("Question %d of %d", index+1, total), fmt.Sprintf("%d/%d", index+1, total)}
+	}
+	hints = append(hints, finish)
+	for _, counter := range append(counters, "") {
+		for _, hint := range hints {
+			spare := width - uniseg.StringWidth(hint) - len(counter)
+			if counter == "" && spare >= 0 {
+				return hint
+			}
+			if spare >= 2 {
+				return hint + strings.Repeat(" ", spare) + counter
+			}
+		}
+	}
+	return clipPanelText(finish, width)
 }
