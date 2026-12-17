@@ -846,6 +846,7 @@ func run() error {
 		return err
 	}
 	if verb == "acp" {
+		editor.modelOverride = modelFlag || *modelName != ""
 		opts := editorOptions(storage, *mode, modeOverride, effort, fast, ultra, *protocol, explicitProvider, names, newClient, editor)
 		return acp.Serve(context.Background(), os.Stdin, os.Stdout, opts)
 	}

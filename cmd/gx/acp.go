@@ -24,10 +24,11 @@ const acpUsage = "gx acp [--permission-mode <mode>|--ask|--auto|--full-access] [
 const acpHelp = acpUsage + "\nStart an Agent Client Protocol server over stdio.\nUse --yolo as an alias for --full-access.\nUse --log-file <path> to append diagnostics."
 
 type editorLaunch struct {
-	limits      workspace.ContextLimits
-	placement   workspace.ToolPlacement
-	directories profile.DirectoryLaunch
-	logFile     *string
+	modelOverride bool
+	limits        workspace.ContextLimits
+	placement     workspace.ToolPlacement
+	directories   profile.DirectoryLaunch
+	logFile       *string
 }
 
 func parseACPFlags(cli *flag.FlagSet, args []string, launch *editorLaunch) error {
@@ -172,13 +173,15 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 				s.Close()
 				return nil, err
 			}
-			client.Model = s.SavedModel(connection)
+			if !launch.modelOverride && explicit == "" {
+				client.Model = s.SavedModel(connection)
+			}
 			if err := client.CheckSelectionAuth(ctx); err != nil {
 				s.Close()
 				return nil, err
 			}
 		}
-		if client.Model == "" {
+		if client.Model == "" && explicit == "" && !launch.modelOverride {
 			client.Model = client.SavedModel(s)
 		}
 		if client.Model == "" {
@@ -207,8 +210,13 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 				err = s.SetEffort(initialEffort)
 			}
 		}
-		if err == nil && id != "" && (overridden || client.Connection != nil && s.SavedConnection() != client.SessionConnectionID()) {
-			err = s.SetModel(client.SessionConnectionID(), client.Model)
+		if err == nil && id != "" && !overridden && client.Connection != nil && s.SavedConnection() != client.SessionConnectionID() {
+			// Upgrade legacy bindings without persisting a process override.
+			savedModel := client.Model
+			if launch.modelOverride || explicit != "" {
+				savedModel = client.SavedModel(s)
+			}
+			err = s.SetModel(client.SessionConnectionID(), savedModel)
 		}
 		var defaultFast bool
 		var binding string

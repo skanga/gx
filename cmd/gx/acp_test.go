@@ -894,3 +894,35 @@ func TestEditorReportsSessionLoadFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorTemporaryModelSelection(t *testing.T) {
+	home, repo := t.TempDir(), testutil.Workspace(t)
+	t.Setenv("GX_API_KEY", "fixture")
+	if err := os.WriteFile(filepath.Join(home, profile.SettingsFile), []byte(`{"models":{"chat":"configured"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := ""
+	for _, tc := range []struct{ explicit, pin, want string }{
+		{"", "original", "original"},
+		{"", "temporary", "temporary"},
+		{"chat", "", "configured"},
+		{"", "", "original"},
+	} {
+		factory := func(name string) *provider.Client { return &provider.Client{Protocol: name, Model: tc.pin} }
+		opts := editorOptions(home, "ask", true, "", nil, nil, "chat", tc.explicit, []string{"chat"}, factory, editorLaunch{modelOverride: tc.pin != ""})
+		a, err := opts.Open(context.Background(), repo, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == "" {
+			id = a.Session.ID()
+			if err := a.Session.Append(model.Message{Role: "user", Content: "saved"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.Session.Close()
+		if got := a.Provider.(*provider.Client).Model; got != tc.want {
+			t.Errorf("provider %q model %q got %q want %q", tc.explicit, tc.pin, got, tc.want)
+		}
+	}
+}
