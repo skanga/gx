@@ -10,6 +10,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/provider"
 	"gx/internal/session"
+	"gx/internal/workspace"
 )
 
 func TestExplicitResumeThenQuitPreservesLatestActivity(t *testing.T) {
@@ -108,5 +109,42 @@ func TestFailedResumePreservesTargetConnection(t *testing.T) {
 	defer reopened.Close()
 	if reopened.SavedConnection() != "codex" || reopened.SavedModel("codex") != "original" {
 		t.Fatal("failed switch changed the saved provider or model")
+	}
+}
+
+func TestResumeAcrossProvidersKeepsLaunchOverrides(t *testing.T) {
+	repo, root := t.TempDir(), t.TempDir()
+	chat := &provider.Client{Protocol: "chat"}
+	codex := &provider.Client{Protocol: "codex"}
+	fast, ultra := true, false
+	var out bytes.Buffer
+	term := &Terminal{
+		Storage: root, Repo: repo, Out: &out,
+		Agent: &agent.Agent{Session: session.NewEphemeral(repo), Provider: chat, Workspace: &workspace.Workspace{Root: repo}},
+		Model: "run-only", launchModel: "run-only", FastOverride: &fast, UltrafastOverride: &ultra,
+		ProviderNames: []string{"chat", "codex"},
+		NewProvider:   func(name string) *provider.Client { return &provider.Client{Protocol: name} },
+	}
+	term.LaunchDefaults.Effort = "high"
+	defer func() { term.Agent.Session.Close() }()
+	for _, target := range []*provider.Client{codex, chat} {
+		next := session.NewEphemeral(repo)
+		saved := target.Protocol + "-saved"
+		if err := next.SetModel(target.SessionConnectionID(), saved); err != nil {
+			t.Fatal(err)
+		}
+		if err := term.switchSession(next); err != nil {
+			t.Fatal(err)
+		}
+		client := term.Agent.Provider.(*provider.Client)
+		if client.Protocol != target.Protocol || client.SelectedModel() != "run-only" || term.Model != "run-only" {
+			t.Fatalf("resumed %s with %s", client.Protocol, client.SelectedModel())
+		}
+		if !client.FastMode() || client.UltrafastMode() || client.ReasoningEffort() != "high" {
+			t.Fatal("lost launch speed or effort")
+		}
+		if term.durableStartupModel(client) != saved || client.SavedModel(next) != saved {
+			t.Fatal("launch model replaced the saved choice")
+		}
 	}
 }

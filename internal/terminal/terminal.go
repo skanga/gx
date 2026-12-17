@@ -1065,7 +1065,7 @@ func (t *Terminal) switchSession(next *session.Session) error {
 			return err
 		}
 		if target != current {
-			return t.activateSessionWithProvider(next, target.SavedModel(next), target, "")
+			return t.activateSessionWithProvider(next, cmp.Or(t.launchModel, target.SavedModel(next)), target, "")
 		}
 	}
 	id := t.resumedModel(next)
@@ -1158,8 +1158,9 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 			client.Routing = t.Agent.Workspace.Routing.With(client.Routing)
 			client.ReasoningEffort = func() string { return t.Agent.Session.ReasoningEffort() }
 			t.Agent.Provider = client
-			t.launchModel, t.profileModel = "", modelID
-			t.FastOverride, t.UltrafastOverride = nil, nil
+			// Launch overrides span resumed conversations. Keep the saved model
+			// separate so a temporary selection never becomes the session default.
+			t.profileModel = client.SavedModel(next)
 		}
 		client.SelectModel(modelID)
 	}
