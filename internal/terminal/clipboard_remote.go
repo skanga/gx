@@ -90,7 +90,27 @@ func parseClipboardPacket(raw string) (p clipboardPacket) {
 	return p
 }
 
+// A paste listing and its eventual payload must belong to the same field.
+// A freeform question takes focus over any underlying login or picker.
+type pasteTarget struct {
+	answer  *composer
+	picker  *sessionPicker
+	login   *loginInput
+	blocked bool
+}
+
+func focusedPasteTarget(q *question, picker *sessionPicker, login *loginInput, blocked bool) pasteTarget {
+	if q != nil {
+		if b := q.batch; b != nil && !b.choicesOnly && b.selected[b.current] == len(b.entries[b.current].Options) {
+			return pasteTarget{answer: &b.drafts[b.current]}
+		}
+		return pasteTarget{blocked: true}
+	}
+	return pasteTarget{picker: picker, login: login, blocked: blocked}
+}
+
 type terminalClipboardRead struct {
+	target       pasteTarget
 	timer        *time.Timer
 	timeout      <-chan time.Time
 	awaitingMode bool
@@ -151,6 +171,17 @@ func (r *terminalClipboardRead) expire() string {
 	}
 	r.abandon()
 	return notice
+}
+
+func (r *terminalClipboardRead) receiveAt(ev clipboardWireEvent, target pasteTarget) clipboardResult {
+	if (r.offer != nil || r.eventMIME != "") && !r.discarding && r.target != target {
+		r.abandon()
+	}
+	result := r.receive(ev)
+	if r.offer != nil {
+		r.target = target
+	}
+	return result
 }
 
 func (r *terminalClipboardRead) receive(ev clipboardWireEvent) clipboardResult {

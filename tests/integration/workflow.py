@@ -8640,6 +8640,44 @@ t.send(b"/quit")
 t.expect(b"\x1b[?5522l")
 t.close(finished=True)
 
+# Paste events belong to the selected freeform answer. A delayed reply
+# must never become text in a different question.
+steps = [("ask_user_question", {"questions": [
+    {"question": "Paste first?", "options": [{"label": "Yes"}, {"label": "No"}]},
+    {"question": "Paste second?", "options": [{"label": "Yes"}, {"label": "No"}]}]})]
+t = Terminal(extra_env=dict(clip_env, GX_HOME=str(tmp / "paste-answers")))
+t.send(b"Ask for pasted answers.")
+t.expect(b"Q1 of 2: Paste first?")
+offer_clipboard(b"text/plain")
+t.expect(b"this prompt doesn't take pasted text")
+os.write(t.fd, b"\x1b[A")
+t.expect(b"Answer: ")
+offer_clipboard(b"text/plain")
+t.expect(paste_read(b"text/plain"))
+os.write(t.fd, b"\t\x1b[A")
+t.expect(b"Q2 of 2: Paste second?")
+t.expect(b"Answer: ")
+paste_reply(b"text/plain", b"delayed-answer")
+offer_clipboard(b"text/plain image/png")
+t.expect(paste_read(b"text/plain"))
+paste_reply(b"text/plain", b"second answer")
+t.expect(b"second answer")
+os.write(t.fd,b"\r")
+t.expect(b"Q1 of 2: Paste first?")
+offer_clipboard(b"text/plain")
+t.expect(paste_read(b"text/plain"))
+paste_reply(b"text/plain", b"first answer")
+t.expect(b"first answer")
+os.write(t.fd,b"\r")
+t.expect(b"Session continued.")
+assert json.loads(requests[-1]["messages"][-1]["content"]) == [
+    {"question":"Paste first?", "answer":"first answer"},
+    {"question":"Paste second?", "answer":"second answer"}]
+assert b"delayed-answer" not in t.output
+t.close()
+steps = []
+requests.clear()
+
 # A missing terminator drops only the incomplete paste, including a partial
 # end marker. New keys and a subsequent paste go into the existing draft.
 t = Terminal(extra_env=paste_home)

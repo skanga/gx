@@ -2447,7 +2447,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		closeApprovalScreen()
 		t.hide()
 		input = savedDraft
-		prefix = "gx> "
+		if picker != nil {
+			prefix = picker.prefix()
+		} else if loginPaste == nil {
+			prefix = "gx> "
+		}
 		waiting = nil
 	}
 	defer func() {
@@ -2927,7 +2931,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var checkedSession *session.Session
 	pasteEvents, terminalClipboardProven := t.raw, false
-	var pastePicker *sessionPicker
 	httpChanged := make(chan struct{}, 1)
 	var authMenu *mcpMenu
 	startMCPCommand := func(args []string, selected *mcp.ServerCompletion) {
@@ -4407,7 +4410,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if ev.submit || ev.key == 13 {
 				startupTick = nil
 			}
-			if loginPaste != nil && !ev.eof && ev.wire == nil && ev.background == nil && ev.schemeLight == nil && !ev.deviceAttributes {
+			if waiting == nil && loginPaste != nil && !ev.eof && ev.wire == nil && ev.background == nil && ev.schemeLight == nil && !ev.deviceAttributes {
 				if ev.key == 3 || ev.key == 27 {
 					cancel()
 				} else {
@@ -4481,7 +4484,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			bringChildren := true
-			if picker != nil && picker.forkQuestion > 0 && !ev.eof && ev.err == nil && ev.key != 3 {
+			if waiting == nil && picker != nil && picker.forkQuestion > 0 && !ev.eof && ev.err == nil && ev.key != 3 {
 				var answered bool
 				bringChildren, answered = forkAnswer(ev)
 				if !answered {
@@ -4489,7 +4492,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				ev = inputEvent{submit: true}
 			}
-			if picker != nil && picker.label == "Fork" && ev.editsForkDraft() {
+			if waiting == nil && picker != nil && picker.label == "Fork" && ev.editsForkDraft() {
 				t.hide()
 				picker = nil
 				prefix = "gx> "
@@ -4755,10 +4758,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if wireClipboard.timer == nil && !pasteEvents {
 					continue
 				}
-				if wireClipboard.eventMIME != "" && !wireClipboard.discarding && (pastePicker != picker || waiting != nil || statusOffset >= 0 || workspacePicker != nil) {
-					wireClipboard.abandon()
-				}
-				result := wireClipboard.receive(*ev.wire)
+				target := focusedPasteTarget(waiting, picker, loginPaste, workspacePicker != nil || statusOffset >= 0)
+				result := wireClipboard.receiveAt(*ev.wire, target)
 				if result.disableEvents {
 					pasteEvents = false
 					if err := t.writeClipboardControl("\x1b[?5522l"); err != nil {
@@ -4767,11 +4768,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				if offer := result.offer; offer != nil && pasteEvents {
 					terminalClipboardProven = true
-					if waiting != nil || workspacePicker != nil || statusOffset >= 0 {
+					if target.blocked {
 						t.print("this prompt doesn't take pasted text\n")
 						continue
 					}
-					mime, request := offer.readRequest(picker == nil && loginPaste == nil)
+					mime, request := offer.readRequest(target == (pasteTarget{}))
 					if mime == "" {
 						if len(strings.Fields(string(offer.mimes))) == 0 {
 							t.print("clipboard is empty\n")
@@ -4780,7 +4781,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						}
 						continue
 					}
-					pastePicker = picker
+					wireClipboard.target = target
 					wireClipboard.eventMIME = mime
 					wireClipboard.wait(time.Minute)
 					if err := t.writeClipboardControl(request); err != nil {
@@ -4799,7 +4800,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				ev = inputEvent{pasted: true, line: result.text}
-				if loginPaste != nil {
+				if target.login != nil {
 					acceptLoginInput(ev)
 					continue
 				}
@@ -4972,6 +4973,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				batch := waiting.batch
 				before := batch.current
 				complete, cancelled := batch.input(ev)
+				if wireClipboard.target.answer != nil && (complete || wireClipboard.target != focusedPasteTarget(waiting, nil, nil, false)) {
+					wireClipboard.abandon()
+				}
+
 				if complete {
 					if len(batch.recoveryActions) > 0 {
 						guardRecoveryEnter = waiting.childRecoveryCard()
@@ -5004,15 +5009,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							recoveryOwner, recoveryDone = "", nil
 						}
 					}
-					t.hide()
 					if cancelled {
 						waiting.response <- ""
 					} else {
 						waiting.response <- "answered"
 					}
-					waiting = nil
-					input = savedDraft
-					prefix = "gx> "
+					dismissQuestion()
+					if picker != nil || loginPaste != nil {
+						redraw()
+					}
 				} else {
 					if batch.current != before {
 						waiting.status = batch.status()
