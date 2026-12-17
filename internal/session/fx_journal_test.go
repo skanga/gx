@@ -59,6 +59,12 @@ func TestFXCatalogJournalAndInterruptedDetail(t *testing.T) {
 	if err != nil || len(detail.History) != 1 {
 		t.Fatalf("detail: %+v %v", detail, err)
 	}
+	for _, suffix := range []string{"bad\n", "\n", strings.Replace(frame(`"kind":"closed"`), "closed", "broken", 1)} {
+		write(log, journal+suffix)
+		if _, err := inspectFXJournal(dir, id, 0); !errors.Is(err, ErrInvalidSessionFormat) {
+			t.Fatalf("complete corrupt final frame %q: %v", suffix, err)
+		}
+	}
 	write(log, header+"bad\n"+journal)
 	if _, err := inspectFXJournal(dir, id, 0); !errors.Is(err, ErrInvalidSessionFormat) {
 		t.Fatalf("interior corruption: %v", err)

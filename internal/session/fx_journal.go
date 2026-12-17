@@ -24,11 +24,9 @@ var fxCRC = crc32.MakeTable(crc32.Castagnoli)
 func readFXFrames(f io.Reader, size int64, index bool, visit func([]byte) error) error {
 	r := bufio.NewReader(io.LimitReader(f, size))
 	var line []byte
-	var offset int64
 	oversized := false
 	for {
 		fragment, err := r.ReadSlice('\n')
-		offset += int64(len(fragment))
 		if len(line)+len(fragment) > fxFrameLimit {
 			oversized = true
 		}
@@ -48,7 +46,7 @@ func readFXFrames(f io.Reader, size int64, index bool, visit func([]byte) error)
 			if err := visit(line); err != nil {
 				return err
 			}
-		} else if !index && offset < size {
+		} else if !index {
 			return ErrInvalidSessionFormat
 		}
 		line = line[:0]

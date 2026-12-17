@@ -88,6 +88,10 @@ def check_journals(workspace, gx_binary, fx, reference):
         damaged = logs[0].read_bytes() + b"invalid record\n"
         for log in logs:
             log.write_bytes(damaged)
+        for reader in (fx, gx):
+            status, problem = reader("session", key)
+            if status != 1 or problem.get("code") != "InvalidSessionFormat":
+                raise AssertionError(f"accepted damaged final record for {key}")
         check_copy(fx, gx, key, source, "recover", "recovered_id")
         if any(log.read_bytes() != damaged for log in logs):
             raise AssertionError(f"recovery modified source journal {key}")
