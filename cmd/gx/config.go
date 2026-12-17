@@ -798,7 +798,11 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			if err != nil {
 				return err
 			}
-			layers, err := profile.SettingsLayers(root, repo)
+			readLayers := profile.SettingsLayers
+			if op == "list" || global || workspace {
+				readLayers = profile.StoredSettingsLayers
+			}
+			layers, err := readLayers(root, repo)
 			if err != nil {
 				return err
 			}
@@ -848,7 +852,15 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					}
 					entries = append(entries, entry)
 				}
-				if layer.Authorities != nil && (key == "" || key == "skill_symlink_authorities") {
+				if layer.InvalidAuthorities != nil {
+					if op == "get" && !asJSON && !global && !workspace {
+						fmt.Fprintln(os.Stderr, "gx:", profile.InvalidAuthorityDiagnostic)
+					}
+					if key == "" || key == "skill_symlink_authorities" {
+						entry.Key, entry.Value = "skill_symlink_authorities", layer.InvalidAuthorities
+						entries = append(entries, entry)
+					}
+				} else if layer.Authorities != nil && (key == "" || key == "skill_symlink_authorities") {
 					entry.Key, entry.Value = "skill_symlink_authorities", layer.Authorities
 					entries = append(entries, entry)
 				}

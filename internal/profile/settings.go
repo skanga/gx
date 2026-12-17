@@ -211,6 +211,7 @@ type SettingsLayer struct {
 	Origin                  string
 	Limits                  map[string]json.RawMessage
 	Authorities             []string
+	InvalidAuthorities      json.RawMessage
 }
 
 type settingsLayer struct {
@@ -301,7 +302,21 @@ func ValidAuthority(path string) bool {
 	return filepath.IsAbs(path) && !strings.Contains("/"+filepath.ToSlash(path)+"/", "/../")
 }
 
+const InvalidAuthorityDiagnostic = "config user: invalid_skill_symlink_authorities; skill_symlink_authorities must be an array of at most 32 absolute directory paths without .. components"
+
 func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
+	layers, err := StoredSettingsLayers(storage, root)
+	for i, layer := range layers {
+		if layer.InvalidAuthorities != nil {
+			layers[i] = SettingsLayer{Origin: layer.Origin, InvalidAuthorities: layer.InvalidAuthorities}
+		}
+	}
+	return layers, err
+}
+
+// StoredSettingsLayers preserves rejected values for scoped config inspection.
+// Runtime consumers use SettingsLayers to exclude malformed layers.
+func StoredSettingsLayers(storage, root string) ([]SettingsLayer, error) {
 	settings, err := readSettingsLayers(storage, root)
 	if err != nil {
 		return nil, err
@@ -331,13 +346,11 @@ func SettingsLayers(storage, root string) ([]SettingsLayer, error) {
 			}
 		}
 		if layer.Authorities != nil {
-			if err := json.Unmarshal(layer.Authorities, &entry.Authorities); err != nil || entry.Authorities == nil || len(entry.Authorities) > 32 {
-				return nil, errors.New("skill_symlink_authorities must be an array of at most 32 absolute directory paths")
-			}
-			for _, path := range entry.Authorities {
-				if !ValidAuthority(path) {
-					return nil, fmt.Errorf("invalid skill_symlink_authorities directory %q", path)
-				}
+			var paths []string
+			if err := json.Unmarshal(layer.Authorities, &paths); err != nil || paths == nil || len(paths) > 32 || slices.ContainsFunc(paths, func(p string) bool { return !ValidAuthority(p) }) {
+				entry.InvalidAuthorities = layer.Authorities
+			} else {
+				entry.Authorities = paths
 			}
 		}
 		layers = append(layers, entry)

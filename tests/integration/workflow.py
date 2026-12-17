@@ -14648,8 +14648,22 @@ assert setting["origin"] == "workspace" and setting["value"] == [str(store)]
 printed = subprocess.check_output([binary, "config", "get", authority_key], cwd=repo, env=env, text=True)
 assert json.loads(printed) == [str(store)]
 profile_settings.write_text(json.dumps({authority_key: ["relative/skill-store"]}))
-result = subprocess.run([binary, "ask", "--no-save", "ping"], cwd=repo, env=env, capture_output=True)
-assert result.returncode and b"invalid skill_symlink_authorities" in result.stderr
+assert configure("get", authority_key)["entries"][0]["value"] == ["relative/skill-store"]
+result = subprocess.run([binary, "status", "--json"], cwd=repo, env=env, capture_output=True)
+assert result.returncode == 0 and b"invalid_skill_symlink_authorities" in result.stderr
+requests.clear()
+t = Terminal(flags=("ask", "--no-save", "Use $external-workflow."), first_output=b"Session continued.")
+t.close(finished=True)
+assert b"invalid_skill_symlink_authorities" in t.output
+assert "EXTERNAL_WORKFLOW_BODY" not in str(requests[0]["messages"])
+# A partially valid list cannot authorize any of its entries.
+profile_settings.write_text(json.dumps({authority_key: [str(store), "relative/skill-store"]}))
+requests.clear()
+t = Terminal()
+exchange(t, "Use $external-workflow.")
+assert "EXTERNAL_WORKFLOW_BODY" not in str(requests[0]["messages"])
+assert b"authorize its external location" in t.output
+t.close(terminate=True)
 profile_settings.write_text("{}")
 os.environ["GX_SKILL_SYMLINK_AUTHORITIES"] = os.pathsep.join(["relative/path", str(store)])
 requests.clear()
