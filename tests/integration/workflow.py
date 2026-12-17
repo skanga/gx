@@ -3411,10 +3411,15 @@ def check_inline_effort():
         t.close(terminate=True)
 
 
-for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("codex", True)]:
-    ask = protocol == "codex" and not crash
+# Exercise recovery after both automatic review and explicit approval. A
+# previously approved shell command must never be run again on recovery.
+for protocol, crash, ask in [
+    ("chat", False, False), ("codex", False, True),
+    ("chat", True, False), ("codex", True, False),
+    ("chat", True, True), ("codex", True, True),
+]:
     requests, reviews = [], []
-    repo = tmp / (protocol + ("-crash" if crash else "")) / "repo"
+    repo = tmp / (protocol + ("-crash" if crash else "") + ("-ask" if crash and ask else "")) / "repo"
     shutil.copytree(root / "testdata/failing-test", repo)
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
@@ -3618,7 +3623,7 @@ for protocol, crash in [("chat", False), ("codex", False), ("chat", True), ("cod
     assert (repo / "count").read_text() == "invoked\n" and note.read_bytes() == original
     assert edited.stat().st_mtime_ns == edit_time, "resume rewrote the edited file"
     subprocess.run(["go", "test", "-count=1", "./..."], cwd=repo, check=True)
-    print(protocol, "crash" if crash else "interrupt", "passed")
+    print(protocol, "crash" if crash else "interrupt", "ask" if ask else "auto", "passed")
 
     if protocol == "chat" and not crash:
         t = Terminal(True)
