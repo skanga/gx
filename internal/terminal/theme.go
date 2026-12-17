@@ -38,12 +38,18 @@ func (t *Terminal) themeOptions() []slashCommand {
 	options := profile.ThemeCatalog(t.Storage)
 	rows := make([]slashCommand, 0, len(options))
 	current := t.currentTheme()
-	for _, item := range options {
-		desc := item.Description
-		if item.Name == current {
-			desc += " · current"
+	// Keep broken files discoverable after all usable themes.
+	for _, invalid := range []bool{false, true} {
+		for _, item := range options {
+			if item.Invalid != invalid {
+				continue
+			}
+			desc := item.Description
+			if !item.Invalid && item.Name == current {
+				desc += " · current"
+			}
+			rows = append(rows, slashCommand{name: item.Name, description: desc})
 		}
-		rows = append(rows, slashCommand{name: item.Name, description: desc})
 	}
 	return rows
 }
