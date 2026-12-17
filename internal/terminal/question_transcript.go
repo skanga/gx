@@ -9,11 +9,11 @@ import (
 )
 
 func (t *Terminal) showQuestionResult(status, result string) bool {
-	if status != "completed" {
+	if status != "completed" && status != "cancelled" {
 		return false
 	}
 	color := t.colorEnabled()
-	if result == model.QuestionCancelled {
+	if status == "cancelled" || result == model.QuestionCancelled {
 		mark := "▪"
 		if color {
 			mark = "\x1b[31m▪\x1b[0m"

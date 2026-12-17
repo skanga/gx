@@ -7025,6 +7025,15 @@ requests.clear()
 steps = []
 t = Terminal(True, extra_env=question_home)
 assert resolved in t.output and b"[ask_user_question]" not in t.output
+os.write(t.fd,b"\x0f")
+t.expect(b"Full transcript")
+t.expect(b"1) Which format?")
+t.expect(b"Long")
+t.expect(b"2) Which color?")
+t.expect(b"Green")
+assert b"[ask_user_question" not in t.output
+os.write(t.fd,b"\x0f")
+t.expect(b"gx> ")
 t.send(b"Recall my choices.")
 t.expect(b"Session continued.")
 t.expect(b"\x1b]7501;state=done:app=gx")
@@ -7046,21 +7055,40 @@ assert """R2 (T1): "Which color?" [check: not the user's exact words]""" in chec
 assert 'R3 (turn 1): "Long"' in checkpoint.splitlines(), checkpoint
 t.close(terminate=True)
 
-# Escape dismisses a toolbox-carried batch and lets the same turn continue.
-steps = [("toolbox", {"run": "ask_user_question", "arguments": {"questions": json.dumps(batch)}})]
-requests.clear()
-t = Terminal(flags=("--tool-placement", "ask_user_question=toolbox"), extra_env=question_home)
-t.send(b"Ask again.")
-t.expect(b"Q1 of 2: Which format?")
-os.write(t.fd, b"\x1b")
-t.expect("▪ Cancelled".encode())
-t.expect(b"Session continued.")
-assert requests[-1]["messages"][-1]["content"] == "(user cancelled the question)"
-assert not any(tool["function"]["name"] == "ask_user_question" for tool in requests[0]["tools"])
-t.close(terminate=True)
-t = Terminal(True, extra_env=question_home)
-assert "▪ Cancelled".encode() in t.output and b"(user cancelled the question)" not in t.output
-t.close(terminate=True)
+# Escape stops the turn without sending a synthetic answer. The cancelled
+# question is visible once on screen and again after reopening the session.
+for carried, escape in ((False,b"\x1b"), (True,b"\x1b[27u"), (False,b"\x03")):
+    call = ("ask_user_question", {"questions": batch})
+    if carried:
+        call = ("toolbox", {"run": "ask_user_question", "arguments": {"questions": json.dumps(batch)}})
+    steps = [call]
+    requests.clear()
+    cancel_question_env = {"GX_HOME": str(tmp / ("cancel-question-" + escape.hex())), "NO_COLOR": "1"}
+    flags = ("--tool-placement", "ask_user_question=toolbox") if carried else ()
+    t = Terminal(flags=flags, extra_env=cancel_question_env)
+    t.send(b"Ask again.")
+    t.expect(b"Q1 of 2: Which format?")
+    os.write(t.fd, b"\x1b[Aunsent answer")
+    t.expect(b"unsent answer")
+    os.write(t.fd, escape)
+    t.expect("▪ Cancelled".encode())
+    t.expect(b"gx> ")
+    assert len(requests)==1 and b"Session continued." not in t.output
+    assert t.output.count("▪ Cancelled".encode())==1 and b"Interrupted." not in t.output
+    assert any(tool["function"]["name"] == "ask_user_question" for tool in requests[0]["tools"]) != carried
+    t.send(b"Continue after dismissing the question.")
+    t.expect(b"Session continued.")
+    assert len(requests)==2
+    assert "unsent answer" not in str(requests[1]) and "(user cancelled the question)" not in str(requests[1])
+    t.expect(b"state=done:app=gx")
+    t.close()
+    t = Terminal(True, extra_env=cancel_question_env)
+    assert t.output.count("▪ Cancelled".encode())==1 and b"context canceled" not in t.output, t.output[-1500:]
+    os.write(t.fd,b"\x0f")
+    t.expect(b"Full transcript")
+    t.expect("▪ Cancelled".encode())
+    assert b"context canceled" not in t.output and b"[ask_user_question" not in t.output
+    t.close(terminate=True)
 requests.clear()
 steps = [("ask_user_question", {})]
 t = Terminal(flags=("ask", "--no-save", "Ask without a composer."), first_output=b"Session continued.", extra_env=question_home)

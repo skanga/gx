@@ -90,3 +90,25 @@ func TestQuestionWindowRetainsFocusAcrossTerminalSizes(t *testing.T) {
 		}
 	}
 }
+
+func TestFullTranscriptQuestionRows(t *testing.T) {
+	const result = `[{"question":"Choose?","answer":"Yes"}]`
+	for _, tc := range []struct{ status, content, want string }{
+		{"completed", result, "  1) Choose?\n     Yes"},
+		{"completed", model.QuestionCancelled, "▪ Cancelled"},
+		{"cancelled", "context canceled", "▪ Cancelled"},
+	} {
+		for _, call := range []model.Call{{ID: "q", Name: "ask_user_question"}, {ID: "q", Name: "toolbox", Arguments: `{"run":"ask_user_question","arguments":{}}`}} {
+			messages := []model.Message{{Role: "assistant", Calls: []model.Call{call}}, {Role: "tool", ToolCallID: call.ID, Content: tc.content}}
+			ops := []session.Operation{{Call: call, Status: tc.status, Result: tc.content}}
+			entries := transcriptEntries(messages, ops)
+			if len(entries) != 1 || strings.Join(entries[0].wrap(80, true), "\n") != tc.want {
+				t.Fatalf("%s %s: %+v", call.Name, tc.status, entries)
+			}
+			ops[0].Call.Name = "read_file"
+			if rows := transcriptEntries(messages, ops); len(rows) != 2 || !strings.Contains(rows[1].text, tc.content) {
+				t.Fatal(rows)
+			}
+		}
+	}
+}

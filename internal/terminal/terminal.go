@@ -881,7 +881,7 @@ func (t *Terminal) transcript() {
 			}
 		}
 		byID[op.Call.ID] = op
-		if op.Call.Name == "ask_user_question" && op.Status == "completed" {
+		if op.Call.Name == "ask_user_question" && (op.Status == "completed" || op.Status == "cancelled") {
 			questions[op.Call.ID] = op
 		}
 	}
@@ -2286,6 +2286,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var cancel context.CancelFunc
 	var cancelTurn context.CancelCauseFunc
 	var turnCtx context.Context
+	var questionInterrupted bool
 	startTurnContext := func() context.Context {
 		ctx, stop := context.WithCancelCause(turns)
 		turnCtx, cancelTurn = ctx, stop
@@ -3990,6 +3991,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			modelCommandNotice = ""
 			redraw()
 		case err := <-done:
+			wasQuestion := questionInterrupted
+			questionInterrupted = false
 			if errors.Is(err, context.Canceled) {
 				if workingTurn {
 					t.resumeWrites.interrupt()
@@ -4268,7 +4271,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.print(message + "\n")
 				}
 			} else if errors.Is(err, context.Canceled) {
-				t.print("Interrupted.\n")
+				if !wasQuestion {
+					t.print("Interrupted.\n")
+				}
 			} else if err != nil {
 				t.print("Error: " + err.Error() + "\n")
 			}
@@ -4993,6 +4998,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 
 				if complete {
+					if cancelled && batch.cancelTurnOnDismiss && cancelTurn != nil {
+						// Cancel before releasing the question so the agent cannot
+						// make another provider request with a dismissed answer.
+						questionInterrupted = true
+						dismissQuestion()
+						cancelFromInput()
+						continue
+					}
 					if len(batch.recoveryActions) > 0 {
 						guardRecoveryEnter = waiting.childRecoveryCard()
 						if !cancelled {

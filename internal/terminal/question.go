@@ -32,6 +32,7 @@ const (
 )
 
 type questionBatch struct {
+	cancelTurnOnDismiss         bool
 	recoveryActions             []recoveryAction
 	choicesOnly                 bool
 	allowEmpty                  bool
@@ -300,7 +301,7 @@ func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, clien
 }
 
 func (t *Terminal) askQuestions(ctx context.Context, entries []agent.Question) ([]string, error) {
-	b := &questionBatch{entries: entries, selected: make([]int, len(entries)), drafts: make([]composer, len(entries)), answers: make([]string, len(entries))}
+	b := &questionBatch{cancelTurnOnDismiss: true, entries: entries, selected: make([]int, len(entries)), drafts: make([]composer, len(entries)), answers: make([]string, len(entries))}
 	answer, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), batch: b, response: make(chan string, 1)})
 	if err != nil || answer == "" {
 		return nil, err

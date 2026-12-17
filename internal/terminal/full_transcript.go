@@ -130,6 +130,7 @@ func callLine(r model.CallRecord, previousMS int64) string {
 }
 
 type transcriptEntry struct {
+	answers    []model.QuestionAnswer
 	skillSpans []model.SkillSpan
 	userPrefix string
 	slot       string
@@ -139,10 +140,14 @@ type transcriptEntry struct {
 }
 
 func (e transcriptEntry) equal(other transcriptEntry) bool {
-	return e.text == other.text && e.userPrefix == other.userPrefix && e.slot == other.slot && e.assistant == other.assistant && e.metadata == other.metadata && slices.Equal(e.skillSpans, other.skillSpans)
+	return slices.Equal(e.answers, other.answers) && e.text == other.text && e.userPrefix == other.userPrefix && e.slot == other.slot && e.assistant == other.assistant && e.metadata == other.metadata && slices.Equal(e.skillSpans, other.skillSpans)
 }
 
 func (e transcriptEntry) wrap(width int, complete bool) []string {
+	if len(e.answers) > 0 {
+		text := questionTranscript(e.answers, width, false, syntax.Palette{})
+		return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	}
 	text := e.userPrefix + clean(e.text)
 	if e.assistant {
 		var out strings.Builder
@@ -299,6 +304,25 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		op.Call = workspace.CarriedTool(op.Call)
 		ops[op.Call.ID] = op
 	}
+	// Resolve only recorded question operations. Unrelated tool output
+	// can contain the same JSON and must remain a normal tool result.
+	questions := make(map[string]transcriptEntry)
+	for _, m := range messages {
+		if m.Role != "tool" {
+			continue
+		}
+		op := ops[m.ToolCallID]
+		if op.Call.Name != "ask_user_question" || op.Result != m.Content || op.DisplayError != "" {
+			continue
+		}
+		if op.Status == "cancelled" || op.Status == "completed" && m.Content == model.QuestionCancelled {
+			questions[m.ToolCallID] = transcriptEntry{text: "▪ Cancelled"}
+		} else if op.Status == "completed" {
+			if answers := model.DecodeQuestionAnswers(m.Content); answers != nil {
+				questions[m.ToolCallID] = transcriptEntry{answers: answers}
+			}
+		}
+	}
 	var records []model.CallRecord
 	var previousMS int64
 	steps, steering := 0, 0
@@ -352,7 +376,7 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
 			flush(m.Content, true)
 			for _, call := range m.Calls {
-				if interruptedToolDetail(ops[call.ID], m.InterruptedTool) == "" {
+				if _, resolved := questions[call.ID]; !resolved && interruptedToolDetail(ops[call.ID], m.InterruptedTool) == "" {
 					add("[" + call.Name + "] " + call.Arguments)
 				}
 			}
@@ -360,6 +384,10 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 				steps++
 			}
 		case "tool":
+			if row, ok := questions[m.ToolCallID]; ok {
+				entries = append(entries, row)
+				break
+			}
 			op := ops[m.ToolCallID]
 			if row := interruptedToolDetail(op, m.InterruptedTool); row != "" {
 				add(row)
