@@ -36,14 +36,15 @@ func clientInstructions(standard, extension, mode json.RawMessage) (string, erro
 	}
 	var text strings.Builder
 	for i, raw := range blocks {
-		var b struct {
-			Type string
-			Text json.RawMessage
-		}
-		if json.Unmarshal(raw, &b) != nil || b.Type != "text" || len(b.Text) == 0 || b.Text[0] != '"' {
+		// ACP field names are case-sensitive. Unknown extension fields
+		// must not override the instruction text.
+		var fields map[string]json.RawMessage
+		var kind string
+		if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(fields["type"], &kind) != nil ||
+			kind != "text" || len(fields["text"]) == 0 || fields["text"][0] != '"' {
 			return "", errors.New("systemPrompt supports text content blocks only")
 		}
-		value, ok := session.DecodeClientText(b.Text)
+		value, ok := session.DecodeClientText(fields["text"])
 		if !ok {
 			return "", errors.New("systemPrompt text must be valid UTF-8 without NUL bytes")
 		}
