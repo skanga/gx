@@ -362,6 +362,41 @@ func TestInteractiveModelSwitch(t *testing.T) {
 
 }
 
+func TestResumeRestoresBoundChatAfterProfileSwitch(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	for i, tc := range []struct {
+		flags []string
+		want  string
+	}{
+		{nil, "answered by original"},
+		{nil, "answered by original"},
+		{[]string{"--model", "override"}, "answered by override"},
+		{nil, "answered by original"},
+		{[]string{"--provider", "codex"}, "default"},
+	} {
+		selected := "codex"
+		args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--json"}
+		if i == 0 {
+			selected = "chat"
+		} else {
+			args = append(args, "--resume", "last")
+		}
+		settings := fmt.Sprintf(`{"provider":%q,"models":{"codex":"test-model","chat":"original"}}`, selected)
+		if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(settings), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, tc.flags...)
+		cmd := exec.Command(os.Args[0], append(args, "continue")...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_PROVIDER=", "GX_MODEL=", "GX_API_KEY=fixture", "GX_BASE_URL=http://fixture/v1", "GX_HOME="+home)
+		raw, err := cmd.CombinedOutput()
+		var result askResult
+		if err != nil || json.Unmarshal(raw, &result) != nil || result.Final != tc.want {
+			t.Fatalf("turn %d: %v %s", i, err, raw)
+		}
+	}
+}
+
 func TestResumedCodexEffortFollowsModel(t *testing.T) {
 	repo, profile := t.TempDir(), t.TempDir()
 	for i, tc := range []struct{ model, want string }{{"test-model", "low"}, {"gpt-5.6-luna", "default"}, {"medium-model", "medium"}, {"test-model", "low"}} {

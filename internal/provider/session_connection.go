@@ -139,7 +139,8 @@ func ShouldRestoreSessionConnection(saved, explicit string) bool {
 	if OverridesSessionConnection(saved, explicit) {
 		return false
 	}
-	switch saved {
+	name, _, _ := strings.Cut(saved, ":")
+	switch name {
 	case "gateway", "google", "codex", "grok", "chat":
 		return true
 	}
