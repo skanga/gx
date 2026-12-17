@@ -65,3 +65,44 @@ func TestFXInvalidClientPromptOnlyBlocksEditor(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectFXPermissions(t *testing.T) {
+	const id = "SettingsTest"
+	const valid = `{"schema_version":2,"next_generation":1,"rules":[]}`
+	const future = `{"schema_version":3,"next_generation":1,"rules":[]}`
+	for _, tc := range []struct {
+		name   string
+		values []string
+		valid  bool
+	}{
+		{"absent", nil, true},
+		{"valid", []string{valid}, true},
+		{"future version", []string{future}, true},
+		{"corrected", []string{"false", valid}, true},
+		{"broken replacement", []string{valid, "false"}, false},
+		{"wrong case", []string{`{"SCHEMA_VERSION":2,"next_generation":1,"rules":[]}`}, false},
+		{"duplicate field", []string{`{"schema_version":2,"next_generation":0,"next_generation":1,"rules":[]}`}, false},
+		{"missing version", []string{`{"next_generation":1,"rules":[]}`}, false},
+		{"zero generation", []string{`{"schema_version":2,"next_generation":0,"rules":[]}`}, false},
+		{"invalid rule", []string{`{"schema_version":2,"next_generation":1,"rules":[{}]}`}, false},
+		{"internal field", []string{`{"schema_version":2,"next_generation":1,"rules":[],"after_messages":1}`}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, repo := t.TempDir(), t.TempDir()
+			var records []string
+			for _, value := range tc.values {
+				records = append(records, `"kind":"set","key":"permissions","value":`+value)
+			}
+			fxFamilyFixture(t, root, repo)(id, "root", "", records...)
+			_, err := Inspect(root, repo, id, 0)
+			if tc.valid {
+				requireOK(t, err)
+			} else if !errors.Is(err, ErrInvalidSessionFormat) {
+				t.Fatalf("inspection returned %v", err)
+			}
+		})
+	}
+	if _, err := decodeSavedPermissions([]byte(future)); err == nil {
+		t.Fatal("resume accepted unknown rules version")
+	}
+}

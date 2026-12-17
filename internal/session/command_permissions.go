@@ -1,19 +1,17 @@
 package session
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/base64"
-
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"os"
-
 	"slices"
 	"unicode/utf8"
 
+	"gx/internal/jsonwire"
 	"gx/internal/permissions"
 )
 
@@ -105,36 +103,53 @@ func readLegacyPermissionFile(path string, migrate bool) (*savedPermissionState,
 	if len(data) == 0 || len(data) > limit {
 		return nil, legacyFormatError("permissions.json can't be read (PermissionStateTooLarge)")
 	}
-	var wire struct {
-		Version *uint8                `json:"schema_version"`
-		Next    uint64                `json:"next_generation"`
-		Rules   []savedPermissionRule `json:"rules"`
-	}
-	if !decodePermissionJSON(data, &wire) || wire.Version == nil {
+	p, err := parseFXPermissions(data)
+	if err != nil {
 		return nil, legacyFormatError("permissions.json can't be read (InvalidPermissionState)")
 	}
-	p := savedPermissionState{Version: 2, Next: wire.Next, Rules: wire.Rules}
-	if !p.valid() {
-		return nil, legacyFormatError("permissions.json can't be read (InvalidPermissionState)")
-	}
-	if migrate && *wire.Version != 2 && (*wire.Version != 1 || !p.migrateLegacyRules()) {
-		return nil, legacyFormatError("permissions.json can't be migrated (InvalidPermissionState)")
-	}
-	if !migrate {
-		p.Version = int(*wire.Version)
+	if migrate && p.Version != 2 {
+		if p.Version != 1 || !p.migrateLegacyRules() {
+			return nil, legacyFormatError("permissions.json can't be migrated (InvalidPermissionState)")
+		}
+		p.Version = 2
 	}
 	return p.nonEmpty(), nil
 }
 
-func decodePermissionJSON(data []byte, value any) bool {
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	return len(data) <= 1<<20 && utf8.Valid(data) && d.Decode(value) == nil && d.Decode(new(json.RawMessage)) == io.EOF
+// Inspection checks the wire format without authorizing the rules for use.
+// Resume must additionally recognize or migrate the recorded version.
+func parseFXPermissions(data []byte) (*savedPermissionState, error) {
+	// fx field names are exact. Decoding straight into a Go struct would
+	// accept case variants and let later duplicate decisions replace earlier ones.
+	var fields fxBodyFields
+	var version uint8
+	var rules []fxBodyFields
+	p := savedPermissionState{Version: 2}
+	if len(data) > 1<<20 || !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 4) ||
+		json.Unmarshal(data, &fields) != nil || len(fields) != 3 ||
+		!fields.required("schema_version", &version) || !fields.required("next_generation", &p.Next) ||
+		!fields.required("rules", &rules) || len(rules) > 1024 {
+		return nil, ErrInvalidSessionFormat
+	}
+	p.Rules = make([]savedPermissionRule, len(rules))
+	for i, fields := range rules {
+		r := &p.Rules[i]
+		if len(fields) != 6 || !fields.required("id", &r.ID) || !fields.required("kind", &r.Kind) ||
+			!fields.required("canonical", &r.Canonical) || !fields.required("display_identity", &r.Display) ||
+			!fields.required("decision", &r.Decision) || !fields.required("generation", &r.Generation) {
+			return nil, ErrInvalidSessionFormat
+		}
+	}
+	if !p.valid() {
+		return nil, ErrInvalidSessionFormat
+	}
+	p.Version = int(version)
+	return &p, nil
 }
 
 func decodeSavedPermissions(data []byte) (*savedPermissionState, error) {
-	var p savedPermissionState
-	if !decodePermissionJSON(data, &p) || !p.valid() {
+	p, err := parseFXPermissions(data)
+	if err != nil || p.Version != 2 {
 		return nil, errors.New("gx cannot import these saved permission rules")
 	}
 	return p.nonEmpty(), nil
