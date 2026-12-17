@@ -79,6 +79,9 @@ func grokCatalogBody(ctx context.Context, endpoint string, session grokSession) 
 	case 429:
 		return nil, CatalogError("RateLimited")
 	default:
+		if resp.StatusCode >= 500 && resp.StatusCode < 600 {
+			return nil, CatalogError("GatewayUnavailable")
+		}
 		return nil, CatalogError("Unavailable")
 	}
 	const limit = 1 << 20

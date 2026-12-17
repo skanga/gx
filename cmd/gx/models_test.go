@@ -22,6 +22,22 @@ import (
 type catalogFixture struct{}
 
 func (catalogFixture) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "cli-chat-proxy.grok.com" {
+		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer fixture-token" {
+			return nil, fmt.Errorf("unexpected Grok catalog request")
+		}
+		body := `{"data":[{"model":"grok-fixture","api_backend":"responses","context_window":42,"supports_reasoning_effort":false,"reasoning_efforts":[]}]}`
+		status := 200
+		switch os.Getenv("GX_CATALOG_RESPONSE") {
+		case "empty":
+			body = `{"data":[]}`
+		case "unavailable":
+			status = 503
+		case "offline":
+			return nil, fmt.Errorf("fixture offline")
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
+	}
 	if r.URL.Host == "model-list.invalid" {
 		if r.Method != "GET" || r.URL.Path != "/v1/models" {
 			return nil, fmt.Errorf("unexpected model list request")
@@ -164,6 +180,59 @@ func TestModelsCLI(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGrokModelsCLI(t *testing.T) {
+	profile := t.TempDir()
+	grant := fmt.Sprintf(`{"version":1,"access_token":"fixture-token","refresh_token":"fixture-refresh","account_id":"account","expires_at_ms":%d}`, time.Now().Add(time.Hour).UnixMilli())
+	if err := os.WriteFile(filepath.Join(profile, "grok-auth.json"), []byte(grant), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"text", "json"} {
+		args := []string{"-test.run=^TestAskProcess$", "--", "models", "ls"}
+		if format == "json" {
+			args = append(args, "--json")
+		}
+		cmd := exec.Command(os.Args[0], args...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_PROVIDER=grok", "GX_MODEL=grok-fixture", "GX_HOME="+profile)
+		raw, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatal(err, string(raw))
+		}
+		if format == "text" {
+			if string(raw) != "[models] 1 available\n - grok-fixture · Grok subscription\n" {
+				t.Fatal(string(raw))
+			}
+			continue
+		}
+		var result struct{ Models []map[string]any }
+		if err := json.Unmarshal(raw, &result); err != nil || len(result.Models) != 1 || len(result.Models[0]) != 2 || result.Models[0]["id"] != "grok-fixture" || result.Models[0]["source"] != "Grok subscription" {
+			t.Fatal(string(raw))
+		}
+	}
+	for _, tc := range []struct{ response, code, message string }{
+		{"empty", "", "[models] no models returned by Grok subscription\n"},
+		{"unavailable", "GatewayUnavailable", "could not list models: Unavailable"},
+		{"offline", "TransportFailure", "could not list models: couldn't connect to the model provider; check your network connection or firewall"},
+	} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "models")
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_MODELS_FIXTURE=1", "GX_PROVIDER=grok", "GX_MODEL=grok-fixture", "GX_HOME="+profile, "GX_CATALOG_RESPONSE="+tc.response)
+		if tc.code != "" {
+			cmd.Args = append(cmd.Args, "--json")
+		}
+		raw, err := cmd.CombinedOutput()
+		if tc.code == "" {
+			if err != nil || string(raw) != tc.message {
+				t.Fatalf("%s: %v %s", tc.response, err, raw)
+			}
+			continue
+		}
+		var result struct{ Code, Error string }
+		if err == nil || cmd.ProcessState.ExitCode() != 1 || json.Unmarshal(raw, &result) != nil || result.Code != tc.code || result.Error != tc.message {
+			t.Fatalf("%s: %v %s", tc.response, err, raw)
+		}
+	}
+
 }
 
 func TestCodexCatalogFailureCLI(t *testing.T) {

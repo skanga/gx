@@ -196,14 +196,10 @@ func (c *Client) loadModels(ctx context.Context, browse bool) ([]CatalogModel, e
 	return rows, nil
 }
 
-// ListCodexModels projects the subscription catalog onto the standalone CLI format.
+// ListCodexModels classifies subscription discovery failures for the standalone CLI.
 func (c *Client) ListCodexModels(ctx context.Context) ([]CatalogModel, error) {
 	rows, err := c.Models(ctx)
 	if err == nil {
-		for i := range rows {
-			rows[i].Source = "Codex subscription"
-			rows[i].Capabilities = nil
-		}
 		return rows, nil
 	}
 	var status interface{ HTTPStatus() int }

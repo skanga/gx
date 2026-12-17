@@ -38,6 +38,19 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 	var err error
 	notice := ""
 	hidden := client.Connection != nil
+	catalogName := client.Protocol
+	if client.Connection != nil {
+		catalogName = "configured provider"
+	} else {
+		switch client.Protocol {
+		case "codex":
+			catalogName = "Codex subscription"
+		case "grok":
+			catalogName = "Grok subscription"
+		case "google":
+			catalogName = "Google"
+		}
+	}
 	if client.Protocol == "gateway" {
 		var catalog gateway.Catalog
 		catalog, err = gateway.FetchCatalog(ctx)
@@ -71,7 +84,10 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 		ids = make([]string, len(rows))
 		for i, m := range rows {
 			ids[i] = m.ID
-			if client.Connection != nil {
+			if client.Connection == nil && (client.Protocol == "codex" || client.Protocol == "grok") {
+				rows[i].Source = catalogName
+				rows[i].Capabilities = nil
+			} else if client.Connection != nil {
 				rows[i].Capabilities = nil
 			}
 		}
@@ -83,8 +99,8 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 			}
 			models := make([]googleModel, len(rows))
 			for i, row := range rows {
-				rows[i].Source = "Google"
-				models[i] = googleModel{CatalogEntry: gateway.CatalogEntry{ID: row.ID, Name: row.DisplayName, Efforts: row.Efforts, Fast: row.Fast, Ultrafast: row.Ultrafast}, Source: "Google"}
+				rows[i].Source = catalogName
+				models[i] = googleModel{CatalogEntry: gateway.CatalogEntry{ID: row.ID, Name: row.DisplayName, Efforts: row.Efforts, Fast: row.Fast, Ultrafast: row.Ultrafast}, Source: catalogName}
 			}
 			details = models
 		}
@@ -94,7 +110,7 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 		var failure gateway.CatalogError
 		if errors.As(err, &failure) {
 			code = string(failure)
-			if client.Protocol == "codex" && client.Connection == nil {
+			if client.Protocol != "gateway" && client.Connection == nil {
 				message = failure.Message("the model provider")
 			}
 		}
@@ -139,11 +155,7 @@ func listModels(ctx context.Context, storage string, client *provider.Client, co
 		return json.NewEncoder(out).Encode(snapshot)
 	}
 	if len(ids) == 0 {
-		name := client.Protocol
-		if client.Connection != nil {
-			name = "configured provider"
-		}
-		_, err = fmt.Fprintf(out, "[models] no models returned by %s\n", name)
+		_, err = fmt.Fprintf(out, "[models] no models returned by %s\n", catalogName)
 	} else {
 		_, err = fmt.Fprintf(out, "[models] %d available\n", len(ids))
 	}
