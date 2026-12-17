@@ -259,3 +259,23 @@ func TestCancellationNoticesFollowMixedToolRows(t *testing.T) {
 		}
 	}
 }
+
+func TestLateSearchSuccessAfterInterrupt(t *testing.T) {
+	var out strings.Builder
+	term := &Terminal{raw: true, Out: &out, fd: ^uintptr(0)}
+	call := model.Call{Name: "grep_files", Arguments: `{"pattern":"needle"}`}
+	term.observeTool(call, "", "started", "", nil, true)
+	if term.progress.phase != "Searching needle" {
+		t.Fatal(term.progress.phase)
+	}
+	term.acknowledgeExplorationInterrupt()
+	if !strings.Contains(out.String(), "What can gx do differently?") {
+		t.Fatal(out.String())
+	}
+	term.observeTool(call, "", "completed", "match", nil, true)
+	term.acknowledgeExplorationInterrupt()
+	got := out.String()
+	if strings.Count(got, "What can gx do differently?") != 1 || !strings.Contains(got, "Searched needle") || strings.Contains(got, "Cancelled") {
+		t.Fatal(got)
+	}
+}

@@ -30,6 +30,7 @@ func (c turnClock) elapsed(now time.Time) time.Duration {
 }
 
 type turnStatus struct {
+	exploring     bool
 	clock         turnClock
 	compacting    time.Time
 	summary       compactionProgress

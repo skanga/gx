@@ -2295,6 +2295,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if cancelTurn != nil {
 			if turnCtx.Err() == nil {
 				t.playSound("press")
+				t.acknowledgeExplorationInterrupt()
 			}
 			cancelTurn(agent.ErrUserInterrupt)
 		} else if cancel != nil {

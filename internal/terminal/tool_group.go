@@ -618,9 +618,26 @@ func (t *Terminal) previewRow(index int, text string) {
 	t.progress.phase = ""
 }
 
+// A local search may finish successfully after the interrupt. Acknowledge
+// input immediately without assigning a result to the pending call.
+func (t *Terminal) acknowledgeExplorationInterrupt() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.progress.exploring {
+		t.progress.exploring = false
+		t.printWithLayoutLocked("What can gx do differently?\n", nil)
+	}
+}
+
 func (t *Terminal) observeTool(c model.Call, target, status, result string, edit *session.EditSummary, live bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if live && t.raw {
+		switch c.Name {
+		case "read_file", "grep_files", "glob_files":
+			t.progress.exploring = status == "started"
+		}
+	}
 	if t.group.previewingRow {
 		t.group.previewingRow = false
 		if status == "deferred" && !t.viewerOpen {
@@ -666,7 +683,11 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 				host, page := fetchPage(c.Arguments)
 				t.progress.phase = fetchRow(host, page, status)
 			} else {
-				t.progress.phase = "Running " + statusLine(c.Name+" "+args.Path, 100)
+				if label := streamingToolLabel(c.Name, c.Arguments); label != "" {
+					t.progress.phase = label
+				} else {
+					t.progress.phase = "Running " + statusLine(c.Name+" "+args.Path, 100)
+				}
 			}
 			t.paintTurnProgressLocked()
 		}
