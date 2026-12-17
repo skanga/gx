@@ -272,6 +272,13 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 		t.Fatal(got)
 	}
 	run(1, "config", "set", "shortcuts.ctrl+alt+k", "/fast")
+	for _, invalid := range []string{
+		`{"provider":"gateway","provider":"codex","model":"fixture","effort":"high","fast_mode":true}`,
+		`{"provider":"codex","model":"fixture","effort":"high","fast_mode":true,"fast\u005fmode":false}`,
+		`{"provider":"codex","model":"fixture\ud800","effort":"high","fast_mode":true}`,
+	} {
+		run(2, "config", "set", "shortcuts.ctrl+2", invalid)
+	}
 	for _, c := range [][]string{{"ctrl+c", "/fast"}, {"q", "/model"}, {"ctrl++", "/permissions ask"}, {"up", `{"provider":"codex","model":"a","effort":"high"}`}} {
 		run(2, "config", "set", "shortcuts."+c[0], c[1])
 	}

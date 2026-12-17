@@ -1123,7 +1123,13 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		if op == "set" {
 			value = words[2]
 			if strings.HasPrefix(strings.TrimSpace(words[2]), "{") {
-				if e := json.Unmarshal([]byte(words[2]), &value); e != nil {
+				// Presets are flat. Reject duplicate fields and malformed Unicode
+				// before encoding/json can overwrite or replace their values.
+				raw := []byte(words[2])
+				if !jsonwire.Valid(raw) || !jsonwire.ValidWithinDepth(words[2], 1) {
+					return fail("InvalidConfigValue", "expected a JSON preset with unique provider, model, effort and fast_mode fields")
+				}
+				if e := json.Unmarshal(raw, &value); e != nil {
 					return fail("InvalidConfigValue", e.Error())
 				}
 			}
