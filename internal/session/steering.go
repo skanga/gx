@@ -549,3 +549,17 @@ func (s *Session) SaveSteeringRuleNotes(index int, notes []model.BoundaryNote) e
 	m.SteeringRulesChecked = true
 	return s.saveMetadata(next)
 }
+
+// OpenEditor records a recovered request without claiming it or consuming
+// a crash retry. A later continueRecovery still owns the same pending turn.
+func (s *Session) OpenEditor() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.editor = true
+	next := s.state
+	if next.EditorRecovered || !next.TurnRunning || !next.stoppedBeforeFinish() {
+		return nil
+	}
+	next.EditorRecovered = true
+	return s.saveMetadata(next)
+}

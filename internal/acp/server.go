@@ -756,6 +756,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			s.active = v
 			s.workspaceRoot = run.Workspace.Root
 		}
+		if !s.embeddedClient {
+			if err := v.a.Session.OpenEditor(); err != nil {
+				return nil, &rpcError{-32603, err.Error()}
+			}
+		}
 		v.a.Session.SetImageWindow(window)
 		s.permissionMode = startingMode
 		if s.permissionMode != "" && s.permissionMode != v.a.PermissionMode() {

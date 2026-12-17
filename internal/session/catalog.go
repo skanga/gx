@@ -87,14 +87,20 @@ func summarize(s snapshot, created int64) *displaySummary {
 	d := &displaySummary{Title: "Untitled session", Created: created}
 	// During a request the catalog describes the last finished turn. The
 	// first pending request still needs a discoverable session entry.
-	if s.TurnRunning {
+	if s.TurnRunning && !s.EditorRecovered {
 		end := 0
 		if n := len(s.TurnSeals); n > 0 {
 			end = s.TurnSeals[n-1].End
 		}
-		s.Messages = s.Messages[:min(end, len(s.Messages))]
+		// The terminal resume picker must still find an interrupted first
+		// request by its prompt after a crash.
+		if end > 0 || s.InteractiveAt == 0 {
+			s.Messages = s.Messages[:min(end, len(s.Messages))]
+		}
 	}
-	found := false
+	// A recovered editor request is inspectable, but does not assign a
+	// persistent title until the original turn is committed.
+	found := s.EditorRecovered
 	for _, m := range s.Messages {
 		if m.Role != "user" {
 			continue
@@ -114,8 +120,17 @@ func summarize(s snapshot, created int64) *displaySummary {
 		found = true
 		d.Title = promptTitle(prompt)
 	}
+	for _, seal := range s.TurnSeals {
+		d.Turns += int(seal.EditorContinuations)
+	}
+	if s.EditorRecovered && s.TurnRunning {
+		d.Turns += int(s.TurnCrashes)
+	}
 	if d.Turns == 0 && (len(s.Checkpoints) > 0 || s.TurnRunning || s.EmptyLiveFork) {
 		d.Turns = 1
+	}
+	if s.EditorRecovered && s.Summary != nil {
+		d.Title = s.Summary.Title
 	}
 	if s.Title != "" {
 		d.Title = s.Title

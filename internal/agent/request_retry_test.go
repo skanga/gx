@@ -181,3 +181,39 @@ func TestResumeWaitsForContentFilterChoice(t *testing.T) {
 		t.Fatal(continued, err)
 	}
 }
+
+func TestEditorRecoveryAttemptsAndCountdown(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	a.HookSurface = "acp"
+	if err := a.Session.BeginTurn(model.Message{Role: "user", Content: "check"}, "system", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Session.SaveRequestRetry(session.RequestRetry{Attempt: 1, Cause: "offline", Offline: 1}, false); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var got []model.RetryStatus
+	a.RetryStatus = func(status model.RetryStatus) {
+		if status.State != "" {
+			got = append(got, status)
+		}
+		if len(got) == 3 {
+			cancel()
+		}
+	}
+	_, err := a.requestWithRetry(ctx, false, nil, func(_ context.Context, attempt requestAttempt) (model.Message, error) {
+		if attempt.number != 2 {
+			t.Fatalf("unexpected request number %d", attempt.number)
+		}
+		return model.Message{}, &model.RetryFailure{Cause: "offline", Label: "Offline", Err: errors.New("offline")}
+	})
+	want := []model.RetryStatus{
+		{State: "retrying", Attempt: 1, Message: "Resuming the interrupted request · attempt 2"},
+		{State: "waiting", Attempt: 1, Cause: "offline", Message: "Offline · next try in 2s"},
+		{State: "waiting", Attempt: 1, Cause: "offline", Message: "Offline · next try in 1s"},
+	}
+	if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(got, want) || a.Session.RequestRetry().Attempt != 2 {
+		t.Fatal(err, got, a.Session.RequestRetry())
+	}
+}

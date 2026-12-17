@@ -49,8 +49,15 @@ func ForkID(root, repo, id string) (ForkResult, error) {
 	if err != nil {
 		return result, err
 	}
+	// Seal only the copy. The original editor can still resume this turn.
+	if state.EditorRecovered && state.TurnRunning {
+		state.Interrupted = true
+	}
 	// Legacy transcripts can predate saved turn boundaries.
 	state.sealFinishedTurns()
+	if state.EditorRecovered && state.TurnRunning && len(state.TurnSeals) > 0 {
+		state.TurnSeals[len(state.TurnSeals)-1].EditorContinuations = state.TurnCrashes
+	}
 	turns, end := len(state.TurnSeals), 0
 	if turns > 0 {
 		end = state.TurnSeals[turns-1].End

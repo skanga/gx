@@ -170,6 +170,12 @@ func (s *Session) DisplayMetadata() (string, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	title := s.state.currentTitle()
+	if title == "" && s.editor && s.state.EditorRecovered {
+		restored := s.state
+		restored.TurnRunning = false
+		restored.EditorRecovered = false
+		title = summarize(restored, 0).Title
+	}
 	if title == "" {
 		title = "Untitled session"
 	}

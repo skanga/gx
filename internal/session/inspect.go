@@ -452,7 +452,11 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 			for _, im := range m.Images {
 				turn.User.Images = append(turn.User.Images, TurnImage{im.Name, im.MediaType})
 			}
-		case "steering":
+		case "steering", model.HookContextRole:
+			// The resumption notice is public steering. Other hook context stays private.
+			if m.Role == model.HookContextRole && m.Content != resumeNotice {
+				break
+			}
 			if turn != nil && m.ApprovalFeedbackFor == "" {
 				turn.Execution.Steering = append(turn.Execution.Steering, InspectSteering{Text: m.Content, Prefix: turn.Assistant, After: len(turn.Execution.Steps)})
 				turn.Assistant = nil
@@ -552,7 +556,7 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 			turn.Assistant = &m.InterruptedReply
 		}
 	}
-	if turn != nil && s.Interrupted {
+	if turn != nil && (s.Interrupted || s.EditorRecovered) {
 		turn.interrupt(operations)
 		result.History = append(result.History, *turn)
 	}

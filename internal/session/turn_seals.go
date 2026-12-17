@@ -15,6 +15,9 @@ type forkChild struct {
 }
 
 type turnSeal struct {
+	// The catalog counts each editor continuation. Inspection joins the
+	// interrupted segments into one logical turn.
+	EditorContinuations uint8 `json:",omitempty"`
 	// fx writes a changed language after committing the turn. Forks stop
 	// at the commit and inherit the preference in effect at that boundary.
 	ForkLanguage string      `json:",omitempty"`

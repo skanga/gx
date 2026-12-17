@@ -385,8 +385,15 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 		r.ToolRecovery = model.RegenerateLocalTool
 		r.RegenerateLocalCall = false
 	}
+	// ACP counts attempts since the editor resumed. The retry message and
+	// saved request keep the cumulative attempt number across restarts.
+	editor := a.HookSurface == "acp"
+	offset := 0
 	show := func(state, message string) {
-		status := model.RetryStatus{State: state, Message: message, Attempt: r.Attempt, Cause: r.Cause}
+		status := model.RetryStatus{State: state, Message: message, Attempt: r.Attempt - offset, Cause: r.Cause}
+		if editor && state == "retrying" && status.Attempt == 1 {
+			status.Cause = ""
+		}
 		if a.RetryStatus != nil {
 			a.RetryStatus(status)
 		} else if message != "" {
@@ -401,6 +408,9 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 		}
 	}
 	if r.Attempt > 0 {
+		if editor {
+			offset = r.Attempt
+		}
 		r.Attempt++
 		show("retrying", fmt.Sprintf("Resuming the interrupted request · attempt %d", r.Attempt))
 	} else {
@@ -594,18 +604,24 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 		if err := a.Session.SaveRequestRetry(r, false); err != nil {
 			return model.Message{}, err
 		}
-		seconds := (delay + time.Second - 1) / time.Second
-		wait := fmt.Sprintf("%s · next try in %ds", failure.Label, seconds)
-		if failure.Cause != "offline" {
-			wait += fmt.Sprintf(" · attempt %d", r.Attempt)
-		}
-		show("waiting", wait)
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return model.Message{}, ctx.Err()
-		case <-timer.C:
+		deadline := time.Now().Add(delay)
+		for left := delay; left > 0; left = time.Until(deadline) {
+			seconds := (left + time.Second - 1) / time.Second
+			wait := fmt.Sprintf("%s · next try in %ds", failure.Label, seconds)
+			if failure.Cause != "offline" {
+				wait += fmt.Sprintf(" · attempt %d", r.Attempt)
+			}
+			show("waiting", wait)
+			if editor && failure.Cause == "offline" {
+				left = min(left, time.Second)
+			}
+			timer := time.NewTimer(left)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return model.Message{}, ctx.Err()
+			case <-timer.C:
+			}
 		}
 		r.Attempt++
 		automatic = true

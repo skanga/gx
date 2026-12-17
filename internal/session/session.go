@@ -143,9 +143,12 @@ type snapshot struct {
 	DeferredFeedback        []model.Message      `json:",omitempty"`
 	PendingSteering         []model.Message      `json:",omitempty"`
 	TurnYielded             bool                 `json:",omitempty"`
-	TurnRunning             bool                 `json:",omitempty"`
-	TurnCrashes             uint8                `json:",omitempty"`
-	RestoredDraft           *RestoredDraft       `json:",omitempty"`
+	// The editor has reopened an abandoned turn. It is visible in history
+	// while the original session can still continue its pending request.
+	EditorRecovered bool           `json:",omitempty"`
+	TurnRunning     bool           `json:",omitempty"`
+	TurnCrashes     uint8          `json:",omitempty"`
+	RestoredDraft   *RestoredDraft `json:",omitempty"`
 }
 
 func (s snapshot) workspace() string {
@@ -173,6 +176,7 @@ func NewMemorySession(repo string) (*Session, error) {
 }
 
 type Session struct {
+	editor             bool
 	conversionNotices  []string // Only for the open that converted this family.
 	titleCancel        context.CancelFunc
 	titleDone          <-chan struct{}
@@ -785,6 +789,9 @@ func (s *Session) saveWithSummary(next snapshot, activity int64, imported *displ
 		next.EmptyLiveFork = false
 	}
 	if s.state.TurnRunning && len(next.TurnSeals) > previousSeals {
+		if s.editor {
+			next.TurnSeals[previousSeals].EditorContinuations = s.state.TurnCrashes
+		}
 		// Publish a language change only when its prompt enters the transcript.
 		end := next.TurnSeals[len(next.TurnSeals)-1].End
 		for i := end - 1; i >= 0; i-- {
@@ -1439,7 +1446,10 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 		}
 		next.PendingProgress = nil
 		next.Interrupted = false
-		if tag := promptLanguage(m.Content); tag != "" && (!next.TurnRunning || len(next.TurnSeals) == 0) {
+		next.EditorRecovered = false
+		if s.editor && next.TurnRunning && len(next.TurnSeals) == 0 {
+			next.Language = "und"
+		} else if tag := promptLanguage(m.Content); tag != "" && (!next.TurnRunning || len(next.TurnSeals) == 0) {
 			next.Language = tag
 		}
 	}
@@ -1625,6 +1635,7 @@ func (s *Session) ClaimPendingTurn(claim PendingTurnClaim) (system string, stopp
 			}
 		}
 	}
+	next.EditorRecovered = false
 	if next.TurnRunning && !claim.AfterCutoff {
 		if next.TurnCrashes >= TurnCrashLimit-1 {
 			next.PendingSteering = nil
@@ -1741,6 +1752,7 @@ type InterruptedTurn struct {
 	progress             *model.TurnSummary
 	retry                *RequestRetry
 	running, interrupted bool
+	editorRecovered      bool
 	yielded              bool
 	crashes              uint8
 	language             string
@@ -1756,7 +1768,7 @@ func (s *Session) InterruptedTurn() *InterruptedTurn {
 	return &InterruptedTurn{
 		messages: len(state.Messages), seals: state.TurnSeals, checkpoints: state.Checkpoints,
 		system: state.SuspendedSystem, update: state.UpdateTurn, progress: state.PendingProgress, retry: state.RequestRetry,
-		running: state.TurnRunning, yielded: state.TurnYielded, interrupted: state.Interrupted, crashes: state.TurnCrashes, language: state.Language,
+		editorRecovered: state.EditorRecovered, running: state.TurnRunning, yielded: state.TurnYielded, interrupted: state.Interrupted, crashes: state.TurnCrashes, language: state.Language,
 	}
 }
 
@@ -1801,6 +1813,7 @@ func (s *Session) discardUnansweredTurn(previous *InterruptedTurn, workID string
 		next.Checkpoints = previous.checkpoints
 		next.SuspendedSystem = previous.system
 		next.TurnRunning, next.TurnCrashes = previous.running, previous.crashes
+		next.EditorRecovered = previous.editorRecovered
 		next.TurnYielded = previous.yielded
 		next.Interrupted, next.Language = previous.interrupted, previous.language
 		next.UpdateTurn = previous.update
@@ -1836,6 +1849,7 @@ func (s *Session) endInterruptedTurn(partial string, summary *model.TurnSummary,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
+	next.EditorRecovered = false
 	next.RequestRetry = nil
 	next.SuspendedSystem, next.TurnRunning, next.TurnCrashes = nil, false, 0
 	if (partial != "" || summary != nil) && len(next.Messages) > 0 && (len(next.TurnSeals) == 0 || next.TurnSeals[len(next.TurnSeals)-1].End < len(next.Messages)) {
