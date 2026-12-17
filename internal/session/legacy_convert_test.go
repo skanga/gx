@@ -563,3 +563,31 @@ func TestConversionRetainsRootWithUnreadableFXCopy(t *testing.T) {
 		})
 	}
 }
+
+func TestEmptyLegacyConversionCatalogAndTranscript(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	const id = "LegacyEmpty1"
+	dir := filepath.Join(home, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	header := legacyFixtureHeader(id, repo)
+	header.Updated = header.Created
+	raw, err := json.Marshal(header)
+	requireOK(t, err)
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), raw, 0600))
+	requireOK(t, os.WriteFile(filepath.Join(dir, "events.jsonl"), nil, 0600))
+	report, err := ConvertLegacySessions(home)
+	requireOK(t, err)
+	if report.Converted != 1 {
+		t.Fatal(report)
+	}
+	page, err := SavedPage(home, repo, false, 10, "")
+	requireOK(t, err)
+	if len(page.Sessions) != 1 || page.Sessions[0].ID != id || page.Sessions[0].Turns != 1 {
+		t.Fatalf("converted catalog: %+v", page)
+	}
+	detail, err := Inspect(home, repo, id, 0)
+	requireOK(t, err)
+	if detail.Total != 0 || len(detail.History) != 0 {
+		t.Fatalf("unexpected transcript: %+v", detail)
+	}
+}

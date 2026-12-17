@@ -252,10 +252,9 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	if title == "" {
 		title = "Untitled session"
 	}
-	turns := len(state.TurnSeals)
-	if turns == 0 && len(state.Checkpoints) > 0 {
-		turns = 1
-	}
+	// The fx v2 catalog counts even an empty converted session once.
+	// Inspection still reads the actual turns from the transcript.
+	turns := max(1, len(state.TurnSeals))
 	return s.saveWithSummary(state, activity, &displaySummary{Created: m.Created, Title: title, Turns: turns})
 }
 
