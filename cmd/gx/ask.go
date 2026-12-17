@@ -366,6 +366,10 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string) error {
 
 func askFlagValue(key, raw string) (string, error) {
 	switch key {
+	case "resume":
+		if strings.TrimSpace(raw) != "" {
+			return raw, nil
+		}
 	case "provider":
 		if profile.ValidProviderName(raw) {
 			return raw, nil
@@ -679,15 +683,21 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	if err != nil {
 		if o.resume != "" {
+			resumeFailure := func(label, message string) error {
+				if o.json || o.events {
+					return o.inputFailure(1, label, message)
+				}
+				return fail(1, label, errors.New(message))
+			}
 			switch {
 			case errors.Is(err, session.ErrInvalidSessionFormat):
 				return fail(1, "InvalidSessionFormat", err)
 			case errors.Is(err, session.ErrNoSavedSessions):
-				return o.inputFailure(1, "NoSavedSessions", err.Error())
+				return resumeFailure("NoSavedSessions", "no saved sessions")
 			case errors.Is(err, session.ErrInvalidSessionID):
-				return o.inputFailure(1, "InvalidArgument", err.Error())
+				return resumeFailure("InvalidArgument", "invalid argument")
 			case errors.Is(err, os.ErrNotExist):
-				return o.inputFailure(1, "SessionNotFound", "session not found")
+				return resumeFailure("SessionNotFound", "session not found")
 			}
 		}
 		return fail(1, "SessionError", err)

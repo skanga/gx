@@ -264,6 +264,50 @@ func TestAskMissingCredentialsBeforeSession(t *testing.T) {
 	}
 }
 
+func TestAskResumeLookupFailures(t *testing.T) {
+	for _, tc := range []struct{ id, label, message string }{
+		{"last", "NoSavedSessions", "no saved sessions"},
+		{"absent-session", "SessionNotFound", "session not found"},
+		{"../invalid", "InvalidArgument", "invalid argument"},
+	} {
+		for _, format := range []string{"", "--json", "--stream-events"} {
+			args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--resume", tc.id}
+			if format != "" {
+				args = append(args, format)
+			}
+			cmd := exec.Command(os.Args[0], append(args, "continue")...)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir(), "GX_PROVIDER=codex", "GX_MODEL=test")
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			raw, err := cmd.Output()
+			if err == nil || cmd.ProcessState.ExitCode() != 1 {
+				t.Fatalf("%s %s: %v %s", tc.id, format, err, raw)
+			}
+			want := "gx: " + tc.message + "\n"
+			switch format {
+			case "--json":
+				want = ""
+			case "--stream-events":
+				want = "gx ask: " + tc.message + "\n"
+			}
+			if stderr.String() != want {
+				t.Fatalf("%s %s: stderr %q, want %q", tc.id, format, stderr.String(), want)
+			}
+			if format == "" {
+				if len(raw) != 0 {
+					t.Fatal(string(raw))
+				}
+				continue
+			}
+			var result struct{ Type, Error string }
+			if json.Unmarshal(raw, &result) != nil || result.Error != tc.label || format == "--stream-events" && result.Type != "result" {
+				t.Fatal(string(raw))
+			}
+		}
+	}
+}
+
 func TestAskResumeMissingCredentialsPreservesSession(t *testing.T) {
 	repo, home := t.TempDir(), t.TempDir()
 	if err := os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
