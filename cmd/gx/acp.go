@@ -210,11 +210,16 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		if err == nil && id != "" && (overridden || client.Connection != nil && s.SavedConnection() != client.SessionConnectionID()) {
 			err = s.SetModel(client.SessionConnectionID(), client.Model)
 		}
+		var defaultFast bool
+		var binding string
+		if err == nil {
+			defaultFast, binding, err = profile.FastDefault(storage, cwd, client.ConnectionID())
+		}
 		if err == nil && id == "" {
 			var baseline bool
 			baseline, err = profile.UltrafastDefault(storage, w.LaunchDirectory)
 			if err == nil {
-				err = s.InitializeUltrafast(baseline)
+				err = s.InitializeSpeed(defaultFast, binding, baseline)
 			}
 		}
 		if err != nil {
@@ -223,11 +228,6 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		}
 		client.Routing = w.Routing.With(client.Routing)
 		client.ReasoningEffort = s.ReasoningEffort
-		defaultFast, _, err := profile.FastDefault(storage, cwd, "")
-		if err != nil {
-			s.Close()
-			return nil, err
-		}
 		client.FastMode = func() bool { return s.FastMode(nil, defaultFast) }
 		a := &agent.Agent{HookSurface: "acp", Profile: storage, Mode: mode, Session: s, Workspace: w, Provider: client}
 		a.EditorUltrafastOverride.Store(ultra)

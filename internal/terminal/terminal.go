@@ -1622,11 +1622,12 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 				err = next.SetModel(c.SessionConnectionID(), id)
 			}
 		}
-		if pref, binding := t.Agent.Session.FastPreference(); err == nil && pref != nil {
-			err = next.SetFast(*pref, binding)
-		}
 		if err == nil {
-			err = next.InitializeUltrafast(t.Agent.Session.UltrafastMode(nil))
+			fast, binding := t.fastDefault, t.defaultBinding
+			if saved, bound := t.Agent.Session.FastPreference(); saved != nil {
+				fast, binding = *saved, bound
+			}
+			err = next.InitializeSpeed(fast, binding, t.Agent.Session.UltrafastMode(nil))
 		}
 		effort := t.Agent.Session.SavedEffort()
 		if effort == "" {
@@ -1811,7 +1812,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if err != nil {
 			return err
 		}
-		if err := t.Agent.Session.InitializeUltrafast(ultraDefault); err != nil {
+		if err := t.Agent.Session.InitializeSpeed(t.fastDefault, t.defaultBinding, ultraDefault); err != nil {
 			return err
 		}
 		t.bindRequestSpeed(client, t.Agent.Session)

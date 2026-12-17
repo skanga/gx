@@ -790,7 +790,11 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	if err != nil {
 		return fail(1, "ConfigError", err)
 	}
-	if err = s.InitializeUltrafast(ultraDefault); err != nil {
+	defaultFast, binding, err := profile.FastDefault(storage, cwd, client.ConnectionID())
+	if err != nil {
+		return fail(1, "ConfigError", err)
+	}
+	if err = s.InitializeSpeed(defaultFast, binding, ultraDefault); err != nil {
 		return fail(1, "SessionError", err)
 	}
 	client.UltrafastMode = func() bool { return s.UltrafastMode(ultra) }
@@ -798,10 +802,6 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		if err := client.CheckUltrafast(ctx); err != nil {
 			return fail(1, "UltrafastUnavailable", err)
 		}
-	}
-	defaultFast, _, err := profile.FastDefault(storage, cwd, "")
-	if err != nil {
-		return fail(1, "ConfigError", err)
 	}
 	client.FastMode = func() bool { return s.FastMode(fast, defaultFast) }
 	s.SetLaunchEffort(runEffort)

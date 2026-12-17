@@ -432,13 +432,14 @@ func TestFastLaunchOverrides(t *testing.T) {
 		{"test-model", "default", nil},
 		{"test-model", "default", []string{"--fast", "--no-fast"}},
 		{"medium-model", "default", []string{"--fast"}},
+		{"test-model", "default", nil}, // An existing session keeps its original standard speed.
 		{"test-model", "default priority", nil},
 		{"test-model", "default", []string{"--no-fast"}},
 		{"medium-model", "default", nil},
 		{"test-model", "default priority", nil},
 	} {
-		if i == 4 {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "config", "set", "fast_mode", "true")
+		if i == 4 || i == 7 {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "config", "set", "fast_mode", fmt.Sprint(i == 4))
 			cmd.Dir = repo
 			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+profile)
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -446,7 +447,7 @@ func TestFastLaunchOverrides(t *testing.T) {
 			}
 		}
 		args := []string{"-test.run=^TestAskProcess$", "--", "ask", "--json", "--model", tc.model}
-		if i != 0 {
+		if i != 0 && i != 5 {
 			args = append(args, "--resume", "last")
 		}
 		args = append(args, tc.flags...)

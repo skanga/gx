@@ -925,22 +925,45 @@ func (s *Session) UltrafastMode(override *bool) bool {
 	return s.state.Ultrafast != nil && *s.state.Ultrafast
 }
 
-// InitializeUltrafast snapshots the durable default only for sessions without a saved choice.
-func (s *Session) InitializeUltrafast(enabled bool) error { return s.setUltrafast(enabled, true) }
-func (s *Session) SetUltrafast(enabled bool) error        { return s.setUltrafast(enabled, false) }
-
-func (s *Session) setUltrafast(enabled, initial bool) error {
+// InitializeSpeed snapshots profile defaults without replacing saved session choices.
+func (s *Session) InitializeSpeed(fast bool, binding string, ultra bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.memory && s.lock == nil {
 		return os.ErrClosed
 	}
-	if saved := s.state.Ultrafast; saved != nil && (initial || *saved == enabled && !(enabled && s.state.Fast != nil && *s.state.Fast)) {
+	next := s.state
+	if next.Fast != nil && next.Ultrafast != nil {
+		return nil
+	}
+	if next.Ultrafast == nil {
+		next.Ultrafast = &ultra
+	}
+	if next.Fast == nil {
+		next.Fast = &fast
+		if fast {
+			next.FastBinding = binding
+		}
+	}
+	if next.ActiveAt == 0 {
+		s.state = next
+		return nil
+	}
+	return s.saveMetadata(next)
+}
+
+func (s *Session) SetUltrafast(enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.memory && s.lock == nil {
+		return os.ErrClosed
+	}
+	if saved := s.state.Ultrafast; saved != nil && *saved == enabled && !(enabled && s.state.Fast != nil && *s.state.Fast) {
 		return nil
 	}
 	next := s.state
 	next.Ultrafast = &enabled
-	if enabled && !initial {
+	if enabled {
 		off := false
 		next.Fast = &off
 		next.FastBinding = ""
