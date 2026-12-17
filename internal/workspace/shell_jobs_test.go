@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -202,12 +203,13 @@ func TestReviewReceiverKeepsTerminalMetadataAcrossOutputReads(t *testing.T) {
 	j.Write([]byte(strings.Repeat("a", 2048)))
 	j.Write([]byte("prompt"))
 	j.output = shellOutput{} // The model already polled the output delta.
-	r := a.ReviewReceiver()
-	if r == nil || r.Cwd != "target" || r.LaunchCommand != "example" || r.SessionID != "job" || r.UntrustedOutputTail != strings.Repeat("a", 2042)+"prompt" {
+	r, err := a.ReviewReceiver()
+	if err != nil || r == nil || r.Cwd != "target" || r.LaunchCommand != "example" || r.SessionID != "job" || r.UntrustedOutputTail != strings.Repeat("a", 2042)+"prompt" {
 		t.Fatal(r)
 	}
 	close(j.done)
-	if a.ReviewReceiver() != nil {
+	var ended *ShellInputEnded
+	if r, err := a.ReviewReceiver(); r != nil || !errors.As(err, &ended) || ended.ID != "job" {
 		t.Fatal("ended receiver")
 	}
 }

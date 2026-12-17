@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -114,5 +116,44 @@ func TestReviewCommandLimitUsesDecodedCommandAndKeepsLaunchOptions(t *testing.T)
 		if packet.Shell == nil || len(packet.Shell.Command) != n || packet.Shell.Timeout != 5*time.Second || packet.Call.Arguments != "" || packet.TargetOS == "" || packet.Executable == "" {
 			t.Fatal("incomplete launch proposal")
 		}
+	}
+}
+
+func TestEndedShellInputSkipsReviewAndAllowsPoll(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("requires a local PTY")
+	}
+	a, _ := newTestAgent(t, "auto")
+	defer a.Workspace.CloseShellJobs()
+	a.Workspace.ShellOwner = a.Session.ID()
+	ctx := context.Background()
+	start, err := a.Workspace.Prepare(ctx, model.Call{ID: "start", Name: "shell", Arguments: `{"command":"read -r name; printf finished","profile":"clean","tty":true,"yield_time_ms":0}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := start.Execute(ctx)
+	var job struct {
+		ID string `json:"session_id"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &job) != nil || job.ID == "" {
+		t.Fatal(out, err)
+	}
+	finish, err := a.Workspace.Prepare(ctx, model.Call{ID: "finish", Name: "shell", Arguments: fmt.Sprintf(`{"session_id":%q,"chars":"end\n","yield_time_ms":3000}`, job.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err = finish.Execute(ctx); err != nil || !strings.Contains(out, "completed") {
+		t.Fatal(out, err)
+	}
+	a.Provider = scripted(t, []model.Call{
+		toolCall("late", "shell", map[string]string{"session_id": job.ID, "chars": "late"}),
+		toolCall("poll", "shell", map[string]string{"session_id": job.ID, "action": "interact"}),
+	}, nil)
+	if err := a.Run(ctx, "Check the command."); err != nil {
+		t.Fatal(err)
+	}
+	ops := a.Session.Operations()
+	if len(ops) != 2 || ops[0].Status != "error" || !strings.Contains(ops[0].Result, "Nothing was sent.") || ops[1].Status != "completed" {
+		t.Fatal(ops)
 	}
 }

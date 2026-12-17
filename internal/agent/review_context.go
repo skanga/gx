@@ -178,7 +178,7 @@ func (a *Agent) reviewHistory(ctx context.Context, packet *reviewPacket, pending
 	if client != nil {
 		wirePacket.Request = ""
 		packet.Request = ""
-		if origin == "subagent" || pending.Name == "shell" || packet.Schema != "" {
+		if subagent || packet.Shell != nil || packet.Receiver != nil || packet.Schema != "" {
 			h := a.rootAgent().Session.RootReviewHistory(ctx)
 			if root := rootReviewContext(h); root != "" {
 				view = "contextual"

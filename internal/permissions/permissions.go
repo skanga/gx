@@ -40,6 +40,10 @@ func (t *Turn) Decide(ctx context.Context, mode string, a *workspace.Action, rev
 			if ctx.Err() != nil {
 				return false, "", ctx.Err()
 			}
+			var ended *workspace.ShellInputEnded
+			if errors.As(err, &ended) {
+				return false, "", err
+			}
 			if errors.Is(err, ErrIncompleteReview) {
 				return false, t.hold(a, incompleteEvidence(a.Call.Name), ""), nil
 			}

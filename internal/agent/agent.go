@@ -2244,7 +2244,8 @@ func (a *Agent) handle(ctx context.Context, w *workspace.Workspace, effective *m
 			}
 			a.Observer.EndPermission(call, decision, err)
 		}
-		if errors.Is(err, permissions.ErrMutationScope) {
+		var ended *workspace.ShellInputEnded
+		if errors.As(err, &ended) || errors.Is(err, permissions.ErrMutationScope) {
 			return a.recordSkipped(call, "error", err.Error())
 		}
 		if errors.Is(err, ErrApprovalUnavailable) {

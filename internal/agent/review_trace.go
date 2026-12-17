@@ -11,6 +11,7 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/permissions"
+	"gx/internal/workspace"
 )
 
 type ReviewAttempt struct {
@@ -104,7 +105,10 @@ func retainReview(rows []ReviewTrace, capacity int, row ReviewTrace) []ReviewTra
 func (h *reviewTraceHistory) finish(r ReviewTrace, allow bool, err error) error {
 	elapsed := time.Since(r.At).Milliseconds()
 	r.ElapsedMS = &elapsed
+	var ended *workspace.ShellInputEnded
 	switch {
+	case errors.As(err, &ended):
+		r.Outcome, r.Reason = "error", "ShellInputSessionEnded"
 	case errors.Is(err, permissions.ErrIncompleteReview):
 		r.Outcome, r.Reason = "held", "review_evidence_incomplete"
 	case errors.Is(err, context.Canceled):

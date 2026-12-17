@@ -238,22 +238,33 @@ type ShellReceiver struct {
 	OutputOmitted                 bool
 }
 
-func (a *Action) ReviewReceiver() *ShellReceiver {
+// ShellInputEnded means that the prepared target lost its ability to
+// accept input. Retain the job so a read-only poll can collect its output.
+type ShellInputEnded struct{ ID string }
+
+func (e *ShellInputEnded) Error() string {
+	return fmt.Sprintf("Session %s is no longer running, so it can't take input. Nothing was sent. Start a new session, or read the old session's final output with an interact call that sends no input.", model.SafeCallText(e.ID, 1024))
+}
+
+func (a *Action) ReviewReceiver() (*ShellReceiver, error) {
 	j := a.workspace.jobs.get(a.shell.SessionID)
 	if j == nil {
-		return nil
+		return nil, &ShellInputEnded{a.shell.SessionID}
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if !j.tty {
+		return nil, nil
+	}
 	select {
 	case <-j.done:
-		return nil
+		return nil, &ShellInputEnded{j.id}
 	default:
 	}
-	if !j.tty || j.stopped {
-		return nil
+	if j.stopped {
+		return nil, &ShellInputEnded{j.id}
 	}
-	return &ShellReceiver{SessionID: j.id, LaunchCommand: j.launchCommand, Cwd: j.target, UntrustedOutputTail: string(j.reviewTail), OutputOmitted: j.reviewOutputOmitted}
+	return &ShellReceiver{SessionID: j.id, LaunchCommand: j.launchCommand, Cwd: j.target, UntrustedOutputTail: string(j.reviewTail), OutputOmitted: j.reviewOutputOmitted}, nil
 }
 
 func (s *shellJobs) start(ctx context.Context, a *Action) (string, error) {
@@ -467,13 +478,13 @@ func (s *shellJobs) control(ctx context.Context, a *Action) (string, error) {
 		select {
 		case <-j.started:
 		case <-j.done:
-			return "", errors.New("terminal session has ended")
+			return "", &ShellInputEnded{j.id}
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
 		select {
 		case <-j.done:
-			return "", errors.New("terminal session has ended")
+			return "", &ShellInputEnded{j.id}
 		default:
 		}
 		n, err := j.writeInput(ctx, req.Chars)

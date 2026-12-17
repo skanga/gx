@@ -147,7 +147,10 @@ func reviewProposal(ctx context.Context, request string, action *workspace.Actio
 				return nil, permissions.ErrIncompleteReview
 			}
 			if run.Action == "interact" && run.Chars != "" {
-				review.Receiver = action.ReviewReceiver()
+				review.Receiver, err = action.ReviewReceiver()
+				if err != nil {
+					return nil, err
+				}
 				if review.Receiver == nil || reviewFieldSize(review.Receiver.Cwd) > reviewFieldLimit || reviewFieldSize(review.Receiver.LaunchCommand) > reviewFieldLimit || reviewFieldSize(review.Receiver.SessionID) > reviewFieldLimit {
 					return nil, permissions.ErrIncompleteReview
 				}

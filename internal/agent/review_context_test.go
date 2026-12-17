@@ -12,6 +12,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/provider"
 	"gx/internal/session"
+	"gx/internal/workspace"
 )
 
 func TestBoundedRootReviewContext(t *testing.T) {
@@ -218,5 +219,40 @@ func TestRootReviewReservesDetachedFeedback(t *testing.T) {
 	want := 1024 - (320 - 64) - (384 - 64) - len("omitted_trusted_user_permission_feedback: 4\n")
 	if len(got) != want {
 		t.Fatalf("merged count: got %d, want %d", len(got), want)
+	}
+}
+
+func TestShellReviewUsesPreparedAction(t *testing.T) {
+	a, _ := newTestAgent(t, "auto")
+	if err := a.Session.Append(model.Message{Role: "user", Content: "private request"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		packet     reviewPacket
+		contextual bool
+	}{
+		{"stop", reviewPacket{}, false},
+		{"poll", reviewPacket{}, false},
+		{"run", reviewPacket{Shell: &workspace.ShellRun{Action: "run", Command: "pwd"}}, true},
+		{"input", reviewPacket{Receiver: &workspace.ShellReceiver{SessionID: "job"}}, true},
+	} {
+		call := model.Call{ID: tc.name, Name: "shell", Arguments: `{"action":"stop","session_id":"job"}`}
+		switch tc.name {
+		case "poll":
+			call.Arguments = `{"action":"interact","session_id":"job"}`
+		case "run":
+			call.Arguments = `{"command":"pwd"}`
+		case "input":
+			call.Arguments = `{"action":"interact","session_id":"job","chars":"x"}`
+		}
+		tc.packet.Call = call
+		h, err := a.reviewHistory(context.Background(), &tc.packet, call, &provider.Client{Protocol: "chat"}, false, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(h[1].Content, "private request") != tc.contextual {
+			t.Error(tc.name, h[1].Content)
+		}
 	}
 }
