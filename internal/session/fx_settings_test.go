@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 )
@@ -104,5 +105,42 @@ func TestInspectFXPermissions(t *testing.T) {
 	}
 	if _, err := decodeSavedPermissions([]byte(future)); err == nil {
 		t.Fatal("resume accepted unknown rules version")
+	}
+}
+
+func TestFXPermissionIdentityEncoding(t *testing.T) {
+	const prefix = `{"schema_version":2,"next_generation":2,"rules":[{"id":1,"kind":"command","generation":1,"decision":"allow",`
+	for _, tc := range []struct {
+		raw   string
+		valid bool
+	}{
+		{`"plain"`, true},
+		{`{"encoding":"base64","data":"/w=="}`, true},
+		{`{"data":"/w==","encoding":"base64"}`, false},
+		{`{"encoding":"base64","data":"YQ=="}`, false},
+		{`{"encoding":"base64","data":"/w==","extra":1}`, false},
+		{`{"encoding":"base64","data":"/w==\n"}`, false},
+		{`{"Encoding":"base64","Data":"/w=="}`, false},
+		{`{"encoding":"base64","data":"/x=="}`, false},
+	} {
+		for _, pair := range []string{`"canonical":` + tc.raw + `,"display_identity":"label"`, `"canonical":"identity","display_identity":` + tc.raw} {
+			_, err := decodeSavedPermissions([]byte(prefix + pair + `}]}`))
+			if (err == nil) != tc.valid {
+				t.Errorf("%s: %v", pair, err)
+			}
+		}
+	}
+}
+
+func TestNativePermissionIdentityCompatibility(t *testing.T) {
+	var identity permissionBytes
+	requireOK(t, json.Unmarshal([]byte(`{"data":"/w==","encoding":"base64"}`), &identity))
+	if identity != "\xff" {
+		t.Fatal("lost original binary identity")
+	}
+	raw, err := json.Marshal(identity)
+	requireOK(t, err)
+	if string(raw) != `{"encoding":"base64","data":"/w=="}` {
+		t.Fatalf("unexpected encoding %s", raw)
 	}
 }

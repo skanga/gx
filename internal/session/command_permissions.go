@@ -1,54 +1,34 @@
 package session
 
 import (
+	"bytes"
 	"cmp"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"os"
 	"slices"
-	"unicode/utf8"
 
 	"gx/internal/jsonwire"
 	"gx/internal/permissions"
 )
 
-// fx writes UTF-8 identities as strings and arbitrary bytes as base64 objects.
+// Older native gx snapshots wrote binary identities as sorted JSON maps.
+// Only native reads accept that field order. Imported fx rules use DurableText directly.
 type permissionBytes string
 
 func (v *permissionBytes) UnmarshalJSON(data []byte) error {
-	if len(data) > 0 && data[0] == '"' {
-		var text string
-		if err := json.Unmarshal(data, &text); err != nil {
-			return err
+	if rest, ok := bytes.CutPrefix(data, []byte(`{"data":`)); ok {
+		if payload, ok := bytes.CutSuffix(rest, []byte(`,"encoding":"base64"}`)); ok {
+			data = append(append([]byte(`{"encoding":"base64","data":`), payload...), '}')
 		}
-		*v = permissionBytes(text)
-		return nil
 	}
-	var obj struct {
-		Encoding string
-		Data     *string
-	}
-	if err := json.Unmarshal(data, &obj); err != nil {
-		return err
-	}
-	if obj.Encoding != "base64" || obj.Data == nil {
-		return errors.New("invalid permission identity")
-	}
-	raw, err := base64.StdEncoding.Strict().DecodeString(*obj.Data)
-	if err == nil {
-		*v = permissionBytes(raw)
-	}
-	return err
+	return json.Unmarshal(data, (*jsonwire.DurableText)(v))
 }
 
 func (v permissionBytes) MarshalJSON() ([]byte, error) {
-	if utf8.ValidString(string(v)) {
-		return json.Marshal(string(v))
-	}
-	return json.Marshal(map[string]string{"encoding": "base64", "data": base64.StdEncoding.EncodeToString([]byte(v))})
+	return jsonwire.DurableText(v).MarshalJSON()
 }
 
 type savedPermissionRule struct {
@@ -135,7 +115,8 @@ func parseFXPermissions(data []byte) (*savedPermissionState, error) {
 	for i, fields := range rules {
 		r := &p.Rules[i]
 		if len(fields) != 6 || !fields.required("id", &r.ID) || !fields.required("kind", &r.Kind) ||
-			!fields.required("canonical", &r.Canonical) || !fields.required("display_identity", &r.Display) ||
+			!fields.required("canonical", (*jsonwire.DurableText)(&r.Canonical)) ||
+			!fields.required("display_identity", (*jsonwire.DurableText)(&r.Display)) ||
 			!fields.required("decision", &r.Decision) || !fields.required("generation", &r.Generation) {
 			return nil, ErrInvalidSessionFormat
 		}
