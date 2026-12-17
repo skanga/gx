@@ -92,18 +92,19 @@ func reviewEdit(ctx context.Context, edit model.Edit) (string, bool) {
 }
 
 type reviewPacket struct {
-	Request          string `json:",omitempty"`
-	Target           string
-	PriorToolResults string
-	Preimage         string `json:",omitempty"`
-	TargetOS         string `json:",omitempty"`
-	Executable       string `json:",omitempty"`
-	SandboxPlacement string `json:",omitempty"`
-	Call             model.Call
-	Diff             string
-	Schema           string                   `json:",omitempty"`
-	Shell            *workspace.ShellRun      `json:",omitempty"`
-	Receiver         *workspace.ShellReceiver `json:",omitempty"`
+	ProvenCurrentBranch string `json:"proven_current_branch,omitempty"`
+	Request             string `json:",omitempty"`
+	Target              string
+	PriorToolResults    string
+	Preimage            string `json:",omitempty"`
+	TargetOS            string `json:",omitempty"`
+	Executable          string `json:",omitempty"`
+	SandboxPlacement    string `json:",omitempty"`
+	Call                model.Call
+	Diff                string
+	Schema              string                   `json:",omitempty"`
+	Shell               *workspace.ShellRun      `json:",omitempty"`
+	Receiver            *workspace.ShellReceiver `json:",omitempty"`
 }
 
 func reviewProposal(ctx context.Context, request string, action *workspace.Action, prior string) (*reviewPacket, error) {
@@ -142,6 +143,7 @@ func reviewProposal(ctx context.Context, request string, action *workspace.Actio
 			if reviewFieldSize(run.Command) > reviewFieldLimit {
 				return nil, permissions.ErrIncompleteReview
 			}
+			review.ProvenCurrentBranch = action.ProvenPushBranch()
 		} else {
 			if reviewFieldSize(action.Call.Arguments) > reviewFieldLimit {
 				return nil, permissions.ErrIncompleteReview

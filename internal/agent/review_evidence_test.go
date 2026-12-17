@@ -157,3 +157,40 @@ func TestEndedShellInputSkipsReviewAndAllowsPoll(t *testing.T) {
 		t.Fatal(ops)
 	}
 }
+
+func TestReviewPushBranchEvidence(t *testing.T) {
+	a, _ := newTestAgent(t, "auto")
+	root := a.Workspace.Root
+	for _, dir := range []string{".git", "child/nested", "child/.git"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, branch := range map[string]string{".git/HEAD": "outer", "child/.git/HEAD": "feature/画面"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("ref: refs/heads/"+branch+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ command, want string }{
+		{"git push origin feature/画面", "feature/画面"},
+		{"git push -u origin 'feature/画面'", "feature/画面"},
+		{"git push origin outer", ""},
+		{"git push origin HEAD", ""},
+		{"git push origin other # feature/画面", ""},
+		{"git push origin other && git push origin feature/画面", ""},
+	} {
+		call := toolCall("push", "shell", map[string]string{"command": tc.command, "cwd": "child/nested"})
+		action, err := a.Workspace.Prepare(context.Background(), call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packet, err := reviewProposal(context.Background(), "", action, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, err := json.Marshal(packet)
+		if err != nil || packet.ProvenCurrentBranch != tc.want || strings.Contains(string(wire), `"proven_current_branch"`) != (tc.want != "") {
+			t.Fatalf("%s: %s %v", tc.command, wire, err)
+		}
+	}
+}

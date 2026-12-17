@@ -2,6 +2,8 @@
 
 gx defaults to **auto**. In **ask**, each tool call requires approval unless a grant or rule covers it. The prompt includes the arguments and a diff for a file change. **Full access** skips routine approval prompts. A matching saved deny for a file mutation still blocks it. An interrupted operation with an unknown outcome still requires a fresh decision before a repeat.
 
+For a direct command such as `git push origin feature/search`, gx checks whether the named branch matches the current worktree’s HEAD. If it matches, gx supplies the branch name to the automatic reviewer. This check reads local Git metadata and grants no permission on its own.
+
 Short shell commands show the proposed command and working directory in the inline approval prompt. Enter runs the command once by default. A numbered key selects the matching choice immediately. When offered, the second choice remembers the exact command for this session. A command that exceeds the terminal height opens in a full-screen review at its first line. Use the wheel or Page Up and Page Down to read it. The choices stay visible while you scroll. Escape interrupts the request.
 
 To give the agent instructions with a decision, highlight the one-time approval or denial choice, press Tab, type or paste the comment, and press Enter. Digits are text while editing. Up and Down switch choices and preserve each draft. gx sends the submitted comment after all tool results from that batch and retains it when you resume the session.

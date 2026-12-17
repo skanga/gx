@@ -21,6 +21,12 @@ func commandWords(command string) []string {
 	if strings.HasSuffix(command, " 2>&1") {
 		command = strings.TrimSuffix(command, " 2>&1")
 	}
+	return literalWords(command, false)
+}
+
+// Branch evidence may contain Unicode and punctuation outside the routine
+// command allowlist. Keep those extra characters out of direct execution.
+func literalWords(command string, branchEvidence bool) []string {
 	var words []string
 	var word strings.Builder
 	var quote rune
@@ -48,7 +54,9 @@ func commandWords(command string) []string {
 				started = false
 			}
 		default:
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("/._=+:%,-", c)) {
+			ordinary := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("/._=+:%,-", c)
+			extra := branchEvidence && (c >= 128 || c == '@' || c == '#' && started)
+			if !ordinary && !extra {
 				return nil
 			}
 			started = true
