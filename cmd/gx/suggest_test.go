@@ -21,6 +21,9 @@ func TestTypoCLI(t *testing.T) {
 		{[]string{"continue"}, "unknown command continue (did you mean --continue?)"},
 		{[]string{"--verison"}, "unknown flag --verison (did you mean --version?)"},
 		{[]string{"fix it", "--providre=chat"}, "unknown flag --providre (did you mean --provider?)"},
+		{[]string{"ask", "--model"}, "--model needs a value"},
+		{[]string{"ask", "--effort", "bad!"}, "invalid value for --effort: bad!"},
+		{[]string{"ask", "--provider-order", ","}, "invalid value for --provider-order: ,"},
 		{[]string{"ask", "--streem-events", "hello"}, "unknown flag --streem-events (did you mean --stream-events?)"},
 		{[]string{"session", "--jsno"}, "unknown flag --jsno (did you mean --json?)"},
 		{[]string{"completion", "bsh"}, "unknown shell bsh; choose bash, zsh, or fish"},
@@ -32,7 +35,7 @@ func TestTypoCLI(t *testing.T) {
 		var exit *exec.ExitError
 		want := "gx: " + tc.want + "\n"
 		if tc.args[0] == "ask" {
-			want = "gx ask: " + tc.want + "\nusage: gx ask [options] [--] <prompt>\n"
+			want = "gx ask: " + tc.want + "\nusage: " + askUsage + "\n"
 		} else if tc.args[0] == "completion" {
 			want = "gx completion: " + tc.want + "\nusage: " + completionUsage + "\n"
 		} else if tc.args[0] == "session" {

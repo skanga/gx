@@ -337,7 +337,7 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string) error {
 		} else if !attached {
 			if i+1 == len(args) {
 				if firstErr == nil {
-					firstErr = fmt.Errorf("flag needs an argument: %s", word)
+					firstErr = fmt.Errorf("%s needs a value", word)
 				}
 				break
 			}
@@ -349,6 +349,9 @@ func (o *askOptions) parseFlags(cli *flag.FlagSet, args []string) error {
 			value, err = askFlagValue(key, value)
 			if err == nil {
 				err = cli.Set(key, value)
+				if err != nil && (key == "effort" || key == "provider-order") {
+					err = fmt.Errorf("invalid value for --%s: %s", key, printableSetting(value))
+				}
 			}
 			if err != nil && firstErr == nil {
 				firstErr = err
@@ -550,7 +553,7 @@ func (o askOptions) inputFailure(code int, label, message string) error {
 	if !o.json {
 		fmt.Fprintln(os.Stderr, "gx ask:", message)
 		if code == 2 && label != "UnknownConfiguredProvider" {
-			fmt.Fprintln(os.Stderr, "usage: gx ask [options] [--] <prompt>")
+			fmt.Fprintln(os.Stderr, "usage:", askUsage)
 		}
 	}
 	err := o.writeResult(askResult{Exit: code, Error: label, Calls: []askCall{}, Notices: []askNotice{}})

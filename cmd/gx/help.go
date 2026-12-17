@@ -139,6 +139,8 @@ Use gx <command> --help for command options.
 Use /help inside an interactive session for slash commands.
 To report a problem, run /feedback inside gx.`
 
+const askUsage = "gx ask [--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict] [--image PATH] [--system TEXT] [--json] [--stream-events] [--quiet] [--prompt-permissions] [--timeout <seconds>] [--config <key=value>] [--no-save] [--no-color] [--resume <last|<id>|<folder>>] [--] <prompt>"
+
 const askExamples = `Examples:
   gx ask --json "Summarize my changes"
   echo "Summarize my changes" | gx ask --no-save
@@ -155,7 +157,7 @@ func writeCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
 	command := ""
 	if ask {
 		command = "ask"
-		fmt.Fprintln(out, "gx ask [options] [--] <prompt>\n\nRun a single request and exit.")
+		fmt.Fprintln(out, "gx ask\n\nRun one noninteractive request\n\nUsage:\n  "+askUsage)
 	} else {
 		fmt.Fprintf(out, "gx %s\n%s\n", buildVersion(), rootGuide)
 	}
