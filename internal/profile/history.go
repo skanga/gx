@@ -20,6 +20,11 @@ import (
 	"gx/internal/safepath"
 )
 
+// The rename succeeded, but a crash could still lose the directory entry.
+type directorySyncError struct{ error }
+
+func (e *directorySyncError) Unwrap() error { return e.error }
+
 func replaceFile(path string, b []byte) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".saving-*")
@@ -36,7 +41,10 @@ func replaceFile(path string, b []byte) error {
 	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	return filelock.SyncDir(dir)
+	if err := filelock.SyncDir(dir); err != nil {
+		return &directorySyncError{err}
+	}
+	return nil
 }
 
 func historyPath(root, repo string) string {

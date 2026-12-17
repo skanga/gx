@@ -6309,7 +6309,17 @@ func (t *Terminal) workspaceCommand(args string, busy bool) {
 		originalFlags := len(w.DirectoryLaunch.Added)
 		launch := w.DirectoryLaunch
 		paths, changed, err := launch.Change(t.Storage, w.LaunchDirectory, action, path)
-		if err != nil {
+		var reconciliation profile.DirectoryReconciliation
+		uncertain := errors.As(err, &reconciliation)
+		if uncertain && reconciliation != profile.DirectoryIntended {
+			if reconciliation == profile.DirectoryPrevious {
+				t.print("Workspace settings durability is uncertain; reloaded settings match the previous state, so the update is not active.\n")
+			} else {
+				t.print("Workspace settings durability is uncertain; reloaded settings match neither the requested nor previous state, so runtime access is unchanged.\n")
+			}
+			return
+		}
+		if err != nil && !uncertain {
 			prefix := "Workspace settings were not changed: "
 			var failure *profile.DirectoryChangeError
 			if errors.As(err, &failure) {
@@ -6331,6 +6341,10 @@ func (t *Terminal) workspaceCommand(args string, busy bool) {
 		w.DirectoryLaunch = launch
 		w.SavedDirectories = paths
 		w.InstallDirectoryRows(rows)
+		if uncertain {
+			t.print("Workspace settings durability is uncertain; reloaded settings match the requested update.\n")
+			return
+		}
 		restore := originalFlags > len(w.DirectoryLaunch.Added)
 		fmt.Fprintf(&out, "[workspace] %s saved_changed=%t runtime_changed=%t launch_flag_can_restore=%t\n", args, changed, !slices.Equal(before, rows), restore)
 		if restore {

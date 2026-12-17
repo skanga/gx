@@ -260,6 +260,74 @@ const (
 func (e *DirectoryChangeError) Error() string { return e.Err.Error() }
 func (e *DirectoryChangeError) Unwrap() error { return e.Err }
 
+// DirectoryReconciliation reports which saved roots were visible after a
+// replacement whose durability could not be confirmed.
+type DirectoryReconciliation int
+
+const (
+	DirectoryUnconfirmed DirectoryReconciliation = iota
+	DirectoryIntended
+	DirectoryPrevious
+)
+
+func (r DirectoryReconciliation) Error() string {
+	const prefix = "settings durability is uncertain; reloaded settings match "
+	switch r {
+	case DirectoryIntended:
+		return prefix + "the requested update"
+	case DirectoryPrevious:
+		return prefix + "the previous state, so the update was not applied"
+	default:
+		return prefix + "neither the requested nor previous state"
+	}
+}
+
+// Compare against the user's observed roots, not the merged write. A concurrent
+// writer's additions must not become live access on an uncertain commit.
+func (opts DirectoryLaunch) reconcile(storage, primary, action, path string) ([]string, error) {
+	durable, err := SavedDirectories(storage, primary)
+	if errors.Is(err, ErrInvalidDirectories) {
+		return nil, DirectoryUnconfirmed
+	}
+	if err != nil {
+		return nil, err
+	}
+	fresh := DirectoryLaunch{primary: primary}
+	rows, err := fresh.Rows(durable)
+	if err != nil {
+		return nil, err
+	}
+	var actual, previous []string
+	for _, row := range rows {
+		actual = append(actual, row.Path)
+	}
+	for _, source := range opts.sources {
+		id := opts.observed[source].path
+		if !slices.Contains(previous, id) {
+			previous = append(previous, id)
+		}
+	}
+	intended := slices.Clone(previous)
+	switch action {
+	case "add":
+		if !slices.Contains(intended, path) {
+			intended = append(intended, path)
+		}
+	case "remove":
+		intended = slices.DeleteFunc(intended, func(p string) bool { return p == path })
+	case "clear":
+		intended = nil
+	}
+	switch {
+	case slices.Equal(actual, intended):
+		return intended, DirectoryIntended
+	case slices.Equal(actual, previous):
+		return nil, DirectoryPrevious
+	default:
+		return nil, DirectoryUnconfirmed
+	}
+}
+
 func (opts *DirectoryLaunch) Change(storage, primary, action, operand string) (paths []string, changed bool, err error) {
 	phase := DirectoryStage
 	defer func() {
@@ -408,6 +476,23 @@ func (opts *DirectoryLaunch) Change(storage, primary, action, operand string) (p
 		}
 		return dirty, nil
 	})
+	var syncErr *directorySyncError
+	if errors.As(err, &syncErr) {
+		phase = DirectoryReload
+		paths, err = opts.reconcile(storage, primary, action, path)
+		if err == DirectoryIntended {
+			// Pin the confirmed canonical identities before making them active.
+			next.observed = make(map[string]directoryIdentity, len(paths))
+			for _, p := range paths {
+				next.observed[p] = directoryIdentity{p, true}
+			}
+			if _, e := next.Rows(paths); e != nil {
+				return nil, false, e
+			}
+			*opts = next
+		}
+		return paths, false, err
+	}
 	if err == nil {
 		phase = DirectoryReload
 		err = reloadErr

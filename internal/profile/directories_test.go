@@ -105,3 +105,41 @@ func TestWorkspaceAliasMutation(t *testing.T) {
 		}
 	}
 }
+
+func TestReconcileUncertainDirectoryWrite(t *testing.T) {
+	storage, primary := canonicalTempDirectory(t), canonicalTempDirectory(t)
+	first, second, unseen := canonicalTempDirectory(t), canonicalTempDirectory(t), canonicalTempDirectory(t)
+	launch, err := (DirectoryLaunch{}).Canonical(primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = launch.Rows([]string{first}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		action, path string
+		saved        []string
+		want         DirectoryReconciliation
+	}{
+		{"add", second, []string{first, second}, DirectoryIntended},
+		{"add", second, []string{first}, DirectoryPrevious},
+		{"add", second, []string{first, unseen, second}, DirectoryUnconfirmed},
+		{"add", second, []string{primary}, DirectoryUnconfirmed},
+		{"remove", first, []string{}, DirectoryIntended},
+		{"remove", first, []string{first}, DirectoryPrevious},
+		{"clear", "", []string{}, DirectoryIntended},
+		{"clear", "", []string{unseen}, DirectoryUnconfirmed},
+	} {
+		data, err := json.Marshal(map[string]any{"workspaces": map[string]any{primary: map[string]any{"additional_directories": tc.saved}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(storage, SettingsFile), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		roots, err := launch.reconcile(storage, primary, tc.action, tc.path)
+		if err != tc.want || tc.want == DirectoryIntended && !slices.Equal(roots, tc.saved) || tc.want != DirectoryIntended && len(roots) > 0 {
+			t.Errorf("%s %v got %v %v, want %v", tc.action, tc.saved, roots, err, tc.want)
+		}
+	}
+}

@@ -91,6 +91,10 @@ parse:
 			return errors.Join(errReported, err)
 		}
 		code := "WorkspaceSettingsError"
+		var reconciliation profile.DirectoryReconciliation
+		if errors.As(err, &reconciliation) {
+			code = "SettingsCommitIndeterminate"
+		}
 		var e *profile.DirectoryError
 		if errors.As(err, &e) {
 			code = e.Code
