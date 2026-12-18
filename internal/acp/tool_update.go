@@ -75,26 +75,44 @@ func toolUpdate(c model.Call, status, result string) object {
 		data["status"] = "completed"
 	}
 	if result != "" {
-		shell := c.Name == "shell" && status != "started"
-		if shell {
-			var snapshot struct {
-				State     string  `json:"state"`
-				Output    *string `json:"output_delta"`
-				Truncated bool    `json:"output_truncated"`
-				Notice    *string `json:"notice"`
-			}
-			if json.Unmarshal([]byte(result), &snapshot) == nil && snapshot.State != "" && snapshot.Output != nil {
-				result = shellPreview(*snapshot.Output, snapshot.Truncated, snapshot.Notice)
-			} else {
-				shell = false
-			}
-		}
-		if !shell {
-			result, _ = toolPreview(result, status != "completed")
-		}
+		result = cardPreview(c.Name, status, result)
 		data["content"] = []object{{"type": "content", "content": object{"type": "text", "text": result}}}
 	}
 	return data
+}
+
+func cardPreview(name, status, result string) string {
+	if name == "shell" && status != "started" {
+		if preview, ok := shellSnapshotPreview(result); ok {
+			return preview
+		}
+	}
+	preview, _ := toolPreview(result, status != "completed")
+	return preview
+}
+
+// Read only the exact snapshot keys. A malformed snapshot still has a
+// generic preview, just like a permission error or other non-shell result.
+func shellSnapshotPreview(result string) (string, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(result), &fields) != nil {
+		return "", false
+	}
+	var state, output, notice *string
+	if json.Unmarshal(fields["state"], &state) != nil || state == nil ||
+		json.Unmarshal(fields["output_delta"], &output) != nil || output == nil {
+		return "", false
+	}
+	var truncated bool
+	if raw := fields["output_truncated"]; raw != nil {
+		if string(raw) == "null" || json.Unmarshal(raw, &truncated) != nil {
+			return "", false
+		}
+	}
+	if raw := fields["notice"]; raw != nil && json.Unmarshal(raw, &notice) != nil {
+		return "", false
+	}
+	return shellPreview(*output, truncated, notice), true
 }
 
 const omittedOutput = "binary or non-utf8 tool output omitted"

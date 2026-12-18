@@ -292,3 +292,27 @@ func TestToolCardPreview(t *testing.T) {
 		}
 	}
 }
+
+func TestShellCardSnapshotFields(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`{"state":"","output_delta":"yes"}`, "yes"},
+		{`{"state":"ok","output_delta":"yes","Output_delta":"oops"}`, "yes"},
+		{`{"state":"ok","output_delta":"yes","notice":null}`, "yes"},
+		{`{"state":"ok","output_delta":"yes","notice":"startup"}`, "startup\nyes"},
+		{`{"State":"ok","output_delta":"yes"}`, ""},
+		{`{"state":null,"output_delta":"yes"}`, ""},
+		{`{"state":"ok","output_delta":"yes","output_truncated":null}`, ""},
+		{`{"state":"ok","output_delta":"yes","notice":false}`, ""},
+		{`{"state":"ok","output_delta":"cut`, ""},
+	} {
+		card := toolUpdate(model.Call{Name: "shell"}, "completed", tc.raw)
+		got := card["content"].([]object)[0]["content"].(object)["text"]
+		want := tc.want
+		if want == "" {
+			want = tc.raw
+		}
+		if got != want {
+			t.Errorf("%s: got %q, want %q", tc.raw, got, want)
+		}
+	}
+}
