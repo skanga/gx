@@ -220,9 +220,9 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		} else if outcome.Signal != 0 {
 			row = fmt.Sprintf("Signal %d %s", outcome.Signal, name)
 		}
-		detail = outcome.Error
+		detail = commandMessage(plainCommandOutput(outcome.Error))
 		if detail == "" {
-			detail = commandDiagnostic(outcome.Output)
+			detail = commandDiagnostic(run.Command, outcome.Output)
 		}
 		if !parsed {
 			detail = result

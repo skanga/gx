@@ -492,36 +492,6 @@ func (g toolGroup) summary(collapsed bool) toolHeader {
 	return h
 }
 
-func commandDiagnostic(output string) string {
-	var first, fallback string
-	for remaining := output; remaining != ""; {
-		var line string
-		line, remaining, _ = strings.Cut(remaining, "\n")
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if fallback == "" {
-			fallback = line
-		}
-		// Go's test heading precedes the assertion that explains the failure.
-		if strings.HasPrefix(line, "--- FAIL") || line == "FAIL" || strings.HasPrefix(line, "FAIL\t") {
-			continue
-		}
-		if first == "" {
-			first = line
-		}
-		lower := strings.ToLower(line)
-		if strings.HasPrefix(lower, "fail ") || strings.HasPrefix(lower, "fail:") || strings.Contains(lower, "error:") || strings.Contains(lower, "expected ") || strings.Contains(lower, "want ") {
-			return line
-		}
-	}
-	if first != "" {
-		return first
-	}
-	return fallback
-}
-
 func monitorRow(arguments, status string) string {
 	var args struct{ Action, Command, ID string }
 	_ = json.Unmarshal([]byte(arguments), &args)

@@ -4068,6 +4068,31 @@ for protocol in ("chat", "codex"):
     resumed.close()
     assert "Ran commands ✓ · 2 failed".encode() in resumed.output
     print(protocol, "live and resumed command outcomes passed")
+# The compact error should explain the failure while the model keeps the log.
+for protocol in ("chat", "codex"):
+    repo = tmp / ("command-diagnostic-" + protocol) / "repo"
+    repo.mkdir(parents=True)
+    requests, reviews = [], []
+    (repo / "compile.sh").write_text(
+        "echo 'const error_code = 1'\n"
+        "echo 'src/main.ts:14:15 - error TS2554: Expected 1 argument, got 3.'\n"
+        "echo 'build stopped'\nexit 1\n")
+    steps = [("shell", {"command": "sh compile.sh"})]
+    t = Terminal(flags=("-mode", "full-access"))
+    try:
+        t.send(b"Check the fixture compilation.")
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+    finally:
+        t.close()
+    history = requests[-1].get("messages") or requests[-1]["input"]
+    assert "const error_code = 1" in json.dumps(history[-1]) and "TS2554" in json.dumps(history[-1])
+    resumed = Terminal(True)
+    resumed.close()
+    for output in (t.output, resumed.output):
+        assert b"Expected 1 argument, got 3." in output, output[-1600:]
+        assert b"const error_code" not in output and b"TS2554" not in output
+    print(protocol, "compact command diagnostics passed")
 steps = repair_steps
 requests, reviews = [], []
 

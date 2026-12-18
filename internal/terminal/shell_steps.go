@@ -25,6 +25,7 @@ func shellSteps(command string) string {
 }
 
 type shellStepList struct {
+	programs  map[string]bool // optional diagnostic lookup, including steps omitted from the display
 	steps     []string
 	count     int
 	last      string
@@ -153,6 +154,9 @@ func (s *shellStepList) call(words []*syntax.Word, piped bool, depth int) {
 	switch name {
 	case "cd", "pushd", "popd", "export", "set", "unset", "source", ".", "true", ":", "exit", "wait", "trap", "shopt", "alias", "ulimit", "umask", "[", "[[", "test", "break", "continue", "return":
 		return
+	}
+	if s.programs != nil {
+		s.programs[name] = true
 	}
 	if piped {
 		switch name {
