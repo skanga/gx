@@ -38,3 +38,18 @@ func TestCodexUsagePanelSearchDetailAndEscape(t *testing.T) {
 		t.Fatal("list Escape did not close")
 	}
 }
+
+// fx B1828 keeps the selected model when Ctrl+C clears the search.
+func TestUsageClearSearchKeepsSelection(t *testing.T) {
+	for _, detail := range []bool{false, true} {
+		p := usagePanel{index: 2, detail: detail, query: "two", report: gateway.UsageReport{
+			Status: "ready", Period: "month", Models: []gateway.ModelUsage{{Model: "one"}, {Model: "two"}},
+		}}
+		if close, refresh := p.input(inputEvent{key: 3}); close || refresh || p.query != "" || p.selected != 1 || p.detail != detail {
+			t.Fatalf("clearing query: closed=%t refresh=%t query=%q selected=%d detail=%t", close, refresh, p.query, p.selected, p.detail)
+		}
+		if close, _ := p.input(inputEvent{key: 3}); !close {
+			t.Fatal("second Ctrl+C should close usage")
+		}
+	}
+}

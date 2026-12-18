@@ -58,7 +58,7 @@ func (p *usagePanel) refresh(ctx context.Context, c *provider.Client, force bool
 	}
 	now := time.Now()
 	if !p.started.IsZero() && now.UTC().Format(time.DateOnly) != p.started.UTC().Format(time.DateOnly) {
-		p.report = gateway.UsageReport{}
+		p.report = p.report.DashboardSnapshot(gateway.UsageReport{}, now)
 		force = true
 	}
 	if force || p.started.IsZero() || now.Before(p.started) || now.Sub(p.started) >= time.Minute {
@@ -120,8 +120,42 @@ func (p *usagePanel) models(r gateway.UsageReport) []usageRow {
 	return rows
 }
 func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
+	if ev.pasted {
+		if !p.detail {
+			for _, r := range ev.line {
+				if len(p.query)+utf8.RuneLen(r) > 256 {
+					break
+				}
+				if unicode.IsPrint(r) {
+					p.query += string(r)
+				}
+			}
+			p.selected = 0
+		}
+		return false, false
+	}
 	switch ev.key {
-	case 3, 27:
+	case 4:
+		return true, false
+	case 3:
+		if p.query == "" {
+			return true, false
+		}
+		// Keep the same model and speed selected when the filter is cleared.
+		report := p.report.ForPeriod(usagePeriods[p.index])
+		filtered := p.models(report)
+		index := p.selected
+		p.query, p.selected = "", 0
+		if index >= 0 && index < len(filtered) {
+			target := filtered[index]
+			for i, row := range p.models(report) {
+				if row.Model == target.Model && (target.share == nil || row.share.Speed == target.share.Speed) {
+					p.selected = i
+					break
+				}
+			}
+		}
+	case 27:
 		if p.detail {
 			p.detail = false
 		} else {
@@ -129,8 +163,15 @@ func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
 		}
 	case 18:
 		return false, true
-	case '\t':
-		p.index = (p.index + 1) % 3
+	case '\t', backTab, right, left:
+		if p.query != "" && (ev.key == left || ev.key == right) {
+			return false, false
+		}
+		delta := 1
+		if ev.key == left || ev.key == backTab {
+			delta = -1
+		}
+		p.index = (p.index + delta + len(usagePeriods)) % len(usagePeriods)
 		p.selected = 0
 		p.detail = false
 	case down, pageDown, selectPageDown:
@@ -146,7 +187,7 @@ func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
 			p.selected = 0
 		}
 	default:
-		if !p.detail && ev.key >= 32 && ev.key <= utf8.MaxRune && unicode.IsPrint(rune(ev.key)) && len(p.query) < 256 {
+		if !p.detail && ev.key >= 32 && ev.key <= utf8.MaxRune && unicode.IsPrint(rune(ev.key)) && len(p.query)+utf8.RuneLen(rune(ev.key)) <= 256 {
 			p.query += string(rune(ev.key))
 			p.selected = 0
 		}
@@ -259,7 +300,7 @@ func clipPanelText(line string, width int) string {
 }
 func usageSummary(r gateway.UsageReport) []string {
 	var lines []string
-	if r.Source == "chatgpt" || r.Source == "grok" || r.Status == "failed" || r.Status == "unavailable" {
+	if r.Source == "chatgpt" || r.Source == "grok" || r.Status == "failed" && !r.HasRows("today") && !r.HasRows("7d") && !r.HasRows("month") || r.Status == "unavailable" {
 		for _, line := range strings.Split(strings.TrimSpace(r.Text()), "\n")[1:] {
 			if strings.HasPrefix(line, "By model") || strings.HasPrefix(line, "- ") && r.Source != "chatgpt" {
 				break
@@ -272,9 +313,14 @@ func usageSummary(r gateway.UsageReport) []string {
 			}
 		}
 	} else if r.Status != "" {
+		if r.Status == "failed" && r.Reason != nil {
+			if parts := strings.SplitN(r.Text(), "\n", 3); len(parts) > 1 {
+				lines = append(lines, parts[1])
+			}
+		}
 		lines = append(lines, "period       spend     requests     tokens")
 		for _, name := range usagePeriods {
-			if r.Status == "fetching" && !r.HasPeriod(name) {
+			if !r.HasRows(name) {
 				lines = append(lines, fmt.Sprintf("%-7s   -          -     -", name))
 				continue
 			}

@@ -2484,6 +2484,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var pagerTimer *time.Ticker
 	var pagerTick <-chan time.Time
 	closePager := func() {
+		if pager != nil && pager.agents != nil {
+			pager.agents.closeUsage()
+		}
 		if pagerTimer != nil {
 			pagerTimer.Stop()
 			pagerTimer = nil
@@ -3103,7 +3106,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	focusedChildDraft := func() *composer {
 		if pager != nil && pager.agents != nil {
 			l := pager.agents
-			if !l.browsing && l.help == nil && !l.showingApproval() && l.index(l.selected) > 0 {
+			if !l.browsing && l.help == nil && !l.showingUsage() && !l.showingApproval() && l.index(l.selected) > 0 {
 				return l.draft()
 			}
 		}
@@ -4116,11 +4119,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				usage.cancel()
 				usage.cancel = nil
 			}
-			usage.report = r
-			t.drawUsage(&usage)
+			usage.report = r.DashboardSnapshot(usage.report, time.Now())
+			redraw()
 		case <-usage.tick:
 			usage.refresh(turns, client, true)
-			t.drawUsage(&usage)
+			redraw()
 		case message := <-visibleCredits:
 			creditsReply = nil
 			t.hide()
@@ -4892,6 +4895,19 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if !ev.eof && pager != nil && pager.agents != nil {
 				list := pager.agents
+				if list.showingUsage() && !ev.pasted && ev.key == 24 {
+					list.closeUsage()
+				}
+				if list.showingUsage() && !list.showingApproval() {
+					ev.key = ev.pickerKey()
+					if close, refresh := usage.input(ev); close {
+						list.closeUsage()
+					} else if refresh {
+						usage.refresh(turns, client, true)
+					}
+					pager.render(t, 0)
+					continue
+				}
 				if childOperationID != "" && !ev.pasted && (ev.key == 3 || ev.key == 27) {
 					cancel()
 					continue
@@ -5095,7 +5111,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							}
 							pager.render(t, 0)
 							continue
-						case "/help", "/version", "/status", "/stats":
+						case "/help", "/version", "/status", "/stats", "/usage":
 							if childShortcut == "" {
 								rememberInput(list.draft(), prompt)
 							}
@@ -5106,6 +5122,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								list.help = openCommandHelp(t.ModCommand != nil, list.draft().hasUnsentDraft())
 							case name == "/version":
 								list.notice = "gx " + cmp.Or(t.Version, terminalBuild())
+							case name == "/usage":
+								if client == nil {
+									list.notice = "Usage is not available in this host."
+								} else {
+									usage.refresh(turns, client, false)
+									list.usage = &usage
+									list.notice = ""
+								}
 							case name == "/stats":
 								list.notice = t.renderStatsLine()
 							default:
@@ -5298,6 +5322,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if t.raw && ev.key == 24 && !ev.pasted && (shortcutModel || picker != nil) && len(t.Agent.Session.OpenChildNames()) > 0 {
 				dismissForAgents()
+			}
+			if usage.open && ev.key == 24 && !ev.pasted && len(t.Agent.Session.OpenChildNames()) > 0 {
+				usage.close()
+				statusOffset = -1
+				t.hide()
 			}
 			agentShortcut := ev.key == 24 || ev.key == down && len(input.text) == 0 && input.index == len(input.history) && len(t.images) == 0
 			if t.raw && t.instance != nil && agentShortcut && !ev.pasted && picker == nil && workspacePicker == nil && statusOffset < 0 && waiting == nil && input.files == nil && !usage.open {

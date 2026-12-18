@@ -93,3 +93,47 @@ func TestGatewayUsageReportsAndFinishedDayCache(t *testing.T) {
 		t.Fatal("previous account data visible")
 	}
 }
+
+// fx usage 1056, 2065 and 2125 exercise snapshots that never reached disk.
+func TestDashboardRetainsOnlyEligibleCompletedRanges(t *testing.T) {
+	day1 := time.Date(2026, 10, 11, 23, 59, 0, 0, time.UTC)
+	day2 := day1.Add(time.Hour)
+	report := func(now time.Time, today, week float64) UsageReport {
+		d := &usageDays{Day: now.Format(time.DateOnly), At: now.UnixMilli(), Ranges: map[string][]ModelUsage{
+			"today": {{Model: "live", Totals: UsageTotals{Spend: today}}},
+		}}
+		if week > 0 {
+			d.Ranges["7d"] = []ModelUsage{{Model: "completed", Totals: UsageTotals{Spend: week}}}
+		}
+		return UsageReport{Period: "7d", Status: "fetching", days: d, account: [32]byte{1}}
+	}
+	first := report(day1, 0.5, 10)
+	partial := report(day2, 0.5, 0)
+	waiting := partial.DashboardSnapshot(first, day2)
+	if waiting.HasPeriod("7d") || !waiting.HasRows("7d") || waiting.ForPeriod("7d").Totals.Spend != 10 || waiting.ForPeriod("today").Totals.Spend != 0.5 {
+		t.Fatal("mixed live spend into yesterday's range", waiting)
+	}
+	second := report(day2, 0.5, 22.5)
+	ready := second.DashboardSnapshot(waiting, day2)
+	if !ready.HasPeriod("7d") || ready.Totals.Spend != 23 {
+		t.Fatal(ready)
+	}
+	rolledBack := second.DashboardSnapshot(waiting, day1)
+	if rolledBack.Totals.Spend != 10 || rolledBack.HasRows("today") {
+		t.Fatal("future results survived rollback", rolledBack)
+	}
+	if second.DashboardSnapshot(ready, day1).HasRows("7d") {
+		t.Fatal("future cache visible")
+	}
+	midnight := second.DashboardSnapshot(waiting, day2.AddDate(0, 0, 1))
+	if midnight.Totals.Spend != 22.5 || midnight.HasRows("today") || midnight.HasPeriod("7d") {
+		t.Fatal(midnight)
+	}
+	partial.account[0]++
+	if partial.DashboardSnapshot(first, day2).HasRows("7d") {
+		t.Fatal("another account's range visible")
+	}
+	if first.ForPeriod("7d").Totals.Spend != 10.5 || waiting.ForPeriod("7d").Totals.Spend != 10 {
+		t.Fatal("earlier snapshots mutated")
+	}
+}

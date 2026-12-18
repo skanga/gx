@@ -26,6 +26,7 @@ type agentListRow struct {
 
 type agentList struct {
 	help             *commandHelp
+	usage            *usagePanel
 	history          *composer
 	drafts           map[string]*composer
 	approval         *question
@@ -74,6 +75,7 @@ func (l *agentList) refresh(t *Terminal) {
 	l.addChildren(children, "")
 	if l.index(l.selected) < 0 {
 		l.help = nil
+		l.closeUsage()
 		l.selected = root.ID
 	}
 	if l.armedID != l.selected {
@@ -391,11 +393,7 @@ func (l *agentList) childShortcut(action string) string {
 			c.set(action)
 		}
 	case profile.ShortcutRun, profile.ShortcutCatalog:
-		if action == "/usage" {
-			l.notice = "/usage works on main's screen. Press Ctrl+X and pick main to go back."
-		} else {
-			return action
-		}
+		return action
 	default:
 		l.notice = "This command is unavailable from shortcuts."
 	}
@@ -467,6 +465,17 @@ func (l *agentList) permissionCommand(prompt string, change func(string, bool, b
 	}
 	change(mode, save, reset)
 	return true
+}
+
+func (l *agentList) closeUsage() {
+	if l.usage != nil {
+		l.usage.close()
+		l.usage = nil
+	}
+}
+
+func (l *agentList) showingUsage() bool {
+	return l.usage != nil && l.usage.open && !l.browsing
 }
 
 func (l *agentList) showingApproval() bool {

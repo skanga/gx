@@ -651,6 +651,15 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 			}
 			return
 		}
+		if list.showingUsage() {
+			lines := list.usage.lines(max(2, w), h)
+			frame := "\x1b[?25l\x1b[H\x1b[2J" + strings.Join(lines[:min(h, len(lines))], "\r\n")
+			if frame != p.lastFrame {
+				_ = t.writeControl(frame)
+				p.lastFrame = frame
+			}
+			return
+		}
 		if menu := list.help; menu != nil && !list.browsing {
 			lines, count, col := menu.rows(w, h)
 			if p.color {

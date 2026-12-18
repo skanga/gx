@@ -39,6 +39,7 @@ type ModelUsage struct {
 
 type UsageReport struct {
 	days    *usageDays
+	account [32]byte
 	Label   string       `json:"-"`
 	Kind    string       `json:"kind"`
 	Schema  int          `json:"schema_version"`
@@ -255,7 +256,7 @@ func (r *UsageReport) problem(status, reason string) UsageReport {
 }
 
 type usageDays struct {
-	stale       map[string]bool
+	stale       map[string]string // UTC source day of each retained range
 	Performance map[string]map[string]UsagePerformance
 	Day         string
 	At          int64
@@ -270,7 +271,7 @@ func (d usageDays) visiblePeriods(period string) []string {
 	if _, ok := d.Ranges[period]; !ok {
 		return nil
 	}
-	if d.stale[period] {
+	if d.stale[period] != "" {
 		return []string{period}
 	}
 	return []string{"today", period}
@@ -334,14 +335,69 @@ func (r UsageReport) HasPeriod(period string) bool {
 		return r.Codex != nil || r.Grok != nil
 	}
 	_, ok := r.days.Ranges[period]
-	return ok && !r.days.stale[period]
+	return ok && r.days.stale[period] == ""
+}
+
+// HasRows reports whether the dashboard has a snapshot, including a
+// completed range retained while its replacement is still in flight.
+func (r UsageReport) HasRows(period string) bool {
+	if r.days == nil {
+		return r.HasPeriod(period)
+	}
+	_, ok := r.days.Ranges[period]
+	return ok
+}
+
+// DashboardSnapshot merges only completed-day ranges from the same account.
+// Today's live counters must never be added to a range from another UTC day.
+func (r UsageReport) DashboardSnapshot(previous UsageReport, now time.Time) UsageReport {
+	if r.days == nil {
+		return r
+	}
+	day := now.UTC().Format(time.DateOnly)
+	d := usageDays{Day: day, Ranges: map[string][]ModelUsage{}, Performance: map[string]map[string]UsagePerformance{}, stale: map[string]string{}}
+	sources := []*usageDays{r.days}
+	if previous.days != nil && previous.account == r.account {
+		sources = append(sources, previous.days)
+	}
+	for _, src := range sources {
+		if src.Day == day {
+			if rows, ok := src.Ranges["today"]; ok && src.At > d.At {
+				d.Ranges["today"], d.Performance["today"], d.At = rows, src.Performance["today"], src.At
+			}
+			if d.Budget == nil {
+				d.Budget = src.Budget
+			}
+		}
+		for _, period := range []string{"7d", "month"} {
+			rows, ok := src.Ranges[period]
+			from := src.stale[period]
+			if from == "" {
+				from = src.Day
+			}
+			if !ok || from > day {
+				continue
+			}
+			if _, exists := d.Ranges[period]; exists && (d.stale[period] == "" || d.stale[period] >= from) {
+				continue
+			}
+			d.Ranges[period], d.Performance[period] = rows, src.Performance[period]
+			if from < day {
+				d.stale[period] = from
+			} else {
+				delete(d.stale, period)
+			}
+		}
+	}
+	r.days = &d
+	return d.report(r)
 }
 
 // ForPeriod selects a view of the same account snapshot without another request.
 func (r UsageReport) ForPeriod(period string) UsageReport {
 	r.Period = period
 	if r.days != nil {
-		if r.Status == "fetching" && !r.HasPeriod(period) {
+		if r.Status == "fetching" && !r.HasRows(period) {
 			r.Models, r.Totals, r.Fetched = []ModelUsage{}, UsageTotals{}, nil
 			return r
 		}
@@ -389,6 +445,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 		identity = auth.loginID
 	}
 	id := sha256.Sum256([]byte(origin + "\x00" + auth.Source + "\x00" + identity + "\x00" + auth.Team))
+	r.account = id
 	path = filepath.Join(filepath.Dir(path), "usage-cache", fmt.Sprintf("%x.json", id))
 	lock, err := filelock.ForPath(ctx, path)
 	if err != nil {
@@ -402,7 +459,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 		}
 	}
 	if cache.Day != "" && cache.Day < today && cache.Ranges != nil {
-		cache.stale = map[string]bool{"month": true, "7d": true}
+		cache.stale = map[string]string{"month": cache.Day, "7d": cache.Day}
 		delete(cache.Ranges, "today")
 		delete(cache.Performance, "today")
 		cache.At = 0
@@ -428,7 +485,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 		end := yesterday
 		if name == "today" {
 			end = now
-		} else if _, ok := cache.Ranges[name]; ok && !cache.stale[name] {
+		} else if _, ok := cache.Ranges[name]; ok && cache.stale[name] == "" {
 			continue
 		}
 		rows := []ModelUsage{}
