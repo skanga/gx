@@ -415,3 +415,82 @@ func TestGatewayMalformedStreamRequiresReconciliation(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayDropAfterMalformedCallFeedback(t *testing.T) {
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%v", restart), func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			a, storage := newTestAgent(t, "full-access")
+			path := filepath.Join(storage, "retry.log")
+			t.Setenv("GX_TRACE_LOG", path)
+			t.Setenv("GX_TRACE_SCOPES", "gateway")
+			off := false
+			a.SessionTitles = &off
+			a.CacheWarming = &off
+			attempt := 0
+			a.Provider = &provider.Client{Protocol: "gateway", Model: "fixture", HTTP: &http.Client{Transport: searchGatewayTransport(func(r *http.Request) (*http.Response, error) {
+				var body struct {
+					ToolChoice struct{ Type string }
+					Prompt     json.RawMessage
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					return nil, err
+				}
+				if restart && attempt == 1 && ctx.Err() == nil {
+					cancel(ErrSessionClosing)
+					return nil, ctx.Err()
+				}
+				attempt++
+				var frames []string
+				switch attempt {
+				case 1:
+					frames = []string{`{"type":"tool-call","toolName":"write_file","toolCallId":"discard","input":{"path":"discard","content":"never"}}`, `{"type":"finish","finishReason":{"unified":"error","raw":"MALFORMED_FUNCTION_CALL"}}`}
+				case 2:
+					frames = []string{"[DONE]"}
+				default:
+					frames = []string{`{"type":"text-delta","delta":"Done."}`, `{"type":"finish","finishReason":{"unified":"stop"}}`}
+				}
+				if attempt > 1 {
+					prompt := string(body.Prompt)
+					if body.ToolChoice.Type == "none" || strings.Count(prompt, "MALFORMED_FUNCTION_CALL") != 1 || strings.Contains(prompt, model.RegenerateLocalTool.Prompt()) != (attempt == 3) {
+						t.Errorf("wrong recovery on attempt %d: %s", attempt, prompt[max(0, len(prompt)-450):])
+					}
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"))}, nil
+			})}}
+			err := a.Run(ctx, "Write a fixture.")
+			if restart {
+				if ctx.Err() == nil || err == nil || !a.Session.HasPendingTurn() {
+					t.Fatal("request was not suspended", err)
+				}
+				id := a.Session.ID()
+				if err := a.Session.Close(); err != nil {
+					t.Fatal(err)
+				}
+				a.Session, err = session.OpenID(storage, a.Workspace.Root, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				saved := a.Session.RequestRetry()
+				if !saved.FeedbackPending || saved.ToolRecovery != model.RegenerateLocalTool {
+					t.Fatal(saved)
+				}
+				err = a.ResumeRequest(context.Background())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(a.Workspace.Root, "discard")); !os.IsNotExist(err) {
+				t.Fatal("discarded tool ran", err)
+			}
+			trace, err := os.ReadFile(path)
+			if err != nil || attempt != 3 || !strings.Contains(string(trace), "recovery=regenerate_tool") {
+				t.Fatal(attempt, err, string(trace))
+			}
+		})
+	}
+}

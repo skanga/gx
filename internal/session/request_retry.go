@@ -11,11 +11,13 @@ import (
 // RequestRetry belongs to the pending model request. A relaunch resends
 // immediately while preserving the attempt number and backoff progression.
 type RequestRetry struct {
-	MalformedCalls      int                `json:",omitempty"`
-	ToolRecovery        model.ToolRecovery `json:",omitempty"`
-	RegenerateLocalCall bool               `json:",omitempty"`
-	UnreadableReplies   int                `json:",omitempty"`
-	UnexpectedErrors    int                `json:",omitempty"`
+	MalformedCalls int                `json:",omitempty"`
+	ToolRecovery   model.ToolRecovery `json:",omitempty"`
+	// Malformed feedback replaces the recovery prompt for one send only.
+	FeedbackPending     bool `json:",omitempty"`
+	RegenerateLocalCall bool `json:",omitempty"`
+	UnreadableReplies   int  `json:",omitempty"`
+	UnexpectedErrors    int  `json:",omitempty"`
 	ServerStreak        int
 	FilterResends       int
 	AwaitFilterChoice   bool

@@ -467,7 +467,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 		if r.SubscriptionAccount != "" {
 			attemptCtx = provider.WithSubscriptionAccount(attemptCtx, r.SubscriptionAccount)
 		}
-		if r.ToolRecovery != "" {
+		if r.ToolRecovery != "" && !r.FeedbackPending {
 			attemptCtx = model.WithToolRecovery(attemptCtx, r.ToolRecovery)
 		}
 		reply, err := send(attemptCtx, requestAttempt{number: r.Attempt, automatic: automatic, suffix: suffix})
@@ -476,6 +476,12 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 		}
 		var route *provider.GatewayStreamFailure
 		errors.As(err, &route)
+		// An interrupted resend with no new tool observations leaves the
+		// previous attempt's evidence in force, including after a restart.
+		r.FeedbackPending = false
+		if route != nil && route.ToolRecovery == "" {
+			route.ToolRecovery = r.ToolRecovery
+		}
 		var failure *model.RetryFailure
 		retryable := errors.As(err, &failure)
 		if route != nil && route.Confirmed != nil {
@@ -501,7 +507,10 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 			if err != nil {
 				return model.Message{}, err
 			}
-			r.ToolRecovery = ""
+			if route != nil {
+				r.ToolRecovery = route.ToolRecovery
+			}
+			r.FeedbackPending = true
 			if err := a.Session.SaveRecoveryMessage(r, model.Message{Role: model.HookContextRole, Content: note}); err != nil {
 				return model.Message{}, err
 			}
