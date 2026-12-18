@@ -13739,9 +13739,12 @@ def check_command_summary():
             if not resume:
                 t.send(b"Run the prepared command summary fixture.")
                 t.expect("● Running pwd, printf · 3 calls".encode())
-                t.expect(b"TOOL_SUMMARY_FINAL")
+                response = t.expect(b"gx> ")
+                # A progress tick may paint and erase the line below the cursor
+                # between streamed text chunks. Keep all response bytes intact.
+                redraw = rb"\x1bD\x1b7\r\x1b\[2K[^\r\n\x1b]*\x1b8\x1b\[A\x1b7\x1b\[B\r\x1b\[2K\x1b8"
+                assert b"TOOL_SUMMARY_FINAL" in re.sub(redraw, b"", response), response[-1600:]
                 assert "Running pwd, printf · 3 calls ✓".encode() not in t.output
-                t.expect(b"gx> ")
             assert row in t.output and str(repo).encode() not in t.output, t.output[-1700:]
             fcntl.ioctl(t.fd,termios.TIOCSWINSZ,struct.pack("HHHH",60,100,0,0))
             t.expect(row)

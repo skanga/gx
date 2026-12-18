@@ -612,13 +612,22 @@ func run() error {
 		}
 		var problem mcp.UsageError
 		if errors.As(err, &problem) {
+			if problem.Message == mcp.Usage {
+				msg := "'" + mcp.CommandDiagnostic(subcommand) + "' isn't a gx mcp command"
+				if near := nearestName(subcommand, strings.Fields(completionCommands["mcp"]), 2); near != "" {
+					msg += "; did you mean " + near + "?"
+				} else {
+					msg += "."
+				}
+				return &usageError{msg}
+			}
 			if subcommand == "list" || subcommand == "show" {
 				options := command[2:]
 				if end := slices.Index(options, "--"); end >= 0 {
 					options = options[:end]
 				}
 				if slices.Contains(options, "--json") {
-					if e := json.NewEncoder(os.Stdout).Encode(map[string]string{"kind": "mcp_" + subcommand, "error": problem.Error(), "code": "InvalidLocalSurfaceArgs"}); e != nil {
+					if e := json.NewEncoder(os.Stdout).Encode(map[string]string{"kind": "mcp_" + subcommand, "error": strings.TrimPrefix(problem.Error(), "gx mcp "+subcommand+": "), "code": "InvalidLocalSurfaceArgs"}); e != nil {
 						return e
 					}
 					return errors.Join(errReported, &usageError{problem.Error()})

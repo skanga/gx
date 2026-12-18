@@ -583,6 +583,15 @@ func List(out io.Writer, servers []Server, asJSON bool) error {
 
 const Usage = "gx mcp list [--json] | show NAME [--json] | login [--no-browser] NAME | logout NAME | approve NAME | approve --all | reject NAME | add ... | remove [--global | --project] NAME | call list SERVER | call search QUERY... | call help TOOL | call TOOL [JSON|-]"
 
+// Keep attached option values out of diagnostics. Positional arguments
+// such as URLs can also contain equals signs and must stay intact.
+func splitOption(arg string) (string, string, bool) {
+	if strings.HasPrefix(arg, "--") {
+		return strings.Cut(arg, "=")
+	}
+	return arg, "", false
+}
+
 type UsageError struct{ Message string }
 
 func (e UsageError) Error() string { return e.Message }
@@ -640,7 +649,7 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 	if end := slices.Index(options, "--"); end >= 0 {
 		options = options[:end]
 	}
-	if len(args) == 0 || slices.Contains(options, "--help") || slices.Contains(options, "-h") {
+	if len(args) == 0 || args[0] == "help" || slices.Contains(options, "--help") || slices.Contains(options, "-h") {
 		usage := Usage
 		if len(args) > 0 {
 			switch args[0] {
@@ -662,36 +671,55 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 	op := args[0]
 	args = args[1:]
 	switch op {
-	case "list", "show", "login", "logout":
+	case "auth":
+		return UsageError{"gx mcp auth is now gx mcp login NAME."}
+	case "trust":
+		return UsageError{"gx mcp trust is now gx mcp approve NAME and gx mcp reject NAME."}
+	case "path":
+		return UsageError{"gx mcp path is gone: gx mcp list shows each server's file."}
+	case "reload":
+		return UsageError{"gx mcp reload is gone: gx loads MCP config changes at your next prompt or /mcp command."}
+	case "resource", "prompt":
+		return UsageError{"gx mcp " + op + " is gone: gx doesn't support MCP resources and prompts yet."}
+	case "list", "show", "login", "logout", "approve", "reject":
 		var names []string
-		for _, arg := range args {
+		all := false
+		for _, raw := range args {
+			arg, _, attached := splitOption(raw)
 			switch {
+			case raw == "--":
+				return UsageError{"gx mcp " + op + " takes no command after --."}
 			case arg == "--no-browser" && op == "login":
 				browser = false
+			case arg == "--all" && op == "approve":
+				all = true
 			case arg == "--json" && (op == "list" || op == "show"):
-			case arg == "--":
-				return UsageError{"gx mcp " + op + " takes no command after --."}
-			case arg != "-" && strings.HasPrefix(arg, "-"):
-				if op == "logout" || op == "login" {
-					return UsageError{"gx mcp " + op + ": unknown flag " + safeText(arg)}
-				}
-				return UsageError{"unknown flag " + arg}
+			case raw == "--connect" && op == "list":
+				return UsageError{"gx mcp list --connect is now gx mcp show NAME."}
+			case raw != "-" && strings.HasPrefix(raw, "-"):
+				return UsageError{"gx mcp " + op + ": unknown flag " + safeText(arg)}
 			default:
-				names = append(names, arg)
+				names = append(names, raw)
+				continue
+			}
+			if attached {
+				return UsageError{"gx mcp " + op + ": " + arg + " doesn't take a value"}
 			}
 		}
-		if op == "list" && len(names) > 0 {
-			return UsageError{"gx mcp list takes no server name."}
-		}
-		if op == "show" || op == "logout" || op == "login" {
-			if len(names) != 1 {
-				return UsageError{"gx mcp " + op + " needs one server NAME."}
+		switch {
+		case op == "list":
+			if len(names) > 0 {
+				return UsageError{"gx mcp list takes no server name."}
 			}
+		case all:
+			if len(names) > 0 {
+				return UsageError{"gx mcp approve takes a NAME or --all, not both."}
+			}
+			showName = "--all"
+		case len(names) != 1:
+			return UsageError{"gx mcp " + op + " needs one server NAME."}
+		default:
 			showName = names[0]
-		}
-	case "approve", "reject":
-		if len(args) != 1 || !(validName.MatchString(args[0]) && !strings.HasPrefix(args[0], "--") || op == "approve" && args[0] == "--all") {
-			return UsageError{Usage}
 		}
 		if op == "approve" && os.Getenv("AI_AGENT") == "gx" {
 			return errAgentApproval
@@ -754,11 +782,11 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		if s.Source != "project" {
 			continue
 		}
-		if args[0] == "--all" {
+		if showName == "--all" {
 			if s.Status == "rejected" {
 				continue
 			}
-		} else if s.Name != args[0] {
+		} else if s.Name != showName {
 			continue
 		}
 		names = append(names, s.Name)
@@ -773,10 +801,10 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		lines = append(lines, line)
 	}
 	if len(names) == 0 {
-		if args[0] == "--all" {
-			return nil
+		if showName == "--all" {
+			return errors.New("No project servers are waiting for approval.")
 		}
-		return fmt.Errorf("No project server named %s in .mcp.json.", args[0])
+		return fmt.Errorf("No project server named %s in .mcp.json.", safeText(showName))
 	}
 	if err := profile.DecideMCP(storage, cwd, names, op == "approve"); err != nil {
 		return err

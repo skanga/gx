@@ -53,3 +53,27 @@ func TestMCPCallCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPCommandDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		args, message string
+		code          int
+	}{
+		{"lsit", "did you mean list?", 2},
+		{"auth x", "gx mcp auth is now gx mcp login NAME.", 2},
+		{"show --token=secret --json", `"error":"unknown flag --token"`, 2},
+		{"list --connect", "gx mcp list --connect is now gx mcp show NAME.", 2},
+		{"approve --all x", "gx mcp approve takes a NAME or --all, not both.", 2},
+		{"approve --all", "No project servers are waiting for approval.", 1},
+		{"reject --all", "gx mcp reject: unknown flag --all", 2},
+		{"logout --json x", "gx mcp logout: unknown flag --json", 2},
+	} {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "mcp"}, strings.Fields(tc.args)...)...)
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir(), "HOME="+t.TempDir(), "AI_AGENT=")
+		output, _ := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.code || !bytes.Contains(output, []byte(tc.message)) || bytes.Contains(output, []byte("secret")) {
+			t.Errorf("%s: %v %s", tc.args, cmd.ProcessState, output)
+		}
+	}
+}

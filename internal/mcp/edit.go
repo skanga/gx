@@ -38,37 +38,46 @@ type editRequest struct {
 
 func parseEdit(op string, args []string) (editRequest, error) {
 	var r editRequest
-	usage := addUsage
-	if op == "remove" {
-		usage = removeUsage
-	}
 	var noLogin bool
 	var words, command []string
+	if end := slices.Index(args, "--"); end >= 0 {
+		if op != "add" {
+			return r, UsageError{"gx mcp remove takes no command after --."}
+		}
+		command, args = args[end+1:], args[:end]
+	}
 	headers, env := map[string]string{}, map[string]string{}
 	for i := 0; i < len(args); i++ {
-		arg := args[i]
+		arg, attached, hasValue := splitOption(args[i])
 		switch {
-		case arg == "--global" || arg == "--project":
+		case arg == "--profile":
+			return r, UsageError{"gx mcp " + op + ": --profile was removed; use --global"}
+		case arg == "--global" || arg == "--project" || op == "add" && arg == "--no-login":
+			if hasValue {
+				return r, UsageError{"gx mcp " + op + ": " + arg + " doesn't take a value"}
+			}
+			if arg == "--no-login" {
+				noLogin = true
+				continue
+			}
 			if r.scope != "" && r.scope != arg {
-				return r, UsageError{usage}
+				return r, UsageError{"Use --project or --global, not both."}
 			}
 			r.scope = arg
-		case op == "add" && arg == "--":
-			command = args[i+1:]
-			if len(command) == 0 || command[0] == "" {
-				return r, UsageError{usage}
-			}
-			i = len(args)
-		case op == "add" && arg == "--no-login":
-			noLogin = true
 		case op == "add" && (arg == "--header" || arg == "--env"):
-			i++
-			if i >= len(args) {
-				return r, UsageError{usage}
+			if !hasValue {
+				i++
+				if i >= len(args) {
+					return r, UsageError{"gx mcp add: " + arg + " needs a value"}
+				}
+				attached = args[i]
 			}
-			key, value, ok := strings.Cut(args[i], "=")
+			if arg == "--env" && len(headers) > 0 || arg == "--header" && len(env) > 0 {
+				return r, UsageError{"--env is for stdio servers and --header for HTTP ones."}
+			}
+			key, value, ok := strings.Cut(attached, "=")
 			if !ok || key == "" {
-				return r, UsageError{arg + " requires KEY=VALUE"}
+				return r, UsageError{arg + " needs KEY=VALUE."}
 			}
 			if strings.Contains(variable.ReplaceAllString(value, ""), "${") {
 				return r, errors.New("invalid environment variable reference")
@@ -86,26 +95,35 @@ func parseEdit(op string, args []string) (editRequest, error) {
 				return r, errors.New("invalid HTTP header")
 			}
 			headers[key] = value
-		case strings.HasPrefix(arg, "-"):
-			return r, UsageError{"unknown option " + arg + "\n" + usage}
+		case arg != "-" && strings.HasPrefix(arg, "-"):
+			return r, UsageError{"gx mcp " + op + ": unknown flag " + safeText(arg)}
 		default:
 			words = append(words, arg)
 		}
 	}
-	if len(words) == 0 || !validName.MatchString(words[0]) {
-		return r, UsageError{usage}
+	if op == "remove" && len(words) != 1 {
+		return r, UsageError{"gx mcp remove needs one server NAME."}
+	}
+	if len(words) == 0 {
+		return r, UsageError{"gx mcp add needs a NAME."}
 	}
 	r.name = words[0]
+	if !validName.MatchString(r.name) {
+		return r, UsageError{"'" + safeText(r.name) + "' can't be a server name: use letters, digits, '-' and '_'."}
+	}
 	if op == "remove" {
-		if len(words) != 1 {
-			return r, UsageError{usage}
-		}
 		return r, nil
 	}
 	cfg := map[string]any{}
 	if command != nil {
-		if len(words) != 1 || len(headers) > 0 {
-			return r, UsageError{usage}
+		if len(words) != 1 {
+			return r, UsageError{"gx mcp add takes a URL or a command after --, not both."}
+		}
+		if len(command) == 0 || command[0] == "" {
+			return r, UsageError{"gx mcp add needs a command after --."}
+		}
+		if len(headers) > 0 {
+			return r, UsageError{"--header is for HTTP servers; use --env for a command."}
 		}
 		for _, arg := range command {
 			if strings.Contains(variable.ReplaceAllString(arg, ""), "${") {
@@ -123,12 +141,15 @@ func parseEdit(op string, args []string) (editRequest, error) {
 		if len(words) == 1 && r.name == "slack" {
 			words = append(words, "https://mcp.slack.com/mcp")
 		}
-		if len(words) != 2 || len(env) > 0 {
-			return r, UsageError{usage}
+		if len(words) != 2 {
+			return r, UsageError{"gx mcp add needs a URL, or -- and a command."}
 		}
 		endpoint := words[1]
 		if !strings.HasPrefix(endpoint, "https://") && !strings.HasPrefix(endpoint, "http://") {
-			return r, UsageError{"expected an HTTP URL or a stdio command after --"}
+			return r, UsageError{"'" + safeText(endpoint) + "' isn't a URL. A stdio server's command goes after --."}
+		}
+		if len(env) > 0 {
+			return r, UsageError{"--env is for stdio servers; use --header for HTTP."}
 		}
 		if strings.Contains(variable.ReplaceAllString(endpoint, ""), "${") {
 			return r, errors.New("invalid environment variable reference")
