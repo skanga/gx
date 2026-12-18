@@ -115,7 +115,9 @@ func (a *Agent) submitPrompt(ctx context.Context, prompt string) (string, string
 		return prompt, "", nil
 	}
 	outcome, err := a.dispatchHook(ctx, "UserPromptSubmit", "", false, map[string]any{"prompt": prompt})
-	if ctx.Err() != nil {
+	// A completed submit hook still admits the prompt on an explicit editor cancel.
+	// Persist it so a first turn cancelled before inference remains resumable.
+	if ctx.Err() != nil && (err != nil || !errors.Is(context.Cause(ctx), ErrEditorPromptCancelled)) {
 		return "", "", ctx.Err()
 	}
 	if err != nil {
