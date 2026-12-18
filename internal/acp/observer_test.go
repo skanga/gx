@@ -253,3 +253,34 @@ func TestObserverModelCapture(t *testing.T) {
 		}
 	}
 }
+
+func TestDelegatedHookIdentityLimits(t *testing.T) {
+	ss, err := session.Open(t.TempDir(), t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	v := &active{a: &agent.Agent{Session: ss}}
+	v.hooks.Store(&observerHooks{capture: true})
+	var wire bytes.Buffer
+	s := server{out: json.NewEncoder(&wire)}
+	begin := s.childObserver(v)
+	child, work := strings.Repeat("s", 255), strings.Repeat("é", 64)
+	if begin(ss.ID(), child+"s", work, "private", false) != nil || begin(ss.ID(), child, work+"a", "private", false) != nil || wire.Len() != 0 {
+		t.Fatal("oversized identity enabled child hooks")
+	}
+	obs := begin(ss.ID(), child, work, "accepted", false)
+	if obs == nil {
+		t.Fatal("boundary identity disabled hooks")
+	}
+	obs.End("completed")
+	var frame struct {
+		Params struct{ SessionID, TurnID, WorkID string }
+	}
+	if err := json.NewDecoder(&wire).Decode(&frame); err != nil {
+		t.Fatal(err)
+	}
+	if frame.Params.SessionID != child || frame.Params.TurnID != work || frame.Params.WorkID != work {
+		t.Fatal(frame)
+	}
+}

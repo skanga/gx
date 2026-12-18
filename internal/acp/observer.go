@@ -72,7 +72,8 @@ func (s *server) childObserver(v *active) func(string, string, string, string, b
 }
 
 func (s *server) startObservedTurn(hooks *observerHooks, rootID, sessionID string, parentID, workID *string, turnID, prompt string, resumed bool) *observedTurn {
-	if hooks == nil {
+	// Match the fx hook bridge capacities. Never truncate an ID and risk attributing events to another turn.
+	if hooks == nil || len(sessionID) > 255 || len(turnID) > 128 {
 		return nil
 	}
 	var nonce [16]byte
