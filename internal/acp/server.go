@@ -1248,6 +1248,28 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}()
 	return nil, nil
 }
+
+// Decode exact ACP field names. Struct decoding accepts case variants and
+// merges duplicate fields, which can turn an ambiguous reply into approval.
+func permissionAnswer(raw json.RawMessage, sessionOffered bool) string {
+	var result object
+	if !jsonwire.Valid(raw) || !jsonwire.ValidWithinDepth(string(raw), 256) || json.Unmarshal(raw, &result) != nil {
+		return "no"
+	}
+	outcome, _ := result["outcome"].(object)
+	if outcome["outcome"] == "selected" {
+		switch outcome["optionId"] {
+		case "allow_once":
+			return "yes"
+		case "allow_always":
+			if sessionOffered {
+				return "session"
+			}
+		}
+	}
+	return "no"
+}
+
 func promptUsage(usage model.Usage) map[string]int64 {
 	out := map[string]int64{}
 	for name, value := range map[string]*int64{"inputTokens": usage.Input, "outputTokens": usage.Output, "cacheReadTokens": usage.CacheRead, "cacheWriteTokens": usage.CacheWrite, "reasoningTokens": usage.Reasoning} {
@@ -1428,20 +1450,7 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 			if reply.Error != nil {
 				return "no", nil
 			}
-			var r struct {
-				Outcome struct{ Outcome, OptionID string }
-			}
-			if json.Unmarshal(reply.Result, &r) == nil && r.Outcome.Outcome == "selected" {
-				switch r.Outcome.OptionID {
-				case "allow_once":
-					return "yes", nil
-				case "allow_always":
-					if p.SessionScope != "" {
-						return "session", nil
-					}
-				}
-			}
-			return "no", nil
+			return permissionAnswer(reply.Result, p.SessionScope != ""), nil
 		}
 	}
 	if recovery {

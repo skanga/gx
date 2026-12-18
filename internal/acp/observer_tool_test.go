@@ -24,6 +24,10 @@ func TestEditorObservesToolApproval(t *testing.T) {
 		{"allow_once", "accepted", "once", false},
 		{"allow_always", "accepted", "always", true},
 		{"reject_once", "denied", "deny", true},
+		{"cancelled_reply", "denied", "deny", false},
+		{"wrong_case", "denied", "deny", false},
+		{"duplicate", "denied", "deny", false},
+		{"allow_forever", "denied", "deny", false},
 		{"cancel", "cancelled", "", false},
 	} {
 		t.Run(tc.option, func(t *testing.T) {
@@ -59,9 +63,16 @@ func TestEditorObservesToolApproval(t *testing.T) {
 					if m["id"] != externalID {
 						t.Fatal("request does not match wait", m)
 					}
-					if tc.option == "cancel" {
+					switch tc.option {
+					case "cancel":
 						write(object{"method": "session/cancel", "params": object{"sessionId": id}})
-					} else {
+					case "cancelled_reply":
+						write(object{"id": m["id"], "result": object{"outcome": object{"outcome": "cancelled", "optionId": "allow_once"}}})
+					case "wrong_case":
+						write(object{"id": m["id"], "result": object{"outcome": object{"outcome": "selected", "OptionID": "allow_once"}}})
+					case "duplicate":
+						write(object{"id": m["id"], "result": json.RawMessage(`{"outcome":{"outcome":"selected","optionId":"reject_once","optionId":"allow_once"}}`)})
+					default:
 						write(object{"id": m["id"], "result": object{"outcome": object{"outcome": "selected", "optionId": tc.option}}})
 					}
 				case "session/update":
