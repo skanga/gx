@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -182,7 +183,7 @@ func TestServedIdentityFromProtocolSnapshots(t *testing.T) {
 	if err != nil || reply.RequestedModel != "alias" || reply.ServedModel != "llama3" || reply.GenerationID != "finished" {
 		t.Fatal(reply, err)
 	}
-	reply, err = readAnthropicReply(strings.NewReader(anthropicFixture(t, "text")), nil, true, nil, "alias", nil, nil, nil)
+	reply, err = readAnthropicReply(strings.NewReader(anthropicFixture(t, "text")), nil, true, nil, "alias", context.Background(), nil, nil)
 	if err != nil || reply.RequestedModel != "alias" || reply.ServedModel != "qwen2.5:0.5b" || reply.GenerationID != "msg_a4216e0d39afa02d74232fc3" {
 		t.Fatal(reply, err)
 	}

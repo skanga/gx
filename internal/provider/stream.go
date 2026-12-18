@@ -204,7 +204,7 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 }
 
 func readModelStreamContext(ctx context.Context, body io.Reader, protocol, requestedModel string, emit func(string), prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
-	s := stream{protocol: protocol, visionCapture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}, summary: model.ReasoningSummaryFrom(ctx), requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
+	s := stream{protocol: protocol, visionCapture: capture, progress: progressForStream(ctx, body), summary: model.ReasoningSummaryFrom(ctx), requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
 	reader := newEventReader(body, protocol)
 	responses := protocol == "codex" || protocol == "grok" || protocol == "openai-responses"
 	if capture == nil {
@@ -544,7 +544,7 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 			return StreamDecodeError("ResponsesToolCallConflict")
 		}
 		if item.Name != "" {
-			s.progress.started()
+			s.progress.toolStarted()
 		}
 		if len(item.CallID) > maxToolIDBytes {
 			item.CallID = ""

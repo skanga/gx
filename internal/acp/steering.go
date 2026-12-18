@@ -1,15 +1,17 @@
 package acp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"gx/internal/agent"
-	"gx/internal/model"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
+	"gx/internal/agent"
+	"gx/internal/model"
+	"gx/internal/provider"
 	"gx/internal/session"
 )
 
@@ -19,20 +21,39 @@ type steer struct {
 	inputID string
 }
 type editorSteering struct {
-	mu       sync.Mutex
-	saved    *session.Session
-	turnID   string
-	promptID json.RawMessage
-	pending  []steer
-	absorbed []json.RawMessage
-	bytes    int
-	closed   bool
+	mu        sync.Mutex
+	saved     *session.Session
+	turnID    string
+	promptID  json.RawMessage
+	pending   []steer
+	absorbed  []json.RawMessage
+	bytes     int
+	closed    bool
+	interrupt context.CancelCauseFunc
 }
 
 var steeringClosed = &rpcError{-32600, "Steering input closed"}
 
 func undeliveredSteer() *rpcError {
 	return &rpcError{-32600, "Steering prompt was not delivered because the turn ended first; send it as a new prompt"}
+}
+
+// beginReply limits interruption to this model request. A tool announcement
+// disarms it for the rest of the request, even if text resumes afterwards.
+func (q *editorSteering) beginReply(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(parent)
+	q.mu.Lock()
+	q.interrupt = cancel
+	if len(q.pending) > 0 {
+		cancel(session.ErrSteered)
+	}
+	q.mu.Unlock()
+	disarm := func() {
+		q.mu.Lock()
+		q.interrupt = nil
+		q.mu.Unlock()
+	}
+	return provider.WithToolStreamStart(ctx, disarm), func() { disarm(); cancel(nil) }
 }
 
 func (q *editorSteering) enqueue(p packet) *rpcError {
@@ -84,6 +105,9 @@ func (q *editorSteering) add(input steer) *rpcError {
 	}
 	q.pending = next
 	q.bytes += len(text)
+	if q.interrupt != nil {
+		q.interrupt(session.ErrSteered)
+	}
 	return nil
 }
 

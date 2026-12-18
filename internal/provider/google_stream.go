@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -88,9 +89,9 @@ type googleStream struct {
 	calls, thoughtBytes int
 }
 
-func readGoogleReply(r io.Reader, emit func(string), name string, allowTools bool, report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
+func readGoogleReply(r io.Reader, emit func(string), name string, allowTools bool, ctx context.Context, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
 	reader := newEventReader(r, "google")
-	s := googleStream{capture: capture, name: name, allowTools: allowTools, emit: emit, progress: streamProgress{firstOutput: traceOutput(r), report: report}, msg: model.Message{Role: "assistant"}}
+	s := googleStream{capture: capture, name: name, allowTools: allowTools, emit: emit, progress: progressForStream(ctx, r), msg: model.Message{Role: "assistant"}}
 	for count := 0; count < 100000; count++ {
 		raw, err := reader.next()
 		if err == io.EOF || raw == "[DONE]" {
@@ -225,7 +226,7 @@ func (s *googleStream) startStep(step googleStep) error {
 			return errInvalid
 		}
 		s.calls++
-		s.progress.started()
+		s.progress.toolStarted()
 	case "model_output":
 		part.Content = nil
 		for _, p := range step.Content {

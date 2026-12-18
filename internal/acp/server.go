@@ -1146,6 +1146,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		var err error
 		var issue *rpcError
 		if s.embeddedClient {
+			v.a.BeginSteerableReply = steering.beginReply
 			v.a.ShouldYield = func() bool {
 				return v.yieldRequested.Load() || a.Meta.FX.YieldAt > 0 && time.Now().UnixMilli() >= a.Meta.FX.YieldAt
 			}
@@ -1264,6 +1265,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			s.update(v.a.Session.ID(), object{"sessionUpdate": "usage_update", "used": contextUsed, "size": window.ContextWindow()})
 		}
 		v.a.PlaceSteering = nil
+		v.a.BeginSteerableReply = nil
 		v.a.ShouldYield = nil
 		absorbed, dropped, dropIssue := steering.finish(reason == "yielded" || errors.Is(context.Cause(turn), agent.ErrSessionClosing))
 		close(done)

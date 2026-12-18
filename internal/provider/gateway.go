@@ -219,7 +219,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	trace := debugtrace.OpenContext(ctx, "")
 	defer trace.Close()
 	report := model.HostedToolEventFrom(ctx)
-	progress := streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}
+	progress := progressForStream(ctx, body)
 	preview := model.ToolPreviewFrom(ctx)
 	provisional := model.ProvisionalToolFrom(ctx)
 	var activePreview string
@@ -463,7 +463,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 		case "tool-input-start":
 			observeTool(toolName, hostedOnWire)
-			progress.started()
+			progress.toolStarted()
 			if event.ID != "" {
 				if input := inputs[event.ID]; input == nil {
 					input = &pending{name: toolName, source: sourceID}
@@ -509,7 +509,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				input.ended = true
 			}
 		case "tool-call":
-			progress.started()
+			progress.toolStarted()
 			var id string
 			if len(event.ToolCallID) != 0 && (string(event.ToolCallID) == "null" || json.Unmarshal(event.ToolCallID, &id) != nil) {
 				return zero, errors.New("MalformedAuthoritativeToolIdentity")

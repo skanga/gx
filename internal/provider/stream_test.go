@@ -370,7 +370,7 @@ func TestCutStartCapacity(t *testing.T) {
 	}
 	check(readStream(strings.NewReader(events(frames...)), true, nil))
 	check(readAnthropic(strings.NewReader(events(anthropic...)), nil, true))
-	check(readGoogleReply(strings.NewReader(events(google...)), nil, GoogleDefaultModel, true, nil, nil, nil))
+	check(readGoogleReply(strings.NewReader(events(google...)), nil, GoogleDefaultModel, true, context.Background(), nil, nil))
 }
 
 func TestResponsesDoneTerminalStatus(t *testing.T) {
@@ -533,13 +533,23 @@ func TestStreamProgressBeforeToolCompletion(t *testing.T) {
 	} {
 		t.Run(tc.protocol, func(t *testing.T) {
 			var gotR, gotA uint64
-			report := func(r, a uint64) { gotR, gotA = r, a }
+			starts := 0
+			report := func(r, a uint64) {
+				if a > 0 && starts != 1 {
+					t.Fatal("tool arguments arrived before the tool announcement")
+				}
+				gotR, gotA = r, a
+			}
+			ctx := WithToolStreamStart(model.WithStreamProgress(context.Background(), report), func() { starts++ })
 			emit := func(text string) { t.Fatalf("metadata reached assistant output: %q", text) }
 			var err error
 			if tc.protocol == "anthropic" {
-				_, err = readAnthropicReply(strings.NewReader(tc.wire), emit, true, nil, "", report, nil, nil)
+				_, err = readAnthropicReply(strings.NewReader(tc.wire), emit, true, nil, "", ctx, nil, nil)
 			} else {
-				_, err = readModelStream(strings.NewReader(tc.wire), tc.protocol, "", emit, report, nil, nil)
+				_, err = readModelStreamContext(ctx, strings.NewReader(tc.wire), tc.protocol, "", emit, nil, nil)
+			}
+			if starts != 1 {
+				t.Fatalf("tool announcements: %d", starts)
 			}
 			if err != nil || gotR != tc.reasoning || gotA != tc.arguments {
 				t.Fatalf("reasoning=%d arguments=%d error=%v", gotR, gotA, err)

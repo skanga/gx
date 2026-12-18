@@ -207,6 +207,7 @@ type Agent struct {
 	CompactionProgress      func(CompactionStage, int)
 	TokenProgress           func(phase string, input, output uint64)
 	RequestStarted          func()
+	BeginSteerableReply     func(context.Context) (context.Context, func())
 	PlaceSteering           func(string) (bool, error)
 	EmbeddedClient          bool
 	SystemPrompt            string
@@ -1451,6 +1452,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			h.advertisedTools = requestTools
 			h.setAcceptDirect(true)
 			defer h.setAcceptDirect(false)
+		}
+		if a.BeginSteerableReply != nil {
+			var finish func()
+			requestCtx, finish = a.BeginSteerableReply(requestCtx)
+			defer finish()
 		}
 		answer, requestErr = a.requestWithRetry(requestCtx, afterOverflow, requestTools, func(requestCtx context.Context, attempt requestAttempt) (model.Message, error) {
 			obsolete := partial.Len()

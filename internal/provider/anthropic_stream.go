@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,12 +58,12 @@ type anthropicReader struct {
 }
 
 func readAnthropic(body io.Reader, emit func(string), allowTools bool) (model.Message, error) {
-	return readAnthropicReply(body, emit, allowTools, nil, "", nil, nil, nil)
+	return readAnthropicReply(body, emit, allowTools, nil, "", context.Background(), nil, nil)
 }
 
-func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string, report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
+func readAnthropicReply(body io.Reader, emit func(string), allowTools bool, format *ResponseFormat, requestedModel string, ctx context.Context, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
 	reader := newEventReader(body, "anthropic")
-	state := anthropicReader{capture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
+	state := anthropicReader{capture: capture, progress: progressForStream(ctx, body), requestedModel: requestedModel, emit: emit, allowTools: allowTools, format: format}
 	for count := 0; count < 100000; count++ {
 		data, err := reader.next()
 		if err == io.EOF {
@@ -202,7 +203,7 @@ func (s *anthropicReader) startBlock(e anthropicEvent) error {
 	case "text":
 		return s.appendText(v.Text)
 	case "tool_use":
-		s.progress.started()
+		s.progress.toolStarted()
 		if s.format != nil {
 			if v.Name != s.format.Name || s.calls != 0 {
 				return errInvalid

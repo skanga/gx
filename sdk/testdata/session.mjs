@@ -288,6 +288,9 @@ async function testConversation() {
     const wait = engine.prompt('Read note.txt again and report.', { turnId: 'transfer-1' });
     assert.throws(() => engine.resume(), /active turn/);
     for await (const e of wait) {
+      if (e.type === 'text_delta' && e.delta === 'Change course.') {
+        await wait.steer('Redirect now.', 'redirect');
+      }
       if (e.type === 'text_delta' && e.delta === 'Waiting.') {
         await wait.steer('Guidance across handoff.', 'saved-steer');
         const pending = ['stored first', 'stored second'].map(text => engine.followUp(text));

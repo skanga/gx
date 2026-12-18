@@ -254,6 +254,7 @@ func (s *stream) chatEvent(data string) (bool, error) {
 		}
 		indexes[part.Index] = true
 		c := s.call(part.Index)
+		s.progress.noteTool()
 		if part.Function.Name != "" {
 			s.progress.started()
 		}

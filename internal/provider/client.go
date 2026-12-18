@@ -934,7 +934,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	var msg model.Message
 	if c.google() {
 		prior := newGatewayCallIDs(ctx, view)
-		msg, err = readGoogleReply(resp.Body, emit, name, len(tools) > 0, model.StreamProgressFrom(ctx), &prior, capture)
+		msg, err = readGoogleReply(resp.Body, emit, name, len(tools) > 0, ctx, &prior, capture)
 	} else if c.Protocol == "gateway" {
 		var hostedSearch string
 		for _, tool := range tools {
@@ -953,7 +953,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		msg.UltrafastUnconfirmed = ultra && !msg.UltrafastServed
 	} else if c.anthropic() {
 		prior := newGatewayCallIDs(ctx, view)
-		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format, name, model.StreamProgressFrom(ctx), &prior, capture)
+		msg, err = readAnthropicReply(resp.Body, emit, len(tools) > 0, format, name, ctx, &prior, capture)
 		if msg.Anthropic != nil {
 			msg.Anthropic.Model = name
 			msg.Anthropic.Connection = c.connectionBinding()

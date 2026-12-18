@@ -360,11 +360,19 @@ func TestNodeEngineTurns(t *testing.T) {
 				}
 				return response(r, call), nil
 			}
-			if run == 0 && requests == 4 {
+			if run == 0 && (requests == 4 || requests == 5) {
+				chunk := "data: " + `{"choices":[{"delta":{"content":"Change course."}}]}` + "\n\n"
+				if requests == 5 {
+					if bytes.Count(body, []byte("Redirect now.")) != 1 || bytes.Count(body, []byte("Change course.")) != 1 {
+						t.Error("missing or duplicated steer or interrupted text")
+					}
+					// A tool announcement protects the rest of this stream until handoff.
+					chunk = "data: " + `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"protected","type":"function","function":{"name":"read_file","arguments":""}}]}}]}` + "\n\ndata: " + `{"choices":[{"delta":{"content":"Waiting."}}]}` + "\n\n"
+				}
 				reader, writer := io.Pipe()
 				go func() {
 					defer writer.Close()
-					io.WriteString(writer, "data: "+`{"choices":[{"delta":{"content":"Waiting."}}]}`+"\n\n")
+					io.WriteString(writer, chunk)
 					<-r.Context().Done()
 				}()
 				return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil
@@ -464,6 +472,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 7 && requests != 8 {
 			t.Fatalf("output pressure scenario made %d requests", requests)
+		}
+		if run == 0 && requests != 5 {
+			t.Fatalf("stream steering made %d requests", requests)
 		}
 		if run == 1 && requests != 5 {
 			t.Fatalf("recovery and four follow-ups made %d requests", requests)
