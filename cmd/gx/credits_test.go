@@ -27,10 +27,14 @@ func (creditsFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		status = 403
 		body = `{"error":{"code":"credit_card_required","message":"Buy credits to use AI Gateway."}}`
 	}
+	if os.Getenv("GX_CREDITS_FIXTURE") == "restricted" {
+		status = 403
+		body = `{"error":{"type":"no_providers_available","message":"Key credits-test rejected. Providers considered: wafer.\u001b[31m"}}`
+	}
 	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 func TestCreditsCLI(t *testing.T) {
-	for _, mode := range []string{"text", "json", "denied"} {
+	for _, mode := range []string{"text", "json", "denied", "restricted"} {
 		args := []string{"-test.run=^TestAskProcess$", "--", "credits"}
 		if mode != "text" {
 			args = append(args, "--json")
@@ -40,7 +44,7 @@ func TestCreditsCLI(t *testing.T) {
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
-		if (err != nil) != (mode == "denied") || stderr.Len() > 0 {
+		if (err != nil) != (mode == "denied" || mode == "restricted") || stderr.Len() > 0 {
 			t.Fatalf("%s: %v %s %s", mode, err, stderr.String(), out)
 		}
 		if mode == "text" {
@@ -55,6 +59,9 @@ func TestCreditsCLI(t *testing.T) {
 			}
 			if json.Unmarshal(out, &v) != nil || v.Kind != "credits" {
 				t.Fatalf("json: %s", out)
+			}
+			if mode == "restricted" && (!strings.Contains(v.Error, "Provider: wafer · no_providers_available: Key [redacted] rejected.") || strings.ContainsAny(v.Error, "\x1b\n") || strings.Contains(v.Error, "credits-test")) {
+				t.Fatalf("restricted: %q", v.Error)
 			}
 			if mode == "denied" && v.Error != "API access denied · HTTP 403 · credit_card_required: Buy credits to use AI Gateway." || mode == "json" && (v.Used != "4.50" || v.TokenPass.Remaining != "79.92906") {
 				t.Fatalf("%s: %s", mode, out)

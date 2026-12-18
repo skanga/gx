@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -806,55 +805,4 @@ func gatewayServedBy(data json.RawMessage) string {
 		}
 	}
 	return name
-}
-
-// Gateway reports both account denials and scoped key restrictions as HTTP 403.
-func gatewayAccessDiagnostic(status int, raw []byte, credential string) (detail string, noPass bool) {
-	var payload struct {
-		Error struct {
-			Code, Type, Message, Provider string
-			Param                         json.RawMessage
-		}
-	}
-	if json.Unmarshal(raw, &payload) != nil {
-		return "", false
-	}
-	e := payload.Error
-	var param struct{ Name, Message string }
-	_ = json.Unmarshal(e.Param, &param)
-	code, msg := cmp.Or(e.Code, e.Type, param.Name), cmp.Or(e.Message, param.Message)
-	title := "API request failed"
-	if status == 401 || status == 403 {
-		title = "API access denied"
-	}
-	detail = fmt.Sprintf("%s · HTTP %d", title, status)
-	if e.Provider != "" {
-		detail += " · Provider: " + e.Provider
-	}
-	if code != "" {
-		detail += " · " + code
-	}
-	if msg != "" && msg != code {
-		if code != "" {
-			detail += ": "
-		} else {
-			detail += " · "
-		}
-		detail += msg
-	}
-	if credential != "" {
-		detail = strings.ReplaceAll(detail, credential, "[redacted]")
-	}
-	detail = safeCallText(model.RedactDiagnostic(detail), 768)
-	lower := strings.ToLower(msg)
-	switch {
-	case strings.Contains(lower, "token pass credits are used up"):
-		detail += " · This API key spends only Token Pass credit. Wait for the next billing period or use a standard AI Gateway key."
-	case strings.Contains(lower, "scoped to vercel token pass"):
-		detail += " · Choose a Token Pass model in /model at standard speed, or use a standard AI Gateway key."
-	case strings.Contains(lower, "requires an active vercel token pass"):
-		detail += " · Check the team's Token Pass subscription at https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Ftoken-pass or use a credential for a team with an active pass."
-		noPass = true
-	}
-	return detail, noPass
 }

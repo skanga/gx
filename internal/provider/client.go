@@ -1370,8 +1370,8 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			}
 			if c.Protocol == "gateway" {
 				credits := namesOutOfCredits(detail) || quota
-				if credits || resp.StatusCode == http.StatusForbidden {
-					message, noPass := gatewayAccessDiagnostic(resp.StatusCode, detail, cred.AccessToken)
+				if credits || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusPaymentRequired {
+					message, noPass := gateway.HTTPDiagnostic(resp.StatusCode, detail, cred.AccessToken)
 					if noPass {
 						c.observeGatewayPass(requestTeam, false)
 					}
@@ -1379,12 +1379,10 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 					if credits {
 						return nil, gatewayCreditFailure{failure}
 					}
-					if reason, restricted := gatewayRejectionReason(detail, cred.AccessToken); restricted {
-						return nil, gatewayRequestRejected{failure, reason}
+					if _, restricted := gatewayRejectionReason(detail, cred.AccessToken); restricted {
+						return nil, gatewayRequestRejected{failure, message}
 					}
-					if message != "" {
-						return nil, failure
-					}
+					return nil, failure
 				}
 			}
 			if tooLarge {
@@ -1474,7 +1472,8 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			if resp.StatusCode == 401 {
 
 				if c.Protocol == "gateway" {
-					return nil, httpFailure{status: 401, detail: "gateway rejected its credential; check AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN"}
+					message, _ := gateway.HTTPDiagnostic(resp.StatusCode, detail, cred.AccessToken)
+					return nil, httpFailure{status: 401, detail: message + " · Check AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN"}
 				}
 				if c.grok() && !c.HostCredentials && modelTurn {
 					return nil, subscriptionSignInExpired("grok", cred, errors.New("Grok rejected the login; run gx login grok"))

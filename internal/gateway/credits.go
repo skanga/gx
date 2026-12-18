@@ -152,29 +152,11 @@ func fetchCredits(ctx context.Context, origin, key, team string) (Credits, error
 			return zero, errors.New("unexpected response from gateway")
 		}
 		if resp.StatusCode != http.StatusOK {
-			return zero, denial(resp.StatusCode, body)
+			detail, _ := HTTPDiagnostic(resp.StatusCode, body, key)
+			return zero, errors.New(detail)
 		}
 		return parseCredits(body)
 	}
-}
-
-func denial(status int, body []byte) error {
-	title := "API request failed"
-	if status == 401 || status == 403 {
-		title = "API access denied"
-	}
-	msg := fmt.Sprintf("%s · HTTP %d", title, status)
-	var detail struct {
-		Error struct{ Code, Message string }
-	}
-	if json.Unmarshal(body, &detail) == nil && detail.Error.Message != "" {
-		msg += " · "
-		if detail.Error.Code != "" {
-			msg += detail.Error.Code + ": "
-		}
-		msg += detail.Error.Message
-	}
-	return errors.New(msg)
 }
 
 func parseCredits(body []byte) (Credits, error) {

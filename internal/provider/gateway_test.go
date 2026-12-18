@@ -181,7 +181,7 @@ func TestGatewayCreditCodes(t *testing.T) {
 
 func TestGatewayForbiddenMasksAndBoundsDetail(t *testing.T) {
 	raw := []byte(`{"error":{"param":{"name":"AccessError","message":"secret-value AI_GATEWAY_API_KEY=example-private-key Authorization: Bearer another-secret\u001b[31m"}}}`)
-	detail, noPass := gatewayAccessDiagnostic(403, raw, "secret-value")
+	detail, noPass := gateway.HTTPDiagnostic(403, raw, "secret-value")
 	if noPass || !strings.Contains(detail, "AccessError") || strings.Contains(detail, "secret-value") || strings.Contains(detail, "example-private-key") || strings.Contains(detail, "another-secret") || strings.ContainsRune(detail, 27) {
 		t.Fatal(detail, noPass)
 	}
@@ -522,5 +522,37 @@ func TestGatewayFallbackSizeMetadata(t *testing.T) {
 	mixed := strings.Replace(fallbackSizeBody, `"modelAttempts":[`, `"modelAttempts":[null,{"providerAttempts":[false,{}]},`, 1)
 	if !gatewayRejectedSize([]byte(mixed)) {
 		t.Fatal("missed later model attempt")
+	}
+}
+
+func TestGatewayDenialRecoveryDiagnostic(t *testing.T) {
+	t.Setenv("GX_HOME", t.TempDir())
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	t.Setenv("AI_GATEWAY_API_KEY", "example.secret")
+	for _, tc := range []struct {
+		status     int
+		body, want string
+	}{
+		{403, `{"error":{"type":"no_providers_available","message":"This API key is scoped to Vercel Token Pass. Providers considered: wafer."}}`, "Choose a Token Pass model"},
+		{401, `{"error":{"code":"api_key_required","message":"Invalid example.secret"}}`, "api_key_required: Invalid [redacted]"},
+		{402, `{"error":{"code":"quota_for_entity_exceeded","message":"Budget exceeded"}}`, "quota_for_entity_exceeded: Budget exceeded"},
+	} {
+		c := Client{Protocol: "gateway", Model: "fixture"}
+		c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			io.WriteString(w, tc.body)
+		}))
+		_, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "test"}}, nil, nil)
+		var status interface{ HTTPStatus() int }
+		if !errors.As(err, &status) || status.HTTPStatus() != tc.status || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "example.secret") {
+			t.Fatalf("%d: %v", tc.status, err)
+		}
+		if tc.status == 403 {
+			var notice interface{ RecoveryNotice() string }
+			if !errors.As(err, &notice) || !strings.Contains(notice.RecoveryNotice(), tc.want) || !strings.Contains(notice.RecoveryNotice(), "Provider: wafer") {
+				t.Fatal(err)
+			}
+		}
 	}
 }
