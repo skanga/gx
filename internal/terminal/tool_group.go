@@ -316,9 +316,13 @@ func (g *toolGroup) count(name string) *toolCount {
 }
 
 func (g toolGroup) header(collapsed bool) string {
+	return g.summary(collapsed).line(0)
+}
+
+func (g toolGroup) summary(collapsed bool) toolHeader {
 	if len(g.order) == 0 {
 		if len(g.rows) == 1 {
-			return "● " + g.rows[0] + "\n"
+			return toolHeader{lead: "● " + g.rows[0]}
 		}
 		var states []string
 		if g.failedCalls > 0 {
@@ -331,9 +335,9 @@ func (g toolGroup) header(collapsed bool) string {
 			states = append(states, fmt.Sprintf("%d cancelled", g.cancelledCalls))
 		}
 		if len(states) > 0 {
-			return "● " + strings.Join(states, " · ") + "\n"
+			return toolHeader{lead: "● " + strings.Join(states, " · ")}
 		}
-		return ""
+		return toolHeader{}
 	}
 	names := []string{}
 	for _, name := range []string{"edit_file", "write_file", "shell", "mcp", "tool open", "skill open", "toolbox search", "read_file"} {
@@ -449,25 +453,45 @@ func (g toolGroup) header(collapsed bool) string {
 		}
 		parts = append(parts, part)
 	}
-	row := strings.Join(parts, ", ")
-	row = strings.ToUpper(row[:1]) + row[1:]
-	if g.fetchDenied > 0 {
-		row += fmt.Sprintf(" · %d denied", g.fetchDenied)
-	} else if g.failedRows > g.fetchFailed || len(g.order) == 1 && g.fetchFailed > 0 {
-		row += " ✗"
+	h := toolHeader{lead: "● " + strings.ToUpper(parts[0][:1]) + parts[0][1:], parts: parts[1:]}
+	for i, name := range names {
+		if name == "shell" {
+			h.command = i
+			break
+		}
+	}
+	if g.failedRows > g.fetchFailed || len(g.order) == 1 && g.fetchFailed > 0 {
+		h.mark = " ✗"
 	} else if g.ran && !g.hasRunningJob() {
-		row += " ✓"
+		h.mark = " ✓"
 	}
-	if collapsed && g.endingFailures > 0 {
-		row += fmt.Sprintf(" · %d failed", g.endingFailures)
+	failures := 0
+	if collapsed {
+		failures = g.endingFailures
 	}
-	if g.deniedCalls > 0 {
-		row += fmt.Sprintf(" · %d denied", g.deniedCalls)
+	if failures > 0 {
+		h.states = fmt.Sprintf(" · %d failed", failures)
+	}
+	if h.command > 0 && h.mark == " ✗" {
+		h.hidden = fmt.Sprintf(" · %d failed", failures+1)
+	} else {
+		h.hidden = h.states
+	}
+	var tail string
+	if denied := g.deniedCalls + g.fetchDenied; denied > 0 {
+		tail = fmt.Sprintf(" · %d denied", denied)
 	}
 	if g.cancelledCalls > 0 {
-		row += fmt.Sprintf(" · %d cancelled", g.cancelledCalls)
+		tail += fmt.Sprintf(" · %d cancelled", g.cancelledCalls)
 	}
-	return "● " + row + "\n"
+	h.states += tail
+	h.hidden += tail
+	// The fourth phrase is always "and more", never the command itself.
+	if h.command >= 3 {
+		h.mark = ""
+		h.states = h.hidden
+	}
+	return h
 }
 
 func commandDiagnostic(output string) string {
@@ -596,8 +620,12 @@ func (g toolGroup) text(collapsed bool) string {
 	return text
 }
 
+func (g toolGroup) summaryOnly(collapsed bool) bool {
+	return len(g.rows) == 0 || collapsed && (len(g.rows) != 1 || g.counts["read_tool_result"] == nil && len(g.jobs) == 0 && g.command.runs < 2 && !g.command.corrected)
+}
+
 func (g toolGroup) rowText(collapsed bool) string {
-	if len(g.rows) == 0 || collapsed && (len(g.rows) != 1 || g.counts["read_tool_result"] == nil && len(g.jobs) == 0 && g.command.runs < 2 && !g.command.corrected) {
+	if g.summaryOnly(collapsed) {
 		return g.header(collapsed)
 	}
 	if len(g.rows) == 1 {
@@ -794,16 +822,9 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 }
 
 func (t *Terminal) publishGroupLocked() {
-	row := t.group.text(t.collapseTools)
-	var render func(int) string
-	if !t.collapseTools {
-		render = t.group.explorationLayout(row)
-		if len(t.group.webRows) > 0 || t.group.counts["web_fetch"] != nil {
-			render = t.group.webLayout(row, render)
-		}
-		if render != nil {
-			row = render(t.display.width)
-		}
+	row, render := t.group.layout(t.collapseTools)
+	if render != nil {
+		row = render(t.display.width)
 	}
 	if row == "" {
 		return

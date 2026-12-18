@@ -350,3 +350,70 @@ func TestFileFailureRows(t *testing.T) {
 		}
 	}
 }
+
+func TestToolHeaderResize(t *testing.T) {
+	var g toolGroup
+	for _, path := range []string{"a.zig", "b.zig", "a.zig", "c.zig"} {
+		g.add(model.Call{Name: "read_file", Arguments: `{"path":"` + path + `"}`}, "", "completed", "", nil)
+	}
+	for _, pattern := range []string{"retry", "backoff"} {
+		g.add(model.Call{Name: "grep_files", Arguments: `{"pattern":"` + pattern + `"}`}, "", "completed", "", nil)
+	}
+	g.add(model.Call{Name: "shell", Arguments: `{"command":"go test"}`}, "", "completed", `{"exit_code":0}`, nil)
+	wide, render := g.layout(false)
+	if !strings.HasPrefix(wide, "● Read files, searched, ran a command ✓\n├ Read b.zig, a.zig, c.zig\n") {
+		t.Fatal(wide)
+	}
+	if got := render(28); !strings.HasPrefix(got, "● Read files, searched …\n") {
+		t.Fatal(got)
+	}
+	if got := render(22); !strings.Contains(got, "├ Read +2, c.zig\n") {
+		t.Fatal(got)
+	}
+	g.add(model.Call{Name: "read_file", Arguments: `{"path":"new.zig"}`}, "", "completed", "", nil)
+	if got := render(100); got != wide {
+		t.Fatalf("resize changed saved group: %s", got)
+	}
+}
+
+func TestToolHeaderPreservesOutcomes(t *testing.T) {
+	var g toolGroup
+	for _, path := range []string{"a", "b"} {
+		g.add(model.Call{Name: "read_file", Arguments: `{"path":"` + path + `"}`}, "", "completed", "", nil)
+	}
+	g.add(model.Call{Name: "shell", Arguments: `{"command":"false"}`}, "", "completed", `{"exit_code":1}`, nil)
+	_, render := g.layout(false)
+	if got := render(27); !strings.HasPrefix(got, "● Read files … · 1 failed\n") {
+		t.Fatal(got)
+	}
+	var denied toolGroup
+	denied.add(model.Call{Name: "read_file", Arguments: `{"path":"資料資料資料資料資料資料.txt"}`}, "", "completed", "", nil)
+	denied.add(model.Call{Name: "read_file", Arguments: `{"path":"private"}`}, "", "denied", "", nil)
+	_, render = denied.layout(true)
+	if got := render(25); !strings.HasSuffix(got, "… · 1 denied\n") || blockWidth(strings.TrimSpace(got)) > 25 {
+		t.Fatal(got)
+	}
+}
+
+func TestToolHeaderHiddenCommand(t *testing.T) {
+	var g toolGroup
+	for _, kind := range []string{"read_file", "mcp_demo_check", "grep_files"} {
+		for _, name := range []string{"alpha", "beta"} {
+			g.add(model.Call{Name: kind, Arguments: `{"pattern":"` + name + `","path":"` + name + `"}`}, "", "completed", "", nil)
+		}
+	}
+	g.add(model.Call{Name: "shell", Arguments: `{"command":"false"}`}, "", "completed", `{"exit_code":1}`, nil)
+	got := g.header(false)
+	if !strings.HasSuffix(got, ", and more · 1 failed\n") || strings.Contains(got, "✗") {
+		t.Fatal(got)
+	}
+}
+
+func TestCollapsedHeaderClipsLongFile(t *testing.T) {
+	var g toolGroup
+	g.add(model.Call{Name: "read_file", Arguments: `{"path":"src/long, named file.go"}`}, "", "completed", "", nil)
+	wide, render := g.layout(true)
+	if got := render(18); got != "● Read src/long, …\n" || render(80) != wide {
+		t.Fatalf("narrow %q, wide %q", got, wide)
+	}
+}

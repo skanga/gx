@@ -178,7 +178,6 @@ func (g toolGroup) webLayout(shown string, other func(int) string) func(int) str
 		byRow[pages.index] = host
 	}
 	header := len(g.rows) > 1
-	denied := g.fetchDenied > 0
 	line := 0
 	if header {
 		line++
@@ -203,13 +202,6 @@ func (g toolGroup) webLayout(shown string, other func(int) string) func(int) str
 			return text
 		}
 		rows := strings.Split(text, "\n")
-		if header && denied && blockWidth(rows[0]) > width {
-			label, suffix, ok := strings.Cut(rows[0], " · ")
-			if ok {
-				tail := " · " + suffix
-				rows[0] = clipPanelText(label, max(0, width-blockWidth(tail)-1)) + "…" + tail
-			}
-		}
 		for i, f := range fetches {
 			if i < len(rows) {
 				marker, _, _ := strings.Cut(rows[i], " ")
