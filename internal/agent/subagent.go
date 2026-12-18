@@ -1489,6 +1489,13 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 	}
 	p.Effort = cmp.Or(p.Effort, "auto")
 	childProvider, childModel := a.ChildProvider(a.Provider, p)
+	// A running turn keeps its captured selection. Future selections also
+	// see changes made on the child screen while the worker was busy.
+	if c, ok := childProvider.(*provider.Client); ok && childProvider != a.Provider {
+		c.ReasoningEffort = func() string { return s.AgentProfile().Effort }
+		c.FastMode = func() bool { return s.AgentProfile().Speed == "fast" }
+		c.UltrafastMode = func() bool { return s.AgentProfile().Speed == "ultrafast" }
+	}
 	p.Model = cmp.Or(p.Model, childModel)
 	err := s.SetAgentProfile(p)
 	if err == nil {

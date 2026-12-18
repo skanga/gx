@@ -1263,6 +1263,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if "You are the subagent" in json.dumps(request["prompt"][0]):
                     child_credit_turns.append(model)
                     child_credit_options.append((request.get("reasoning"), request.get("providerOptions", {}), request["prompt"]))
+                    if len(child_credit_turns) == 3:
+                        assert release_child_credit.wait(20)
                     if model == child_initial_model or len(child_credit_turns) in (4,6):
                         assert release_child_credit.wait(10)
                         self.mcp_reply(403, b'{"error":{"code":"credit_card_required"}}')
@@ -13353,8 +13355,35 @@ def check_child_credit_recovery():
     assert child_credit_turns == [child_initial_model, child_speed_model]
     assert parent_draft_received.wait(5)
     assert set(parent_credit_models) == {child_initial_model}
+    os.write(t.fd,b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd,b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    t.send(b"/fast off")
+    t.expect(b"fast: off")
+    t.send(b"/effort low")
+    t.expect(b"Reasoning effort: low")
+    os.write(t.fd,b"\x1b")
+    t.expect(b"gx> ")
+    release_child_credit.clear()
     t.send(b"Deliver the post-switch context")
     t.wait_for(lambda:len(child_credit_turns)==3, "the next child turn receives the post-switch context")
+    try:
+        os.write(t.fd,b"\x18")
+        t.expect(b"Agents 2")
+        os.write(t.fd,b"\x1b[B\r")
+        t.expect(b"Ctrl+X agents")
+        t.send(b"/fast on")
+        t.expect(b"fast: on")
+        t.send(b"/effort high")
+        t.expect(b"Reasoning effort: high")
+        (state / "block").write_text("fast_mode")
+        t.send(b"/fast off")
+        t.expect(b"credit-choice-locked")
+        (state / "block").unlink()
+        os.write(t.fd,b"\x1b")
+    finally:
+        release_child_credit.set()
     assert "context for payer only" not in json.dumps(child_credit_options[1][2])
     assert "context for payer only" in json.dumps(child_credit_options[2][2])
     t.expect(b"Parent finished.")
@@ -13364,7 +13393,11 @@ def check_child_credit_recovery():
     t.wait_for(lambda: len(child_credit_turns) == 4, "the resumed child uses its saved model options")
     assert child_credit_turns[-1] == child_speed_model
     assert "context for payer only" not in json.dumps(child_credit_options[3][2])
-    for effort, options, _ in child_credit_options[1:]:
+    effort, options, prompt = child_credit_options[2]
+    assert effort == "low" or any(part.get("providerOptions", {}).get("openai", {}).get("reasoningEffortUpdate") == "low"
+                                  for part in prompt), (effort, prompt)
+    assert not child_credit_options[2][1].get("gateway", {}).get("speed"), child_credit_options[2][1]
+    for effort, options, _ in [child_credit_options[1], child_credit_options[3]]:
         assert effort == "high" and options["gateway"]["speed"] == "fast", (effort, options)
     t.expect(card)
     os.write(t.fd, b"2")

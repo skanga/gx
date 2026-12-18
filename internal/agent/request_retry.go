@@ -199,9 +199,6 @@ func (a *Agent) applyChildModel(c *provider.Client, selected model.TurnSelection
 		return err
 	}
 	c.Model = p.Model
-	c.ReasoningEffort = func() string { return p.Effort }
-	c.FastMode = func() bool { return selected.Fast }
-	c.UltrafastMode = func() bool { return selected.Ultrafast }
 	return nil
 }
 
@@ -219,14 +216,20 @@ func (a *Agent) announceChildModel(ctx context.Context, c *provider.Client, oldM
 // WithIdleChild runs a short read or update on the child's writer. When a
 // parent owns the writer, its scheduler arbitrates with new delegations.
 func (a *Agent) WithIdleChild(row session.LiveAgent, foreground bool, visit func(*Agent) error) error {
+	return a.WithChildSettings(row, foreground, false, visit)
+}
+
+// WithChildSettings permits session-only updates on a running child. Its
+// provider and other worker-owned fields must remain untouched until idle.
+func (a *Agent) WithChildSettings(row session.LiveAgent, foreground, allowBusy bool, visit func(*Agent) error) error {
 	path, ok := strings.CutPrefix(row.Address, a.Session.ID()+"/")
 	if !ok || row.ID == "" {
 		return errors.New("this child belongs to another session")
 	}
-	return a.withIdleChildPath(path, row.ID, foreground, visit)
+	return a.withChildPath(path, row.ID, foreground, allowBusy, visit)
 }
 
-func (a *Agent) withIdleChildPath(path, id string, foreground bool, visit func(*Agent) error) error {
+func (a *Agent) withChildPath(path, id string, foreground, allowBusy bool, visit func(*Agent) error) error {
 	run := func() error {
 		name, rest, nested := strings.Cut(path, "/")
 		childID := a.Session.ChildID(name)
@@ -256,9 +259,9 @@ func (a *Agent) withIdleChildPath(path, id string, foreground bool, visit func(*
 			defer child.close(false)
 		}
 		if nested {
-			return child.agent.withIdleChildPath(rest, id, busy, visit)
+			return child.agent.withChildPath(rest, id, busy, allowBusy, visit)
 		}
-		if busy {
+		if busy && !allowBusy {
 			return errors.New("This child is working. Change its model when the turn finishes.")
 		}
 		return visit(child.agent)

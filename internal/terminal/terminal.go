@@ -2428,7 +2428,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var directChildID string
 	var modelCommandChild *session.LiveAgent
 	var modelCommandNotice string
-	var modelCommandDone chan error
+	var modelCommandDone chan childModelResult
 	var cancelModelCommand context.CancelFunc
 	modelAccess := make(chan func(bool))
 	stopModelCommand := func() {
@@ -4179,7 +4179,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			pendingShortcuts = nil
 			redraw()
-		case err := <-modelCommandDone:
+		case result := <-modelCommandDone:
+			err := result.err
+			if result.notice != "" {
+				modelCommandNotice = result.notice
+			}
 			cancelModelCommand()
 			if err != nil && !errors.Is(err, context.Canceled) {
 				t.print(clean(err.Error()) + "\n")
@@ -4989,11 +4993,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						}
 						row := list.rows[list.index(list.selected)].agent
 						fields := strings.Fields(prompt)
-						if len(fields) > 0 && fields[0] == "/model" {
+						if len(fields) > 0 && (fields[0] == "/model" || fields[0] == "/effort" || isSpeedCommand(fields[0])) {
 							switch {
-							case len(fields) > 4:
+							case fields[0] == "/model" && len(fields) > 4:
 								list.notice = "Usage: /model [id [effort [normal|fast|ultrafast]]]"
-							case waiting.childRecoveryCard() && waiting.childID == row.ID:
+							case fields[0] == "/model" && waiting.childRecoveryCard() && waiting.childID == row.ID:
 								if !slices.Contains(waiting.batch.recoveryActions, changeRequestModel) {
 									list.notice = waiting.childRecoveryHint()
 									break
@@ -5007,15 +5011,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							case modelCommandDone != nil:
 								list.notice = "A model selection is already open."
 							default:
-								query := strings.TrimSpace(strings.TrimPrefix(prompt, "/model"))
+								query := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(prompt), fields[0]))
 								if ev.key != 16 {
 									rememberInput(list.draft(), prompt)
 								}
 								ctx, stop := context.WithCancel(turns)
 								modelCommandChild, cancelModelCommand = &row, stop
-								modelCommandDone = make(chan error, 1)
+								modelCommandDone = make(chan childModelResult, 1)
 								list.notice = "Loading models…"
-								go func(result chan error) { result <- t.selectListedChildModel(ctx, row, query, modelAccess) }(modelCommandDone)
+								go func(result chan childModelResult) {
+									result <- t.selectListedChildModel(ctx, row, fields[0], query, modelAccess)
+								}(modelCommandDone)
 							}
 							pager.render(t, 0)
 							continue

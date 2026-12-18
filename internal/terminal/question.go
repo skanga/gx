@@ -248,14 +248,19 @@ func (t *Terminal) vercelDeviceLogin(ctx context.Context) error {
 // The input loop knows whether the root scheduler currently owns its children.
 // Use it only to snapshot and commit the choice. Catalog I/O and hooks run
 // outside those visits so the parent keeps accepting work.
-func (t *Terminal) selectListedChildModel(ctx context.Context, row session.LiveAgent, query string, modelAccess chan<- func(bool)) error {
+type childModelResult struct {
+	notice string
+	err    error
+}
+
+func (t *Terminal) selectListedChildModel(ctx context.Context, row session.LiveAgent, command, query string, modelAccess chan<- func(bool)) childModelResult {
 	access := func(visit func(*agent.Agent) error) error {
 		reply := make(chan error, 1)
 		for {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case modelAccess <- func(foreground bool) { reply <- t.Agent.WithIdleChild(row, foreground, visit) }:
+			case modelAccess <- func(foreground bool) { reply <- t.Agent.WithChildSettings(row, foreground, command != "/model", visit) }:
 			}
 			err := <-reply
 			if !errors.Is(err, agent.ErrParentBusy) {
@@ -268,7 +273,11 @@ func (t *Terminal) selectListedChildModel(ctx context.Context, row session.LiveA
 			}
 		}
 	}
-	return t.Agent.SelectListedChildModel(ctx, row, query, access)
+	if command == "/model" {
+		return childModelResult{err: t.Agent.SelectListedChildModel(ctx, row, query, access)}
+	}
+	notice, err := t.childTurnOptions(ctx, row, command, query, access)
+	return childModelResult{notice, err}
 }
 
 func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, client *provider.Client, name, query string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
