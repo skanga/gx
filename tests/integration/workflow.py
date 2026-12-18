@@ -4068,6 +4068,13 @@ for protocol in ("chat", "codex"):
     resumed.close()
     assert "Ran commands ✓ · 2 failed".encode() in resumed.output
     print(protocol, "live and resumed command outcomes passed")
+def check_diagnostic_resize(terminal):
+    fcntl.ioctl(terminal.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 38, 0, 0))
+    terminal.expect("Expected 1…".encode())
+    fcntl.ioctl(terminal.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
+    terminal.expect(b"Expected 1 argument, got 3.")
+
+
 # The compact error should explain the failure while the model keeps the log.
 for protocol in ("chat", "codex"):
     repo = tmp / ("command-diagnostic-" + protocol) / "repo"
@@ -4083,12 +4090,16 @@ for protocol in ("chat", "codex"):
         t.send(b"Check the fixture compilation.")
         t.expect(b"Session continued.")
         t.expect(b"gx> ")
+        check_diagnostic_resize(t)
     finally:
         t.close()
     history = requests[-1].get("messages") or requests[-1]["input"]
     assert "const error_code = 1" in json.dumps(history[-1]) and "TS2554" in json.dumps(history[-1])
     resumed = Terminal(True)
-    resumed.close()
+    try:
+        check_diagnostic_resize(resumed)
+    finally:
+        resumed.close()
     for output in (t.output, resumed.output):
         assert b"Expected 1 argument, got 3." in output, output[-1600:]
         assert b"const error_code" not in output and b"TS2554" not in output

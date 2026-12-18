@@ -27,6 +27,7 @@ type mcpToolRow struct {
 }
 
 type toolGroup struct {
+	diagnostics              map[int]commandRow
 	reopenedCalls            int
 	mcpRows                  map[string]mcpToolRow
 	previewingRow            bool
