@@ -1132,3 +1132,11 @@ func TestEditorBackgroundCatalog(t *testing.T) {
 		})
 	}
 }
+
+func TestACPHelpDocumentsFlags(t *testing.T) {
+	for _, flag := range strings.Fields(acpFlags) {
+		if !strings.Contains(acpHelp, "\n  "+flag+" ") {
+			t.Errorf("missing option description for %s", flag)
+		}
+	}
+}

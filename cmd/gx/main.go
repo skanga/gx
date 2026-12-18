@@ -454,7 +454,15 @@ func run() error {
 		return shellCompletion(cli, []string{"--help"}, os.Stdout)
 	}
 	if verb == "help" && subcommand == "status" || verb == "status" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(statusUsage + "\nShow configuration and runtime information. Use --json for machine-readable output.")
+		fmt.Println(`gx status
+
+Show configuration and runtime information.
+
+Usage:
+  ` + statusUsage + `
+
+Options:
+  --json  Print the current status as JSON`)
 		return nil
 	}
 	if verb == "help" && subcommand == "doctor" || verb == "doctor" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {

@@ -18,7 +18,17 @@ import (
 	"gx/internal/upgrade"
 )
 
-const upgradeHelp = "gx upgrade [--channel <stable|dev>] [--json]\nUpgrade gx on the selected release channel. The update alias accepts the same options."
+const upgradeUsage = "gx upgrade [--channel <stable|dev>] [--json]"
+const upgradeHelp = `gx upgrade
+
+Upgrade gx on the selected release channel. The update alias accepts the same options.
+
+Usage:
+  ` + upgradeUsage + `
+
+Options:
+  --channel <stable|dev>  Save the channel for this and future upgrades
+  --json                  Print the upgrade result as JSON`
 
 var releaseVersion string
 var releaseRevision string
@@ -43,7 +53,7 @@ func currentBuild() upgrade.Build {
 func upgradeCommand(ctx context.Context, storage string, args []string, out io.Writer, run func(context.Context, upgrade.Build, string) (upgrade.Result, error)) error {
 	asJSON := slices.Contains(args, "--json")
 	invalid := func(message string) error {
-		failure := &usageError{message + "\nusage: " + strings.SplitN(upgradeHelp, "\n", 2)[0]}
+		failure := &usageError{message + "\nusage: " + upgradeUsage}
 		if asJSON {
 			err := json.NewEncoder(out).Encode(map[string]string{"kind": "upgrade", "error": "invalid arguments", "code": "InvalidUpgradeArgs"})
 			return errors.Join(failure, errReported, err)

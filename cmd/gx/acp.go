@@ -21,7 +21,28 @@ import (
 const acpFlags = "--provider --model --permission-mode --ask --auto --full-access --yolo --effort --fast --no-fast --ultrafast --no-ultrafast --log-file --help"
 
 const acpUsage = "gx acp [--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--log-file <path>]"
-const acpHelp = acpUsage + "\nStart an Agent Client Protocol server over stdio.\nUse --yolo as an alias for --full-access.\nUse --log-file <path> to append diagnostics."
+const acpHelp = `gx acp
+
+Start an Agent Client Protocol server over stdio.
+
+Usage:
+  ` + acpUsage + `
+
+Options:
+  --permission-mode <mode>  Choose ask, auto, or full-access for new sessions
+  --ask                     Prompt for actions that need approval
+  --auto                    Automatically review unresolved permission requests
+  --full-access             Disable gx permission checks
+  --yolo                    Alias for --full-access
+  --provider <name>         Choose a built-in or configured provider for new sessions
+  --model <id>              Set the initial model for new sessions
+  --effort <level>          Set the initial reasoning effort
+  --fast                    Enable Fast mode on supported models
+  --no-fast                 Disable Fast mode
+  --ultrafast               Request Ultrafast mode on supported models
+  --no-ultrafast            Disable Ultrafast mode
+  --log-file <path>         Append ACP diagnostics to a file
+  --help                    Show this help`
 
 type editorLaunch struct {
 	modelOverride bool
