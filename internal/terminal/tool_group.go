@@ -91,11 +91,19 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	if args.Path != "" {
 		file = statusLine(filepath.Base(args.Path), 100)
 	}
-	if status != "completed" && (c.Name == "write_file" || c.Name == "edit_file") {
-		g.lastKey, g.repeats = "", 0
-		subject := strings.TrimSuffix(c.Name, "_file") + " " + file
-		g.rows = append(g.rows, g.failureLabel(status, subject, result, ""))
-		return
+	if status != "completed" {
+		if subject := fileAction(c.Name, args.Path, args.Pattern, args.Query); subject != "" {
+			g.lastKey, g.repeats = "", 0
+			if c.Name == "read_file" || c.Name == "grep_files" || c.Name == "glob_files" {
+				result = workspace.FileFailureSummary(c.Name, result, args.Path)
+			}
+			verb := "Couldn't"
+			if status == "denied" || status == "cancelled" || status == "interrupted" {
+				verb = ""
+			}
+			g.rows = append(g.rows, g.failureLabel(status, subject, result, verb))
+			return
+		}
 	}
 	g.endingFailures = 0
 	count := g.count(c.Name)
@@ -155,14 +163,9 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 			g.webRows = make(map[int]bool)
 		}
 		g.webRows[len(g.rows)] = true
-	} else if c.Name == "read_file" && status == "interrupted" {
-		row = "Couldn't read " + file + " ✗"
 	} else if failed {
 		if c.Name != "monitor" {
 			row = "Failed: " + row
-		}
-		if c.Name == "read_file" || c.Name == "grep_files" || c.Name == "glob_files" {
-			result = workspace.FileFailureSummary(c.Name, result, args.Path)
 		}
 		if reason := statusLine(result, 150); reason != "" {
 			row += " · " + g.palette.Paint("tool_stderr", reason)
@@ -207,6 +210,34 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		}
 	}
 	g.rows = append(g.rows, row)
+}
+
+// Use the attempted action for an unsuccessful call. Only completed
+// operations contribute names and counts to the exploration and edit rows.
+func fileAction(name, path, pattern, query string) string {
+	var verb, target string
+	switch name {
+	case "read_file", "edit_file", "write_file":
+		verb = strings.TrimSuffix(name, "_file")
+		if path != "" {
+			target = filepath.Base(path)
+		}
+	case "grep_files", "glob_files", "search":
+		verb = "search"
+		if name == "glob_files" {
+			verb = "match"
+		}
+		target = pattern
+		if target == "" {
+			target = query
+		}
+	default:
+		return ""
+	}
+	if target == "" {
+		return "run " + name
+	}
+	return verb + " " + statusLine(target, 100)
 }
 
 func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, result string) {

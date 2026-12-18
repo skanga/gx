@@ -315,3 +315,38 @@ func TestUnappliedChangesKeepSeparateRows(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestUnsuccessfulExplorationRows(t *testing.T) {
+	var g toolGroup
+	g.add(model.Call{Name: "read_file", Arguments: `{"path":"a.zig"}`}, "", "completed", "", nil)
+	g.add(model.Call{Name: "read_file", Arguments: `{"path":"src/b.zig"}`}, "", "denied", "", nil)
+	g.add(model.Call{Name: "read_file", Arguments: `{"path":"src/c.zig"}`}, "", "cancelled", "", nil)
+	g.add(model.Call{Name: "grep_files", Arguments: `{"pattern":"foo"}`}, "", "completed", "", nil)
+	g.add(model.Call{Name: "grep_files", Arguments: `{"pattern":"bar"}`}, "", "denied", "", nil)
+	g.add(model.Call{Name: "glob_files", Arguments: `{"pattern":"**/*.go"}`}, "", "error", "invalid pattern", nil)
+	want := "● Read a file, searched · 2 denied · 1 cancelled\n├ Read a.zig\n├ Denied read b.zig\n├ Cancelled read c.zig\n├ Searched foo\n├ Denied search bar\n└ Couldn't match **/*.go · invalid pattern\n"
+	if got := g.text(false); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := g.text(true); got != "● Read a file, searched · 1 failed · 2 denied · 1 cancelled\n" {
+		t.Fatal(got)
+	}
+}
+
+func TestFileFailureRows(t *testing.T) {
+	for _, tc := range []struct{ name, args, reason, want string }{
+		{"read_file", `{"path":"dir/gone.md"}`, "open gone.md: no such file or directory", "Couldn't read gone.md · Path not found: dir/gone.md"},
+		{"grep_files", `{"pattern":"keyword"}`, "invalid directory", "Couldn't search keyword · invalid directory"},
+		{"write_file", `{"path":"src/main.go"}`, "disk full", "Couldn't write main.go · disk full"},
+		{"edit_file", `{"path":"src/main.go"}`, "no match", "Couldn't edit main.go · no match"},
+		{"read_file", `{}`, "missing path", "Couldn't run read_file · missing path"},
+	} {
+		var g toolGroup
+		g.add(model.Call{Name: tc.name, Arguments: tc.args}, "", "error", tc.reason, nil)
+		for _, collapsed := range []bool{true, false} {
+			if got := g.text(collapsed); got != "● "+tc.want+"\n" {
+				t.Errorf("got %q want %q", got, tc.want)
+			}
+		}
+	}
+}

@@ -4022,6 +4022,33 @@ for protocol in ("chat", "codex"):
     finally:
         t.close()
     print(protocol, "interrupted write and explicit continuation passed")
+# fx keeps unsuccessful reads out of the list of files actually read.
+for protocol in ("chat", "codex"):
+    repo = tmp / ("read-outcomes-" + protocol) / "repo"
+    repo.mkdir(parents=True)
+    (repo / "a.zig").write_text("first")
+    (repo / "b.zig").write_text("second")
+    requests, reviews = [], []
+    steps = [("read_file", {"path": name}) for name in ("a.zig", "b.zig", "gone.zig")]
+    t = Terminal(flags=("-mode", "ask"))
+    try:
+        t.send(b"Read the three files.")
+        for name, decision in [(b"a.zig", b"1"), (b"b.zig", b"3"), (b"gone.zig", b"1")]:
+            t.expect(name)
+            t.expect(b"Allow? [y/N]")
+            os.write(t.fd, decision)
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+    finally:
+        t.close()
+    resumed = Terminal(True)
+    resumed.close()
+    for output in (t.output, resumed.output):
+        output = plain_file_links(output)
+        assert b"Read a.zig" in output and b"Denied read b.zig" in output, output[-1800:]
+        assert b"Couldn't read gone.zig" in output and b"Path not found: gone.zig" in output, output[-1800:]
+        assert b"Read a.zig, b.zig" not in output
+    print(protocol, "live and resumed read outcomes passed")
 steps = repair_steps
 requests, reviews = [], []
 
