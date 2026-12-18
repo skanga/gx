@@ -12868,6 +12868,92 @@ def check_speed_availability():
         finally:
             t.close()
 check_speed_availability()
+# Ported from fx/tests/e2e/ultrafast-fake-gateway.test.ts. Each request
+# launches a new process, so the session journal is the only shared state
+# besides the profile and the fixture's record of actual Gateway requests.
+def check_saved_speed():
+    for name, flags, override in (("cli", ("--ultrafast",), None),
+                                  ("env", (), "1"), ("profile", (), None)):
+        state = tmp / ("saved-speed-" + name)
+        state.mkdir()
+        settings = state / "settings.json"
+        config = {"session_titles":False, "models":{"gateway":"openai/fixture"},
+                  "ultrafast_mode":name == "profile"}
+        settings.write_text(json.dumps(config))
+
+        def ask(want, args=(), env_override=None):
+            env = dict(ultra_env, GX_HOME=str(state), GX_MODEL=None, GX_ULTRAFAST=env_override)
+            t = Terminal(extra_env=env, flags=("ask","--auto","--json",*args,"Check saved speed."),
+                         first_output=b"Fixture speed reply.")
+            t.close(finished=True)
+            result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+            assert len(ultrafast_requests) == 1
+            assert ultrafast_requests.pop()["providerOptions"] == want
+            assert speed_models[-1] == "openai/fixture"
+            saved = json.loads(settings.read_text())
+            assert saved["ultrafast_mode"] == config["ultrafast_mode"] and saved["models"] == config["models"]
+            return result["session_id"]
+
+        sid = ask(ultra_options, flags, override)
+        assert sid
+        config["ultrafast_mode"] = False
+        settings.write_text(json.dumps(config))
+        resume = ("--resume", sid)
+        assert ask(ultra_options if name == "profile" else normal_options, resume) == sid
+        if name == "profile":
+            assert ask(normal_options, (*resume,"--no-ultrafast")) == sid
+
+check_saved_speed()
+
+# A saved request remains visible on a model without a compatible route.
+def check_saved_ultrafast_status():
+    state = tmp / "saved-speed-unsupported"
+    state.mkdir()
+    settings = state / "settings.json"
+    settings.write_text(json.dumps({"session_titles":False, "provider":"gateway",
+                                    "models":{"gateway":"partner/unavailable"},
+                                    "ultrafast_mode":True}))
+    env = dict(ultra_env, GX_HOME=str(state), GX_MODEL=None, GX_PROVIDER=None, GX_ULTRAFAST=None)
+    t = Terminal(extra_env=env)
+    try:
+        t.send(b"/ultrafast status")
+        t.expect(b"requested: on")
+        t.send(b"/ultrafast on")
+        t.expect(b"requested on")
+        assert b"does not come with" not in t.output
+        t.send(b"/ultrafast off")
+        t.expect(b"requested off")
+        t.send(b"/ultrafast")
+        t.expect(b"This model does not come with an Ultrafast mode.")
+        assert not ultrafast_requests
+        assert not json.loads(settings.read_text())["ultrafast_mode"]
+    finally:
+        t.close()
+check_saved_ultrafast_status()
+
+def check_interactive_speed_overrides():
+    for flag, baseline, want in (("--ultrafast",False,ultra_options), ("--no-ultrafast",True,normal_options)):
+        state = tmp / ("interactive-speed" + flag)
+        state.mkdir()
+        settings = state / "settings.json"
+        settings.write_text(json.dumps({"session_titles":False, "ultrafast_mode":baseline}))
+        env = dict(ultra_env, GX_HOME=str(state), GX_ULTRAFAST=str(int(baseline)),
+                   GX_THEME="dark", TERM="xterm-256color", COLORTERM="truecolor", NO_COLOR="")
+        t = Terminal(model="openai/fixture", flags=(flag,), extra_env=env)
+        try:
+            t.send(b"/ultrafast status")
+            t.expect(b"requested: off" if baseline else b"requested: on")
+            t.expect(b"gx> ")
+            assert not ultrafast_requests
+            t.send(b"Check launch speed.")
+            t.expect(b"Fixture speed reply.")
+            t.expect(b"gx> ")
+            assert ("\x1b[38;2;255;204;0m⚡︎".encode() in t.output) == (not baseline)
+            assert ultrafast_requests.pop()["providerOptions"] == want
+            assert json.loads(settings.read_text())["ultrafast_mode"] == baseline
+        finally:
+            t.close()
+check_interactive_speed_overrides()
 # The hook decides a speed change before it reaches the profile or the provider.
 ultra_env["AI_AGENT"] = ""
 ultra_settings = json.loads(ultra_file.read_text())

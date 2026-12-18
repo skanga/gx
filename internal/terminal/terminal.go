@@ -1416,6 +1416,10 @@ func isSpeedCommand(command string) bool {
 func (t *Terminal) speedCommand(command string, client *provider.Client, catalog []provider.CatalogModel, loaded bool) string {
 	fields := strings.Fields(command)
 	arg := strings.ToLower(strings.Join(fields[1:], " "))
+	var caps *provider.Capabilities
+	if entry := inlineModel(catalog, t.Model); loaded && entry != nil {
+		caps = entry.Capabilities
+	}
 	if fields[0] == "/ultrafast" {
 		switch arg {
 		case "off":
@@ -1427,11 +1431,20 @@ func (t *Terminal) speedCommand(command string, client *provider.Client, catalog
 			if arg == "" {
 				arg = "status"
 			}
-			if arg == "status" && t.ultrafastMode() {
-				t.print("Ultrafast mode: requested: on\n")
-				return ""
+			route := client != nil && client.Protocol == "gateway" && strings.HasPrefix(t.Model, "openai/")
+			if t.ultrafastMode() {
+				if arg == "status" {
+					t.print("Ultrafast mode: requested: on\n")
+					return ""
+				}
+				// An existing request survives a missing route or a catalog
+				// that has not arrived. Acknowledging it changes no settings.
+				if !route || caps == nil || !caps.Ultrafast {
+					t.print("Ultrafast mode: requested on\n")
+					return ""
+				}
 			}
-			if client == nil || client.Protocol != "gateway" || !strings.HasPrefix(t.Model, "openai/") {
+			if !route {
 				t.print("This model does not come with an Ultrafast mode.\n")
 				return ""
 			}
@@ -1458,13 +1471,6 @@ func (t *Terminal) speedCommand(command string, client *provider.Client, catalog
 	}
 	if !loaded {
 		return command
-	}
-	var caps *provider.Capabilities
-	for _, entry := range catalog {
-		if entry.ID == t.Model {
-			caps = entry.Capabilities
-			break
-		}
 	}
 	switch command {
 	case "/ultrafast status":

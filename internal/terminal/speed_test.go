@@ -25,8 +25,10 @@ func TestSpeedCatalogDecisions(t *testing.T) {
 		{"gateway", "openai/missing", "/ultrafast on", false, false, "cannot confirm that this model has an Ultrafast mode"},
 		{"gateway", "openai/missing", "/ultrafast status", false, false, "requested: off"},
 		{"gateway", "openai/plain", "/ultrafast status", true, true, "requested: on"},
-		{"gateway", "openai/plain", "/ultrafast on", true, true, "does not come with an Ultrafast mode"},
+		{"gateway", "openai/plain", "/ultrafast on", true, true, "requested on"},
 		{"gateway", "other/unlisted", "/ultrafast on", false, false, "does not come with an Ultrafast mode"},
+		{"gateway", "partner/model", "/ultrafast on", true, true, "requested on"},
+		{"gateway", "openai/unlisted", "/ultrafast on", false, true, "requested on"},
 		{"codex", "openai/plain", "/ultrafast status", false, true, "requested: on"},
 	} {
 		t.Run(tc.protocol+tc.id+tc.command, func(t *testing.T) {
