@@ -413,7 +413,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				}
 				// Match fx's bounded record of distinct starts. Completion order
 				// cannot prove which parallel call was cut by the output limit.
-				if event.Type == "tool-input-start" && toolName != "" && part.startOrder == 0 && startCount < 64 {
+				if event.Type == "tool-input-start" && toolName != "" && part.startOrder == 0 && startCount < maxRecordedToolStarts {
 					startCount++
 					part.startOrder = startCount
 				}

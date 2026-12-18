@@ -81,6 +81,9 @@ func (f *grokTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected extra request")
 	}
 	wire := `data: {"type":"response.completed","response":{"status":"completed","output":[` + output + `]}}` + "\n\n"
+	if f.turns == 1 {
+		wire = `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc1","call_id":"one","name":"read_file"}}` + "\n\n" + wire
+	}
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(wire))}, nil
 }
 

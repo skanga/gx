@@ -260,7 +260,7 @@ func (s *googleStream) finish(prior *gatewayCallIDs) (model.Message, error) {
 		s.msg.OutputCut = &model.OutputCut{}
 	}
 	s.msg.Content = s.content.String()
-	remaining := s.calls
+	confirmed := confirmedBeforeCut(s.calls)
 	for _, step := range s.steps {
 		switch step.Type {
 		case "thought":
@@ -269,7 +269,6 @@ func (s *googleStream) finish(prior *gatewayCallIDs) (model.Message, error) {
 			}
 			s.msg.Gemini.Thoughts = append(s.msg.Gemini.Thoughts, model.GeminiThought{Signature: step.signature.String(), Summary: step.summary.String()})
 		case "function_call":
-			remaining--
 			args := step.args.String()
 			if args == "" {
 				args = string(step.Arguments)
@@ -281,7 +280,7 @@ func (s *googleStream) finish(prior *gatewayCallIDs) (model.Message, error) {
 				return model.Message{}, errInvalid
 			}
 			call := functionCall(step.ID, step.Name, args, 64)
-			if cut := s.msg.OutputCut; cut != nil && (remaining == 0 || !step.stopped || call.ArgumentError != "") {
+			if cut := s.msg.OutputCut; cut != nil && (len(s.msg.Calls)+cut.Skipped >= confirmed || !step.stopped || call.ArgumentError != "") {
 				cut.Skipped++
 				if cut.FirstTool == "" {
 					cut.FirstTool = step.Name

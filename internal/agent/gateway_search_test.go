@@ -229,9 +229,10 @@ func testProviderResentChildMessage(t *testing.T, protocol string, compact bool)
 		case "codex":
 			output := `{"type":"message","content":[{"type":"output_text","text":"Done."}]}`
 			if resend {
+				frames = append(frames, `{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"delegate","name":"subagent"}}`)
 				output = fmt.Sprintf(`{"type":"function_call","call_id":"delegate","name":"subagent","arguments":%q}`, args)
 			}
-			frames = []string{`{"type":"response.completed","response":{"status":"completed","output":[` + output + `]}}`}
+			frames = append(frames, `{"type":"response.completed","response":{"status":"completed","output":[`+output+`]}}`)
 		case "chat":
 			delta, finish := `{"content":"Done."}`, "stop"
 			if resend {

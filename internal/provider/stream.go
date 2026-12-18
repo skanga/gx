@@ -24,6 +24,14 @@ var errInvalid = errors.New("invalid provider stream")
 const maxStream = 64 << 20
 const maxToolIDBytes = 256
 
+// fx records at most 64 starts to establish call order after a cutoff.
+const maxRecordedToolStarts = 64
+
+// A tool can be confirmed only by a subsequent recorded start.
+func confirmedBeforeCut(starts int) int {
+	return max(0, min(starts, maxRecordedToolStarts)-1)
+}
+
 const (
 	maxResponsesToolCalls     = 128
 	maxResponsesIdentityBytes = 1024
@@ -215,14 +223,21 @@ func (s *stream) result(prior *gatewayCallIDs) (model.Message, error) {
 		msg.Codex = &model.CodexReplay{Parts: parts}
 	}
 	keys := slices.Sorted(maps.Keys(s.calls))
+	confirmed := 0
 	if s.finish == "length" {
 		msg.OutputCut = &model.OutputCut{}
-		keys = s.callOrder
+		// Chat deltas carry fragments by index, without a tool-start event.
+		// Only Responses announces calls separately from their arguments.
+		switch s.protocol {
+		case "codex", "grok", "openai-responses":
+			keys = s.callOrder
+			confirmed = confirmedBeforeCut(len(keys))
+		}
 	}
-	for _, k := range keys {
+	for position, k := range keys {
 		c := s.calls[k]
 		args := strings.TrimSpace(c.arguments.String())
-		if msg.OutputCut != nil && (k == keys[len(keys)-1] || c.name == "" || !strings.HasPrefix(args, "{") || !validAnthropicJSON(args)) {
+		if msg.OutputCut != nil && (position >= confirmed || c.name == "" || !strings.HasPrefix(args, "{") || !validAnthropicJSON(args)) {
 			msg.OutputCut.Skipped++
 			if msg.OutputCut.FirstTool == "" {
 				msg.OutputCut.FirstTool = c.name
@@ -452,6 +467,11 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 			return responsesLimitError(s.protocol, "ToolCallLimitExceeded")
 		}
 		existing := s.calls[i] != nil
+		// Only output_item.added can introduce a tool. A terminal snapshot
+		// may finalize arguments but cannot authorize a previously unseen call.
+		if final && !existing {
+			return StreamDecodeError("ResponsesToolCallConflict")
+		}
 		if item.Name != "" {
 			s.progress.started()
 		}
@@ -471,7 +491,7 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 		if item.Name != "" {
 			c.name = item.Name
 		}
-		if final && item.Status != "" && item.Status != "completed" {
+		if final && s.finish != "length" && item.Status != "" && item.Status != "completed" {
 			return errIncomplete
 		}
 		if existing && !final {
@@ -614,6 +634,9 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 			return false, s.content(key, "refusal", e.Refusal, true)
 		}
 	case "response.output_item.added", "response.output_item.done":
+		if e.Item.Type == "function_call" && (e.OutputIndex == nil || e.Type == "response.output_item.added" && e.Item.Name == "") {
+			return false, nil
+		}
 		return false, s.item(index, e.Item, e.Type == "response.output_item.done")
 	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
 		if err := s.identify(index, "function_call", e.ItemID); err != nil {
@@ -686,13 +709,16 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		if e.Response.Incomplete == nil || e.Response.Incomplete.Reason != "max_output_tokens" {
 			return false, serverFailure(errIncomplete)
 		}
+		// A length-limited snapshot can still finalize earlier arguments.
+		// The start order determines which calls are eligible to run.
+		s.finish = "length"
 		for i, item := range e.Response.Output {
 			switch item.Type {
 			case "function_call", "message", "reasoning":
 			default:
 				return false, errIncomplete
 			}
-			if err := s.item(i, item, item.Type != "function_call" || item.Status == "completed"); err != nil {
+			if err := s.item(i, item, true); err != nil {
 				return false, err
 			}
 		}
@@ -706,7 +732,6 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		}
 		s.usage.cacheRead, s.usage.cacheWrite = cacheDetails(e.Response.Usage.Details)
 		s.usage.reasoning = reasoningDetails(e.Response.Usage.OutputDetails)
-		s.finish = "length"
 		return true, nil
 	case "response.cancelled":
 		return false, fmt.Errorf("provider stream ended with %s", e.Type)

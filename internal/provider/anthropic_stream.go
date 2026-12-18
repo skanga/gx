@@ -305,16 +305,11 @@ func (s *anthropicReader) finish(prior *gatewayCallIDs) (model.Message, error) {
 		return model.Message{}, serverFailure(errors.New("Anthropic ended the response with an unrecognized stop reason"))
 	}
 	m := assistantReply(s.text.String(), s.generationID, s.requestedModel, s.responseModel)
-	lastTool := -1
+	confirmed := confirmedBeforeCut(s.calls)
 	if s.stop == "max_tokens" {
 		m.OutputCut = &model.OutputCut{}
-		for i, b := range s.blocks {
-			if b.kind == "tool_use" {
-				lastTool = i
-			}
-		}
 	}
-	for i, b := range s.blocks {
+	for _, b := range s.blocks {
 		switch b.kind {
 		case "tool_use":
 			args := b.data.String()
@@ -334,7 +329,7 @@ func (s *anthropicReader) finish(prior *gatewayCallIDs) (model.Message, error) {
 				m.Content = args
 				continue
 			}
-			if m.OutputCut != nil && (i == lastTool || !strings.HasPrefix(strings.TrimSpace(args), "{") || !validAnthropicJSON(args)) {
+			if m.OutputCut != nil && (len(m.Calls)+m.OutputCut.Skipped >= confirmed || !strings.HasPrefix(strings.TrimSpace(args), "{") || !validAnthropicJSON(args)) {
 				m.OutputCut.Skipped++
 				if m.OutputCut.FirstTool == "" {
 					m.OutputCut.FirstTool = b.name

@@ -332,21 +332,45 @@ func TestToolImageBatchAndInputLimits(t *testing.T) {
 	}
 }
 
-func TestLengthCutKeepsOnlyEarlierCompleteCalls(t *testing.T) {
-	for _, tc := range []struct {
-		protocol string
-		data     string
-	}{
-		{"chat", events(`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"one","function":{"name":"read","arguments":"{}"}},{"index":0,"id":"two","function":{"name":"edit","arguments":"{}"}}]},"finish_reason":"length"}]}`, "[DONE]")},
-		{"responses", events(`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"function_call","call_id":"one","name":"read","arguments":"{}","status":"completed"},{"type":"function_call","call_id":"two","name":"edit","arguments":"{}","status":"incomplete"}]}}`)},
-	} {
-		t.Run(tc.protocol, func(t *testing.T) {
-			msg, err := readStream(strings.NewReader(tc.data), tc.protocol == "responses", nil)
-			if !errors.Is(err, model.ErrOutputLimit) || len(msg.Calls) != 1 || msg.Calls[0].ID != "one" || msg.OutputCut.Skipped != 1 || msg.OutputCut.FirstTool != "edit" {
-				t.Fatalf("reply %#v, error %v", msg, err)
-			}
-		})
+func TestLengthCutKeepsOnlyEarlierAnnouncedCalls(t *testing.T) {
+	chat := events(`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"one","function":{"name":"read","arguments":"{}"}},{"index":0,"id":"two","function":{"name":"edit","arguments":"{}"}}]},"finish_reason":"length"}]}`, "[DONE]")
+	msg, err := readStream(strings.NewReader(chat), false, nil)
+	if !errors.Is(err, model.ErrOutputLimit) || len(msg.Calls) != 0 || msg.OutputCut == nil || msg.OutputCut.Skipped != 2 || msg.OutputCut.FirstTool != "edit" {
+		t.Fatalf("chat reply %#v, error %v", msg, err)
 	}
+
+	responses := events(responseStart,
+		`{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"two","name":"edit"}}`,
+		`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"function_call","call_id":"one","name":"read","arguments":"{}","status":"completed"},{"type":"function_call","call_id":"two","name":"edit","arguments":"{}","status":"incomplete"}]}}`)
+	for _, wire := range []string{responses, strings.Replace(responses, `,"status":"completed"`, "", 1)} {
+		msg, err = readStream(strings.NewReader(wire), true, nil)
+		if !errors.Is(err, model.ErrOutputLimit) || len(msg.Calls) != 1 || msg.Calls[0].ID != "one" || msg.OutputCut == nil || msg.OutputCut.Skipped != 1 || msg.OutputCut.FirstTool != "edit" {
+			t.Fatalf("Responses reply %#v, error %v", msg, err)
+		}
+	}
+}
+
+func TestCutStartCapacity(t *testing.T) {
+	var frames []string
+	anthropic := []string{`{"type":"message_start","message":{}}`}
+	google := []string{`{"event_type":"interaction.created","interaction":{"id":"i"}}`}
+	for i := 0; i < 65; i++ {
+		anthropic = append(anthropic, fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":{"type":"tool_use","id":"id%d","name":"edit","input":{}}}`, i, i), fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, i))
+		google = append(google, fmt.Sprintf(`{"event_type":"step.start","index":%d,"step":{"type":"function_call","id":"id%d","name":"edit","arguments":{}}}`, i, i), fmt.Sprintf(`{"event_type":"step.stop","index":%d}`, i))
+		frames = append(frames, fmt.Sprintf(`{"type":"response.output_item.added","output_index":%d,"item":{"type":"function_call","name":"edit","call_id":"id%d","arguments":"{}"}}`, i, i))
+	}
+	frames = append(frames, `{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}`)
+	anthropic = append(anthropic, `{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}`, `{"type":"message_stop"}`)
+	google = append(google, `{"event_type":"interaction.completed","interaction":{"id":"i","status":"incomplete"}}`)
+	check := func(msg model.Message, err error) {
+		t.Helper()
+		if !errors.Is(err, model.ErrOutputLimit) || len(msg.Calls) != 63 || msg.Calls[62].ID != "id62" || msg.OutputCut == nil || msg.OutputCut.Skipped != 2 {
+			t.Errorf("kept %d, cut %+v, err %v", len(msg.Calls), msg.OutputCut, err)
+		}
+	}
+	check(readStream(strings.NewReader(events(frames...)), true, nil))
+	check(readAnthropic(strings.NewReader(events(anthropic...)), nil, true))
+	check(readGoogleReply(strings.NewReader(events(google...)), nil, GoogleDefaultModel, true, nil, nil, nil))
 }
 
 func TestResponsesDoneTerminalStatus(t *testing.T) {
@@ -381,7 +405,7 @@ func TestResponsesAssignsToolCallIDs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		frames = append(frames, string(frame))
+		frames = append(frames, strings.Replace(string(frame), "response.output_item.done", "response.output_item.added", 1), string(frame))
 	}
 	msg, err := readStream(strings.NewReader(events(append(frames, responseEnd)...)), true, nil)
 	var ids []string
@@ -545,7 +569,7 @@ func TestReviewReadToolUsesReviewerModelAndReplaysResults(t *testing.T) {
 						t.Errorf("read tool missing %s", raw)
 					}
 					if protocol == "codex" {
-						io.WriteString(w, events(`{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","call_id":"read-1","name":"read_prior_result","arguments":"{}"}]}}`))
+						io.WriteString(w, events(`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"read-1","name":"read_prior_result"}}`, `{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","call_id":"read-1","name":"read_prior_result","arguments":"{}"}]}}`))
 					} else {
 						io.WriteString(w, events(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"read-1","function":{"name":"read_prior_result","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, "[DONE]"))
 					}
@@ -741,15 +765,18 @@ func TestResponsesReusedIDsAcrossTurns(t *testing.T) {
 	history := []model.Message{{Role: "assistant", Calls: []model.Call{{ID: "dup", Name: "read", Arguments: `{"path":"old"}`}}}, {Role: "tool", ToolCallID: "dup", Content: "done"}, {Role: "tool", ToolCallID: "gx_call_1", Content: "earlier"}, {Role: "user", Content: "again"}}
 	ctx := WithCompactedCalls(context.Background(), []model.Call{{ID: "gx_call_2", Name: "other", Arguments: "{}"}})
 	items := []object{}
+	var frames []string
 	for i, args := range []string{`{"path":"new"}`, `{"request":{"path":"old"}}`, `{"path":"old"}`, "{}"} {
 		id := "dup"
 		if i == 3 {
 			id = "gx_call_3"
 		}
+		start, _ := json.Marshal(object{"type": "response.output_item.added", "output_index": i, "item": object{"type": "function_call", "call_id": id, "name": "read"}})
+		frames = append(frames, string(start))
 		items = append(items, object{"type": "function_call", "call_id": id, "name": "read", "arguments": args})
 	}
 	raw, _ := json.Marshal(object{"type": "response.completed", "response": object{"output": items}})
-	c := Client{Protocol: "codex", Model: "fixture", BaseURL: "http://fixture", APIKey: "synthetic", HTTP: localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, events(string(raw))) }))}
+	c := Client{Protocol: "codex", Model: "fixture", BaseURL: "http://fixture", APIKey: "synthetic", HTTP: localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, events(append(frames, string(raw))...)) }))}
 	msg, err := c.Turn(ctx, history, nil, nil)
 	if err != nil || len(msg.Calls) != 4 {
 		t.Fatal(err, msg.Calls)
@@ -791,5 +818,21 @@ func TestResponsesSummaryOutputIdentity(t *testing.T) {
 				t.Fatalf("conflicting output kind: %v", err)
 			}
 		})
+	}
+}
+
+func TestResponsesRequiresAnnouncedToolCalls(t *testing.T) {
+	const call = `{"type":"function_call","call_id":"write","name":"write_file","arguments":"{}"}`
+	for _, protocol := range []string{"codex", "grok", "openai-responses"} {
+		for _, ending := range []string{
+			`{"type":"response.output_item.done","output_index":0,"item":` + call + `}`,
+			`{"type":"response.completed","response":{"output":[` + call + `]}}`,
+			`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"output":[` + call + `]}}`,
+		} {
+			msg, err := readModelStream(strings.NewReader(events(ending, responseEnd)), protocol, "", nil, nil, nil, nil)
+			if err != StreamDecodeError("ResponsesToolCallConflict") || len(msg.Calls) != 0 {
+				t.Errorf("%s %s: got %v and %d calls", protocol, ending, err, len(msg.Calls))
+			}
+		}
 	}
 }

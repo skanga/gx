@@ -78,7 +78,11 @@ def stream(protocol, index, answer="Session continued.", prompt_tokens=None):
             data.append(json.dumps({"choices": [], "usage": {"prompt_tokens": prompt_tokens}}))
         data.append("[DONE]")
     else:
-        data = [json.dumps({"type": "response.completed", "response": {"status": "completed", "output": [item]}})]
+        data = []
+        if item["type"] == "function_call":
+            data.append(json.dumps({"type": "response.output_item.added", "output_index": 0,
+                                    "item": dict(item, status="in_progress", arguments="")}))
+        data.append(json.dumps({"type": "response.completed", "response": {"status": "completed", "output": [item]}}))
     return "".join("data: " + x + "\n\n" for x in data).encode()
 
 
@@ -949,7 +953,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                           {"type": "finish", "finishReason": {"unified": "tool-calls"}}]
             elif self.path.endswith("/responses"):
                 call = {"type": "function_call", "call_id": "review", "name": name, "arguments": json.dumps(args)}
-                frames = [{"type": "response.completed", "response": {"status": "completed", "output": [call]}}]
+                frames = [{"type": "response.output_item.added", "output_index": 0,
+                           "item": dict(call, arguments="")},
+                          {"type": "response.completed", "response": {"status": "completed", "output": [call]}}]
             else:
                 call = {"index": 0, "id": "review", "type": "function",
                         "function": {"name": name, "arguments": json.dumps(args)}}
