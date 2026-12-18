@@ -468,6 +468,15 @@ func startupTimeout(s *Server) time.Duration {
 	return timeout
 }
 
+// Keep the deadline identifiable by doctor while reporting the failed
+// handshake to the user.
+type initializeTimeout struct{}
+
+func (initializeTimeout) Error() string {
+	return "it refused or never answered gx's initialize request"
+}
+func (initializeTimeout) Unwrap() error { return context.DeadlineExceeded }
+
 func startServer(parent context.Context, storage, cwd string, s *Server, forms bool, modes EditorInputMode) (*connection, error) {
 	if err := parent.Err(); err != nil {
 		return nil, err
@@ -513,7 +522,7 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms b
 	})
 	if err != nil {
 		if s.Transport == "stdio" && c.version == "" && parent.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || err.Error() == context.DeadlineExceeded.Error()) {
-			err = errors.New("it refused or never answered gx's initialize request")
+			err = initializeTimeout{}
 		}
 		c.close()
 		return nil, err
