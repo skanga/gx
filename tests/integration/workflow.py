@@ -238,6 +238,9 @@ title_trace_refused = threading.Event()
 late_title_started, late_title_release = threading.Event(), threading.Event()
 credit_turns = []
 credit_release = threading.Event()
+key_validation = threading.Event()
+key_release = threading.Event()
+key_release.set()
 signin_refreshes = []
 signin_requests = []
 codex_signin_requests = []
@@ -418,6 +421,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.mcp_reply(200, json.dumps(result).encode())
             return
         if self.path.partition("?")[0] == "/coding-agent/v1/models":
+            if self.headers.get("Authorization") == "Bearer other-fixture" and not key_release.is_set():
+                key_validation.set()
+                key_release.wait(15)
             if self.headers.get("Authorization") == "Bearer busy-team-fixture":
                 self.mcp_reply(503, b"{}")
                 return
@@ -12696,6 +12702,7 @@ def check_google_daily_limit():
     t.expect(b"esc cancels")
     t.send(b"")
     t.expect(b"Gemini API key saved.")
+    t.expect(b"Provider: google")
     t.expect(b"gx> " + prompt)
     assert b"fixture-daily-key" not in t.output and len(google_daily_calls) == 1
     os.write(t.fd, b"\r")
@@ -13871,7 +13878,7 @@ if sys.platform.startswith("linux"):
     empty.expect(b"Paste or type a key")
     empty.expect(b"/provider gateway api-key")
     empty.expect(b"esc cancels")
-    os.write(empty.fd, b"cancel-me\x1b")
+    os.write(empty.fd, b"cancel-me\x04")
     empty.expect(b"gx> ")
     assert b"cancel-me" not in empty.output and not (keys_home / "api-key").exists()
     empty.close(terminate=True)
@@ -13895,10 +13902,20 @@ if sys.platform.startswith("linux"):
     assert selected_key() == "ai_gateway_api_key"
     keys.send(b"/login gateway api-key new")
     keys.expect(b"Gateway API key (hidden)> ")
-    keys.send(b"other-fixture")
+    key_release.clear()
+    try:
+        keys.send(b"other-\x0afixture")
+        keys.wait_for(key_validation.is_set, "Gateway key validation")
+        keys.expect(b"Saving API key")
+        os.write(keys.fd, b"draft during validation")
+        keys.expect(b"gx> draft during validation")
+    finally:
+        key_release.set()
     keys.expect(b"Gateway API key saved.")
     keys.expect(b"Provider: gateway")
-    keys.expect(b"gx> ")
+    keys.expect(b"gx> draft during validation")
+    os.write(keys.fd, b"\x15")
+    assert b"other-fixture" not in keys.output
     key_file = keys_home / "api-key"
     assert key_file.read_bytes() == b"other-fixture" and selected_key() == "stored_key"
     keys.send(b"/provider gateway api-key new")

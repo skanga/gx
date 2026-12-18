@@ -167,6 +167,7 @@ type Terminal struct {
 	drawnActivity        agent.ActivityNote
 	joinForSessionSwitch func() (int, error)
 
+	savingCredential    bool
 	modelCommits        uint64
 	settingCheck        settingCheck
 	sessionHooks        agent.SessionHooks
@@ -691,6 +692,9 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		spare := max(0, height-1-len(rows))
 		var feedback []string
 		statusText := t.compactionFeedback
+		if t.savingCredential {
+			statusText = "Saving API key… You can keep typing."
+		}
 		if statusText == "" && t.updateLabel != "" {
 			statusText = "Update ready · restart gx to use " + t.updateLabel
 			if t.Relaunch != nil {
@@ -2423,6 +2427,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var wireClipboard terminalClipboardRead
 	defer wireClipboard.reset()
 	var loginPaste *loginInput
+	var keySetupDraft *composer
+	var savingKey *hiddenKeyInput
+	restoreKeyDraft := func() {
+		if keySetupDraft != nil {
+			input, keySetupDraft = *keySetupDraft, nil
+		}
+	}
 	acceptLoginInput := func(ev inputEvent) {
 		if k := loginPaste.key; k != nil {
 			if !k.input(ev) {
@@ -2430,7 +2441,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			} else if ev.pasted && len(k.draft) > 0 {
 				t.print("Key pasted. Press Enter to save.\n")
 			}
-			if t.raw && !k.submitted {
+			if k.submitted {
+				// The worker owns the key bytes now. Resume editing the
+				// original draft while validation and storage finish.
+				savingKey, loginPaste = k, nil
+				t.savingCredential = true
+				restoreKeyDraft()
+				prefix = "gx> "
+				t.hide()
+				t.draw(prefix, &input)
+			} else if t.raw {
 				input.set(strings.Repeat("•", min(len(k.draft), 32)))
 				t.draw(prefix, &input)
 			}
@@ -2628,7 +2648,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var pendingVercel *gateway.VercelActivation
 	var googleLoginNotice string
 	var gatewaySource string
-	var keySetupDraft *composer
 	var restoreEcho func()
 	defer func() {
 		if restoreEcho != nil {
@@ -4124,8 +4143,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				restoreEcho()
 				restoreEcho = nil
 			}
-			if keySetupDraft != nil {
-				input, keySetupDraft = *keySetupDraft, nil
+			restoreKeyDraft()
+			if savingKey != nil {
+				savingKey.clear()
+				t.savingCredential = false
+				savingKey = nil
 			}
 			if loginPaste != nil {
 				wireClipboard.abandon()
@@ -4594,7 +4616,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				startupTick = nil
 			}
 			if waiting == nil && loginPaste != nil && !ev.eof && ev.wire == nil && ev.background == nil && ev.schemeLight == nil && !ev.deviceAttributes {
-				if ev.key == 3 || ev.key == 27 {
+				if ev.key == 3 || ev.key == 4 || ev.key == 27 {
 					cancel()
 				} else {
 					acceptLoginInput(ev)

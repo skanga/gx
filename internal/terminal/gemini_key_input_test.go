@@ -41,3 +41,22 @@ func TestGeminiKeyCancelClearsBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialFieldsSubmitOnlyOnEnter(t *testing.T) {
+	k := newHiddenKeyInput()
+	defer k.clear()
+	p := loginInput{lines: make(chan string, 2)}
+	for _, key := range []key{'a', '\n', 'b'} {
+		ev := inputEvent{key: key}
+		k.input(ev)
+		p.input(ev)
+	}
+	if k.submitted || len(p.lines) != 0 || string(k.draft) != "ab" || string(p.draft) != "ab" {
+		t.Fatal("Ctrl+J changed or submitted the credential")
+	}
+	k.input(inputEvent{key: '\r'})
+	p.input(inputEvent{key: '\r'})
+	if !k.submitted || len(p.lines) != 1 || <-p.lines != "ab" {
+		t.Fatal("Enter did not submit both fields")
+	}
+}

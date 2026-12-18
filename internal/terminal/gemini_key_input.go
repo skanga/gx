@@ -25,7 +25,7 @@ func (k *hiddenKeyInput) input(ev inputEvent) bool {
 	if k.submitted {
 		return true
 	}
-	submit := ev.submit || ev.key == '\r' || ev.key == '\n'
+	submit := ev.submit || ev.key == '\r'
 	text := ev.line
 	if !submit && !ev.pasted {
 		switch {

@@ -37,7 +37,7 @@ func (p *loginInput) append(text string) {
 
 func (p *loginInput) input(ev inputEvent) {
 	switch {
-	case ev.submit || ev.key == '\r' || ev.key == '\n':
+	case ev.submit || ev.key == '\r':
 		p.append(ev.line)
 		if !p.tooLong {
 			line := strings.TrimSpace(string(p.draft))
