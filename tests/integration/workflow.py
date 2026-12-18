@@ -5017,13 +5017,10 @@ try:
         t.expect(b"gx> ")
     os.write(t.fd, b"original\x18")
     t.expect(b"Enter switch")
-    os.write(t.fd, b"no-such-agent")
+    os.write(t.fd, b"\x1b[Bno-such-agent")
     t.expect(b"Agents 0")
-    os.write(t.fd, b"\x1b[200~discarded\x1b[201~")
-    time.sleep(.15)
-    os.write(t.fd, b"\x1b")
-    t.expect(b"Agents 2")
-    os.write(t.fd, b"\x1b[B\x1b[200~1\x1b[201~")
+    t.expect(b"Esc clear")
+    os.write(t.fd, b"\x1b[200~1\x1b[201~")
     t.expect(b"gx 2/2")
     t.expect(b"gx> 1")
     os.write(t.fd, b"\x18")
@@ -5031,7 +5028,6 @@ try:
     os.write(t.fd, b"\x1b[A\r")
     t.expect(b"gx 1/2")
     t.expect(b"gx> original")
-    assert b"discarded" not in t.output
     os.write(t.fd, b"\x15")
 finally:
     t.close()
@@ -11608,6 +11604,16 @@ try:
     child_history = json.dumps(requests[-1]["messages"])
     assert "Inspect the first instance." in child_history and "Only in the second instance." not in child_history
     assert "Follow up with the reviewer." in child_history
+    before_menu = len(requests)
+    host.send(b"/agents")
+    host.expect(b"Agents 3")
+    host.expect(b"Enter switch")
+    os.write(host.fd, b"reviewerzzz")
+    host.expect(b"Agents 0")
+    host.expect(b"Esc clear")
+    os.write(host.fd, b"\r")
+    host.expect(b"Ctrl+X agents")
+    assert len(requests) == before_menu
     os.write(host.fd, b"\x18")
     host.expect(b"Enter switch")
     os.write(host.fd, b"gx 2")

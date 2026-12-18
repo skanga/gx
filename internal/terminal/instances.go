@@ -56,6 +56,7 @@ type instanceHost struct {
 	closing          <-chan instanceCloseResult
 	editKey          key
 	roster           []instanceMenuRow
+	shown            instanceMenuRow
 	snapshots        chan instanceSnapshot
 	lastFrame        string
 	search           composer
@@ -679,6 +680,7 @@ func (row instanceMenuRow) closeKind(instances int) string {
 
 func (h *instanceHost) drawMenu() {
 	h.roster = h.roster[:0]
+	h.shown = instanceMenuRow{}
 	var rows []agentListRow
 	query := foldAgentSearch(string(h.search.text))
 	for n, owner := range h.rows {
@@ -699,6 +701,10 @@ func (h *instanceHost) drawMenu() {
 					row.cells[0] = fmt.Sprintf("gx %d", n+1)
 				}
 			}
+			// The transcript remains on screen when the last match disappears.
+			if row.agent.ID == h.selected {
+				h.shown = instanceMenuRow{row, owner}
+			}
 			if query != "" && !strings.Contains(foldAgentSearch(row.cells[0]+" "+row.cells[1]), query) {
 				continue
 			}
@@ -710,6 +716,7 @@ func (h *instanceHost) drawMenu() {
 	if selected < 0 && len(rows) > 0 {
 		selected = 0
 		h.selected = h.roster[0].agent.ID
+		h.shown = h.roster[0]
 	}
 	w, hgt := 80, 24
 	if h.raw {
@@ -723,8 +730,8 @@ func (h *instanceHost) drawMenu() {
 	if h.raw {
 		h.mu.Lock()
 		h.previewRoot = nil
-		if selected >= 0 {
-			row := h.roster[selected]
+		if h.shown.owner != nil {
+			row := h.shown
 			if row.agent.ID == row.owner.snapshot.root.ID() {
 				h.previewRoot = row.owner
 				row.owner.finished = false
@@ -732,8 +739,8 @@ func (h *instanceHost) drawMenu() {
 		}
 		h.mu.Unlock()
 	}
-	if h.raw && selected >= 0 {
-		lines = h.previewRows(h.roster[selected], w, max(1, hgt-limit-4))
+	if h.raw && h.shown.owner != nil {
+		lines = h.previewRows(h.shown, w, max(1, hgt-limit-4))
 	}
 	lines = append(lines, fmt.Sprintf("Agents %d", len(rows)))
 	if h.raw {
@@ -747,7 +754,9 @@ func (h *instanceHost) drawMenu() {
 		paintPickerRows(lines[len(lines)-limit:], selected-start, h.active.snapshot.palette)
 	}
 	hint := "↑/↓ preview · Enter switch · Esc back"
-	if selected >= 0 && h.roster[selected].closeKind(len(h.rows)) != "" {
+	if len(h.search.text) > 0 {
+		hint = "↑/↓ preview · Enter switch · Esc clear"
+	} else if selected >= 0 && h.roster[selected].closeKind(len(h.rows)) != "" {
 		hint = "↑/↓ preview · Enter switch · Delete close · Esc back"
 		if h.armed == h.selected {
 			hint = "Press Delete again to close this " + h.roster[selected].closeKind(len(h.rows))
@@ -856,6 +865,10 @@ func (h *instanceHost) menuInput(ev inputEvent) string {
 				return ""
 			}
 			idx = n - 1
+		}
+		if h.raw && len(h.roster) == 0 && h.shown.owner != nil {
+			h.focus(h.shown.owner)
+			return h.shown.agent.ID
 		}
 		if idx >= 0 && idx < len(h.roster) {
 			row := h.roster[idx]

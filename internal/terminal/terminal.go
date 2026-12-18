@@ -4749,7 +4749,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if ev.pasted && pager != nil && pager.agents != nil && pager.agents.browsing {
 				list := pager.agents
-				if list.matchIndex() < 0 || waiting != nil {
+				if waiting != nil {
 					continue
 				}
 				list.browsing = false
@@ -4846,6 +4846,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						if slashNameEndsAtNewline(prompt) {
 							list.draft().clear()
 							list.notice = "Unknown command. Try /help."
+							pager.render(t, 0)
+							continue
+						}
+						if firstCommand(prompt) == "/agents" {
+							rememberInput(list.draft(), prompt)
+							if strings.TrimSpace(prompt) != "/agents" {
+								list.notice = "usage: /agents"
+							} else if t.instance != nil {
+								if err := t.instance.command("/agents", ""); err != nil {
+									list.notice = clean(err.Error())
+								}
+							} else {
+								list.input(inputEvent{key: 24})
+							}
 							pager.render(t, 0)
 							continue
 						}
