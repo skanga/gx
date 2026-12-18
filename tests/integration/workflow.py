@@ -183,6 +183,8 @@ copy_fixture = "Copy café.\n\n```go\r\nfmt.Println(\"$x\")\r\n```"
 stream_interrupted = threading.Event()
 ultrafast_requests = []
 speed_models = []
+speed_catalog_release = threading.Event()
+speed_catalog_release.set()
 speed_shortcut_release = threading.Event()
 ask_interrupted = threading.Event()
 suspended_requests = {}
@@ -449,6 +451,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer other-fixture" and not key_release.is_set():
                 key_validation.set()
                 key_release.wait(15)
+            if self.headers.get("Authorization") == "Bearer speed-error-fixture":
+                self.mcp_reply(500,b"{}")
+                return
             if self.headers.get("Authorization") == "Bearer busy-team-fixture":
                 self.mcp_reply(503, b"{}")
                 return
@@ -489,6 +494,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 ]}).encode())
                 return
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
+                assert speed_catalog_release.wait(15)
                 self.mcp_reply(200, b'{"data":[{"id":"openai/fixture","owned_by":"openai","pricing":{"fast":{},"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}},{"id":"openai/plain"}]}')
                 return
             if self.headers.get("Authorization") in ("Bearer device-native","Bearer team-grant"):
@@ -3689,7 +3695,7 @@ for protocol, crash, ask in [
         t.send(b"luna")
         t.expect(b"Model: gpt-5.6-luna")
         t.send(b"/fast on")
-        t.expect(b"This model does not offer fast mode")
+        t.expect(b"This model does not come with a fast mode")
         t.send(b"/effort")
         t.expect(b"has no reasoning effort levels to choose from")
         t.send(b"/model")
@@ -12812,6 +12818,56 @@ ultra_env = {"GX_PROVIDER":"gateway", "GX_HOME":str(ultra_home), "VERCEL_OIDC_TO
              "AI_GATEWAY_API_KEY":"ultra-fixture", "GX_GATEWAY_BASE_URL":f"http://127.0.0.1:{server.server_port if server else 80}"}
 normal_options = {"gateway":{"caching":"auto"}}
 ultra_options = {"gateway":{"only":["openai"],"caching":"auto"},"openai":{"serviceTier":"ultrafast"}}
+# A delayed catalog must not apply either paid setting after asking for a retry.
+def check_speed_availability():
+    state = tmp / "speed-loading"
+    state.mkdir()
+    settings = state / "settings.json"
+    settings.write_text(json.dumps({"session_titles":False,"ultrafast_mode":False,"fast_mode":False}))
+    env = dict(ultra_env, GX_HOME=str(state))
+    t = Terminal(model="openai/fixture",extra_env=env)
+    speed_catalog_release.clear()
+    try:
+        t.send(b"/fast on")
+        t.expect(b"Fast mode availability for this model is still loading")
+        t.expect(b"gx> ")
+        t.send(b"/ultrafast on")
+        t.expect(b"Ultrafast availability for this model is still loading")
+        t.expect(b"gx> ")
+        speed_catalog_release.set()
+        t.send(b"/ultrafast status")
+        t.expect(b"requested: off")
+        t.expect(b"gx> ")
+        assert not ultrafast_requests
+        t.send(b"Check speed.")
+        t.expect(b"Fixture speed reply.")
+        t.expect(b"gx> ")
+        assert ultrafast_requests.pop()["providerOptions"] == normal_options
+        assert not json.loads(settings.read_text())["ultrafast_mode"]
+    finally:
+        speed_catalog_release.set()
+        t.close()
+    for token in ("ultra-fixture", "speed-error-fixture"):
+        t = Terminal(model="openai/unlisted",extra_env=dict(env,AI_GATEWAY_API_KEY=token))
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                t.send(b"/fast on")
+                t.wait_for(lambda: b"still loading" in t.buf or b"gx cannot confirm" in t.buf, "speed decision")
+                if b"gx cannot confirm" in t.buf:
+                    t.expect(b"gx cannot confirm that this model has a fast mode")
+                    break
+                t.expect(b"still loading")
+                t.expect(b"gx> ")
+                assert time.monotonic() < deadline, "speed catalog never settled"
+            t.send(b"/ultrafast on")
+            t.expect(b"gx cannot confirm that this model has an Ultrafast mode")
+            t.send(b"/ultrafast status")
+            t.expect(b"requested: off")
+            assert not ultrafast_requests
+        finally:
+            t.close()
+check_speed_availability()
 # The hook decides a speed change before it reaches the profile or the provider.
 ultra_env["AI_AGENT"] = ""
 ultra_settings = json.loads(ultra_file.read_text())

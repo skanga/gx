@@ -1424,12 +1424,16 @@ func (t *Terminal) speedCommand(command string, client *provider.Client, catalog
 			}
 			return ""
 		case "", "status", "on":
-			if client == nil || client.Protocol != "gateway" {
-				t.print("This model does not come with an Ultrafast mode.\n")
-				return ""
-			}
 			if arg == "" {
 				arg = "status"
+			}
+			if arg == "status" && t.ultrafastMode() {
+				t.print("Ultrafast mode: requested: on\n")
+				return ""
+			}
+			if client == nil || client.Protocol != "gateway" || !strings.HasPrefix(t.Model, "openai/") {
+				t.print("This model does not come with an Ultrafast mode.\n")
+				return ""
 			}
 			command = "/ultrafast " + arg
 		default:
@@ -1446,8 +1450,8 @@ func (t *Terminal) speedCommand(command string, client *provider.Client, catalog
 				t.print(err.Error() + "\n")
 			}
 			return ""
-		case client == nil || client.Protocol != "codex" && client.Protocol != "gateway":
-			t.print("This model does not offer fast mode.\n")
+		case client == nil || client.Protocol != "codex" && client.Protocol != "gateway" && client.Protocol != "grok":
+			t.print("This model does not come with a fast mode.\n")
 			return ""
 		}
 		command = "/fast on"
@@ -1455,35 +1459,41 @@ func (t *Terminal) speedCommand(command string, client *provider.Client, catalog
 	if !loaded {
 		return command
 	}
+	var caps *provider.Capabilities
+	for _, entry := range catalog {
+		if entry.ID == t.Model {
+			caps = entry.Capabilities
+			break
+		}
+	}
 	switch command {
-	case "/ultrafast status", "/ultrafast on":
-		supported := client.Protocol == "gateway" && slices.ContainsFunc(catalog, func(m provider.CatalogModel) bool { return m.ID == t.Model && m.Capabilities != nil && m.Ultrafast })
-		if !supported && !t.ultrafastMode() {
+	case "/ultrafast status":
+		if caps != nil && !caps.Ultrafast {
 			t.print("This model does not come with an Ultrafast mode.\n")
-		} else if command == "/ultrafast on" {
+		} else {
+			t.print("Ultrafast mode: requested: off\n")
+		}
+	case "/ultrafast on":
+		switch {
+		case caps == nil:
+			t.print("gx cannot confirm that this model has an Ultrafast mode, so Ultrafast stays off.\n")
+		case !caps.Ultrafast:
+			t.print("This model does not come with an Ultrafast mode.\n")
+		default:
 			if err := t.setUltrafast(true, false); err != nil {
 				t.print(err.Error() + "\n")
 			}
-		} else {
-			t.print("Ultrafast mode: requested: " + onOff(t.ultrafastMode()) + "\n")
 		}
 	case "/fast on":
-		var caps *provider.Capabilities
-		for _, entry := range catalog {
-			if entry.ID == t.Model {
-				caps = entry.Capabilities
-				break
-			}
-		}
 		switch {
 		case caps == nil:
-			t.print("Fast mode availability is unknown for " + t.Model + ".\n")
+			t.print("gx cannot confirm that this model has a fast mode, so fast mode stays off.\n")
 		case caps.Fast:
 			if err := t.setFast(true, false, caps.TokenPass); err != nil {
 				t.print(err.Error() + "\n")
 			}
 		default:
-			t.print("This model does not offer fast mode.\n")
+			t.print("This model does not come with a fast mode.\n")
 		}
 	}
 	return ""
@@ -2937,6 +2947,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		models []provider.CatalogModel
 		err    error
 	}
+	// Allow a quick lookup to resolve the command, but never hold the
+	// interactive prompt for a network timeout.
+	const speedLookupGrace = 250 * time.Millisecond
+	var speedWait <-chan time.Time
 	var shortcutCatalog chan catalogReply
 	var cancelShortcutCatalog context.CancelFunc
 	const inlineCatalog = "inlineCatalog"
@@ -2955,13 +2969,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if cancelShortcutCatalog != nil {
 			cancelShortcutCatalog()
 		}
-		cancelShortcutCatalog, shortcutCatalog = nil, nil
+		cancelShortcutCatalog, shortcutCatalog, speedWait = nil, nil, nil
 	}
 	defer stopShortcutCatalog()
 	loadCatalog := func(command string) {
-		if command == inlineCatalog || workingTurn && (command == "Ctrl-T" || command == "Ctrl-P" || command == "preset" || strings.HasPrefix(command, "/model ") || strings.HasPrefix(command, "/effort ") || isSpeedCommand(command)) {
+		speed := isSpeedCommand(command)
+		if command == inlineCatalog || speed || workingTurn && (command == "Ctrl-T" || command == "Ctrl-P" || command == "preset" || strings.HasPrefix(command, "/model ") || strings.HasPrefix(command, "/effort ")) {
 			action := catalogShortcut{command: command, preset: preset, picker: picker}
 			if shortcutCatalog != nil && shortcutSession == t.Agent.Session && shortcutProvider == client && shortcutModelID == t.Model {
+				if speed && speedWait == nil {
+					speedWait = time.After(speedLookupGrace)
+				}
 				pendingShortcuts = append(pendingShortcuts, action)
 				return
 			}
@@ -2971,7 +2989,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			shortcutCatalog, cancelShortcutCatalog = reply, stop
 			shortcutSession, shortcutProvider, shortcutModelID = t.Agent.Session, client, t.Model
 			pendingShortcuts = []catalogShortcut{action}
-			if command != inlineCatalog {
+			if speed {
+				speedWait = time.After(speedLookupGrace)
+			} else if command != inlineCatalog {
 				t.print("Loading models…\n")
 			}
 			go func(target *provider.Client) {
@@ -3021,8 +3041,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			} else if query != "" {
 				picker.filter(query)
 			}
-		case "/ultrafast status", "/ultrafast on", "/fast on":
-			t.speedCommand(command, client, catalog, true)
 		case "Ctrl-T":
 			picker = t.effortPicker(catalog, nil, true)
 		default:
@@ -4225,6 +4243,30 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			childFinished = nil
 		case visit := <-modelAccess:
 			visit(done != nil)
+		case <-speedWait:
+			// A slow catalog may populate the picker later, but it must
+			// never enable a paid tier after asking the user to retry.
+			speedWait = nil
+			sameTarget := shortcutSession == t.Agent.Session && shortcutProvider == client && shortcutModelID == t.Model
+			pendingShortcuts = slices.DeleteFunc(pendingShortcuts, func(action catalogShortcut) bool {
+				if !isSpeedCommand(action.command) {
+					return false
+				}
+				if sameTarget {
+					if lookup := t.speedCommand(action.command, client, nil, false); lookup != "" {
+						switch lookup {
+						case "/fast on":
+							t.print("Fast mode availability for this model is still loading. Try /fast again in a moment.\n")
+						case "/ultrafast on":
+							t.print("Ultrafast availability for this model is still loading. Try /ultrafast on again in a moment.\n")
+						case "/ultrafast status":
+							t.print("Ultrafast mode: requested: off\n")
+						}
+					}
+				}
+				return true
+			})
+			redraw()
 		case reply := <-shortcutCatalog:
 			stopShortcutCatalog()
 			sameTarget := shortcutSession == t.Agent.Session && shortcutProvider == client && shortcutModelID == t.Model
@@ -4232,7 +4274,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				catalog = reply.models
 				if reply.err == nil {
 					catalogLoaded = time.Now()
-				} else if len(pendingShortcuts) != 1 || pendingShortcuts[0].command != inlineCatalog {
+				} else if slices.ContainsFunc(pendingShortcuts, func(a catalogShortcut) bool { return a.command != inlineCatalog && !isSpeedCommand(a.command) }) {
 					t.print("Could not load models: " + gateway.SafeLine(reply.err.Error()) + "\n")
 				}
 			}
@@ -4262,6 +4304,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				switch {
 				case strings.HasPrefix(action.command, "/model "):
 					t.typedModel(client, catalog, strings.TrimPrefix(action.command, "/model"), false)
+				case isSpeedCommand(action.command):
+					t.speedCommand(action.command, client, catalog, true)
 				case reply.err != nil:
 					continue
 				case action.completeEffort:
@@ -4274,8 +4318,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 				case action.command == "preset":
 					t.applyShortcutPreset(client, catalog, action.preset)
-				case isSpeedCommand(action.command):
-					t.speedCommand(action.command, client, catalog, true)
 				default:
 					t.effortPicker(catalog, strings.Fields(action.command)[1:], action.command == "Ctrl-T")
 				}
@@ -4582,12 +4624,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			message := ""
 			var summaryErr agent.SummaryError
 			switch {
-			case err != nil && !errors.Is(err, context.Canceled) && catalogCommand == "/ultrafast status":
-				t.print("Ultrafast mode: requested: " + onOff(t.ultrafastMode()) + "\n")
-				catalogCommand = ""
-				err = nil
-			case err != nil && !errors.Is(err, context.Canceled) && catalogCommand == "/ultrafast on":
-				err = errors.New("gx cannot confirm that this model has an Ultrafast mode")
 			case errors.Is(err, agent.ErrPromptBlocked), wasManual && errors.Is(err, agent.ErrCompactHookBlocked):
 				err = nil // The hook already displayed the reason.
 			case errors.Is(err, agent.ErrCompactionCancelled):
@@ -6699,7 +6735,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if len(fields) > 0 && (fields[0] == "/fast" || fields[0] == "/ultrafast") {
-				if workingTurn && shortcutCatalog != nil {
+				if shortcutCatalog != nil && speedWait != nil {
 					loadCatalog(line)
 					continue
 				}
