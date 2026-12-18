@@ -5933,7 +5933,7 @@ steps = []
 
 # A direct turn on an idle child reports its author under every_turn.
 steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Initial review.", "report": "every_turn"}})]
-t = Terminal(extra_env=dict(env, GX_HOME=str(handoff_home / "direct")))
+t = Terminal(extra_env=dict(env, GX_HOME=str(handoff_home / "direct"), TMPDIR=str(handoff_home)))
 t.send(b"Delegate a review.")
 t.expect(b"Session continued.")
 t.expect(b"Session continued.")
@@ -5943,6 +5943,14 @@ t.expect(b"Agents 2")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Ctrl+X agents")
 requests.clear()
+t.send(b"/trace extra")
+t.expect(b"usage: /trace")
+t.send(b"/trace")
+t.expect(b"Preparing trace")
+t.expect(b"redact")
+report_path, = handoff_home.glob("gx-trace-*.jsonl")
+assert json.loads(report_path.read_text().splitlines()[0])["type"] == "gx_trace"
+assert not requests, requests
 steps = ["Direct review finished.", "Main received the review."]
 t.send(b"Check my follow-up.")
 t.expect(b"Direct review finished.")

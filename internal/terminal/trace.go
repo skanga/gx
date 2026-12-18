@@ -19,6 +19,10 @@ import (
 
 func (t *Terminal) saveTrace(ctx context.Context) {
 	t.print("Preparing trace…\n")
+	t.print(t.createTrace(ctx) + "\n")
+}
+
+func (t *Terminal) createTrace(ctx context.Context) string {
 	cwd, err := os.Getwd()
 	if err == nil {
 		var servers []mcp.ServerDiagnostic
@@ -28,12 +32,11 @@ func (t *Terminal) saveTrace(ctx context.Context) {
 			counts, recent, held := t.Agent.ReviewTraces()
 			path, err = writeTrace(t.Version, servers, t.counters.snapshot(), counts, recent, held, t.Agent.SessionGrants(), t.Agent.Session.ToolTraceHistory(), t.Agent.Session.TitleReport(t.sessionTitles))
 			if err == nil {
-				t.print(traceNotice(ctx, runtime.GOOS, path) + "\n")
-				return
+				return traceNotice(ctx, runtime.GOOS, path)
 			}
 		}
 	}
-	t.print("Could not create trace: " + clean(err.Error()) + "\n")
+	return "Could not create trace: " + clean(err.Error())
 }
 
 func traceNotice(ctx context.Context, platform, path string) string {

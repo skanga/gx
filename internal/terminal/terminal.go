@@ -4908,6 +4908,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							}
 							pager.render(t, 0)
 							continue
+						case "/trace":
+							rememberInput(list.draft(), prompt)
+							if strings.TrimSpace(prompt) == "/trace" {
+								list.notice = "Preparing trace…"
+								pager.render(t, 0)
+								list.notice = t.createTrace(turns)
+							} else {
+								list.notice = "usage: /trace"
+							}
+							pager.render(t, 0)
+							continue
 						case "/compact":
 							rememberInput(list.draft(), prompt)
 							switch {

@@ -548,7 +548,7 @@ func (l *agentList) footer(height, width int, note agent.ActivityNote, working b
 			lines = append([]string{wait}, lines...)
 		}
 		if l.notice != "" {
-			lines = append([]string{l.notice}, lines...)
+			lines = append(wrapRows(l.notice, max(1, width-1)), lines...)
 		}
 		// Reserve space for the transcript and keep the active draft row visible.
 		limit := max(1, height-2)
