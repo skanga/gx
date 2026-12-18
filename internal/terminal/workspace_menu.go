@@ -129,13 +129,11 @@ func (c *composer) workspaceActionKey(k key) bool {
 		c.workspaceActions = nil
 	case '\t', '\r', '\n':
 		command := "/workspace " + action
-		if k != '\t' && (action == "clear" || action == "list") && string(c.text) == command {
-			return false
-		}
-		if action == "add" || action == "remove" {
+		if k == '\t' && (action == "add" || action == "remove") {
 			command += " "
 		}
 		c.set(command)
+		return k == '\t' // Enter dispatches the selected action through the normal command path.
 	default:
 		return false
 	}

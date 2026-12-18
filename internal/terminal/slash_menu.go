@@ -69,6 +69,7 @@ type slashMenu struct {
 	dismissed               bool
 	command                 string
 	moreArguments           bool
+	tabOnly                 bool
 	suffix                  string
 	suffixVisible           bool
 	servers                 []mcp.ServerCompletion
@@ -185,6 +186,7 @@ func (m *slashMenu) update(c *composer) {
 	m.command = ""
 	m.watchServers = false
 	m.moreArguments = false
+	m.tabOnly = false
 	m.suffix, m.suffixVisible = "", false
 	argumentMenu := modelMenu || effortMenu || copyMenu || hasArg && (providerMenu || name == "/mods" && c.mods || name == "/hook" || name == "/sandbox" || name == "/shell" || name == "/permissions" || name == "/mcp" || name == "/allowlist" || name == "/launch" || name == "/theme" || name == "/sound" || name == "/statusline")
 	lastSpace := strings.LastIndexAny(query, " \t\r\n")
@@ -449,6 +451,7 @@ var mcpVerbs = []slashCommand{
 func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) {
 	command := canonicalSlashName(m.command)
 	if command == "/mods" || command == "/hook" || command == "/shell" || command == "/sandbox" {
+		m.tabOnly = true
 		verbs := []string{"list", "show", "add", "update", "enable", "disable", "remove"}
 		if command == "/hook" {
 			verbs = []string{"list", "show", "enable", "disable", "trust", "untrust", "test", "log"}
@@ -616,7 +619,11 @@ func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata boo
 	if more := len(m.items) - m.first - count; more > 0 {
 		rows = append(rows, fmt.Sprintf("↓ %d more", more))
 	}
-	rows = append(rows, "↑↓ navigate     enter use     esc close")
+	if m.tabOnly {
+		rows = append(rows, "↑↓ navigate     tab complete     esc close")
+	} else {
+		rows = append(rows, "↑↓ navigate     enter use     esc close")
+	}
 	for i, line := range rows {
 		row := composer{text: []rune(line)}
 		rows[i], _ = row.viewport(width)
@@ -806,6 +813,9 @@ func (c *composer) slashKey(k key) bool {
 		}
 		return false
 	case '\t', '\r', '\n':
+		if m.tabOnly && k != '\t' {
+			return false
+		}
 		if m.command == "/model" {
 			return c.completeModelKey(k)
 		}

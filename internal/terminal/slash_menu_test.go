@@ -713,3 +713,50 @@ func TestSlashArrowRoutingAfterResize(t *testing.T) {
 		t.Fatal("wide menu should navigate again")
 	}
 }
+
+func TestWorkspaceActionEnterDispatchesSelection(t *testing.T) {
+	for _, tc := range []struct {
+		draft string
+		move  bool
+		want  string
+	}{
+		{"/workspace ", false, "/workspace list"},
+		{"/workspace li", false, "/workspace list"},
+		{"/workspace cl", false, "/workspace clear"},
+		{"/workspace ", true, "/workspace add"},
+		{" /workspace\tRE", false, "/workspace remove"},
+	} {
+		for _, enter := range []key{'\r', '\n'} {
+			var c composer
+			c.setDraft(tc.draft)
+			c.updateWorkspaceActions()
+			if tc.move && !c.workspaceActionKey(down) {
+				t.Fatal("missing actions")
+			}
+			if c.workspaceActionKey(enter) || string(c.text) != tc.want {
+				t.Errorf("%q should dispatch %q, draft %q", tc.draft, tc.want, string(c.text))
+			}
+		}
+	}
+}
+
+func TestVerbSuggestionsRequireTab(t *testing.T) {
+	for _, tc := range []struct{ draft, completion string }{
+		{"/shell ", "/shell reload"},
+		{"/shell r", "/shell reload"},
+		{"/sandbox se", "/sandbox setup"},
+		{"/hook li", "/hook list"},
+		{"/hooks te", "/hooks test"},
+		{"/mods up", "/mods update"},
+	} {
+		c := composer{mods: true}
+		c.set(tc.draft)
+		c.slash.update(&c)
+		if c.slashKey('\r') || string(c.text) != tc.draft {
+			t.Errorf("Enter changed %q to %q", tc.draft, string(c.text))
+		}
+		if !c.slashKey('\t') || string(c.text) != tc.completion {
+			t.Errorf("Tab changed %q to %q", tc.draft, string(c.text))
+		}
+	}
+}

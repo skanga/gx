@@ -7019,7 +7019,7 @@ func (t *Terminal) workspaceCommand(args string, busy bool) {
 	switch action {
 	case "list", "clear":
 		if path != "" {
-			t.print("usage: /workspace [list|add PATH|remove PATH|clear]\n")
+			t.print("usage: /workspace [add PATH|remove PATH|clear]\n")
 			return
 		}
 	case "add", "remove":
@@ -7028,7 +7028,7 @@ func (t *Terminal) workspaceCommand(args string, busy bool) {
 		}
 		fallthrough
 	default:
-		t.print("usage: /workspace [list|add PATH|remove PATH|clear]\n")
+		t.print("usage: /workspace [add PATH|remove PATH|clear]\n")
 		return
 	}
 	before := w.DirectoryRows
