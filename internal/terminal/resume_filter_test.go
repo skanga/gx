@@ -219,3 +219,75 @@ func TestResumeSearchLimitsMatchBytesButKeepsDraft(t *testing.T) {
 		t.Fatal("edit within search prefix did not filter results")
 	}
 }
+
+func BenchmarkResumeCatalog50K(b *testing.B) {
+	now := time.Now()
+	p := sessionPicker{label: "Resume", all: make([]pickerItem, 50000)}
+	for i := range p.all {
+		id := strconv.Itoa(i)
+		s := &session.Summary{ID: id, Workspace: "/worktrees/alpha", Updated: now.Add(-time.Duration(i) * time.Minute).UnixMilli()}
+		s.Title = "Review changes to the application " + id
+		s.Turns = i % 100
+		p.all[i] = pickerItem{id: id, savedSession: s}
+	}
+	b.Run("Search", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			p.filter("49999")
+		}
+	})
+	b.Run("Scroll", func(b *testing.B) {
+		p.filter("")
+		p.items = p.resumeMatches
+		p.resumeRows(112, 25, syntax.Palette{}, now)
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			p.selected = (25000 + i) % len(p.items)
+			p.resumeRows(112, 25, syntax.Palette{}, now)
+		}
+	})
+}
+
+func TestResumeColumnRefresh(t *testing.T) {
+	now := time.Unix(1710000000, 0)
+	p := sessionPicker{label: "Resume", resumeSource: resumeSource{repo: "/work"}}
+	rows := make([]session.Summary, 11)
+	for i := range rows {
+		rows[i].ID = strconv.Itoa(i)
+		rows[i].Workspace = "/work"
+		rows[i].Title = "short"
+		rows[i].Updated = now.Add(-9 * time.Minute).UnixMilli()
+	}
+	rows[10].Title = "longer title"
+	p.replaceResumeRows(rows)
+	check := func(at time.Time, title, age int) {
+		t.Helper()
+		got := p.measureResumeColumns(at)
+		if got.title != title || got.age != age {
+			t.Fatalf("columns %+v, want title %d age %d", got, title, age)
+		}
+	}
+	check(now, 5, 2)
+	p.loadResumePage()
+	check(now, 12, 2)
+	check(now.Add(time.Minute), 12, 3)
+	check(now.Add(51*time.Minute), 12, 2)
+	check(now, 12, 2)
+	p.filter("short")
+	check(now, 5, 2)
+	p.filter("")
+	rows[0].Title = "new"
+	rows[10].Title = "new"
+	p.replaceResumeRows(rows)
+	check(now, 5, 2)
+}
+
+func TestResumeAgeColumn(t *testing.T) {
+	for _, limit := range []time.Duration{0, time.Minute, 10 * time.Minute, time.Hour, 10 * time.Hour, 24 * time.Hour, 240 * time.Hour, 2400 * time.Hour, 24000 * time.Hour, 240000 * time.Hour, 2400000 * time.Hour} {
+		for _, d := range []time.Duration{limit - time.Millisecond, limit, limit + time.Millisecond} {
+			width, until := resumeAgeColumn(d)
+			if until <= 0 || width != len(resumeAge(d)) || width != len(resumeAge(d+until-time.Nanosecond)) {
+				t.Fatalf("age %v width %d until %v", d, width, until)
+			}
+		}
+	}
+}

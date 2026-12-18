@@ -50,6 +50,7 @@ type sessionPicker struct {
 	resumeFailure                        string
 	resumeFirst, resumePageSize          int
 	resumeMatches                        []pickerItem
+	resumeColumns                        resumeColumns
 	loading                              bool
 	login                                bool
 	label                                string
@@ -94,6 +95,7 @@ func resumeWorkspace(s *session.Summary) string {
 // Keep catalog order. A literal match anywhere in the current scope suppresses
 // word and subsequence matches, even when the latter are more recent.
 func (p *sessionPicker) filterResume(query string) {
+	p.resumeColumns = resumeColumns{}
 	// fx stores a 256-byte search prefix separately from the editable draft.
 	query = query[:min(len(query), 256)]
 	if strings.Trim(query, " \t\r\n") == "" {
@@ -101,24 +103,28 @@ func (p *sessionPicker) filterResume(query string) {
 		p.loadResumePage()
 		return
 	}
-	var direct, fallback []pickerItem
-	for _, item := range p.all {
-		s := item.savedSession
-		preview := ""
-		if s.Preview != nil {
-			preview = *s.Preview
-		}
-		score := menuMatch(query, 1, s.Title, resumeWorkspace(s), preview)
-		// With three fields the first two tiers occupy scores 1 through 6.
-		if score > 6 {
-			direct = append(direct, item)
-		} else if score > 0 && len(direct) == 0 {
-			fallback = append(fallback, item)
+	// A literal match excludes every fuzzy match, so defer word and
+	// subsequence scoring until we know the catalog has no literal hit.
+	q := menuFold(strings.Trim(query, " \t\r\n"))
+	p.resumeMatches = nil
+	for i := range p.all {
+		s := p.all[i].savedSession
+		if strings.Contains(menuFold(s.Title), q) || strings.Contains(menuFold(resumeWorkspace(s)), q) ||
+			(s.Preview != nil && strings.Contains(menuFold(*s.Preview), q)) {
+			p.resumeMatches = append(p.resumeMatches, p.all[i])
 		}
 	}
-	p.resumeMatches = direct
-	if len(direct) == 0 {
-		p.resumeMatches = fallback
+	if len(p.resumeMatches) == 0 {
+		for i := range p.all {
+			s := p.all[i].savedSession
+			preview := ""
+			if s.Preview != nil {
+				preview = *s.Preview
+			}
+			if menuMatch(q, 1, s.Title, resumeWorkspace(s), preview) > 0 {
+				p.resumeMatches = append(p.resumeMatches, p.all[i])
+			}
+		}
 	}
 	p.loadResumePage()
 }

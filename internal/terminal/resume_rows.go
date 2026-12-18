@@ -57,6 +57,86 @@ func resumeCell(text string, width int) string {
 
 type resumeFields struct{ title, workspace, age, turns string }
 
+func (item *pickerItem) resumeFields(now time.Time) resumeFields {
+	s := item.savedSession
+	unit := "turns"
+	if s.Turns == 1 {
+		unit = "turn"
+	}
+	return resumeFields{
+		title:     resumeLabel(s.Title),
+		workspace: resumeLabel(filepath.Base(resumeWorkspace(s))),
+		age:       resumeAge(now.Sub(time.UnixMilli(s.Updated))),
+		turns:     fmt.Sprintf("%d %s", s.Turns, unit),
+	}
+}
+
+type resumeColumns struct {
+	measured, title, workspace, age, turns int
+	at, expires                            time.Time
+}
+
+// The labels change every minute, but their widths only change at these
+// boundaries (now, 1m, 10m, 1h, 10h, 1d, 10d, ...).
+func resumeAgeColumn(elapsed time.Duration) (width int, until time.Duration) {
+	const day = 24 * time.Hour
+	switch {
+	case elapsed < time.Minute:
+		return len("now"), time.Minute - max(0, elapsed)
+	case elapsed < 10*time.Minute:
+		return len("1m"), 10*time.Minute - elapsed
+	case elapsed < time.Hour:
+		return len("10m"), time.Hour - elapsed
+	case elapsed < 10*time.Hour:
+		return len("1h"), 10*time.Hour - elapsed
+	case elapsed < day:
+		return len("10h"), day - elapsed
+	}
+	days := elapsed / day
+	width = len("1d")
+	for next := time.Duration(10); next <= 100000; next *= 10 {
+		if days < next {
+			return width, next*day - elapsed
+		}
+		width++
+	}
+	// time.Duration saturates before a seven-digit day count.
+	return width, day
+}
+
+// Pages extend the same ordered prefix until a new query, scope or catalog
+// resets it. Only the age column can change while scrolling that prefix.
+func (p *sessionPicker) measureResumeColumns(now time.Time) resumeColumns {
+	c := &p.resumeColumns
+	if c.measured > len(p.items) {
+		*c = resumeColumns{}
+	}
+	start := c.measured
+	if now.Before(c.at) || !now.Before(c.expires) {
+		start = 0
+		c.age = 0
+		c.expires = now.Add(24 * time.Hour)
+	}
+	for i := start; i < len(p.items); i++ {
+		item := &p.items[i]
+		elapsed := now.Sub(time.UnixMilli(item.savedSession.Updated))
+		width, until := resumeAgeColumn(elapsed)
+		c.age = max(c.age, width)
+		if next := now.Add(until); next.Before(c.expires) {
+			c.expires = next
+		}
+		if i < c.measured {
+			continue
+		}
+		f := item.resumeFields(now)
+		c.title = max(c.title, displaywidth.Width(f.title))
+		c.workspace = max(c.workspace, displaywidth.Width(f.workspace))
+		c.turns = max(c.turns, len(f.turns))
+	}
+	c.measured, c.at = len(p.items), now
+	return *c
+}
+
 func (p *sessionPicker) resumeMenuRows(width, height int, palette syntax.Palette, now time.Time) []string {
 	if height <= 1 || width <= 0 {
 		return p.resumeRows(width, height, palette, now)
@@ -122,33 +202,12 @@ func (p *sessionPicker) resumeRows(width, height int, palette syntax.Palette, no
 	capacity := min(len(p.items), available)
 	p.resumeFirst = min(p.resumeFirst, focus, len(p.items)-capacity)
 	p.resumeFirst = max(p.resumeFirst, focus-capacity+1)
-	// Measure all loaded matches so the metadata stays aligned as the window scrolls.
-	visible := make([]resumeFields, 0, capacity)
-	var titleWidth, workspaceWidth, ageWidth, turnsWidth int
-	for i, item := range p.items {
-		s := item.savedSession
-		unit := "turns"
-		if s.Turns == 1 {
-			unit = "turn"
-		}
-		fields := resumeFields{
-			title:     resumeLabel(s.Title),
-			workspace: resumeLabel(filepath.Base(resumeWorkspace(s))),
-			age:       resumeAge(now.Sub(time.UnixMilli(s.Updated))),
-			turns:     fmt.Sprintf("%d %s", s.Turns, unit),
-		}
-		titleWidth = max(titleWidth, displaywidth.Width(fields.title))
-		workspaceWidth = max(workspaceWidth, displaywidth.Width(fields.workspace))
-		ageWidth = max(ageWidth, len(fields.age))
-		turnsWidth = max(turnsWidth, len(fields.turns))
-		if i >= p.resumeFirst && i < p.resumeFirst+capacity {
-			visible = append(visible, fields)
-		}
-	}
+	cols := p.measureResumeColumns(now)
+	titleWidth, workspaceWidth, ageWidth, turnsWidth := cols.title, cols.workspace, cols.age, cols.turns
 	const gap = 4
 	room := width - 1 - len(indent) - gap - workspaceWidth - ageWidth - turnsWidth - 6
-	for index, fields := range visible {
-		i := p.resumeFirst + index
+	for i := p.resumeFirst; i < p.resumeFirst+capacity; i++ {
+		fields := p.items[i].resumeFields(now)
 		row := resumeCell(fields.title, width-len(indent))
 		if p.openingID != "" && p.items[i].id == p.openingID {
 			marker := "  Opening…"
