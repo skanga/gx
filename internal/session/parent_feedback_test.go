@@ -84,3 +84,39 @@ func TestParentRetryEligibilityBelongsToDelegatedWork(t *testing.T) {
 		t.Fatal("earlier work consumed the next task's parent retry")
 	}
 }
+
+func TestParentFeedbackWaitsForRetriedToolReply(t *testing.T) {
+	s := NewEphemeral(t.TempDir())
+	ctx := context.Background()
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "Review.", ChildWorkID: "work", ParentAuthored: true}, "system", false))
+	request, finish, err := s.StartRequest(ctx, "")
+	requireOK(t, err)
+	retry := RequestRetry{Attempt: 1, RejectedNotice: "Rejected", Cause: "invalid_request"}
+	requireOK(t, s.BeginRecoveryWait(&retry, "work"))
+	_, err = s.PostParentFeedback("work", "note", "Check the tests.", "")
+	requireOK(t, err)
+	if !errors.Is(context.Cause(request), ErrSteered) {
+		t.Fatal("feedback did not release the first recovery wait")
+	}
+	finish()
+
+	_, finish, err = s.StartRequest(ctx, "")
+	requireOK(t, err)
+	finish()
+	if s.RequestRetry().WaitingForChoice() || s.UnreadParentFeedback() != 1 || len(s.Messages()) != 1 {
+		t.Fatal("retry should contain only the original prompt")
+	}
+	call := model.Call{ID: "read", Name: "read_file", Arguments: `{"path":"notes.txt"}`}
+	requireOK(t, s.AppendReply(model.Message{Role: "assistant", Calls: []model.Call{call}}))
+	requireOK(t, s.Start(call, "allow"))
+	requireOK(t, s.Finish(call.ID, "completed", "notes", nil))
+	for i := 0; i < 2; i++ {
+		_, finish, err = s.StartRequest(ctx, "")
+		requireOK(t, err)
+		finish()
+		messages := s.Messages()
+		if len(messages) != 4 || messages[2].Role != "tool" || messages[3].ParentFeedbackID != "note" || s.UnreadParentFeedback() != 0 {
+			t.Fatalf("expected one feedback message after the tool result, got %+v", messages)
+		}
+	}
+}

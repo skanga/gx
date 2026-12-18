@@ -198,6 +198,10 @@ func (s *Session) PlaceSteering(inputs []model.Message, precedingReply string) (
 	return first, s.save(next)
 }
 
+func (s *snapshot) onlyParentFeedback() bool {
+	return len(s.PendingSteering) > 0 && !slices.ContainsFunc(s.PendingSteering, func(m model.Message) bool { return m.ParentFeedbackID == "" })
+}
+
 // StartRequest delivers any pending steering after the preceding tool batch.
 // The same snapshot both adds the messages and removes them from the queue.
 func (s *Session) StartRequest(parent context.Context, partial string) (context.Context, context.CancelFunc, error) {
@@ -207,8 +211,20 @@ func (s *Session) StartRequest(parent context.Context, partial string) (context.
 		return nil, nil, err
 	}
 	next := s.state
-	held := next.RequestRetry != nil && next.RequestRetry.WaitingForChoice() && !next.RequestRetry.ParentMayRetry()
-	if len(next.PendingSteering) > 0 && (!held || slices.ContainsFunc(next.PendingSteering, func(m model.Message) bool { return m.ParentFeedbackID == "" })) {
+	// A parent's follow-up may release one rejection, but it belongs
+	// after the retried request. A tool reply will release the feedback
+	// for the next step, and a final reply hands it to the next turn.
+	retry := next.RequestRetry
+	if retry != nil && next.onlyParentFeedback() && (retry.WaitingForChoice() || retry.Attempt > 0) {
+		if retry.ParentMayRetry() {
+			resend := *retry
+			resend.RejectedNotice = ""
+			next.RequestRetry = &resend
+			if err := s.saveMetadata(next); err != nil {
+				return nil, nil, err
+			}
+		}
+	} else if len(next.PendingSteering) > 0 {
 		next.RequestRetry = nil
 		next.Messages = slices.Clone(next.Messages)
 		if partial != "" {

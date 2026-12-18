@@ -256,6 +256,7 @@ filtered_child_requests = []
 rejected_child_calls = []
 rejected_parent_calls = []
 reply_to_rejection = threading.Event()
+parent_retry_sent = threading.Event()
 rejection_login = threading.Event()
 release_rejection = threading.Event()
 release_rejected_retry = threading.Event()
@@ -1225,10 +1226,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     if "Work through the open picker" in json.dumps(prompt[-1]):
                         reviewer_started_during_pick.set()
                         assert release_reviewer_model.wait(20)
-                    if not signed_in_reviewer and model == "native-model" and "revise the request" not in json.dumps(prompt[-1]):
+                    if not signed_in_reviewer and model == "native-model" and not (reply_to_rejection.is_set() and parent_retry_sent.is_set()):
                         self.mcp_reply(400, b'{"error":{"type":"invalid_request_error","message":"Gateway-executed tool(s) are not available for this team: gateway.exa_search."}}')
                         return
                     answer = "Oversized request recovered." if "Check the oversized request" in json.dumps(prompt[-1]) else "Reviewer recovered."
+                    if "revise the request" in json.dumps(prompt[-1]):
+                        answer = "Completed the follow-up."
                     frames = [{"type":"text-delta","delta":answer}]
                 else:
                     rejected_parent_calls.append((model, prompt))
@@ -1238,6 +1241,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                         assert release_parent_model.wait(20)
                     followup = "waits for a follow-up" in last and reply_to_rejection.is_set()
                     if prompt[-1]["role"] == "user" and ("Start reviewer" in last or followup):
+                        if followup:
+                            parent_retry_sent.set()
                         msg = "revise the request" if followup else "Review this."
                         if "with a filtered reply" in last:
                             msg = "Review the filtered reply"
@@ -13643,8 +13648,11 @@ def check_rejected_child():
     assert len(rejected_child_calls)==10
     reply_to_rejection.set()
     t.send(b"Start reviewer with feedback")
-    t.wait_for(lambda:len(rejected_child_calls)==12,"parent feedback continues the waiting child")
+    t.wait_for(lambda:len(rejected_child_calls)==13,"parent feedback follows the retried request")
+    assert rejected_child_calls[10] == rejected_child_calls[11]
     assert "revise the request" in json.dumps(rejected_child_calls[-1][1][-1])
+    t.wait_for(lambda: any("Completed the follow-up." in json.dumps(p[-1]) for _,p in rejected_parent_calls),
+               "parent received the follow-up result")
     t.close()
 
     reply_to_rejection.clear()
@@ -13667,7 +13675,7 @@ def check_rejected_child():
         t.expect(b"verify code ABCD-EFGH")
         t.expect(b"Choose a Vercel team")
         os.write(t.fd,b"2")
-        t.wait_for(lambda:len(rejected_child_calls)==14,"fresh login continues the waiting child")
+        t.wait_for(lambda:len(rejected_child_calls)==15,"fresh login continues the waiting child")
         assert json.loads(login.read_text())["team_id"] == "team_two"
         t.expect(b"Parent ready.")
         t.send(b"Start reviewer with oversized input")
@@ -13846,7 +13854,7 @@ def check_repeated_child_rejection():
     t.send(b"Start repeat reviewer")
     t.wait_for(repeat_wait_feedback.is_set, "parent queued a message after the second rejection")
     assert len(repeat_wait_calls) == 2
-    assert "First parent retry note" in json.dumps(repeat_wait_calls[1][-1])
+    assert repeat_wait_calls[0] == repeat_wait_calls[1]
     t.close(terminate=True)
     t = launch(True)
     t.expect(b"reviewer: The provider rejected this request")
@@ -13855,8 +13863,10 @@ def check_repeated_child_rejection():
     t.expect(b"Enter to retry")
     os.write(t.fd, b"\r")
     t.expect(b"Repeated rejection recovered.")
-    assert len(repeat_wait_calls) == 3
-    assert "Second parent retry note" in json.dumps(repeat_wait_calls[2][-1])
+    t.wait_for(lambda: len(repeat_wait_calls) == 4, "queued feedback delivered after the user retry")
+    assert "First parent retry note" not in json.dumps(repeat_wait_calls[2])
+    feedback = json.dumps(repeat_wait_calls[3][-1])
+    assert feedback.index("First parent retry note") < feedback.index("Second parent retry note")
     t.close(terminate=True)
 
 check_repeated_child_rejection()

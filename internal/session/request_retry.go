@@ -63,13 +63,13 @@ func (s *Session) BeginRecoveryWait(r *RequestRetry, workID string) error {
 	return nil
 }
 
-// A person continuing a held request also releases queued parent feedback.
-// Rebuild the request with that feedback before sending it.
+// A person's steering changes the pending request. Parent feedback stays
+// queued until the retried request has completed.
 func (s *Session) ContinueWithQueuedFeedback(r RequestRetry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
-	if len(next.PendingSteering) == 0 {
+	if len(next.PendingSteering) == 0 || next.onlyParentFeedback() {
 		return nil
 	}
 	next.RequestRetry = &r
