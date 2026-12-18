@@ -5015,6 +5015,24 @@ try:
         os.write(t.fd,direction+b"\r")
         t.expect(heading)
         t.expect(b"gx> ")
+    os.write(t.fd, b"original\x18")
+    t.expect(b"Enter switch")
+    os.write(t.fd, b"no-such-agent")
+    t.expect(b"Agents 0")
+    os.write(t.fd, b"\x1b[200~discarded\x1b[201~")
+    time.sleep(.15)
+    os.write(t.fd, b"\x1b")
+    t.expect(b"Agents 2")
+    os.write(t.fd, b"\x1b[B\x1b[200~1\x1b[201~")
+    t.expect(b"gx 2/2")
+    t.expect(b"gx> 1")
+    os.write(t.fd, b"\x18")
+    t.expect(b"Enter switch")
+    os.write(t.fd, b"\x1b[A\r")
+    t.expect(b"gx 1/2")
+    t.expect(b"gx> original")
+    assert b"discarded" not in t.output
+    os.write(t.fd, b"\x15")
 finally:
     t.close()
 
@@ -11522,6 +11540,7 @@ def exchange(t, prompt):
     t.expect(b"gx> ")
 
 # A busy root keeps running while a different root accepts input.
+requests.clear()
 host = Terminal(flags=("--instances", "2"), first_output=b"gx 1/2", second_http=True)
 host.expect(b"gx> ")
 held, release = threading.Event(), threading.Event()
@@ -11533,10 +11552,11 @@ try:
     os.write(host.fd, b"\x18")
     host.expect(b"working")
     host.expect(b"Enter switch")
-    os.write(host.fd, b"\x1b[B\r")
+    os.write(host.fd, b"\x1b[B\x1b[200~Only in the second instance.\x1b[201~")
     host.expect(b"gx 2/2")
-    host.expect(b"gx> ")
-    exchange(host, "Only in the second instance.")
+    host.expect(b"gx> Only in the second instance.")
+    assert not requests
+    exchange(host, "")
     second = host.status(1, True)
     assert prompt not in json.dumps(requests[-1]["messages"])
     release.set()
@@ -11579,13 +11599,15 @@ try:
     os.write(host.fd, b"reviewer")
     host.expect(b"Search: reviewer")
     host.expect(b"Enter switch")
-    os.write(host.fd, b"\r")
+    os.write(host.fd, b"\x1b[200~Follow up with the reviewer.\x1b[201~")
     host.expect(b"Ctrl+X agents")
+    host.expect(b"> Follow up with the reviewer.")
     steps = []
-    host.send(b"Follow up with the reviewer.")
+    host.send(b"")
     host.expect(b"Child turn finished.")
     child_history = json.dumps(requests[-1]["messages"])
     assert "Inspect the first instance." in child_history and "Only in the second instance." not in child_history
+    assert "Follow up with the reviewer." in child_history
     os.write(host.fd, b"\x18")
     host.expect(b"Enter switch")
     os.write(host.fd, b"gx 2")

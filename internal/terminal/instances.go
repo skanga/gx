@@ -525,6 +525,10 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 			if h.menu && !ev.eof {
 				if id := h.menuInput(ev); id != "" {
 					pending = inputEvent{agentID: id}
+					if ev.pasted {
+						pending = ev
+						pending.agentID = id
+					}
 					havePending = true
 				}
 				continue
@@ -845,8 +849,8 @@ func (h *instanceHost) menuInput(ev inputEvent) string {
 		return row.agent.ID
 	case ev.key == down && idx+1 < len(h.roster):
 		h.selected = h.roster[idx+1].agent.ID
-	case ev.submit || ev.key == '\r':
-		if s := strings.TrimSpace(ev.line); s != "" {
+	case ev.pasted || ev.submit || ev.key == '\r':
+		if s := strings.TrimSpace(ev.line); !ev.pasted && s != "" {
 			n, err := strconv.Atoi(s)
 			if err != nil {
 				return ""

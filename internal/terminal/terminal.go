@@ -3250,6 +3250,45 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			dismissForAgents()
 		}
 	}
+	focusAgent := func(id string) bool {
+		if pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == id {
+			return true
+		}
+		if pager != nil {
+			if pager.agents != nil {
+				leaveAgentView()
+			} else {
+				closePager()
+			}
+		}
+		statusOffset = -1
+		settingsMenu = nil
+		helpMenu = nil
+		browser = nil
+		usage.close()
+		dismissForAgents()
+		if id != t.Agent.Session.ID() {
+			list := &agentList{history: &recall, drafts: childDrafts, selected: id}
+			list.refresh(t)
+			if list.selected != id {
+				return false
+			}
+
+			if waiting.childRecoveryCard() && waiting.childID == id {
+				list.notice = waiting.childRecoveryHint()
+			}
+			pager = &transcriptPager{agents: list, follow: true, color: t.colorEnabled(), palette: t.currentPalette(t.colorEnabled())}
+			if waiting != nil && waiting.childID == id && waiting.approval != nil {
+				list.approval = waiting
+			}
+			t.openTranscript()
+			pager.render(t, 0)
+			pagerTimer = time.NewTicker(400 * time.Millisecond)
+			pagerTick = pagerTimer.C
+			return list.selected == id
+		}
+		return true
+	}
 	var refreshPicker pickerRefresh
 	defer func() { refreshPicker.watch(turns, nil) }()
 	for {
@@ -4485,6 +4524,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			// Switch and paste as one event so a stale selection can never
+			// send the text to a different conversation or a login field.
+			if ev.agentID != "" {
+				if !t.raw || loginPaste != nil {
+					continue
+				}
+				focused := focusAgent(ev.agentID)
+				if pager == nil {
+					redraw()
+				}
+				if !focused || !ev.pasted || waiting != nil || picker != nil {
+					continue
+				}
+				ev.agentID = ""
+			}
 			// Older gx versions required Enter after a numbered choice.
 			// Consume a trailing Enter so it cannot confirm a second request.
 			if (ev.key != 0 || ev.submit || ev.pasted) && !digitChoiceAt.IsZero() {
@@ -4644,44 +4698,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
-			if ev.agentID != "" {
-				if !t.raw || (pager != nil && pager.agents != nil && !pager.agents.browsing && pager.agents.selected == ev.agentID) {
-					continue
-				}
-				if pager != nil {
-					if pager.agents != nil {
-						leaveAgentView()
-					} else {
-						closePager()
-					}
-				}
-				statusOffset = -1
-				settingsMenu = nil
-				helpMenu = nil
-				browser = nil
-				usage.close()
-				dismissResume()
-				if ev.agentID != t.Agent.Session.ID() {
-					list := &agentList{history: &recall, drafts: childDrafts, selected: ev.agentID}
-					list.refresh(t)
-					if list.selected == ev.agentID {
-						if waiting.childRecoveryCard() && waiting.childID == ev.agentID {
-							list.notice = waiting.childRecoveryHint()
-						}
-						pager = &transcriptPager{agents: list, follow: true, color: t.colorEnabled(), palette: t.currentPalette(t.colorEnabled())}
-						if waiting != nil && waiting.childID == ev.agentID && waiting.approval != nil {
-							list.approval = waiting
-						}
-						t.openTranscript()
-						pager.render(t, 0)
-						pagerTimer = time.NewTicker(400 * time.Millisecond)
-						pagerTick = pagerTimer.C
-					}
-				} else {
-					redraw()
-				}
-				continue
-			}
 			if cooked != nil && !ev.pasted && (ev.key == 26 || ev.chord == "ctrl+z") {
 				clear := childRecords.update(nil, nil, nil) + clearTitle + clearProgramStatus
 				if tab.progress {
@@ -4733,6 +4749,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if ev.pasted && pager != nil && pager.agents != nil && pager.agents.browsing {
 				list := pager.agents
+				if list.matchIndex() < 0 || waiting != nil {
+					continue
+				}
 				list.browsing = false
 				list.armedID, list.editKey, list.closeError = "", 0, ""
 				list.search = composer{}
