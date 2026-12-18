@@ -55,7 +55,7 @@ func canonicalLaunchDirectory() (string, error) {
 	return filepath.EvalSymlinks(cwd)
 }
 
-func storedConfigEntries(root, key string, global, workspace, effective bool) ([]configEntry, error) {
+func storedConfigEntries(root, key string, global, workspace, effective bool, order configOrder) ([]configEntry, error) {
 	read := profile.StoredSettingsJSON
 	if effective && key != profile.RetiredSkillMatch {
 		read = profile.SettingsJSON
@@ -111,6 +111,9 @@ func storedConfigEntries(root, key string, global, workspace, effective bool) ([
 			refusedKeys = configKeys(false)
 		}
 		for name, value := range jsonwire.ObjectFields(layer.raw) {
+			if order != nil {
+				order[configField{layer.origin, name}] = len(order)
+			}
 			if name == "$schema" || name == "workspaces" {
 				continue
 			}
@@ -235,7 +238,36 @@ func configSettingsPath(root string) string {
 	if os.Getenv("GX_HOME") != "" {
 		return "$GX_HOME/settings.json"
 	}
-	return filepath.Join(root, profile.SettingsFile)
+	path := filepath.Join(root, profile.SettingsFile)
+	if home, err := os.UserHomeDir(); err == nil {
+		if rel, err := filepath.Rel(home, path); err == nil && filepath.IsLocal(rel) {
+			return "~/" + filepath.ToSlash(rel)
+		}
+	}
+	return path
+}
+
+// Readers for individual preferences emit rows independently. Record each
+// top-level field as we scan the files so listing can restore source order.
+type configField struct{ origin, name string }
+type configOrder map[configField]int
+
+func (order configOrder) sort(entries []configEntry) {
+	layers := map[string]int{"project": 1, "global": 2, "workspace": 3, "env": 4}
+	rank := func(e configEntry) int {
+		name, _, _ := strings.Cut(e.Key, ".")
+		if n, ok := order[configField{e.Origin, name}]; ok {
+			return n
+		}
+		return len(order)
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if layers[a.Origin] != layers[b.Origin] {
+			return layers[a.Origin] < layers[b.Origin]
+		}
+		return rank(a) < rank(b)
+	})
 }
 
 // Preserve the order and values from the settings file for scoped reads.
@@ -516,9 +548,13 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	}
 	if op == "list" || op == "get" {
 		entries := []configEntry{}
+		var order configOrder
+		if op == "list" {
+			order = make(configOrder)
+		}
 		launchPreference := sandboxKey(key) || key == profile.AutoUpgrade || key == profile.RexResumeRule
 		if key == "" || launchPreference || global || workspace || inspected || modelKey || key == "provider" || key == "theme" || key == profile.UpdateChannel || placementKey || statusKey || key == "prompt_history" || key == historyKey || profile.WorkspaceBoolPreference(key) {
-			rawEntries, err := storedConfigEntries(root, key, global, workspace, op == "get" && !global && !workspace)
+			rawEntries, err := storedConfigEntries(root, key, global, workspace, op == "get" && !global && !workspace, order)
 			if err != nil {
 				return err
 			}
@@ -576,6 +612,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 			for _, layer := range layers {
 				entry := configEntry{Origin: layer.Origin, File: layer.File, Workspace: layer.Workspace}
+				if filepath.Base(entry.File) == profile.SettingsFile {
+					entry.File = configSettingsPath(root)
+				}
 				raw := layer.Settings
 				if op == "list" || global || workspace {
 					if (key == "" || key == "provider_order") && raw.ProviderOrder != nil {
@@ -680,6 +719,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			}
 			valid := op == "list" || profile.ValidProjectAgentSettings(maps.Collect(jsonwire.ObjectFields(settings)))
 			for k, value := range jsonwire.ObjectFields(settings) {
+				if order != nil {
+					order[configField{"project", k}] = len(order)
+				}
 				if key != "" && key != k {
 					continue
 				}
@@ -805,7 +847,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 						continue
 					}
 				}
-				entry := configEntry{Origin: layer.Origin, File: filepath.Join(root, profile.SettingsFile)}
+				entry := configEntry{Origin: layer.Origin, File: configSettingsPath(root)}
 				if layer.Origin == "workspace" {
 					entry.Workspace = repo
 				}
@@ -1011,6 +1053,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				return err
 			}
 			unknown, _ = settingDiagnostics(root, cwd, global, workspace, false)
+			order.sort(entries)
 		}
 		if asJSON {
 			return json.NewEncoder(out).Encode(map[string]any{"kind": "config", "entries": entries, "unknown": unknown})
@@ -1090,13 +1133,13 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; edit "+file)
 	}
 	if key == "provider_order" {
-		return fail("RefusedConfigSetting", "can't change provider_order with gx config; use --provider-order for one run, or edit "+filepath.Join(root, profile.SettingsFile))
+		return fail("RefusedConfigSetting", "can't change provider_order with gx config; use --provider-order for one run, or edit "+configSettingsPath(root))
 	}
 	if key == "skill_symlink_authorities" {
-		return fail("RefusedConfigSetting", "edit "+filepath.Join(root, profile.SettingsFile)+" to change "+key)
+		return fail("RefusedConfigSetting", "edit "+configSettingsPath(root)+" to change "+key)
 	}
 	if limitKey {
-		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; use --context-limit for one run, or edit "+filepath.Join(root, profile.SettingsFile))
+		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; use --context-limit for one run, or edit "+configSettingsPath(root))
 	}
 	if key == "sound" {
 		return fail("RefusedConfigSetting", "set sound.attention_required, sound.max, or sound.turn_end")
@@ -1137,7 +1180,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				return fail("InvalidConfigValue", e.Error())
 			}
 		}
-		file = filepath.Join(root, profile.SettingsFile)
+		file = configSettingsPath(root)
 		changed, err = profile.SetShortcut(root, chord, value)
 	} else if sandboxKey(key) {
 		var selected *string
@@ -1148,7 +1191,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			selected = &words[2]
 			value = *selected
 		}
-		file = filepath.Join(root, profile.SettingsFile)
+		file = configSettingsPath(root)
 		changed, err = profile.SetSandboxName(root, key, selected)
 	} else if key == "theme" {
 		raw := ""
@@ -1166,7 +1209,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		if op == "set" {
 			value = saved
 		}
-		file = filepath.Join(root, profile.SettingsFile)
+		file = configSettingsPath(root)
 	} else if key == profile.UpdateChannel {
 		raw := ""
 		if op == "set" {
@@ -1177,7 +1220,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			value = raw
 		}
 		changed, err = profile.SetUpdateChannel(root, raw)
-		file = filepath.Join(root, profile.SettingsFile)
+		file = configSettingsPath(root)
 	} else if key == "effort" {
 		raw := ""
 		if op == "set" {
@@ -1188,7 +1231,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			value = raw
 		}
 		changed, err = profile.SetEffort(root, raw)
-		file = filepath.Join(root, profile.SettingsFile)
+		file = configSettingsPath(root)
 	} else if placementKey {
 		tool := strings.TrimPrefix(key, "tool_placement.")
 		if !profile.IsMovableTool(tool) {
@@ -1235,7 +1278,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			file = configSettingsPath(root)
 			changed, err = profile.SaveAgentSwitch(root, key, enabled)
 		} else if soundKey {
-			file = filepath.Join(root, profile.SettingsFile)
+			file = configSettingsPath(root)
 			changed, err = profile.SetSoundField(root, strings.TrimPrefix(key, "sound."), enabled)
 		} else if key == historyKey {
 			file = configSettingsPath(root)
@@ -1244,10 +1287,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			file = configSettingsPath(root)
 			changed, err = profile.SetStatusLine(root, strings.TrimPrefix(key, "status_line."), enabled)
 		} else if key == "provider_strict" || experimentalKey || key == profile.CacheWarming || key == profile.AutoUpgrade || key == profile.RexResumeRule || key == profile.RexSessionRename || key == profile.SessionTitles || key == profile.MessageBackground || key == profile.SlashMenuCategories || key == profile.CollapseToolCalls || key == profile.UltrafastSetting {
-			file = filepath.Join(root, profile.SettingsFile)
-			if experimentalKey || profile.WorkspaceBoolPreference(key) {
-				file = configSettingsPath(root)
-			}
+			file = configSettingsPath(root)
 			changed, err = profile.SetJSONBoolSetting(root, key, enabled)
 		} else {
 			changed, err = profile.SetBoolSetting(root, name, enabled)

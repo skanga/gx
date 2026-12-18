@@ -139,10 +139,7 @@ func settingDiagnostics(storage, cwd string, globalOnly, workspaceOnly, allWorks
 			}
 		}
 	}
-	file := filepath.Join(storage, profile.SettingsFile)
-	if os.Getenv("GX_HOME") != "" {
-		file = "$GX_HOME/settings.json"
-	}
+	file := configSettingsPath(storage)
 	raw, _ := profile.StoredSettingsJSON(storage)
 	if json.Valid(raw) {
 		if !workspaceOnly {

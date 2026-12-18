@@ -995,3 +995,53 @@ func TestMalformedWorkspacePreferences(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigListSourceOrder(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	t.Setenv("GX_HOME", home)
+	repo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, _ := json.Marshal(repo)
+	settings := fmt.Sprintf(`{"status_line":{"workspace":false,"context":true},"workspaces":{%s:{"fast_mode":true,"effort":"low"}},"provider_strict":false,"effort":"high","fast_mode":false}`, path)
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gx.json"), []byte(`{"max_tool_result_bytes":2222,"provider_strict":true,"max_agent_steps":32}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "config"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1")
+		raw, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v: %v %s", args, err, raw)
+		}
+		return string(raw)
+	}
+	var result struct{ Entries []configEntry }
+	if err := json.Unmarshal([]byte(run("list", "--json")), &result); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, e := range result.Entries {
+		if e.Origin == "env" {
+			continue
+		}
+		if e.Origin != "project" && e.File != "$GX_HOME/settings.json" {
+			t.Errorf("%s from %q", e.Key, e.File)
+		}
+		keys = append(keys, e.Origin+"."+e.Key)
+	}
+	want := strings.Fields("project.max_tool_result_bytes project.provider_strict project.max_agent_steps global.status_line.workspace global.status_line.context global.provider_strict global.effort global.fast_mode workspace.fast_mode workspace.effort")
+	if !slices.Equal(keys, want) {
+		t.Errorf("got %v, want %v", keys, want)
+	}
+	for _, args := range [][]string{{"get", "effort", "--global", "--show-origin"}, {"set", "effort", "medium"}, {"unset", "provider_strict", "--json"}} {
+		if got := run(args...); !strings.Contains(got, "$GX_HOME/settings.json") {
+			t.Errorf("%v: %s", args, got)
+		}
+	}
+}
