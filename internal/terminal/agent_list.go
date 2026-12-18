@@ -322,11 +322,12 @@ func (l *agentList) draft() *composer {
 	return c
 }
 
-func (l *agentList) editChild(ev inputEvent) (*model.Message, bool) {
+func (l *agentList) editChild(ev inputEvent, root string) (*model.Message, bool) {
 	if l.browsing || l.index(l.selected) <= 0 {
 		return nil, false
 	}
 	c := l.draft()
+	var notice string
 	switch {
 	case !ev.pasted && ev.key == 16:
 		return &model.Message{Content: "/model"}, true
@@ -334,7 +335,10 @@ func (l *agentList) editChild(ev inputEvent) (*model.Message, bool) {
 		return &model.Message{Content: "/effort"}, true
 	case ev.pasted:
 		start, end := c.selectedRange()
-		c.insertPaste(ev.line, false)
+		c.autoSpaceCursor = 0
+		if err := c.pasteWithImagePaths(root, ev.line); err != nil {
+			notice = "Could not paste image: " + clean(err.Error())
+		}
 		if c.loadSkills != nil {
 			c.pastedSkills(start, end)
 		}
@@ -345,11 +349,17 @@ func (l *agentList) editChild(ev inputEvent) (*model.Message, bool) {
 			c.edit(continueLine)
 			break
 		}
-		prompt := c.expandedDraft()
+		if text := string(c.text); strings.Contains(text, ".") && !isSlashCommand(text) {
+			if err := c.promoteTypedImagePaths(root); err != nil {
+				l.notice = "Could not attach image: " + clean(err.Error())
+				return nil, true
+			}
+		}
+		prompt, images := c.projectDraft(nil)
 		if strings.TrimSpace(prompt) == "" && len(c.childImages) == 0 {
 			return nil, true
 		}
-		return &model.Message{Content: prompt, Images: c.childImages, SkillSpans: c.skillSpans(prompt)}, true
+		return &model.Message{Content: prompt, Images: slices.Concat(c.childImages, images), SkillSpans: c.skillSpans(prompt)}, true
 	case ev.key == down && len(c.text) == 0 && c.index == len(c.history):
 		l.browsing = true
 		l.origin = l.selected
@@ -367,7 +377,7 @@ func (l *agentList) editChild(ev inputEvent) (*model.Message, bool) {
 	} else if c.slash.command == "/copy" {
 		c.slash = slashMenu{}
 	}
-	l.notice = ""
+	l.notice = notice
 	return nil, true
 }
 

@@ -5823,7 +5823,7 @@ child_image = repo / "reviewer.png"
 child_image.write_bytes(switch_image.read_bytes())
 task = "Review. \x1b]2;pwned\x07 \x1b[31mred\x1b[0m \u009b2J tail"
 steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": task}})]
-t = Terminal(extra_env=dict(env, GX_HOME=str(tmp / "switch-drafts")))
+t = Terminal(extra_env=dict(env, GX_HOME=str(tmp / "switch-drafts"), SSH_CONNECTION="client 22 server 22"))
 t.send(b"Delegate the review.")
 t.expect(b"Session continued.")
 t.expect(b"Session continued.")
@@ -5899,6 +5899,54 @@ t.send(b"")
 t.expect(b"Image alone accepted.")
 parts = requests[-1]["messages"][-1]["content"]
 assert sum(part["type"] == "image_url" for part in parts) == 1, parts
+# The child captures a pasted file immediately and a typed path on Enter.
+pasted_child = repo / "child capture.png"
+pasted_child.write_bytes(switch_image.read_bytes())
+os.write(t.fd, b'\x1b[200~compare "child capture.png", then \x1b[201~')
+t.expect(b"> compare [Image 1], then ")
+pasted_child.unlink()
+typed_child = repo / "child-typed.gif"
+child_gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+os.write(t.fd, b"child-typed.gif?! and absent.png")
+t.expect(b"child-typed.gif?! and absent.png")
+typed_child.write_bytes(base64.b64decode(child_gif))
+steps.append("Child compared images.")
+t.send(b"")
+t.expect(b"Child compared images.")
+typed_child.unlink()
+parts = requests[-1]["messages"][-1]["content"]
+assert [part["image_url"]["url"] for part in parts if part["type"] == "image_url"] == [
+    "data:image/png;base64," + base64.b64encode(switch_image.read_bytes()).decode(),
+    "data:image/gif;base64," + child_gif], parts
+assert "compare [Image #" in parts[0]["text"] and "]?! and absent.png" in parts[0]["text"], parts
+child_read = b"\x1b[?5522$p\x1b]5522;type=read;aW1hZ2UvcG5n\x1b\\"
+def child_clip_packet(status):
+    return b"\x1b]5522;type=read:status=" + status + b"\x1b\\"
+child_reply = (b"\x1b[?5522;2$y" + child_clip_packet(b"OK") +
+               child_clip_packet(b"DATA:mime=aW1hZ2UvcG5n;" + base64.b64encode(switch_image.read_bytes())) +
+               child_clip_packet(b"DONE"))
+t.send(b"/paste")
+t.expect(child_read)
+os.write(t.fd,child_reply)
+t.expect(b"attached image: clipboard.png")
+t.expect(b"> [Image 3]")
+steps.append("Child got clipboard.")
+t.send(b" check")
+t.expect(b"Child got clipboard.")
+parts = requests[-1]["messages"][-1]["content"]
+assert " check" in parts[0]["text"] and parts[-1]["image_url"]["url"].startswith("data:image/png;base64,")
+# A late clipboard response must never attach to main.
+os.write(t.fd,b"\x16")
+t.expect(child_read)
+os.write(t.fd,b"\x18")
+t.expect(b"Agents 2")
+os.write(t.fd,b"main\r")
+t.expect(b"gx> ")
+os.write(t.fd,child_reply)
+steps.append("Main still plain.")
+t.send(b"plain main after clipboard")
+t.expect(b"Main still plain.")
+assert requests[-1]["messages"][-1]["content"] == "plain main after clipboard"
 steps = []
 requests.clear()
 t.close()
@@ -5984,11 +6032,11 @@ steps = []
 
 # A direct turn on an idle child reports its author under every_turn.
 steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Initial review.", "report": "every_turn"}})]
-direct_env = dict(env, GX_HOME=str(handoff_home / "direct"), TMPDIR=str(handoff_home))
+direct_env = dict(env, GX_HOME=str(handoff_home / "direct"), TMPDIR=str(handoff_home), SSH_CONNECTION="", SSH_CLIENT="", SSH_TTY="")
 child_clipboard = handoff_home / "clipboard"
 if sys.platform.startswith("linux") or sys.platform == "darwin":
     helper = handoff_home / ("pbcopy" if sys.platform == "darwin" else "xclip")
-    helper.write_text('#!/bin/sh\ncat > "$GX_COPY_CAPTURE"\n')
+    helper.write_text('#!/bin/sh\nif [ "$3" = "-o" ]; then cat "$GX_COPY_CAPTURE"; else cat > "$GX_COPY_CAPTURE"; fi\n')
     helper.chmod(0o755)
     direct_env.update(PATH=str(handoff_home) + os.pathsep + os.environ["PATH"], GX_COPY_CAPTURE=str(child_clipboard))
 t = Terminal(extra_env=direct_env)
@@ -6048,6 +6096,11 @@ if "GX_COPY_CAPTURE" in direct_env:
     os.write(t.fd,b"\t\r")
     t.expect(b"Copied to clipboard.")
     assert child_clipboard.read_bytes() == b'fmt.Println("$x")\r\n'
+    if sys.platform.startswith("linux"):
+        child_clipboard.write_text("local clipboard")
+        os.write(t.fd,b"\x16 follows")
+        t.expect(b"> local clipboard follows")
+        os.write(t.fd,b"\x15")
     assert len(requests) == 2
 t.close()
 steps = []

@@ -26,6 +26,7 @@ type clipboardResult struct {
 }
 
 type clipboardRead struct {
+	child    *composer
 	result   <-chan clipboardResult
 	cancel   context.CancelFunc
 	finished <-chan struct{}

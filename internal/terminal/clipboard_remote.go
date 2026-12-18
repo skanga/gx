@@ -93,6 +93,7 @@ func parseClipboardPacket(raw string) (p clipboardPacket) {
 // A paste listing and its eventual payload must belong to the same field.
 // An answer or approval amendment takes focus over a login or picker.
 type pasteTarget struct {
+	child   *composer
 	answer  *composer
 	picker  *sessionPicker
 	login   *loginInput
@@ -182,7 +183,7 @@ func (r *terminalClipboardRead) expire() string {
 }
 
 func (r *terminalClipboardRead) receiveAt(ev clipboardWireEvent, target pasteTarget) clipboardResult {
-	if (r.offer != nil || r.eventMIME != "") && !r.discarding && r.target != target {
+	if r.timer != nil && !r.discarding && r.target != target {
 		r.abandon()
 	}
 	result := r.receive(ev)

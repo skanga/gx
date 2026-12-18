@@ -3081,27 +3081,61 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	// Replay keystrokes following Ctrl-V in input order once the clipboard arrives.
 	clipboardKeys := make(chan inputEvent, 64)
 	defer clipboard.stop()
+	clipboardChild := func() *composer {
+		if pager != nil && pager.agents != nil {
+			l := pager.agents
+			if !l.browsing && l.help == nil && !l.showingApproval() && l.index(l.selected) > 0 {
+				return l.draft()
+			}
+		}
+		return nil
+	}
+	clipboardNotice := func(message string) {
+		if clipboardChild() != nil {
+			pager.agents.notice = clean(message)
+			pager.render(t, 0)
+		} else {
+			t.print(message + "\n")
+		}
+	}
+	applyChildClipboard := func(draft *composer, result clipboardResult) {
+		if draft != clipboardChild() {
+			return
+		}
+		if result.text != "" {
+			pager.agents.editChild(inputEvent{pasted: true, line: result.text}, t.launchDirectory())
+		}
+		if result.image != nil && draft.insertImage(result.image) {
+			result.notice = "attached image: " + result.image.Name
+		}
+		if result.notice != "" {
+			pager.agents.notice = clean(result.notice)
+		}
+		pager.render(t, 0)
+	}
 	startClipboard := func(imageOnly bool) {
 		if t.raw && (remoteClipboard() || terminalClipboardProven && runtime.GOOS != "darwin") {
 			if wireClipboard.timer != nil {
-				t.print("still waiting for the clipboard image from the terminal\n")
+				clipboardNotice("still waiting for the clipboard image from the terminal")
 				return
 			}
 			wireClipboard.start()
+			wireClipboard.target = pasteTarget{child: clipboardChild()}
 			if err := t.writeClipboardControl(clipboardImageRequest); err != nil {
 				wireClipboard.reset()
-				t.print("could not request the clipboard image\n")
+				clipboardNotice("could not request the clipboard image")
 			}
 			return
 		}
 		if imageOnly && runtime.GOOS != "darwin" && !remoteClipboard() {
-			t.print("Local clipboard image capture requires macOS. Use /image to attach a file.\n")
+			clipboardNotice("Local clipboard image capture requires macOS. Use /image to attach a file.")
 			return
 		}
 		if imageOnly {
-			t.print("reading clipboard\n")
+			clipboardNotice("reading clipboard")
 		}
 		clipboard.start(runtime.GOOS, imageOnly)
+		clipboard.child = clipboardChild()
 	}
 
 	var rexResult <-chan bool
@@ -4024,10 +4058,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case <-wireClipboard.timeout:
 			if notice := wireClipboard.expire(); notice != "" {
-				t.print(notice + "\n")
+				clipboardNotice(notice)
 			}
 		case result := <-clipboard.result:
+			child := clipboard.child
 			clipboard.stop()
+			if child != nil {
+				applyChildClipboard(child, result)
+				continue
+			}
 			if result.notice != "" {
 				t.print(result.notice + "\n")
 			}
@@ -4621,7 +4660,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				target := focusedPasteTarget(waiting, picker, loginPaste, workspacePicker != nil || statusOffset >= 0)
-				if pager != nil && menu == nil || waiting != nil && waiting.approval != nil && (!feedbackFocused || menu != waiting.approval) {
+				if child := clipboardChild(); child != nil {
+					target = pasteTarget{child: child}
+				} else if pager != nil && menu == nil || waiting != nil && waiting.approval != nil && (!feedbackFocused || menu != waiting.approval) {
 					target = pasteTarget{blocked: true}
 				}
 				result := wireClipboard.receiveAt(*ev.wire, target)
@@ -4637,7 +4678,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						t.print("this prompt doesn't take pasted text\n")
 						continue
 					}
-					mime, request := offer.readRequest(target == (pasteTarget{}))
+					mime, request := offer.readRequest(target.child != nil || target == (pasteTarget{}))
 					if mime == "" {
 						if len(strings.Fields(string(offer.mimes))) == 0 {
 							t.print("clipboard is empty\n")
@@ -4653,6 +4694,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						wireClipboard.reset()
 						t.print("failed to read clipboard paste; paste again\n")
 					}
+				}
+				if target.child != nil {
+					if result.notice != "" || result.image != nil || result.text != "" {
+						applyChildClipboard(target.child, result)
+					}
+					continue
 				}
 				if result.notice != "" {
 					t.print(result.notice + "\n")
@@ -4854,6 +4901,22 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						}
 						ev = inputEvent{key: '\r'}
 					}
+					if clipboard.child != nil {
+						if ev.key == 3 {
+							clipboard.stop()
+							clipboardKeys = make(chan inputEvent, cap(clipboardKeys))
+						} else {
+							clipboardKeys <- ev
+						}
+						continue
+					}
+					if wireClipboard.target.child != nil && !wireClipboard.discarding && (ev.key == 24 || ev.key == 27 || ev.key == 3 || ev.key == '\r' || ev.key == 16) {
+						wireClipboard.abandon()
+					}
+					if !ev.pasted && ev.key == 22 || ev.emptyPaste && runtime.GOOS == "darwin" && !remoteClipboard() {
+						startClipboard(ev.emptyPaste)
+						continue
+					}
 					draft.loadSkills = t.Agent.Workspace.SkillCatalog
 					if !ev.pasted && draft.slash.command == "/copy" && draft.slashKey(ev.pickerKey()) {
 						pager.render(t, 0)
@@ -4916,7 +4979,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pager.render(t, 0)
 					continue
 				}
-				if submission, handled := list.editChild(ev); handled {
+				if submission, handled := list.editChild(ev, t.launchDirectory()); handled {
 					if submission != nil {
 						prompt := submission.Content
 						if slashNameEndsAtNewline(prompt) {
@@ -4939,6 +5002,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							} else {
 								closeTurns(agent.ErrUserQuit)
 								return nil
+							}
+							pager.render(t, 0)
+							continue
+						case "/paste":
+							rememberInput(list.draft(), prompt)
+							if len(strings.Fields(prompt)) != 1 {
+								list.notice = "usage: /paste"
+							} else {
+								startClipboard(true)
 							}
 							pager.render(t, 0)
 							continue
