@@ -176,7 +176,7 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 	r.cwd = cwd
 	r.failures = map[string]error{}
 	r.publishCompletions("")
-	return notes, nil
+	return ignoredSettings(r.servers, notes), nil
 }
 
 type InventorySnapshot map[string]inventoryKey

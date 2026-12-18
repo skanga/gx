@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/netip"
 	"net/url"
 	"os"
@@ -31,6 +30,7 @@ type Server struct {
 	oauthSecret            string
 	alwaysLoaded           bool
 	required               bool
+	nonDefaultRestart      bool
 	admission              *string
 	endpoint               string
 	headers                map[string]string
@@ -287,27 +287,12 @@ func validateEndpoint(raw string) error {
 }
 
 func loadServer(s *Server, data []byte, approved, rejected bool, budget *int) error {
-	var cfg struct {
-		Required                  bool  `json:"required"`
-		OperationTimeout          int64 `json:"operation_timeout_ms"`
-		Timeout                   int64 `json:"startup_timeout_ms"`
-		Type, URL, Cwd            string
-		OAuth                     json.RawMessage `json:"oauth"`
-		Command                   json.RawMessage
-		Args                      []string
-		Enabled                   *bool
-		Shared                    json.RawMessage
-		Headers, Env, Environment map[string]string
-		HeaderEnv                 map[string]string `json:"header_env"`
-		Bearer                    string            `json:"bearer_token_env"`
+	cfg, err := decodeServer(data)
+	if err != nil {
+		return err
 	}
-	if _, err := members(data); err != nil {
-		return errors.New("invalid server definition")
-	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return errors.New("invalid server definition")
-	}
-	s.required = cfg.Required
+	s.required = cfg.Required && s.Source != "project"
+	s.nonDefaultRestart = cfg.RestartLimit != 1
 	if s.Source == "project" {
 		admission := "pending"
 		if rejected {
@@ -317,28 +302,9 @@ func loadServer(s *Server, data []byte, approved, rejected bool, budget *int) er
 		}
 		s.admission = &admission
 	}
-	s.shared = true
-	if cfg.Shared != nil {
-		switch string(cfg.Shared) {
-		case "false":
-			s.shared = false
-		case "true":
-		default:
-			return errors.New(`its "shared" isn't valid`)
-		}
-	}
-	var args []string
-	switch cfg.Type {
-	case "", "stdio", "local":
-		if cfg.URL != "" && cfg.Type == "" {
-			return errors.New(`it has a "url" but no "type"; add "type": "http"`)
-		}
-		var cmd string
-		if json.Unmarshal(cfg.Command, &cmd) == nil && cmd != "" {
-			args = append([]string{cmd}, cfg.Args...)
-		} else if json.Unmarshal(cfg.Command, &args) != nil || len(args) == 0 || args[0] == "" {
-			return errors.New(`it needs a "command", with any "args" as strings`)
-		}
+	s.shared = cfg.Shared
+	args := cfg.Args
+	if cfg.Type == "stdio" {
 		if s.Mod != "" {
 			command, ok := profile.ResolveModProgram(args[0], s.modDir)
 			if !ok {
@@ -352,10 +318,7 @@ func loadServer(s *Server, data []byte, approved, rejected bool, budget *int) er
 			display[i] = commandWord(arg)
 		}
 		s.target = strings.Join(display, " ")
-	case "http", "sse", "streamable-http":
-		if err := validateEndpoint(cfg.URL); err != nil {
-			return err
-		}
+	} else {
 		seenHeaders := map[string]bool{}
 		for _, group := range []map[string]string{cfg.Headers, cfg.HeaderEnv} {
 			for h, v := range group {
@@ -365,7 +328,7 @@ func loadServer(s *Server, data []byte, approved, rejected bool, budget *int) er
 				}
 				seenHeaders[k] = true
 				if s.Source != "project" && strings.EqualFold(h, "Authorization") {
-					return errors.New(`gx won't send its Authorization header; put the token in "bearer_token_env", or sign in with login`)
+					return authorizationHeaderError
 				}
 			}
 		}
@@ -378,15 +341,10 @@ func loadServer(s *Server, data []byte, approved, rejected bool, budget *int) er
 		}
 		s.oauth = oauth
 		s.Transport = cfg.Type
-		if s.Transport == "streamable-http" {
-			s.Transport = "http"
-		}
 		s.target = cfg.URL
-	default:
-		return errors.New(`its "type" isn't valid`)
 	}
 	switch {
-	case cfg.Enabled != nil && !*cfg.Enabled:
+	case !cfg.Enabled:
 		s.Status = "disabled"
 	case rejected:
 		s.Status = "rejected"
@@ -414,7 +372,7 @@ func loadServer(s *Server, data []byte, approved, rejected bool, budget *int) er
 		for _, group := range []struct {
 			field  string
 			values map[string]string
-		}{{"environment", cfg.Environment}, {"environment", cfg.Env}, {"http_header", cfg.Headers}} {
+		}{{"environment", cfg.Env}, {"http_header", cfg.Headers}} {
 			for k, v := range group.values {
 				value, err := expandTemplate(v, group.field, budget)
 				if err != nil {
@@ -471,9 +429,11 @@ func loadServer(s *Server, data []byte, approved, rejected bool, budget *int) er
 		}
 		if s.Transport == "stdio" {
 			s.argv = args
-			s.env = map[string]string{}
-			maps.Copy(s.env, cfg.Environment)
-			maps.Copy(s.env, cfg.Env)
+			s.env = cfg.Env
+			// Existing approval identities encode an omitted environment as {}.
+			if s.env == nil {
+				s.env = map[string]string{}
+			}
 			for k := range s.env {
 				if k == "" || strings.ContainsAny(k, "=\x00") {
 					return errors.New("invalid environment variable name")

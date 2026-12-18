@@ -74,7 +74,7 @@ func TestStatusCLI(t *testing.T) {
 		t.Fatal(raw)
 	}
 	server := h.Servers[0]
-	if !server.Required || server.Connection != "not_checked" || server.Source != "workspace" || server.Admission == nil || *server.Admission != "pending" {
+	if server.Required || server.Connection != "not_checked" || server.Source != "workspace" || server.Admission == nil || *server.Admission != "pending" {
 		t.Fatal(server)
 	}
 	if _, err := os.Stat(filepath.Join(home, "sessions")); !os.IsNotExist(err) {

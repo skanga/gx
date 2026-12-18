@@ -94,6 +94,50 @@ def check(binary, name, root):
         raise AssertionError(result)
     snapshots.append(result.stderr.replace("~/.fx", "$GX_HOME"))
 
+    # Ignored options are runtime notes, not errors in status or doctor.
+    policy = {
+        "stdio": dict(command="true", required=True, restart_limit=0, enabled=False),
+        "remote": dict(type="http", url=endpoint, required=True, restart_limit=999, enabled=False),
+        "defaults": dict(command="true", restart_limit=1, enabled=False),
+    }
+    project.write_text(json.dumps({"mcpServers": {"project": dict(command="true", required=True, restart_limit=2)}}))
+    for key, values in {
+        "startup_timeout_ms": [None, 0, -1, 1, 2**32 - 1, 2**32, 1.5, "1000"],
+        "operation_timeout_ms": [None, 0, 1, 2**32 - 1, 2**32],
+        "restart_limit": [None, -1, 1, 255, 256],
+        "required": [None, 1, "true"],
+        "enabled": [None, 0, "false"],
+        "shared": [None, 1, "true"],
+    }.items():
+        for i, value in enumerate(values):
+            policy[f"{key}_{i}"] = {"command": "true", "enabled": False, key: value}
+    profile.write_text(json.dumps({"mcp": policy}))
+    snapshots.append(inventory())
+    for verb in ("status", "doctor"):
+        result = subprocess.run(
+            [binary, verb, "--json"], cwd=root, capture_output=True, text=True,
+            env={"HOME": str(root), "GX_HOME": str(home), "PATH": "/usr/bin:/bin"}, timeout=15,
+        )
+        health = json.loads(result.stdout)["mcp"]
+        snapshots.append((
+            [(item["name"], item["required"], item["connection"]) for item in health["servers"]],
+            [issue.replace("~/.fx", "$GX_HOME") for issue in health["configuration_issues"]],
+        ))
+
+    project.write_text("{}")
+    malformed = [
+        None, [], {"command": ["x", None]}, {"command": "x", "args": [1]},
+        {"command": "x", "env": {"K": None}}, {"command": "x", "environment": 1},
+        {"command": "x", "environment": {"K": "good"}, "env": {"K": "${MISSING}"}},
+        {"command": ["x", "a"], "args": 1}, {"command": "x", "headers": 1},
+        {"type": "http", "url": endpoint, "args": 1},
+        {"type": "http", "url": endpoint, "headers": {"X": None}},
+        {"type": "http", "url": endpoint, "header_env": {"X": "BAD NAME"}},
+        {"type": "http", "url": endpoint, "bearer_token_env": "1BAD"},
+    ]
+    profile.write_text(json.dumps({"mcpServers": dict(enumerate(malformed))}))
+    snapshots.append(inventory())
+
     for levels in (63, 64, 256, 300, 400_000):
         for flag, path, server in (("--global", profile, "old"), ("--project", project, "proj")):
             nested = "[" * levels + "]" * levels
