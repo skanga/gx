@@ -1144,6 +1144,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		TurnSelection(context.Context) model.TurnSelection
 	})
 	requestHistory := func(ctx context.Context) ([]model.Message, error) {
+		if err := a.Session.PrepareShellHandles(a.Workspace.HasShellHandle); err != nil {
+			return nil, err
+		}
 		if gatewayEffort != "" {
 			listed, err := effortProvider.GatewayEffortLevels(ctx)
 			if err != nil {

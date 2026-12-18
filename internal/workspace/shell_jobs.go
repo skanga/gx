@@ -217,6 +217,12 @@ func (j *shellJob) discardReplay() {
 	defer j.mu.Unlock()
 	j.finishReplay(false)
 }
+
+// HasShellHandle includes completed commands whose results can still be polled.
+func (w *Workspace) HasShellHandle(id string) bool {
+	return w != nil && w.jobs != nil && w.jobs.get(id) != nil
+}
+
 func (s *shellJobs) get(id string) *shellJob {
 	s.mu.Lock()
 	defer s.mu.Unlock()

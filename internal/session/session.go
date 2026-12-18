@@ -176,6 +176,7 @@ func NewMemorySession(repo string) (*Session, error) {
 }
 
 type Session struct {
+	shellJobsChecked   bool // Only for this open session.
 	editor             bool
 	conversionNotices  []string // Only for the open that converted this family.
 	titleCancel        context.CancelFunc
