@@ -96,7 +96,13 @@ func parseACPFlags(cli *flag.FlagSet, args []string, launch *editorLaunch) error
 	return nil
 }
 
-func editorOptions(storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, newClient func(string) *provider.Client, launch editorLaunch) acp.Options {
+func editorOptions(storage, mode string, modeOverride bool, effort string, fast, ultra *bool, initial, explicit string, names []string, factory func(string) *provider.Client, launch editorLaunch) acp.Options {
+	startup := new(provider.GatewayStartup)
+	newClient := func(name string) *provider.Client {
+		c := factory(name)
+		startup.Attach(c)
+		return c
+	}
 	workspaceClient := func(cwd string) (*provider.Client, error) {
 		protocol := initial
 		if explicit == "" {
@@ -113,7 +119,7 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		}
 		return newClient(protocol), nil
 	}
-	opts := acp.Options{GatewayStartup: new(provider.GatewayStartup), LogFile: launch.logFile, Storage: storage, Version: buildVersion(), ProviderNames: profile.OfferedProviders(storage, names), NewProvider: newClient}
+	opts := acp.Options{GatewayStartup: startup, LogFile: launch.logFile, Storage: storage, Version: buildVersion(), ProviderNames: profile.OfferedProviders(storage, names), NewProvider: newClient}
 	opts.Authenticate = func(ctx context.Context) error {
 		cwd, err := os.Getwd()
 		if err != nil {

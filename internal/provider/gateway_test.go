@@ -389,3 +389,63 @@ func TestGatewayStreamTokenProgress(t *testing.T) {
 		t.Fatalf("updates=%v visible=%q reply=%v err=%v", updates, visible.String(), m, err)
 	}
 }
+
+func TestEditorGatewayCreditsAndSessionObservations(t *testing.T) {
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8319")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	t.Setenv("AI_GATEWAY_API_KEY", "team-fixture")
+	for _, observed := range []bool{false, true} {
+		root := t.TempDir()
+		held := heldPassCredits{make(chan struct{}), make(chan struct{})}
+		prev := http.DefaultTransport
+		http.DefaultTransport = held
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		var check GatewayStartup
+		check.Begin(ctx, &Client{Protocol: "gateway"}, root, true)
+		<-held.started
+		sessionClient := &Client{Protocol: "gateway", Model: "primary"}
+		check.Attach(sessionClient)
+		prompt, interrupt := context.WithCancel(ctx)
+		interrupt()
+		before := time.Now()
+		check.EditorModel(prompt, sessionClient, nil)
+		if time.Since(before) > time.Second {
+			t.Error("interrupted prompt waited for the startup deadline")
+		}
+		select {
+		case <-check.done:
+			t.Error("interrupting a prompt ended the shared lookup")
+		default:
+		}
+		team := gatewayTeam{sessionClient.ConnectionID(), sessionClient.catalogCredential()}
+		sessionClient.capabilityCatalog.Store(&capabilityCatalog{connection: team.connection, credential: team.credential, models: map[string]Capabilities{
+			"primary": {TokenPass: true}, "zai/glm-5.3-flash": {TokenPass: true},
+		}})
+		if observed {
+			sessionClient.observeGatewayPass(team, true)
+		}
+		close(held.release)
+		check.Wait()
+		cancel()
+		http.DefaultTransport = prev
+		if sessionClient.teamHasNoPass() == observed {
+			t.Fatalf("observed=%t, stale session coverage", observed)
+		}
+		if got := sessionClient.TitleConnection().TitleModel(); (got == "zai/glm-5.3-flash") != observed {
+			t.Fatalf("observed=%t, title model %s", observed, got)
+		}
+		active, known := profile.TokenPass(root, gateway.CurrentTeam().ID)
+		if !known || active != observed {
+			t.Fatalf("stored coverage %v known %v, want %v", active, known, observed)
+		}
+		later := &Client{Protocol: "gateway"}
+		check.Attach(later)
+		if _, paid := check.EditorModel(context.Background(), later, nil); paid != observed {
+			t.Fatalf("later session coverage %t", paid)
+		}
+		later.observeGatewayPass(team, !observed)
+		if sessionClient.teamHasNoPass() != observed {
+			t.Fatal("session missed a model reply after credits settled")
+		}
+	}
+}

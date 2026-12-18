@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"gx/internal/gateway"
@@ -21,8 +23,22 @@ type gatewayTeam struct {
 	credential [sha256.Size]byte
 }
 
+type gatewayPassState struct {
+	mu           sync.Mutex
+	denied       atomic.Pointer[gatewayTeam]
+	observations uint64
+	profile      string
+}
+
+func (client *Client) passState() *gatewayPassState {
+	if client.sharedPass != nil {
+		return client.sharedPass
+	}
+	return &client.localPass
+}
+
 func (client *Client) teamHasNoPass() bool {
-	team := client.noTokenPass.Load()
+	team := client.passState().denied.Load()
 	return team != nil && team.connection == client.ConnectionID() && team.credential == client.catalogCredential()
 }
 
@@ -43,25 +59,27 @@ func (c *Client) passCoversPair(primary, side string) bool {
 
 // Model replies and denials are newer evidence than a credits lookup already in flight.
 func (client *Client) observeGatewayPass(team gatewayTeam, active bool) {
-	client.gatewayMu.Lock()
-	defer client.gatewayMu.Unlock()
+	state := client.passState()
+	state.mu.Lock()
+	defer state.mu.Unlock()
 	if team.credential != client.catalogCredential() || team.connection != client.ConnectionID() {
 		return
 	}
-	client.gatewayObservations++
+	state.observations++
 	if active {
-		client.noTokenPass.Store(nil)
+		client.passState().denied.Store(nil)
 	} else {
-		client.noTokenPass.Store(&team)
+		client.passState().denied.Store(&team)
 	}
-	if client.gatewayProfile != "" {
-		_ = profile.SaveTokenPass(client.gatewayProfile, gateway.CurrentTeam().ID, active)
+	if state.profile != "" {
+		_ = profile.SaveTokenPass(state.profile, gateway.CurrentTeam().ID, active)
 	}
 }
 
 // GatewayStartup shares one team lookup across editor requests. Its wait
 // allowance begins at initialization, even if the editor opens a session later.
 type GatewayStartup struct {
+	state    *gatewayPassState
 	team     gatewayTeam
 	deadline time.Time
 	done     <-chan struct{}
@@ -72,6 +90,8 @@ func (check *GatewayStartup) Begin(ctx context.Context, client *Client, storage 
 	if gateway.Credential() == "" {
 		return
 	}
+	state := client.passState()
+	check.state = state
 	lookup := gateway.CurrentTeam()
 	team := gatewayTeam{client.ConnectionID(), client.catalogCredential()}
 	remember := func(active bool) {
@@ -82,14 +102,14 @@ func (check *GatewayStartup) Begin(ctx context.Context, client *Client, storage 
 	active, known := profile.TokenPass(storage, lookup.ID)
 	// Credits can settle while the catalog is loading. Serialize the two
 	// publications so a catalog mark never overwrites the team's direct answer.
-	client.gatewayMu.Lock()
-	revision := client.gatewayObservations
+	state.mu.Lock()
+	revision := state.observations
 	if save {
-		client.gatewayProfile = storage
+		state.profile = storage
 	} else {
-		client.gatewayProfile = ""
+		state.profile = ""
 	}
-	client.gatewayMu.Unlock()
+	state.mu.Unlock()
 	var answered, fresh bool
 	deadline := time.Now().Add(2 * time.Second)
 	done := make(chan struct{})
@@ -101,24 +121,24 @@ func (check *GatewayStartup) Begin(ctx context.Context, client *Client, storage 
 		if err != nil || credits.TokenPass == nil && !credits.NoTokenPass {
 			return
 		}
-		client.gatewayMu.Lock()
-		defer client.gatewayMu.Unlock()
-		if revision != client.gatewayObservations {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		if revision != state.observations {
 			return
 		}
 		fresh, answered = credits.TokenPass != nil, true
 		if fresh {
-			client.noTokenPass.Store(nil)
+			client.passState().denied.Store(nil)
 		} else {
-			client.noTokenPass.Store(&team)
+			client.passState().denied.Store(&team)
 		}
 		remember(fresh)
 	}()
 	check.team, check.done, check.deadline = team, done, deadline
 	check.answer = func(rows []CatalogModel) (bool, bool) {
-		client.gatewayMu.Lock()
-		defer client.gatewayMu.Unlock()
-		if revision != client.gatewayObservations {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		if revision != state.observations {
 			return !client.teamHasNoPass(), true
 		}
 		if answered {
@@ -134,6 +154,16 @@ func (check *GatewayStartup) Begin(ctx context.Context, client *Client, storage 
 			}
 		}
 		return active, known
+	}
+}
+
+// Attach shares the startup lookup with a newly created editor client for the same team.
+func (check *GatewayStartup) Attach(client *Client) {
+	if check.state == nil || client == nil || client.Protocol != "gateway" || client.Connection != nil || client.passState() == check.state {
+		return
+	}
+	if check.team.connection == client.ConnectionID() && check.team.credential == client.catalogCredential() {
+		client.sharedPass = check.state
 	}
 }
 
@@ -196,9 +226,10 @@ func (client *Client) WaitGatewayCheck() { client.gatewayChecks.Wait() }
 // TrackGatewayProfile saves Token Pass observations for the active team.
 func (client *Client) TrackGatewayProfile(storage string) {
 	if client.Protocol == "gateway" {
-		client.gatewayMu.Lock()
-		client.gatewayProfile = storage
-		client.gatewayMu.Unlock()
+		state := client.passState()
+		state.mu.Lock()
+		state.profile = storage
+		state.mu.Unlock()
 	}
 }
 
@@ -211,7 +242,7 @@ func (client *Client) ApplyVercelSelection(ctx context.Context, storage string, 
 	}
 	auth := gateway.LocalRequestAuth()
 	if selection.DeniesPassFor(auth) {
-		client.noTokenPass.Store(&gatewayTeam{connection, auth.Fingerprint()})
+		client.passState().denied.Store(&gatewayTeam{connection, auth.Fingerprint()})
 	}
 	client.TrackGatewayProfile(storage)
 	return nil

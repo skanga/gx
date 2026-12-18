@@ -1146,11 +1146,18 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return s.appendJournal(turn, v.a.Session.ID(), kind, data)
 			}
 		}
+		// Explicit models skip startup selection. Give credits the remaining
+		// startup budget before choosing side models, preserving the user's model.
+		if client, ok := v.a.Provider.(*provider.Client); ok && client.Protocol == "gateway" && client.Connection == nil {
+			s.opts.GatewayStartup.EditorModel(turn, client, v.catalog)
+		}
 		observer := s.beginObservedTurn(v, a.Meta.FX.TurnID, prompt, recovery)
 		if observer != nil {
 			v.a.Observer = observer
 		}
-		if compact {
+		if turn.Err() != nil {
+			err = turn.Err()
+		} else if compact {
 			issue = s.compact(turn, v)
 		} else {
 			err = s.prompt(turn, v, prompt, images, resources, recovery, rerun...)

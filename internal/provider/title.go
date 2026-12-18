@@ -12,7 +12,7 @@ func (c *Client) TitleConnection() *Client {
 	title := &Client{Protocol: c.Protocol, BaseURL: c.BaseURL, Model: c.TurnModel(), AuthPath: c.AuthPath, APIKey: c.APIKey,
 		HTTP: c.HTTP, Connection: c.Connection, GoogleCredentialSource: c.GoogleCredentialSource, Routing: c.Routing, issuer: c.issuer}
 	title.capabilityCatalog.Store(c.capabilityCatalog.Load())
-	title.noTokenPass.Store(c.noTokenPass.Load())
+	title.localPass.denied.Store(c.passState().denied.Load())
 	return title
 }
 
