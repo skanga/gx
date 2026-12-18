@@ -6034,6 +6034,43 @@ for action in ("stop", "close"):
     requests.clear()
 steps = []
 
+# A crash during a turn typed on the child screen reports the user once.
+crash_env = dict(env, GX_HOME=str(tmp / "typed-child-crash"))
+steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Initial review."}})]
+t = Terminal(extra_env=crash_env, second_http=True)
+prompt = "Review my changes directly."
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+try:
+    t.send(b"Delegate a review.")
+    t.expect(b"Session continued.")
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    t.send(prompt.encode())
+    t.wait_for(held.is_set, "direct reviewer request in flight")
+finally:
+    t.close(kill=True)
+    release.set()
+    del suspended_requests[prompt]
+requests.clear()
+steps = ["Main received the interrupted review."]
+t = Terminal(True, extra_env=crash_env, second_http=True)
+t.expect(b"Main received the interrupted review.")
+t.expect(b"gx> ")
+t.close()
+root_file, = Path(crash_env["GX_HOME"]).glob("sessions/*/*.json")
+state = json.loads(root_file.read_text())
+reports = [json.loads(m["Content"].splitlines()[1]) for m in state["Messages"]
+           if m["Role"] == "user" and m["Content"].startswith("Subagent report") and '"outcome":"interrupted"' in m["Content"]]
+assert len(requests) == len(reports) == 1, reports
+assert reports[0]["started_by"] == "user" and reports[0]["child_id"] == state["Children"]["reviewer"], reports
+requests.clear()
+steps = []
+
 # The settled view recaps the repair, including the unsuccessful first command.
 recap_env = dict(env, GX_HOME=str(tmp / "turn-recaps"), GX_MODE="full-access", NO_COLOR="1")
 recap_file = repo / "recap-test"
