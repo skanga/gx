@@ -617,6 +617,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			_ = json.Unmarshal(p.Params, &header)
 			a.SessionID = header.SessionID
 		case "libfx/checkpoint", "libfx/snapshot", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up":
+			if !s.embeddedClient {
+				return nil, &rpcError{-32601, "Method not found"}
+			}
 			if len(p.Params) > 0 && json.Unmarshal(p.Params, &a) != nil {
 				return nil, &rpcError{-32602, "Invalid params"}
 			}
@@ -831,9 +834,6 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return nil, &rpcError{-32602, "Invalid params"}
 	}
 	if p.Method == "libfx/checkpoint" || p.Method == "libfx/snapshot" || p.Method == "libfx/restore" || p.Method == "libfx/restore_snapshot" {
-		if !s.embeddedClient {
-			return nil, &rpcError{-32601, "Method not found"}
-		}
 		if v.busy() {
 			return nil, &rpcError{-32600, "Session is busy"}
 		}
@@ -894,16 +894,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return object{"checkpoint": data}, nil
 	}
 	if p.Method == "libfx/yield" {
-		if !s.embeddedClient {
-			return nil, &rpcError{-32601, "Method not found"}
-		}
 		if v.busy() {
 			v.yieldRequested.Store(true)
 		}
 		return object{}, nil
 	}
 	if p.Method == "libfx/steer" || p.Method == "libfx/withdraw" {
-		if !s.embeddedClient || !observerTurnID.MatchString(a.ID) {
+		if !observerTurnID.MatchString(a.ID) {
 			return nil, &rpcError{-32602, "Invalid steering ID"}
 		}
 		if p.Method == "libfx/withdraw" {
@@ -924,7 +921,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		return object{"id": a.ID}, nil
 	}
 	if p.Method == "libfx/follow_up" {
-		if !s.embeddedClient || !observerTurnID.MatchString(a.ID) || a.Text == "" || len(a.Text) > 64*1024 {
+		if !observerTurnID.MatchString(a.ID) || a.Text == "" || len(a.Text) > 64*1024 {
 			return nil, &rpcError{-32602, "Invalid follow-up"}
 		}
 		if err := v.a.Session.QueueFollowUp(session.FollowUp{ID: a.ID, Text: a.Text}); err != nil {
