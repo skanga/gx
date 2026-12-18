@@ -336,6 +336,9 @@ func assignReplyCallIDs(calls []model.Call, prior *gatewayCallIDs) {
 			id := "gx_call_" + strconv.Itoa(next)
 			next++
 			if !taken[id] && !reserved[id] {
+				if len(source) <= maxToolIDBytes && strings.TrimSpace(source) != "" {
+					call.ProvisionalID = source
+				}
 				call.ID = id
 				break
 			}

@@ -374,7 +374,7 @@ func RestoreFailedPrompt(err error) bool {
 
 func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools []model.Tool, send func(context.Context, requestAttempt) (model.Message, error)) (settled model.Message, requestErr error) {
 	if a.UnexecutedTool != nil {
-		// The gateway may regenerate a call on a later attempt in this step.
+		// The provider may regenerate a call on a later attempt in this step.
 		// Delay its terminal event until the accepted call IDs are known.
 		type observation struct{ name, detail string }
 		pending := map[string]observation{}
@@ -395,6 +395,9 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 			}
 			for _, call := range settled.Calls {
 				delete(pending, call.ID)
+				if call.ProvisionalID != "" {
+					delete(pending, call.ProvisionalID)
+				}
 			}
 			reason := "Connection interrupted before "
 			if errors.Is(requestErr, model.ErrOutputLimit) {

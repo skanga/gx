@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"gx/internal/model"
+	"gx/internal/provider"
 	"gx/internal/session"
 )
 
@@ -215,5 +218,61 @@ func TestEditorRecoveryAttemptsAndCountdown(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(got, want) || a.Session.RequestRetry().Attempt != 2 {
 		t.Fatal(err, got, a.Session.RequestRetry())
+	}
+}
+
+func TestReassignedResponsesCallSettlesOriginalStart(t *testing.T) {
+
+	history := []model.Message{
+		{Role: "assistant", Calls: []model.Call{{ID: "one", Name: "read_file", Arguments: `{"path":"old"}`}}},
+		{Role: "tool", ToolCallID: "one", Content: "old contents"},
+		{Role: "user", Content: "read another file"},
+	}
+	const start = `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"one","name":"read_file"}}
+
+data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"path\":\"new\"}"}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"one","name":"read_file","arguments":"{\"path\":\"new\"}"}}
+
+`
+	const complete = `data: {"type":"response.completed","response":{"status":"completed"}}
+
+`
+	const cutoff = `data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc2","call_id":"lost","name":"read_file"}}
+
+data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"path\":\"lost.txt\","}
+
+data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+
+`
+	for _, tc := range []struct {
+		name, end string
+		err       error
+		notice    string
+	}{
+		{"recovered", complete, nil, "lost Connection interrupted before lost.txt ran"},
+		{"cutoff", cutoff, model.ErrOutputLimit, "lost Cut off at the output limit before lost.txt ran"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestAgent(t, "full-access")
+			wire := start + tc.end
+			client := provider.Client{Protocol: "codex", Model: "fixture", BaseURL: "http://fixture", APIKey: "synthetic", HTTP: &http.Client{Transport: searchGatewayTransport(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(wire))}, nil
+			})}}
+			var notices []string
+			a.UnexecutedTool = func(id, name, reason string) { notices = append(notices, id+" "+reason) }
+			msg, err := a.requestWithRetry(context.Background(), false, nil, func(ctx context.Context, _ requestAttempt) (model.Message, error) {
+				if tc.end == complete {
+					model.ProvisionalToolFrom(ctx)("lost", "read_file", "lost.txt")
+				}
+				return client.Turn(ctx, history, nil, nil)
+			})
+			if !errors.Is(err, tc.err) || len(msg.Calls) != 1 || msg.Calls[0].ID != "gx_call_1" {
+				t.Fatal(err, msg.Calls)
+			}
+			if !reflect.DeepEqual(notices, []string{tc.notice}) {
+				t.Fatal(notices)
+			}
+		})
 	}
 }

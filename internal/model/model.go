@@ -386,6 +386,7 @@ func (m Message) Clone() Message {
 
 type Call struct {
 	ID, Name, Arguments string
+	ProvisionalID       string `json:"-"`          // Stream identity before resolving a reused call ID.
 	ImportedID          string `json:",omitempty"` // Original fx ID when multiple steps used it.
 	MCPServer           string `json:",omitempty"` // Display identity from the catalog at execution time.
 	MCPTool             string `json:",omitempty"`
