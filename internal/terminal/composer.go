@@ -663,7 +663,7 @@ func (c *composer) paragraphBoundary(direction key) int {
 // Move vertically by display cells, keeping the cursor at a grapheme boundary.
 func (c *composer) moveToLine(source, target draftRow) {
 	if !c.movingVertically {
-		c.preferredColumn = uniseg.StringWidth(c.rowSegment(source, c.cursor, syntax.Palette{}))
+		c.preferredColumn = blockWidth(c.rowSegment(source, c.cursor, syntax.Palette{}))
 		c.movingVertically = true
 	}
 	c.cursor = c.offsetAtColumn(target, c.preferredColumn)
@@ -703,7 +703,7 @@ func (c *composer) offsetAtColumn(target draftRow, preferred int) int {
 }
 
 func displayText(text []rune) string {
-	return strings.ReplaceAll(string(text), "\t", "    ")
+	return strings.ReplaceAll(clean(string(text)), "\t", "    ")
 }
 
 // Tabs occupy four display cells in the composer. Keep their original bytes
@@ -781,7 +781,7 @@ func (c *composer) renderDraftRange(start, stop int, palette syntax.Palette) str
 
 func (c *composer) draftViewport(cursor, width int, palette syntax.Palette) (text string, back int) {
 	start, stop := c.viewportBounds(cursor, width)
-	return c.renderDraftRange(start, stop, palette), uniseg.StringWidth(c.renderDraftRange(cursor, stop, syntax.Palette{}))
+	return c.renderDraftRange(start, stop, palette), blockWidth(c.renderDraftRange(cursor, stop, syntax.Palette{}))
 }
 
 func (c *composer) viewportBounds(cursor, width int) (int, int) {

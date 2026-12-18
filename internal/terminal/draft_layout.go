@@ -193,19 +193,30 @@ func (c *composer) displayRow(row draftRow, palette syntax.Palette) string {
 	} else {
 		text = c.rowSegment(row, row.end, palette)
 	}
-	if blockWidth(text) <= row.width {
+	return clipStyledRow(text, row.width)
+}
+
+func clipStyledRow(text string, width int) string {
+	if blockWidth(text) <= width {
 		return text
 	}
 	var b strings.Builder
 	cells := 0
+	linked := false
 	for text != "" {
 		cell, w := terminalCell(text)
-		if cells+w > row.width {
+		if cells+w > width {
 			break
+		}
+		if strings.HasPrefix(cell, "\x1b]8;") {
+			linked = cell != closeBlockLink
 		}
 		cells += w
 		b.WriteString(cell)
 		text = text[len(cell):]
+	}
+	if linked {
+		b.WriteString(closeBlockLink)
 	}
 	if strings.Contains(b.String(), "\x1b[") {
 		b.WriteString("\x1b[0m")

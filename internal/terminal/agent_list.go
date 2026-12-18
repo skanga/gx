@@ -679,7 +679,7 @@ func (l *agentList) footer(height, width int, note agent.ActivityNote, working b
 				prefix = "> "
 			}
 			row := draft.rows[i]
-			lines = append(lines, prefix+clean(draft.rowSegment(row, row.end, syntax.Palette{})))
+			lines = append(lines, prefix+draft.rowSegment(row, row.end, syntax.Palette{}))
 		}
 		return lines
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/agent"
 	"gx/internal/model"
 	"gx/internal/syntax"
 )
@@ -176,6 +177,15 @@ func TestImageLinksInDraftAndTranscript(t *testing.T) {
 	draft := c.draftLiteral(0, len(c.text))
 	if !strings.HasPrefix(draft, "[Image 1] \x1b]8;;file://") || !strings.HasSuffix(draft, "/photo%20%231.png\x1b\\[Image 1]"+closeBlockLink) || blockWidth(draft) != 19 {
 		t.Fatalf("draft %q", draft)
+	}
+	list := agentList{selected: "child", drafts: map[string]*composer{"child": &c}}
+	footer := list.footer(24, 32, agent.ActivityNote{}, false)
+	clipPanelLines(footer, 32)
+	if got := footer[len(footer)-1]; got != "> "+draft {
+		t.Fatalf("child draft %q", got)
+	}
+	if got := clipPanelText(draft, 13); blockWidth(got) != 13 || !strings.HasSuffix(got, "[Im"+closeBlockLink) {
+		t.Fatalf("clipped link %q", got)
 	}
 	labels := imageLabels([]model.Image{{ID: 1, Name: path}})
 	render := func() string { return userPromptText("[Image #2] [Image #1]", nil, labels, syntax.Palette{}, "") }

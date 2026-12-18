@@ -288,6 +288,9 @@ func clipPanelLines(lines []string, width int) {
 
 // Clip at a grapheme boundary so wide characters do not move the next column.
 func clipPanelText(line string, width int) string {
+	if strings.Contains(line, "\x1b]8;") {
+		return clipStyledRow(line, width)
+	}
 	g := uniseg.NewGraphemes(line)
 	for g.Next() {
 		width -= g.Width()
