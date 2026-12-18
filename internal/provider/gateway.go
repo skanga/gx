@@ -216,6 +216,8 @@ func reportProvisional(report model.ProvisionalTool, id, name, prefix string) bo
 }
 
 func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(string), name, search, credential string, history ...model.Message) (model.Message, error) {
+	trace := debugtrace.OpenContext(ctx, "")
+	defer trace.Close()
 	report := model.HostedToolEventFrom(ctx)
 	progress := streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}
 	preview := model.ToolPreviewFrom(ctx)
@@ -317,8 +319,6 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		return failed
 	}
 	traceEnd := func(cause, reason string) {
-		trace := debugtrace.OpenContext(ctx, "")
-		defer trace.Close()
 		trace.Line("stream", "termination cause=%s finish_reason=%s", cause, reason)
 		if b, ok := body.(*tracedBody); ok {
 			row := &b.trace.call
@@ -364,16 +364,19 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		}
 		if err := validateStreamEvent(data); err != nil {
 			if errors.Is(err, errInvalid) {
-				trace := debugtrace.OpenContext(ctx, "")
 				if err == errStreamTooDeep {
 					trace.Line("sse", "event type=too_deep bytes=%d max_depth=%d", len(data), maxStreamEventDepth)
 				} else {
 					trace.Line("sse", "event type=duplicate_key bytes=%d", len(data))
 				}
-				trace.Close()
 				return zero, StreamDecodeError("InvalidGatewaySseEvent")
 			}
+			trace.Line("sse", "event type=invalid bytes=%d preview=<invalid-json>", len(data))
 			return zero, err
+		}
+		if trace.Enabled("sse") {
+			kind, preview := gatewayEventPreview(data)
+			trace.Line("sse", "event type=%s bytes=%d preview=%s", kind, len(data), preview)
 		}
 		// A metadata-only frame can still identify the generation.
 		decodeErr := json.Unmarshal([]byte(data), &event)
@@ -709,9 +712,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 			if len(repeated) > 0 {
 				parts = selectGatewayToolParts(parts, repeated, false)
-				trace := debugtrace.OpenContext(ctx, "")
 				trace.Line("agent", "event=provider_tool_recovery_duplicate_suppressed tool_call_count=%d", len(repeated))
-				trace.Close()
 				msg.DuplicateHostedStep = reason == "tool-calls" && len(novel) == 0 && len(calls) == 0 && strings.TrimSpace(msg.Content) == ""
 			}
 			if len(parts) > 0 {

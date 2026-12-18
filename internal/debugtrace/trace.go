@@ -86,8 +86,12 @@ func (t Trace) Close() {
 		t.file.Close()
 	}
 }
+func (t Trace) Enabled(scope string) bool {
+	return t.Out != nil && (len(t.scopes) == 0 || slices.Contains(t.scopes, scope))
+}
+
 func (t Trace) Line(scope, format string, args ...any) {
-	if t.Out != nil && (len(t.scopes) == 0 || slices.Contains(t.scopes, scope)) {
+	if t.Enabled(scope) {
 		fmt.Fprintf(t.Out, "%d [%s] %s\n", time.Now().UnixMilli(), scope, fmt.Sprintf(format, args...))
 	}
 }
