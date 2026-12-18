@@ -100,6 +100,7 @@ type active struct {
 	recoveryVisible bool
 	catalog         []provider.CatalogModel
 	catalogChecked  time.Time
+	catalogKey      provider.EditorCatalogKey
 	a               *agent.Agent
 	inventory       mcp.EditorInventory
 	cancel          context.CancelCauseFunc

@@ -272,3 +272,37 @@ func TestProviderSelectionPreservesRouteOnFailure(t *testing.T) {
 		t.Fatal(constructed)
 	}
 }
+
+func TestCatalogRefreshFailureRetainsOnlySameAccess(t *testing.T) {
+	saved, err := session.Open(t.TempDir(), t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saved.Close()
+	calls := 0
+	transport := compactTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls > 1 {
+			return &http.Response{StatusCode: 403, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"openai/private"}]}`))}, nil
+	})
+	client := &provider.Client{Protocol: "gateway", HostCredentials: true, APIKey: "first", HTTP: &http.Client{Transport: transport}}
+	v := &active{a: &agent.Agent{Session: saved, Provider: client}}
+	s := server{}
+	ctx := context.Background()
+	s.refreshCatalog(ctx, v, client)
+	if len(v.catalog) != 1 {
+		t.Fatal(v.catalog)
+	}
+	v.catalogChecked = time.Now().Add(-time.Minute)
+	s.refreshCatalog(ctx, v, client)
+	if len(v.catalog) != 1 || calls != 2 {
+		t.Fatal(v.catalog, calls)
+	}
+	client.APIKey = "second"
+	s.refreshCatalog(ctx, v, client)
+	if len(v.catalog) != 0 || calls != 3 {
+		t.Fatal(v.catalog, calls)
+	}
+}

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestEditorCatalogRetryAndCredentialChange(t *testing.T) {
@@ -45,5 +47,31 @@ func TestEditorCatalogRetryAndCredentialChange(t *testing.T) {
 	}
 	if requests.Load() != 2 {
 		t.Fatal(requests.Load())
+	}
+}
+
+func TestEditorCatalogConnectionDeadline(t *testing.T) {
+	for _, connected := range []bool{false, true} {
+		transport := googleTransport(func(r *http.Request) (*http.Response, error) {
+			if connected {
+				trace := httptrace.ContextClientTrace(r.Context())
+				trace.GotConn(httptrace.GotConnInfo{})
+			}
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(120 * time.Millisecond):
+			}
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"openai/late"}]}`))}, nil
+		})
+		c := &Client{Protocol: "gateway", HostCredentials: true, APIKey: "test", HTTP: &http.Client{Transport: transport}}
+		rows, err := c.loadEditorModels(context.Background(), 40*time.Millisecond)
+		if connected {
+			if err != nil || len(rows) != 1 || rows[0].ID != "openai/late" {
+				t.Fatal(rows, err)
+			}
+		} else if !errors.Is(err, context.DeadlineExceeded) || len(rows) != 0 {
+			t.Fatal(rows, err)
+		}
 	}
 }

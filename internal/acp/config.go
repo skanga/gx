@@ -59,15 +59,18 @@ func (s *server) refreshCatalog(ctx context.Context, v *active, client *provider
 		s.trace.Line("acp", "event=model_catalog_refresh_skipped session=%s reason=subagents_working", v.a.Session.ID())
 		return false
 	}
+	key := client.EditorCatalogKey()
+	if v.catalogKey != (provider.EditorCatalogKey{}) && v.catalogKey != key {
+		v.catalog = nil
+		v.catalogChecked = time.Time{}
+	}
 	if time.Since(v.catalogChecked) < time.Minute {
 		return false
 	}
 	var rows []provider.CatalogModel
 	var err error
 	load := func(wait context.Context) {
-		bounded, cancel := context.WithTimeout(wait, 2*time.Second)
-		defer cancel()
-		rows, err = s.initialCatalog.Models(bounded, client)
+		rows, err = s.initialCatalog.Models(wait, client)
 	}
 	if s.input != nil && !s.embeddedClient && client.Connection == nil && client.Protocol != "chat" {
 		if s.input.watch(ctx, load) {
@@ -77,6 +80,12 @@ func (s *server) refreshCatalog(ctx context.Context, v *active, client *provider
 	} else {
 		load(ctx)
 	}
+	if key != client.EditorCatalogKey() {
+		v.catalog = nil
+		v.catalogChecked = time.Time{}
+		return false
+	}
+	v.catalogKey = key
 	if err == nil {
 		v.catalog = rows
 	}
@@ -413,6 +422,7 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 	}
 	v.catalog = catalog
 	if key == "provider" {
+		v.catalogKey = target.EditorCatalogKey()
 		v.catalogChecked = time.Now()
 	}
 	if switchingModel {
