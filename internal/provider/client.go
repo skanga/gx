@@ -32,7 +32,7 @@ import (
 )
 
 type Client struct {
-	HostCredentials                            bool // Embedded transport supplies Google or Grok authorization.
+	HostCredentials                            bool // Embedded transport supplies provider authorization.
 	selectedModel                              atomic.Pointer[string]
 	runningModel                               atomic.Pointer[string]
 	GoogleCredentialSource                     string // Explicit choice for this conversation; empty uses the profile.
@@ -1294,7 +1294,8 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			var googleFailure error
 			var updatesRefused bool
 			var detail []byte
-			if c.Protocol == "gateway" || c.google() || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadRequest {
+			hostDenied := c.HostCredentials && c.Connection != nil && resp.StatusCode == http.StatusForbidden
+			if hostDenied || c.Protocol == "gateway" || c.google() || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadRequest {
 				detail, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 				if trace != nil {
 					trace.call.ResponseBytes = len(detail)
@@ -1323,6 +1324,21 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				}
 				cred.AccessToken = next.Token
 				continue
+			}
+			if hostDenied {
+				var body struct {
+					Detail string
+					Error  struct{ Message string }
+				}
+				if json.Unmarshal(detail, &body) == nil {
+					message := body.Detail
+					if message == "" {
+						message = body.Error.Message
+					}
+					if message != "" && !strings.Contains(message, `\u`) {
+						return nil, httpFailure{status: resp.StatusCode, detail: fmt.Sprintf("provider %s returned HTTP 403: %s", c.Protocol, safeCallText(model.RedactDiagnostic(message), 256))}
+					}
+				}
 			}
 			if googleFailure != nil {
 				return nil, googleFailure

@@ -2,7 +2,8 @@ import { codexSubscription } from './chatgpt.mjs';
 import { googleApiKeySpec } from './google.mjs';
 import { grokSubscription } from './grok.mjs';
 import { createSubscriptionAuthorizer, credentialMemory } from './subscription.mjs';
-import { durableSessionId } from './shared-engine.mjs';
+import { customProviderDefinition, customProviderSpec } from './custom-provider.mjs';
+import { credentialSession, durableSessionId } from './shared-engine.mjs';
 
 // Credentials stay at the fetch boundary, outside the Go configuration.
 export function providerFetch(options) {
@@ -16,7 +17,9 @@ export function providerFetch(options) {
   }
   const hasCallbacks = credentials !== undefined || onCredentials !== undefined || refreshLock !== undefined;
   if (!google && provider !== 'grok' && !hasCallbacks) return core;
-  if (!google && !subscription) throw new TypeError('credentials needs provider "google", "codex" or "grok"');
+  const custom = provider !== null && typeof provider === 'object';
+  if (!custom && !google && !subscription) throw new TypeError('credentials needs provider "google", "codex", "grok" or a custom provider');
+  if (custom && typeof credentials !== 'function') throw new TypeError('credentials must be a function');
   if (typeof credentials !== 'function') throw new TypeError('provider "' + provider + '" needs a credentials() function');
   if (core.apiKey !== undefined || core.baseURL !== undefined) {
     throw new TypeError('Host credentials cannot be combined with apiKey or baseURL');
@@ -25,15 +28,20 @@ export function providerFetch(options) {
   const fetch = core.fetch ?? globalThis.fetch;
   if (typeof fetch !== 'function') throw new TypeError('fetch must be a function');
   const durableId = core[durableSessionId];
-  const spec = google ? googleApiKeySpec(() => durableId) : provider === 'grok' ? grokSubscription : codexSubscription;
+  const sessionId = () => durableId ?? core[credentialSession]?.id ?? core.sessionId;
+  let spec;
+  if (custom) spec = customProviderSpec(customProviderDefinition(provider), sessionId);
+  else if (google) spec = googleApiKeySpec(sessionId);
+  else spec = provider === 'grok' ? grokSubscription : codexSubscription;
   const auth = createSubscriptionAuthorizer([spec], {
     credentials, onCredentials, refreshLock, fetch, memory: core[credentialMemory],
   });
   return {
     ...core,
+    hostAuthorizedCustom: custom,
     ...(provider === 'codex' && {apiKey: 'gx-host-credentials'}),
     fetch(url, init) {
-      if (!auth.specFor(url)) throw new TypeError('unexpected ' + provider + ' request destination');
+      if (!auth.specFor(url)) throw new TypeError('unexpected ' + spec.provider + ' request destination');
       if (durableId && provider === 'codex') {
         init.headers.set('session-id', durableId);
         init.headers.set('x-client-request-id', durableId);

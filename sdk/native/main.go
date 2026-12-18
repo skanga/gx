@@ -30,7 +30,7 @@ func gxStartCore(raw *C.char, descriptors *C.int) C.int {
 		Effort                                                                              string
 		Fast, Ultrafast                                                                     *bool
 		Workspace, StateDir, Provider, Model, BaseURL, APIKey, SystemPrompt, PermissionMode string
-		CheckpointImageReader, HostFetch                                                    bool
+		CheckpointImageReader, HostFetch, HostAuthorizedCustom                              bool
 		HostInstructions                                                                    *string
 	}
 	if err := json.Unmarshal([]byte(C.GoString(raw)), &config); err != nil || config.Workspace == "" || config.StateDir == "" {
@@ -65,6 +65,7 @@ func gxStartCore(raw *C.char, descriptors *C.int) C.int {
 		opts.ReadCheckpointImage = func(digest string) ([]byte, error) { return readHostImage(files[2], files[3], digest) }
 	}
 	if config.HostFetch {
+		opts.HostAuthorizedCustom = config.HostAuthorizedCustom
 		opts.HTTPClient = &http.Client{Transport: newFetchTransport(files[count-2], files[count-1]), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	go func() {

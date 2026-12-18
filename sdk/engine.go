@@ -37,10 +37,11 @@ type Options struct {
 	Fast, Ultrafast        *bool
 	// Checkpoint restores a fresh session from FXCP bytes. ReadCheckpointImage
 	// supplies original bytes for images a checkpoint identifies by SHA-256.
-	Checkpoint          []byte
-	ReadCheckpointImage func(sha256 string) ([]byte, error)
-	HTTPClient          *http.Client
-	SystemPrompt        string
+	Checkpoint           []byte
+	ReadCheckpointImage  func(sha256 string) ([]byte, error)
+	HTTPClient           *http.Client
+	HostAuthorizedCustom bool // Transport authenticates custom requests and masks secrets in error responses.
+	SystemPrompt         string
 	// HostInstructions supplies the complete system message, including an explicitly empty one.
 	HostInstructions *string
 	PermissionMode   string // ask (default), auto, or full-access.
@@ -82,11 +83,14 @@ func Open(opts Options) (*Engine, error) {
 // Google and Grok in the SDK use a host-authorized transport, independent
 // of CLI sign-ins. Reject a missing transport before consulting local state.
 func (opts Options) hostProvider() (bool, error) {
-	if opts.CustomProvider != nil || (opts.Provider != "google" && opts.Provider != "grok") {
+	if opts.CustomProvider != nil && !opts.HostAuthorizedCustom {
+		return false, nil
+	}
+	if opts.CustomProvider == nil && opts.Provider != "google" && opts.Provider != "grok" {
 		return false, nil
 	}
 	if opts.HTTPClient == nil || opts.HTTPClient.Transport == nil || opts.BaseURL != "" || opts.APIKey != "" {
-		return false, errors.New("google and grok require a host-authorized HTTP transport")
+		return false, errors.New("provider requires a host-authorized HTTP transport")
 	}
 	return true, nil
 }

@@ -6,6 +6,7 @@ import { createDurableAgentFactory, checkHandOffBound } from './durable.mjs';
 import { gxHarness } from './gx-harness.mjs';
 import { connectEngine } from './node-engine.mjs';
 import { closeSync } from 'node:fs';
+import { credentialSession } from './shared-engine.mjs';
 import { providerFetch } from './provider-fetch.mjs';
 import { serveFetch } from './node-fetch.mjs';
 import { loadAddon, resolveBackend } from './node-backend.mjs';
@@ -104,6 +105,7 @@ export async function createGxEngine({ backend, nativeAddon, wasm, ...options })
     return browser.createGxEngine({ fetch: globalThis.fetch, ...options, wasm: selected.implementation });
   }
   options.nativeAddon = selected.implementation;
+  options[credentialSession] = {};
   const observer = normalizeObserve(options);
   const { observe, hooks, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage, instructions, tools, toolContext, ...coreOptions } = options;
   Object.assign(coreOptions, modelChoice(coreOptions));

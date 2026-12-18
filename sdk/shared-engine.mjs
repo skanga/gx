@@ -111,9 +111,10 @@ function steeringText(input) {
 
 // Use the same client over a native stream or an editor transport.
 export const durableEngine = Symbol('gx.durableEngine');
+export const credentialSession = Symbol('gx.credentialSession');
 export const durableSessionId = Symbol('gx.durableSessionId');
 
-export async function connectEngine(stream, { workspace, sessionId, [durableSessionId]: durableId, model, observer, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes }) {
+export async function connectEngine(stream, { workspace, sessionId, [durableSessionId]: durableId, [credentialSession]: identity, model, observer, onEvent, confirm, tools, toolContext, resizeImage, writeCheckpointImage, [Symbol.for('libfx.imageWindow')]: imageWindow, checkpoint: initialCheckpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes }) {
   let registry, journal, journalFailure, journalFailureReported = false;
 
   const observation = observer && sessionObserver(observer, () => sessionId);
@@ -411,6 +412,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: workspace, mcpServers: [], sessionId, ...(observer && { _meta: { fx: { hooks: { captureContent: observer.captureContent } } } }), ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
     if (observer && session._meta?.fx?.hooksVersion !== 1) throw new Error('Semantic hooks require a gx core with hooks version 1');
     if (!sessionId) sessionId = session.sessionId;
+    if (identity) identity.id = durableId ?? sessionId;
     let restoredTurns = 0;
     if (bytes !== undefined || records?.length) {
       const journalRestore = journalSnapshot !== undefined || records !== undefined;

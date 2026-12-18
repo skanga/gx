@@ -376,6 +376,12 @@ request headers (including provider credentials), body bytes and abort signal.
 Return a Fetch `Response` or a promise of one. The native addon streams the
 response on demand. Rebuild the addon before using this option.
 
+For a custom OpenAI-compatible server, pass a provider object such as
+`{ name: 'local', baseUrl: 'https://models.example/v1' }` and a model.
+An optional `credentials({ provider, sessionId })` callback returns
+`{ apiKey }`. The SDK attaches that key only to the provider's chat
+completions URL. Omit the callback for an anonymous local endpoint.
+
 For an embedded Codex subscription, set `provider: 'codex'`, select a model,
 and supply `credentials({ provider, sessionId })` returning an access token
 as `accessToken`, with optional `refreshToken`, `accountId` and `expiresAt`

@@ -1310,11 +1310,12 @@ test('native Codex host refreshes a durable session and retries a cut reply', {t
   await checkCodexHost({workspace, stateDir:join(workspace,'state'), backend:'native', nativeAddon:process.env.GX_NATIVE_ADDON});
 });
 
-for (const provider of ['google', 'grok']) {
+for (const [provider, checkHost] of [
+  ['google', (await import('../testdata/google-host.mjs')).checkGoogleHost],
+  ['grok', (await import('../testdata/grok-host.mjs')).checkGrokHost],
+  ['custom', (await import('../testdata/custom-host.mjs')).checkCustomHost],
+]) {
   test('native host credentials and session recovery for ' + provider, {timeout:30000}, async t => {
-    const checkHost = provider === 'google'
-      ? (await import('../testdata/google-host.mjs')).checkGoogleHost
-      : (await import('../testdata/grok-host.mjs')).checkGrokHost;
     const workspace = await mkdtemp(join(tmpdir(), 'gx-' + provider + '-host-'));
     t.after(() => rm(workspace, {recursive:true, force:true}));
     await checkHost({workspace, stateDir:join(workspace,'state'), backend:'native', nativeAddon:process.env.GX_NATIVE_ADDON});

@@ -1,13 +1,14 @@
 import { utf8 } from './bytes.mjs';
 import { modelChoice, normalizeInstructions } from './model-choice.mjs';
 import { normalizeObserve } from './observation.mjs';
-import { connectEngine } from './shared-engine.mjs';
+import { connectEngine, credentialSession } from './shared-engine.mjs';
 import { serveACP } from './wasm-runtime.mjs';
 import { gxHarness } from './gx-harness.mjs';
 import { createDurableAgentFactory, memory } from './durable.mjs';
 
 export async function createGxEngine(options) {
   const observer = normalizeObserve(options);
+  options = {...options, [credentialSession]: {}};
   const choice = modelChoice(options);
   const instructions = normalizeInstructions(options.instructions);
   const images = options.persistence?.[Symbol.for('libfx.persistenceImages')];
