@@ -405,6 +405,10 @@ func transcriptEntriesAt(messages []model.Message, operations []session.Operatio
 			for _, call := range m.Calls {
 				if _, resolved := questions[call.ID]; !resolved && interruptedToolDetail(ops[call.ID], m.InterruptedTool) == "" {
 					op := ops[call.ID]
+					if fetch := workspace.CarriedTool(call); fetch.Name == "web_fetch" {
+						add(fetchTranscriptRow(fetch.Arguments, op.Status))
+						continue
+					}
 					if op.Call.Name == "shell" && op.Status == "completed" {
 						if run := shellRunForDisplay(op.Call.Arguments); run.Action == "run" && run.Command != "" {
 							add("● Ran " + model.CommandSourceText(model.RedactDiagnostic(run.Command), root))

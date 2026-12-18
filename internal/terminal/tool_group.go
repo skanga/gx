@@ -795,6 +795,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 			} else if c.Name == "web_fetch" {
 				host, page := fetchPage(c.Arguments)
 				t.progress.phase = fetchRow(host, page, status)
+				t.previewFetch(host, page)
 			} else {
 				if label := streamingToolLabel(c.Name, c.Arguments); label != "" {
 					t.progress.phase = label

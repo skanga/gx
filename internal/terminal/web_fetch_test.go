@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/agent"
 	"gx/internal/model"
+	"gx/internal/session"
 )
 
 func fetchCall(raw string) model.Call {
@@ -54,5 +56,72 @@ func TestFetchGroupReflow(t *testing.T) {
 	}
 	if got := render(60); strings.Contains(got, "v2/") {
 		t.Fatal("reflow changed an earlier transcript entry", got)
+	}
+}
+
+func TestFetchCancelledReplay(t *testing.T) {
+	for _, tc := range []struct{ url, label string }{
+		{"https://user:secret@docs.example.test/topic?token=private", "topic · docs.example.test"},
+		{"https://user:secret@/docs", "https://[redacted]@/docs"},
+	} {
+		call := fetchCall(tc.url)
+		call.ID = "fetch"
+		var group toolGroup
+		group.add(call, "", "cancelled", "aborted by user", nil)
+		got := group.text(false)
+		want := "Cancelled " + tc.label
+		if !strings.HasPrefix(got, "● "+want+"\n") || strings.Count(got, "▪ "+want+cancellationFollowUp) != 1 {
+			t.Errorf("cancelled row: %q", got)
+		}
+		s := session.NewEphemeral(t.TempDir())
+		for _, err := range []error{
+			s.Append(model.Message{Role: "user", Content: "Fetch the docs"}),
+			s.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}),
+			s.Start(call, "approved"),
+			s.Finish(call.ID, "cancelled", "aborted by user", nil),
+		} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, raw := range []bool{true, false} {
+			var out strings.Builder
+			term := Terminal{Agent: &agent.Agent{Session: s}, Out: &out, raw: raw}
+			term.transcript()
+			if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "secret") || strings.Contains(out.String(), "private") {
+				t.Errorf("replay: %q", out.String())
+			}
+		}
+		msgs := []model.Message{{Role: "assistant", Calls: []model.Call{call}}, {Role: "tool", ToolCallID: call.ID, Content: "aborted by user"}}
+		ops := []session.Operation{{Call: call, Status: "cancelled", Result: "aborted by user"}}
+		var full strings.Builder
+		for _, entry := range transcriptEntries(msgs, ops) {
+			full.WriteString(entry.text)
+		}
+		if !strings.Contains(full.String(), want) || strings.Contains(full.String(), "secret") || strings.Contains(full.String(), "private") {
+			t.Errorf("expanded row: %q", full.String())
+		}
+	}
+}
+
+func TestFetchRunningGroup(t *testing.T) {
+	var out strings.Builder
+	term := Terminal{raw: true, Out: &out}
+	term.group.add(fetchCall("https://docs.example.test/v1/setup"), "", "completed", "", nil)
+	next := fetchCall("https://docs.example.test/v2/setup")
+	term.observeTool(next, "", "started", "", nil, true)
+	if !strings.Contains(out.String(), "● Fetching v1/setup, v2/setup · docs.example.test") {
+		t.Fatalf("running: %q", out.String())
+	}
+	if got := term.group.text(false); got != "● Fetched setup · docs.example.test\n" {
+		t.Fatalf("preview changed completed calls: %q", got)
+	}
+	preview := term.display.entries[0].render
+	term.observeTool(next, "", "completed", "", nil, true)
+	if got := preview(120); !strings.Contains(got, "Fetching v1/setup, v2/setup") {
+		t.Fatal(got)
+	}
+	if got := term.group.text(false); got != "● Fetched v1/setup, v2/setup · docs.example.test\n" {
+		t.Fatal(got)
 	}
 }

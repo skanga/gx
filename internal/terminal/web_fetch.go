@@ -100,6 +100,7 @@ func terminalFieldText(text string) string {
 
 type fetchPages struct {
 	index, calls int
+	running      bool
 	paths        []string
 }
 
@@ -137,11 +138,39 @@ func (p fetchPages) label(host string, width int) string {
 		if len(names) == 1 && p.calls > 1 {
 			label += fmt.Sprintf(" · %d calls", p.calls)
 		}
-		row := "Fetched " + label
+		verb := "Fetched "
+		if p.running {
+			verb = "Fetching "
+		}
+		row := verb + label
 		if width <= 0 || blockWidth(row)+2 <= width || skip+1 == len(names) {
 			return row
 		}
 	}
+}
+
+func (p *fetchPages) addPage(path string) {
+	if i := slices.Index(p.paths, path); i >= 0 {
+		p.paths = slices.Delete(p.paths, i, i+1)
+	}
+	p.paths = append(p.paths, path)
+	p.calls++
+}
+
+// Preview the combined row at every width without committing the new page
+// until the fetch succeeds. A denial or cancellation gets its own row.
+func (t *Terminal) previewFetch(host, page string) {
+	group := t.group.fetches[host]
+	if group == nil || t.viewerOpen {
+		return
+	}
+	preview := *group
+	preview.paths = slices.Clone(group.paths)
+	preview.addPage(page)
+	preview.running = true
+	t.group.fetches[host] = &preview
+	t.previewRow(group.index, preview.label(host, 0))
+	t.group.fetches[host] = group
 }
 
 func (g *toolGroup) addFetch(host, path, status string) {
@@ -158,17 +187,26 @@ func (g *toolGroup) addFetch(host, path, status string) {
 			g.fetches[host] = group
 			g.rows = append(g.rows, "")
 		}
-		if i := slices.Index(group.paths, path); i >= 0 {
-			group.paths = slices.Delete(group.paths, i, i+1)
-		}
-		group.paths = append(group.paths, path)
-		group.calls++
+		group.addPage(path)
 		g.fetchRows[group.index] = true
 		g.rows[group.index] = group.label(host, 0)
 		return
 	}
 	g.fetchRows[len(g.rows)] = true
-	g.rows = append(g.rows, fetchRow(host, path, status))
+	row := fetchRow(host, path, status)
+	g.rows = append(g.rows, row)
+	if status == "cancelled" {
+		g.cancelledCalls++
+		g.cancellationNotices = append(g.cancellationNotices, "▪ "+row+cancellationFollowUp)
+	}
+}
+
+func fetchTranscriptRow(arguments, status string) string {
+	host, page := fetchPage(arguments)
+	if status == "" {
+		status = "started"
+	}
+	return "● " + fetchRow(host, page, status)
 }
 
 func fetchRow(host, path, status string) string {
@@ -188,6 +226,8 @@ func fetchRow(host, path, status string) string {
 		verb = "Fetching"
 	case "completed":
 		verb = "Fetched"
+	case "cancelled":
+		verb = "Cancelled"
 	case "denied":
 		verb = "Denied"
 	}

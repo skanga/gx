@@ -1029,7 +1029,11 @@ func (t *Terminal) transcript() {
 				byID[call.ID] = session.Operation{Call: workspace.CarriedTool(call)}
 			}
 			if _, question := questions[call.ID]; !question && !t.groupsTool(byID[call.ID].Call) {
-				t.print(fmt.Sprintf("[%s] %s\n", call.Name, call.Arguments))
+				if op := byID[call.ID]; op.Call.Name == "web_fetch" {
+					t.print(fetchTranscriptRow(op.Call.Arguments, op.Status) + "\n")
+				} else {
+					t.print(fmt.Sprintf("[%s] %s\n", call.Name, call.Arguments))
+				}
 			}
 		}
 		if pendingWarning && (i+1 == len(messages) || messages[i+1].Role != "tool") {
