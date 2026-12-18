@@ -794,6 +794,7 @@ func (t *Terminal) commitModel(client *provider.Client, id, effort string, fast 
 		return err
 	}
 	client.SelectModel(id)
+	t.modelCommits++
 	t.Model = id
 	if oldModel != id || fast != nil {
 		t.UltrafastOverride = nil

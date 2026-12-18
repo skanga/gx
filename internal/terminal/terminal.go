@@ -167,6 +167,7 @@ type Terminal struct {
 	drawnActivity        agent.ActivityNote
 	joinForSessionSwitch func() (int, error)
 
+	modelCommits        uint64
 	settingCheck        settingCheck
 	sessionHooks        agent.SessionHooks
 	ExplicitProvider    string
@@ -2494,6 +2495,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}()
 	shortcutModel := false
+	var recoveryPicker *question
+	var beforeRecovery uint64
 	interrupt := func() bool {
 		workspacePicker = nil
 		t.hide()
@@ -3206,6 +3209,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	defer func() { refreshPicker.watch(turns, nil) }()
 	for {
 		checkInstanceMenu()
+		// Hold the request until the selection and any asynchronous model
+		// hooks finish. A cancelled or refused change must never resend.
+		if recoveryPicker != nil && !shortcutModel && t.settingCheck.answer == nil {
+			answer := ""
+			if t.modelCommits != beforeRecovery {
+				answer = "switched"
+			}
+			recoveryPicker.response <- answer
+			recoveryPicker = nil
+		}
 		if draftSession != t.Agent.Session {
 			draftSession = t.Agent.Session
 			restored, err := restoreDraft()
@@ -3817,7 +3830,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 		case sw := <-switches:
 			pendingSwitches = append(pendingSwitches, sw)
-		case answer := <-t.settingCheck.ready(done != nil):
+		case answer := <-t.settingCheck.ready(done != nil && recoveryPicker == nil):
 			t.hide()
 			if dropped := t.finishSetting(answer); dropped != "" && pager != nil && pager.agents != nil {
 				pager.agents.closeError = dropped
@@ -5108,6 +5121,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						guardRecoveryEnter = waiting.childRecoveryCard()
 						if !cancelled {
 							switch batch.recoveryActions[batch.selected[0]] {
+							case changeRequestModel:
+								if batch.retryOnSwitch && client != nil {
+									recoveryPicker, beforeRecovery = waiting, t.modelCommits
+									dismissQuestion()
+									openModelCatalog()
+									continue
+								}
 							case openWaitingChild:
 								initialEvent <- inputEvent{agentID: waiting.childID}
 								continue

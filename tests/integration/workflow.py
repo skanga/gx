@@ -237,6 +237,7 @@ other_requests, other_replies, other_choices = [], [], []
 title_trace_refused = threading.Event()
 late_title_started, late_title_release = threading.Event(), threading.Event()
 credit_turns = []
+credit_release = threading.Event()
 signin_refreshes = []
 signin_requests = []
 codex_signin_requests = []
@@ -1277,6 +1278,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer recover-credit-fixture":
                 active_model = self.headers.get("ai-language-model-id")
                 credit_turns.append((active_model, request["prompt"]))
+                if len(credit_turns)==4: credit_release.wait(10)
                 if len(credit_turns) == 2 or active_model == "alternate":
                     self.mcp_reply(200, b'data: {"type":"text-delta","delta":"Credit recovery succeeded."}\n\ndata: {"type":"finish","finishReason":{"unified":"stop"}}\n\n', "text/event-stream")
                 else:
@@ -12741,6 +12743,10 @@ def check_gateway_credit_recovery():
     t = Terminal(True, model="native-model", extra_env=env)
     prompt = b"Switch the credit fixture."
     t.send(prompt)
+    t.wait_for(lambda: len(credit_turns)==4, "pending credit request")
+    os.write(t.fd,b"KEEP MY DRAFT")
+    t.expect(b"gx> KEEP MY DRAFT")
+    credit_release.set()
     t.expect(card)
     assert b"Resuming the interrupted request" not in t.output
     assert len(credit_turns) == 4 and prompt.decode() in json.dumps(credit_turns[-1][1][-1])
@@ -12748,13 +12754,25 @@ def check_gateway_credit_recovery():
     t.expect(b"Choose a model.")
     t.expect(b"Model [")
     t.send(b"alternate")
-    t.expect(prompt)
-    assert len(credit_turns) == 4
-    t.send(b"")
     t.expect(b"Credit recovery succeeded.")
+    t.expect(b"gx> KEEP MY DRAFT")
+    assert "KEEP MY DRAFT" not in json.dumps(credit_turns[-1])
+    os.write(t.fd,b"\x15")
     assert len(credit_turns) == 5 and credit_turns[-1][0] == "alternate"
     assert prompt.decode() in json.dumps(credit_turns[-1][1][-1])
     t.close()
+
+    # Dismissing the recovery picker must not resend the pending request.
+    t = Terminal(model="native-model", extra_env=env)
+    t.send(b"Dismiss the credit picker.")
+    t.expect(card)
+    os.write(t.fd, b"2")
+    t.expect(b"Choose a model.")
+    os.write(t.fd, b"\x1b")
+    t.expect(b"Interrupted.")
+    t.expect(b"gx> ")
+    t.close()
+    assert len(credit_turns) == 6
 
 
 check_gateway_credit_recovery()

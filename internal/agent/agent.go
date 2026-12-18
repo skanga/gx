@@ -1539,6 +1539,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			return err
 		}
 	}
+	turnCtx := ctx
 	for step := checkpoint.Step; a.Workspace.MaxAgentSteps == 0 || step < a.Workspace.MaxAgentSteps; {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -1578,7 +1579,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if a.UpdateRestart != nil && a.children != nil {
 			a.children.lastRequestPrefix = &session.UpdateTurn{System: system, StartNote: startNote, TeamNote: teamNote}
 		}
-		ctx := netdiag.WithPosition(ctx, turnID, uint64(step)+1, a.parentAgent != nil)
+		ctx := netdiag.WithPosition(turnCtx, turnID, uint64(step)+1, a.parentAgent != nil)
 		reply, err := request(ctx, false)
 		if err := progress.capture.wait(); err != nil {
 			return err
@@ -1601,7 +1602,15 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if errors.Is(err, errChildModelChanged) {
+		if errors.Is(err, ErrRetryOnSelectedModel) {
+			// Normal preference changes wait until the next turn. Recovery
+			// explicitly replaces the selection for this pending request.
+			if c, ok := a.Provider.(*provider.Client); ok && a.parentAgent == nil {
+				var finish func()
+				turnCtx, finish = c.BeginTurnSelection(turnCtx)
+				defer finish()
+				ctx = turnCtx
+			}
 			if gatewayEffort != "" {
 				gatewayEffort = effortProvider.GatewayTurnEffort(ctx)
 			}

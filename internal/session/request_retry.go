@@ -114,10 +114,21 @@ func (s *Session) SaveRequestRetry(r RequestRetry, automaticResend bool) error {
 // A GPT turn that already recorded its effort must decide its update again
 // before the next request can use the newly selected level.
 func (s *Session) ContinueChildOnModel(p profile.AgentProfile, retry RequestRetry) error {
+	return s.continueOnModel(&p, p.Effort, retry)
+}
+
+// ContinueOnModel keeps the root profile intact when retrying on a new model.
+func (s *Session) ContinueOnModel(retry RequestRetry) error {
+	return s.continueOnModel(nil, s.ReasoningEffort(), retry)
+}
+
+func (s *Session) continueOnModel(p *profile.AgentProfile, effort string, retry RequestRetry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
-	next.AgentProfile = &p
+	if p != nil {
+		next.AgentProfile = p
+	}
 	retry.CreditsNotice, retry.RejectedNotice = "", ""
 	retry.AwaitShorterRequest = false
 	retry.DailyLimitModel, retry.OfferGeminiKey = "", false
@@ -129,8 +140,8 @@ func (s *Session) ContinueChildOnModel(p profile.AgentProfile, retry RequestRetr
 		if m.Role != "user" {
 			continue
 		}
-		if m.TurnEffort != "" && m.TurnEffort != p.Effort {
-			m.TurnEffort = p.Effort
+		if m.TurnEffort != "" && m.TurnEffort != effort {
+			m.TurnEffort = effort
 			m.EffortRevision = 0
 			m.EffortUpdate = ""
 			next.Messages = slices.Clone(next.Messages)

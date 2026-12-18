@@ -32,6 +32,7 @@ const (
 )
 
 type questionBatch struct {
+	retryOnSwitch               bool
 	cancelTurnOnDismiss         bool
 	recoveryActions             []recoveryAction
 	choicesOnly                 bool
@@ -97,7 +98,7 @@ func (t *Terminal) requestRecoveryChoice(ctx context.Context, child string, retr
 	}
 	entry := agent.Question{Text: "Out of credits. What should gx do?", Options: []agent.QuestionOption{
 		{Label: "I added credits, retry", Description: "Send the request again."},
-		{Label: "Switch to another model", Description: "Open the model picker with your message back in the composer."},
+		{Label: "Switch to another model", Description: "Retry this request on the selected model."},
 		{Label: "Cancel this turn", Description: "Stop this request."},
 	}}
 	if child != "" {
@@ -163,12 +164,16 @@ func (t *Terminal) requestRecoveryChoice(ctx context.Context, child string, retr
 	for {
 		b := choiceBatch(entry, 0)
 		b.recoveryActions = actions
+		b.retryOnSwitch = child == "" && cause == "quota_exhausted"
 		answer, err := t.awaitQuestion(question{ctx: ctx, childID: agent.QuestionSession(ctx), showOnParent: child != "", batch: b, response: make(chan string, 1)})
 		if err != nil {
 			return err
 		}
 		if answer == "" {
 			return context.Canceled
+		}
+		if answer == "switched" {
+			return agent.ErrRetryOnSelectedModel
 		}
 		if query, ok := strings.CutPrefix(answer, "/model"); ok {
 			return &agent.RecoveryPickerRequest{Query: strings.TrimSpace(query)}

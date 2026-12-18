@@ -50,7 +50,8 @@ func retryDelay(r *session.RequestRetry, failure *model.RetryFailure) (delay, bu
 }
 
 // Rebuild the request for the selected model before resending the pending turn.
-var errChildModelChanged = errors.New("child model changed")
+// ErrRetryOnSelectedModel signals an explicit switch from a recovery card.
+var ErrRetryOnSelectedModel = errors.New("retry on selected model")
 
 func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry) error {
 	notice := r.CreditsNotice
@@ -108,6 +109,12 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 	}
 	for {
 		err := a.ContinueAfterFailure(ctx, a.agentName, *r)
+		if a.parentAgent == nil && errors.Is(err, ErrRetryOnSelectedModel) {
+			if err := a.Session.ContinueOnModel(*r); err != nil {
+				return err
+			}
+			return ErrRetryOnSelectedModel
+		}
 		var change *RecoveryPickerRequest
 		if a.parentAgent == nil || !errors.As(err, &change) {
 			if err != nil {
@@ -122,7 +129,7 @@ func (a *Agent) awaitRequestChoice(ctx context.Context, r *session.RequestRetry)
 		if !changed {
 			continue
 		}
-		return errChildModelChanged
+		return ErrRetryOnSelectedModel
 	}
 	r.CreditsNotice, r.RejectedNotice = "", ""
 	r.SignInProvider, r.SignInFingerprint, r.SignInRetryAt = "", "", 0
