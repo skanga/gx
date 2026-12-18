@@ -113,7 +113,7 @@ func parseEdit(op string, args []string) (editRequest, error) {
 		return r, UsageError{"gx mcp add needs a NAME."}
 	}
 	r.name = words[0]
-	if !validName.MatchString(r.name) {
+	if !configuredName(r.name) || (op == "add" && !validName.MatchString(r.name)) {
 		return r, UsageError{"'" + safeText(r.name) + "' can't be a server name: use letters, digits, '-' and '_'."}
 	}
 	if op == "remove" {
@@ -518,7 +518,7 @@ func editConfig(ctx context.Context, storage, cwd, op string, r editRequest, out
 		}
 		deleted, err := forgetRemovedLogin(ctx, storage, cwd, s)
 		if err != nil {
-			return fmt.Errorf("Removed %s from %s, but couldn't delete its saved login: %w. Once that's fixed, add it back and run gx mcp logout %s to delete it.", r.name, target.label, err, r.name)
+			return fmt.Errorf("Removed %s from %s, but couldn't delete its saved login: %w. Once that's fixed, add it back and run gx mcp logout %s to delete it.", r.name, target.label, err, commandWord(r.name))
 		}
 		if deleted {
 			suffix = ", and deleted its login"

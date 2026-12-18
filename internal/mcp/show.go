@@ -145,10 +145,10 @@ func (r *Runtime) show(ctx context.Context, s Server, out io.Writer, asJSON bool
 			fmt.Fprintf(&b, "  error      %s\n", *result.Error)
 		}
 		if result.Status == "needs_login" {
-			fmt.Fprintf(&b, "  next       gx mcp login %s\n", s.Name)
+			fmt.Fprintf(&b, "  next       gx mcp login %s\n", commandWord(s.Name))
 		}
 		if result.Status == "waiting_for_approval" {
-			fmt.Fprintf(&b, "  next       gx mcp approve %s\n", s.Name)
+			fmt.Fprintf(&b, "  next       gx mcp approve %s\n", commandWord(s.Name))
 		}
 		if len(result.Tools) > 0 {
 			fmt.Fprintf(&b, "  tools      %d\n", len(result.Tools))

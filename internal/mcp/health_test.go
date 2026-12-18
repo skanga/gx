@@ -80,3 +80,26 @@ func TestDoctorHTTPRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestConfiguredServerNames(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, ".mcp.json"), []byte(`{"mcpServers":{"two words":{"command":"unused"},"bad\nname":{"command":"unused"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	servers, issues, err := Inventory(home, repo)
+	if err != nil || len(servers) != 1 || len(issues) != 1 || servers[0].Name != "two words" {
+		t.Fatal(servers, issues, err)
+	}
+	r := Runtime{servers: servers}
+	owner, err := r.owner("mcp_two_words_ping")
+	if err != nil || owner.Name != "two words" {
+		t.Fatal(owner, err)
+	}
+	r.servers = append(r.servers, Server{Name: "two_words"})
+	if _, err = r.owner("mcp_two_words_ping"); err == nil {
+		t.Fatal("accepted ambiguous alias")
+	}
+	if err = Command(context.Background(), home, repo, []string{"add", "two words", "--", "unused"}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "can't be a server name") {
+		t.Fatal(err)
+	}
+}

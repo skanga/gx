@@ -305,7 +305,7 @@ func AliasSegment(name string) string {
 }
 
 func prefix(s string) string {
-	p := "mcp_" + s + "_"
+	p := "mcp_" + AliasSegment(s) + "_"
 	return p[:min(len(p), 64)]
 }
 func (r *Runtime) owner(alias string) (*Server, error) {
@@ -727,9 +727,9 @@ func (r *Runtime) loginGuidance(s *Server, err error) string {
 		why += ": " + refused.Error()
 	}
 	if r.Completions != nil {
-		return why + ". Ask the user to run /mcp login " + s.Name + ", then try again."
+		return why + ". Ask the user to run /mcp login " + commandWord(s.Name) + ", then try again."
 	}
-	return why + ". Ask the user to run gx mcp login " + s.Name + " in a terminal, then try again."
+	return why + ". Ask the user to run gx mcp login " + commandWord(s.Name) + " in a terminal, then try again."
 }
 
 func (r *Runtime) accessError(s *Server, err error) error {

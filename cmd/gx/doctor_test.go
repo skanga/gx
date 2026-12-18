@@ -592,3 +592,70 @@ func TestDoctorModClashes(t *testing.T) {
 	write(home, "settings.json", `{"experimental":{"mods":false}}`)
 	check("")
 }
+
+func TestDoctorApprovalShellWords(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell")
+	}
+	home, repo := t.TempDir(), t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(filepath.Join(repo, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"two words", "it's `id`", "x; touch 'marker' #", "$(touch marker)", "repo/one", "unicode λ"}
+	servers := map[string]any{}
+	for _, name := range names {
+		servers[name] = map[string]any{"command": "/bin/true"}
+	}
+	data, err := json.Marshal(map[string]any{"mcpServers": servers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(repo, ".mcp.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(line string) string {
+		t.Helper()
+		cmd := exec.Command("/bin/sh", "-c", `gx() { "$GX_TEST_EXE" -test.run=^TestAskProcess$ -- "$@"; }
+`+line)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_TEST_EXE="+exe, "GX_HOME="+home, "GX_MODEL=fixture", "GX_PROVIDER=chat", "GX_API_KEY=fixture")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%q: %v %s", line, err, out)
+		}
+		return string(out)
+	}
+	report := run("gx doctor")
+	count := 0
+	for _, line := range strings.Split(report, "\n") {
+		if fix, ok := strings.CutPrefix(strings.TrimSpace(line), "fix: "); ok && strings.HasPrefix(fix, "gx mcp approve ") {
+			run(fix)
+			count++
+		}
+	}
+	if count != len(names) {
+		t.Fatal(report)
+	}
+	if _, err = os.Stat(filepath.Join(repo, "marker")); !os.IsNotExist(err) {
+		t.Fatal("shell interpreted a server name")
+	}
+	var inventory struct {
+		Servers []struct{ Name, Status string }
+	}
+	if err = json.Unmarshal([]byte(run("gx mcp list --json")), &inventory); err != nil || len(inventory.Servers) != count {
+		t.Fatal(inventory, err)
+	}
+	for _, s := range inventory.Servers {
+		if s.Status != "not_started" {
+			t.Fatal(s)
+		}
+	}
+	run("gx mcp remove --project 'two words'")
+	if strings.Contains(run("gx mcp list --json"), "two words") {
+		t.Fatal("server was not removed")
+	}
+}

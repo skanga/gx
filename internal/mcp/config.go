@@ -102,6 +102,20 @@ var plainArg = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
 var validName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 var variable = regexp.MustCompile(`\$\{([a-zA-Z_][a-zA-Z0-9_]*)(:-([^}]*))?\}`)
 
+// Configured names are existing JSON keys. Only add and tool aliases use
+// the restricted identifier grammar. Keep terminal output on one line.
+func configuredName(name string) bool {
+	return name != "" && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
+// A suggested command must pass the exact configured name as one shell word.
+func commandWord(name string) string {
+	if plainArg.MatchString(name) {
+		return name
+	}
+	return "'" + strings.ReplaceAll(name, "'", "'\\''") + "'"
+}
+
 func readEntries(path, label string) ([]entry, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -256,11 +270,7 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 		s.Transport = "stdio"
 		display := make([]string, len(args))
 		for i, arg := range args {
-			if plainArg.MatchString(arg) {
-				display[i] = arg
-			} else {
-				display[i] = "'" + strings.ReplaceAll(arg, "'", "'\\''") + "'"
-			}
+			display[i] = commandWord(arg)
 		}
 		s.target = strings.Join(display, " ")
 	case "http", "sse", "streamable-http":
@@ -489,7 +499,7 @@ func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceO
 			return nil, nil, err
 		}
 		for _, e := range items {
-			if !validName.MatchString(e.name) {
+			if !configuredName(e.name) {
 				notes = append(notes, src.label+" contains an invalid server name")
 				continue
 			}
@@ -555,7 +565,7 @@ func modInventory(storage string, mods []profile.PinnedMod, seen map[string]bool
 			}
 			continue
 		}
-		if !validName.MatchString(s.Name) {
+		if !configuredName(s.Name) {
 			continue
 		}
 		seen[s.Name] = true

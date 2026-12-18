@@ -125,19 +125,19 @@ func CheckHealthWithProgress(ctx context.Context, storage, cwd string, limit tim
 }
 
 func localProbe(s Server) Probe {
-	result := Probe{Status: "warn", Fix: "gx mcp show " + s.Name}
+	result := Probe{Status: "warn", Fix: "gx mcp show " + commandWord(s.Name)}
 	switch s.Status {
 	case "invalid_env":
 		result.Status = "fail"
 		result.Detail = s.Name + " cannot use " + s.missing + " as an HTTP header value"
-		result.Fix = "correct " + s.missing + ", then run gx doctor again"
+		result.Fix = "correct " + commandWord(s.missing) + ", then run gx doctor again"
 	case "missing_env":
 		result.Status = "fail"
 		result.Detail = s.Name + " needs " + s.missing
-		result.Fix = "set " + s.missing + ", then run gx doctor again"
+		result.Fix = "set " + commandWord(s.missing) + ", then run gx doctor again"
 	case "waiting_for_approval":
 		result.Detail = s.Name + " is waiting for approval"
-		result.Fix = "gx mcp approve " + s.Name
+		result.Fix = "gx mcp approve " + commandWord(s.Name)
 	case "not_supported":
 		result.Detail = s.Name + " uses a transport gx does not support"
 		result.Fix = "use stdio or HTTP in " + s.label
@@ -152,7 +152,7 @@ func localProbe(s Server) Probe {
 }
 
 func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer, limit time.Duration) Probe {
-	result := Probe{Status: "fail", Fix: "gx mcp show " + s.Name}
+	result := Probe{Status: "fail", Fix: "gx mcp show " + commandWord(s.Name)}
 	started := time.Now()
 	deadline, bounded := ctx.Deadline()
 	if bounded && limit <= 0 {
@@ -195,7 +195,7 @@ func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer
 	case needsHTTPLogin(err):
 		row.Connection, row.Authentication = "failed", "needs_login"
 		result.Detail = s.Name + " needs sign-in"
-		result.Fix = "gx mcp login " + s.Name
+		result.Fix = "gx mcp login " + commandWord(s.Name)
 	case err != nil:
 		row.Connection = "failed"
 		if retry, ok := r.startupRetries[s.Name]; ok && retry.status() == "retrying" {

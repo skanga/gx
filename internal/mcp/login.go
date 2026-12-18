@@ -269,7 +269,7 @@ func (r *Runtime) loginWith(ctx context.Context, storage, cwd string, s Server, 
 	}
 	if s.Status != "not_started" {
 		if s.Status == "waiting_for_approval" {
-			return fmt.Errorf("%s is waiting for approval: gx mcp approve %s.", safeText(s.Name), safeText(s.Name))
+			return fmt.Errorf("%s is waiting for approval: gx mcp approve %s.", safeText(s.Name), commandWord(s.Name))
 		}
 		return fmt.Errorf("%s is %s.", safeText(s.Name), s.statusText())
 	}
