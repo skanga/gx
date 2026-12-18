@@ -397,60 +397,40 @@ func projectEarlierImages(history []model.Message, current int, supported *bool)
 // Tool IDs belong to their assistant batch and may recur after a model switch.
 func projectNativeVision(history []model.Message, current int) []model.Message {
 	var out []model.Message
-	for i := 0; i < len(history); i++ {
-		m := history[i]
-		if m.Role != "assistant" || !slices.ContainsFunc(m.Calls, func(c model.Call) bool { return c.Name == "vision" }) {
-			if out != nil {
-				out = append(out, m)
+	var batch []model.Call
+	// Each Vision call retains at most one result, identified by its position
+	// in the contiguous tool block. A zero index means no rejection matched.
+	var vision map[string]int
+	for i, m := range history {
+		drop := false
+		if m.Role == "tool" {
+			if result, ok := vision[m.ToolCallID]; ok {
+				drop = result != i
+			} else if isNativeVisionRejection(m.Content) {
+				// The same JSON may be ordinary output from another tool.
+				drop = !slices.ContainsFunc(batch, func(call model.Call) bool { return call.ID == m.ToolCallID })
 			}
-			continue
-		}
-		end := i + 1
-		rejections := make(map[string]bool)
-		for end < len(history) && history[end].Role == "tool" {
-			if i >= current && isNativeVisionRejection(history[end].Content) {
-				rejections[history[end].ToolCallID] = true
+		} else {
+			batch, vision = nil, nil
+			if m.Role == "assistant" {
+				batch = m.Calls
+				vision = nativeVisionResults(history, i, current)
+				if vision != nil {
+					m = filterNativeVisionCalls(m, vision)
+					drop = len(m.Calls) == 0 && m.Content == ""
+				}
 			}
-			end++
 		}
-		removed := make(map[string]bool)
-		indices := make([]int, len(m.Calls))
-		var kept []model.Call
-		for idx, call := range m.Calls {
-			if call.Name == "vision" && !rejections[call.ID] {
-				removed[call.ID] = true
-				indices[idx] = -1
-				continue
-			}
-			indices[idx] = len(kept)
-			kept = append(kept, call)
-		}
-		if len(removed) == 0 {
-			if out != nil {
-				out = append(out, m)
-			}
-			continue
-		}
-		if out == nil {
+		if out == nil && (drop || len(m.Calls) != len(history[i].Calls)) {
 			out = make([]model.Message, 0, len(history))
 			out = append(out, history[:i]...)
 		}
-		if len(kept) > 0 || m.Content != "" {
-			m.Calls = kept
-			m.Chat = nil // Chat reasoning is bound to the exact ordered call list.
-			if m.Gateway != nil {
-				replay := *m.Gateway
-				replay.Parts = projectGatewayLocalCalls(replay.Parts, indices)
-				m.Gateway = &replay
-			}
+		if drop {
+			continue
+		}
+		if out != nil {
 			out = append(out, m)
 		}
-		for _, result := range history[i+1 : end] {
-			if !removed[result.ToolCallID] {
-				out = append(out, result)
-			}
-		}
-		i = end - 1
 	}
 	if out == nil {
 		return history
@@ -458,7 +438,57 @@ func projectNativeVision(history []model.Message, current int) []model.Message {
 	return out
 }
 
+func nativeVisionResults(history []model.Message, assistant, current int) map[string]int {
+	var vision map[string]int
+	for _, call := range history[assistant].Calls {
+		if call.Name != "vision" {
+			continue
+		}
+		if vision == nil {
+			vision = make(map[string]int)
+		}
+		vision[call.ID] = 0
+	}
+	if vision == nil || assistant < current {
+		return vision
+	}
+	for i := assistant + 1; i < len(history) && history[i].Role == "tool"; i++ {
+		r := history[i]
+		if pos, ok := vision[r.ToolCallID]; ok && pos == 0 && isNativeVisionRejection(r.Content) {
+			vision[r.ToolCallID] = i
+		}
+	}
+	return vision
+}
+
+func filterNativeVisionCalls(m model.Message, vision map[string]int) model.Message {
+	indices := make([]int, len(m.Calls))
+	var kept []model.Call
+	for idx, call := range m.Calls {
+		if call.Name == "vision" && vision[call.ID] == 0 {
+			indices[idx] = -1
+			continue
+		}
+		indices[idx] = len(kept)
+		kept = append(kept, call)
+	}
+	if len(kept) == len(m.Calls) {
+		return m
+	}
+	m.Calls = kept
+	m.Chat = nil // Chat reasoning is bound to the exact ordered call list.
+	if m.Gateway != nil {
+		replay := *m.Gateway
+		replay.Parts = projectGatewayLocalCalls(replay.Parts, indices)
+		m.Gateway = &replay
+	}
+	return m
+}
+
 func isNativeVisionRejection(content string) bool {
+	if !strings.Contains(content, nativeVisionUnavailable) {
+		return false
+	}
 	var result struct {
 		Error struct {
 			Type, Message string

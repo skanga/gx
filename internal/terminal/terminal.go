@@ -1596,7 +1596,7 @@ func (t *Terminal) imageCommand(line string, images *[]model.Image) string {
 		}
 		img, err := attachment.LoadImage(t.launchDirectory(), path)
 		if err != nil {
-			return "Could not attach image: " + clean(err.Error())
+			return clean(attachment.ImageNotice(err))
 		}
 		*images = append(*images, img)
 		return "attached image: " + clean(img.Name)
@@ -1605,8 +1605,6 @@ func (t *Terminal) imageCommand(line string, images *[]model.Image) string {
 	case len(fields) == 2 && fields[1] == "clear":
 		*images = nil
 		return "cleared pending images"
-	case len(fields) != 1:
-		return "usage: /images [clear]"
 	case len(*images) == 0:
 		return "no pending images"
 	}

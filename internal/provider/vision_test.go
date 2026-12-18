@@ -356,3 +356,28 @@ func TestVisionResponsesChecksSnapshotBeyondCapture(t *testing.T) {
 		t.Fatalf("observed %d bytes, error %v", capture.observed, err)
 	}
 }
+
+func TestNativeVisionRejectsUnpairedResults(t *testing.T) {
+	rejection := model.ToolExecutionFailure("vision", nativeVisionUnavailable, "continue")
+	result := func(id string) model.Message { return model.Message{Role: "tool", ToolCallID: id, Content: rejection} }
+	call := func(id string) model.Message {
+		return model.Message{Role: "assistant", Calls: []model.Call{{Name: "vision", ID: id}}}
+	}
+	text := func(s string) model.Message { return model.Message{Role: "assistant", Content: s} }
+	history := []model.Message{
+		{Role: "user", Content: "inspect"},
+		result("early"), call("early"), text("first"),
+		call("missing"), text("second"),
+		call("late"), text("third"), result("late"), result("unknown"),
+		call("paired"), result("paired"), result("paired"),
+		{Role: "tool", ToolCallID: "paired", Content: "obsolete"},
+		{Role: "assistant", Calls: []model.Call{{Name: "read_file", ID: "paired"}}}, result("paired"),
+		text("done"),
+	}
+	got := projectNativeVision(history, 0)
+	if len(got) != 9 || got[1].Content != "first" || got[2].Content != "second" || got[3].Content != "third" ||
+		len(got[4].Calls) != 1 || got[4].Calls[0].Name != "vision" || got[5].Content != rejection ||
+		len(got[6].Calls) != 1 || got[6].Calls[0].Name != "read_file" || got[7].Content != rejection || got[8].Content != "done" {
+		t.Fatalf("unexpected projection: %+v", got)
+	}
+}

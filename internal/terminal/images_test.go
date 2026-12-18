@@ -142,3 +142,16 @@ func TestRecoveredPromptRestoresDraftAndBindsImageOnce(t *testing.T) {
 		t.Fatalf("%q %+v", text, images)
 	}
 }
+
+func TestImageCommandNotices(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "bad.png"), []byte("plain"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	term := Terminal{Repo: root}
+	for cmd, want := range map[string]string{"/image missing.png": "image file not found", "/img bad.png": "unsupported image type", "/image .": "failed to attach image: NotRegularFile", "/images other": "no pending images"} {
+		if got := term.imageCommand(cmd, &term.images); got != want || len(term.images) > 0 {
+			t.Errorf("%s: %q, want %q", cmd, got, want)
+		}
+	}
+}

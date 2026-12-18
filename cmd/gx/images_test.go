@@ -248,6 +248,8 @@ func TestAskImageFailureOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ path, model, code, message string }{
+		{".", "absent", "NotRegularFile: .", `failed to attach image ".": NotRegularFile`},
+		{"", "absent", "InvalidPath: ", `failed to attach image "": InvalidPath`},
 		{"missing.png", "absent", "FileNotFound: missing.png", `failed to attach image "missing.png": image file not found`},
 		{"pixel.png", "absent", "ModelImageCapabilityUnavailable", "Unable to verify image support for this model, so the image was not sent. Try again later, choose another model, or remove the image."},
 		{"pixel.png", "text-only", "SubscriptionNativeImageUnavailable", "this model does not accept inline images and no vision fallback is available"},

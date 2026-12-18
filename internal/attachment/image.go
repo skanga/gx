@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"unicode"
 
 	"gx/internal/model"
 )
@@ -34,25 +36,58 @@ type LoadError struct {
 
 func (e *LoadError) Unwrap() error { return e.cause }
 func (e *LoadError) Error() string {
-	if errors.Is(e.cause, os.ErrNotExist) {
-		return "FileNotFound: " + e.Path
+	return imageErrorCode(e.cause) + ": " + e.Path
+}
+
+func imageErrorCode(err error) string {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return "FileNotFound"
+	case errors.Is(err, os.ErrPermission):
+		return "AccessDenied"
+	case errors.Is(err, syscall.ELOOP):
+		return "SymLinkLoop"
+	case errors.Is(err, syscall.ENOTDIR):
+		return "NotDir"
+	case errors.Is(err, syscall.ENAMETOOLONG):
+		return "NameTooLong"
+	default:
+		return err.Error()
 	}
-	return e.cause.Error() + ": " + e.Path
+}
+
+func imageReason(err error) string {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return "image file not found"
+	case errors.Is(err, ErrUnsupportedImage):
+		return "unsupported image type"
+	case errors.Is(err, errImageTooLarge):
+		return "image exceeds the 20 MiB limit"
+	}
+	return ""
+}
+
+func ImageNotice(err error) string {
+	if reason := imageReason(err); reason != "" {
+		return reason
+	}
+	return "failed to attach image: " + imageErrorCode(err)
 }
 
 func (e *LoadError) Diagnostic() string {
-	reason := e.cause.Error()
-	switch {
-	case errors.Is(e.cause, os.ErrNotExist):
-		reason = "image file not found"
-	case errors.Is(e.cause, ErrUnsupportedImage):
-		reason = "unsupported image type"
-	case errors.Is(e.cause, errImageTooLarge):
-		reason = "image exceeds the 20 MiB limit"
+	reason := imageReason(e.cause)
+	if reason == "" {
+		reason = imageErrorCode(e.cause)
 	}
-	return fmt.Sprintf("failed to attach image %q: %s", e.Path, reason)
+	if strings.IndexFunc(e.Path, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+		return fmt.Sprintf("failed to attach image %q: %s", e.Path, reason)
+	}
+	return fmt.Sprintf(`failed to attach image "%s": %s`, e.Path, reason)
 }
 
+var ErrNotRegularImage = errors.New("NotRegularFile")
+var errInvalidPath = errors.New("InvalidPath")
 var errImageTooLarge = errors.New("ImageTooLarge")
 var ErrUnsupportedImage = errors.New("UnsupportedImageType")
 
@@ -68,7 +103,7 @@ func LoadImages(root string, paths []string) ([]model.Image, error) {
 	return images, nil
 }
 func LoadImage(root, path string) (model.Image, error) {
-	path = strings.TrimSpace(path)
+	path = strings.Trim(path, " \t\r\n")
 	if len(path) >= 2 && (path[0] == '"' || path[0] == 39) && path[len(path)-1] == path[0] {
 		path = path[1 : len(path)-1]
 	}
@@ -78,6 +113,9 @@ func LoadImage(root, path string) (model.Image, error) {
 // LoadImagePath reads a decoded filename, preserving literal spaces and quotes.
 func LoadImagePath(root, path string) (model.Image, error) {
 	var img model.Image
+	if path == "" {
+		return img, errInvalidPath
+	}
 	if strings.HasPrefix(path, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -93,7 +131,7 @@ func LoadImagePath(root, path string) (model.Image, error) {
 		return img, err
 	}
 	if !info.Mode().IsRegular() {
-		return img, ErrUnsupportedImage
+		return img, ErrNotRegularImage
 	}
 	if info.Size() > MaxImageBytes {
 		return img, errImageTooLarge

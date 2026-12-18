@@ -128,7 +128,7 @@ func captureImagePaths(root string, text []rune, blocks []pasteBlock, paste bool
 		matched = true
 		img, err := attachment.LoadImagePath(root, path)
 		if err != nil {
-			if os.IsNotExist(err) || errors.Is(err, attachment.ErrUnsupportedImage) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
+			if os.IsNotExist(err) || errors.Is(err, attachment.ErrUnsupportedImage) || errors.Is(err, attachment.ErrNotRegularImage) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG) {
 				continue
 			}
 			if paste {
