@@ -432,3 +432,95 @@ exit ` + tc.code + "\n"
 		})
 	}
 }
+
+func TestDoctorEnvironmentFallbacks(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, work := t.TempDir(), t.TempDir()
+	for _, tc := range []struct{ name, settings, mode, steps, detail string }{
+		{"defaults", "", "auto", "no step limit", "no config files"},
+		{"saved", `{"permission_mode":"ask","max_agent_steps":37}`, "ask", "37", "loaded config from $GX_HOME/settings.json"},
+		{"malformed", `{not json`, "auto", "no step limit", "$GX_HOME/settings.json is ignored"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.settings != "" {
+				if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(tc.settings), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command(exe, "-test.run=^TestAskProcess$", "--", "doctor", "--json")
+			cmd.Dir = work
+			cmd.Env = append(os.Environ(), "HOME="+home, "GX_HOME="+root, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_API_KEY=fixture", "GX_MODEL=fixture", "GX_BASE_URL=https://configured.invalid", "GX_MODE=", "GX_PERMISSION_MODE=garbage", "GX_MAX_AGENT_STEPS=abc", "PATH="+home)
+			raw, err := cmd.CombinedOutput()
+			var d diagnosis
+			if json.Unmarshal(raw, &d) != nil || d.Mode != tc.mode || d.Warnings < 2 {
+				t.Fatalf("doctor: %v %s", err, raw)
+			}
+			for _, want := range []string{tc.detail, "GX_PERMISSION_MODE=garbage is not a mode; gx uses " + tc.mode, "GX_MAX_AGENT_STEPS=abc is not a whole number; gx uses " + tc.steps} {
+				if !strings.Contains(string(raw), want) {
+					t.Fatalf("missing %q in %s", want, raw)
+				}
+			}
+			if tc.name == "malformed" && d.Failures == 0 {
+				t.Fatal("malformed settings passed")
+			}
+		})
+	}
+}
+
+func TestDoctorSettingsLayers(t *testing.T) {
+	home, work := t.TempDir(), t.TempDir()
+	t.Setenv("GX_HOME", home)
+	for _, tc := range []struct {
+		user, project string
+		ok, fail      int
+	}{
+		{"{}", "{}", 1, 0}, {"{}", "[]", 1, 1}, {"{", "[]", 0, 2}, {"null", "{}", 1, 1},
+	} {
+		for path, data := range map[string]string{filepath.Join(home, "settings.json"): tc.user, filepath.Join(work, ".gx.json"): tc.project} {
+			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var d diagnosis
+		d.checkSettings(home, work, nil)
+		if d.OK != tc.ok || d.Failures != tc.fail || tc.ok > 0 && d.Checks[0].Status != "ok" {
+			t.Fatalf("%+v: %+v", tc, d.Checks)
+		}
+		for _, c := range d.Checks {
+			if c.Status == "fail" && !strings.Contains(c.Detail, "malformed_settings") {
+				t.Fatal(c)
+			}
+		}
+	}
+}
+
+func TestDoctorMultipleInstalls(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlinks")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b, alias, current := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{a, b} {
+		if err := os.WriteFile(filepath.Join(dir, "gx"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for dir, target := range map[string]string{alias: filepath.Join(a, "gx"), current: self} {
+		if err := os.Symlink(target, filepath.Join(dir, "gx")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", strings.Join([]string{current, a, a, alias, b}, string(os.PathListSeparator)))
+	var d diagnosis
+	d.checkInstall()
+	if d.OK != 1 || d.Warnings != 2 || !strings.Contains(d.Checks[1].Detail, a) || !strings.Contains(d.Checks[2].Detail, b) {
+		t.Fatal(d.Checks)
+	}
+}

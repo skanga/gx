@@ -668,6 +668,11 @@ func run() error {
 			modeFlag = true
 		}
 	})
+	// Doctor must still run when a bad environment value prevents startup.
+	// Keep explicit flag validation unchanged.
+	if verb == "doctor" && !modeFlag && !profile.ValidMode(*mode) {
+		*mode = ""
+	}
 	modeOverride := *mode != ""
 	if *mode == "" && !modeFlag {
 		*mode = "auto"

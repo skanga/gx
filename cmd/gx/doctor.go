@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime/debug"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -159,15 +159,94 @@ func (d *diagnosis) checkProvider(storage string, c *provider.Client) {
 	d.add("Auth and model", "auth", status, detail, fix)
 }
 
+func (d *diagnosis) checkInstall() {
+	exe, err := os.Executable()
+	if err != nil {
+		d.add("Install", "install", "warn", "gx "+d.Version+" could not find its own binary", "reinstall gx and run gx doctor again")
+		return
+	}
+	d.add("Install", "install", "ok", "gx "+d.Version+" at "+exe+" ("+buildChannel+" channel)", "")
+	name := "gx"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	// Inspect every PATH entry without executing any of the candidates.
+	self, _ := os.Stat(exe)
+	seen := map[string]bool{}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		info, err := os.Stat(candidate)
+		if err != nil || !info.Mode().IsRegular() || self != nil && os.SameFile(self, info) {
+			continue
+		}
+		absolute, err := filepath.Abs(candidate)
+		if err != nil {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(absolute)
+		if err != nil || seen[real] {
+			continue
+		}
+		seen[real] = true
+		d.add("Install", "install", "warn", "another gx at "+candidate+" is on PATH; a shell may run it instead of this one", "remove the copy you do not use, so one gx is on PATH")
+	}
+}
+
+func (d *diagnosis) checkSettings(storage, cwd string, configErr error) {
+	layers := profile.DiagnoseSettings(storage, cwd)
+	var loaded []string
+	var rejected []profile.SettingsStatus
+	for _, layer := range layers {
+		if layer.File == profile.SettingsFile {
+			layer.File = configSettingsPath(storage)
+			if profile.RetiredSkillSettingActive(storage, cwd) {
+				layer.Err = errors.New(profile.RetiredSkillDiagnostic)
+			}
+		}
+		if layer.Err != nil {
+			rejected = append(rejected, layer)
+		} else {
+			loaded = append(loaded, layer.File)
+		}
+	}
+	switch {
+	case configErr != nil && len(rejected) == 0:
+		d.add("Config", "config", "fail", configErr.Error(), "check the profile and workspace settings")
+	case len(loaded) > 0:
+		d.add("Config", "config", "ok", "loaded config from "+strings.Join(loaded, ", "), "")
+	case len(rejected) == 0:
+		d.add("Config", "config", "ok", "no config files; gx uses its defaults and env overrides", "")
+	}
+	for _, layer := range rejected {
+		d.add("Config", "config", "fail", layer.File+" is ignored: "+layer.Err.Error(), "fix or remove "+layer.File+", then run gx doctor again")
+	}
+}
+
+func (d *diagnosis) checkEnvironment() {
+	value, key := permissionModeEnvironment()
+	if _, set := os.LookupEnv(key); set && !profile.ValidMode(value) {
+		d.add("Config", "env", "warn", key+"="+value+" is not a mode; gx uses "+d.Mode, "set it to ask, auto, or full-access, or unset it")
+	}
+	if raw, set := os.LookupEnv(profile.StepEnv); set {
+		if _, ok := profile.ParseLimit(profile.StepSetting, strings.TrimSpace(raw)); !ok {
+			used := "no step limit"
+			if d.Limit != 0 {
+				used = fmt.Sprint(d.Limit)
+			}
+			d.add("Config", "env", "warn", profile.StepEnv+"="+raw+" is not a whole number; gx uses "+used, "set it to a whole number, or unset it")
+		}
+	}
+}
+
 func doctor(parent context.Context, storage, mode string, c *provider.Client, configErr error, args []string, out io.Writer) error {
 	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}
-	d := diagnosis{Kind: "doctor", Workspace: cwd, Mode: mode, Model: c.Model, Version: "(devel)"}
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-		d.Version = info.Main.Version
-	}
+	d := diagnosis{Kind: "doctor", Workspace: cwd, Mode: mode, Model: c.Model, Version: buildVersion()}
 	if d.Model == "" {
 		d.Model, err = profile.Model(storage, c.ConnectionID())
 		configErr = errors.Join(configErr, err)
@@ -186,25 +265,9 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		}
 	}
 	d.add("", "workspace", "ok", "using workspace "+d.Workspace, "")
-	exe, err := os.Executable()
-	if err == nil {
-		d.add("Install", "install", "ok", "gx "+d.Version+" at "+exe, "")
-		if other, err := exec.LookPath("gx"); err == nil {
-			a, e1 := os.Stat(exe)
-			b, e2 := os.Stat(other)
-			if e1 == nil && e2 == nil && !os.SameFile(a, b) {
-				d.add("Install", "install", "warn", "another gx at "+other+" is on PATH", "keep the intended gx first on PATH")
-			}
-		}
-	}
-	if profile.RetiredSkillSettingActive(storage, cwd) {
-		file := configSettingsPath(storage)
-		d.add("Config", "config", "fail", file+" is ignored: "+profile.RetiredSkillDiagnostic, "fix or remove "+file+", then run gx doctor again")
-	} else if configErr != nil {
-		d.add("Config", "config", "fail", configErr.Error(), "check the profile and workspace settings")
-	} else {
-		d.add("Config", "config", "ok", "configuration loaded", "")
-	}
+	d.checkInstall()
+	d.checkSettings(storage, cwd, configErr)
+	d.checkEnvironment()
 	if issue := shortcutDiagnostic(storage); issue != "" {
 		file := configSettingsPath(storage)
 		d.add("Config", "config", "warn", file+": "+issue, "fix or remove "+file+", then run gx doctor again")

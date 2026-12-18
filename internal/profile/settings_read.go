@@ -179,3 +179,35 @@ func validStoredSkillMatch(doc map[string]any) bool {
 	_, boolean := value.(bool)
 	return !present || boolean
 }
+
+// SettingsStatus describes a settings file found during diagnosis.
+type SettingsStatus struct {
+	File string
+	Err  error
+}
+
+// DiagnoseSettings checks each layer even when the other cannot be parsed.
+func DiagnoseSettings(storage, dir string) []SettingsStatus {
+	var result []SettingsStatus
+	check := func(raw json.RawMessage, name string, err error) {
+		if raw == nil && err == nil {
+			return
+		}
+		var readErr *SettingsReadError
+		malformed := err == nil && !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{"))
+		if errors.As(err, &readErr) {
+			switch readErr.Code {
+			case "SyntaxError", "UnexpectedEndOfInput", "DuplicateField":
+				malformed = true
+			}
+		}
+		if malformed {
+			err = errors.New("malformed_settings")
+		}
+		result = append(result, SettingsStatus{name, err})
+	}
+	user, err := readSettingsDocument(filepath.Join(storage, SettingsFile))
+	check(user, SettingsFile, err)
+	check(projectSettingsDocument(dir))
+	return result
+}
