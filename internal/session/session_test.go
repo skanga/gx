@@ -825,3 +825,23 @@ func TestCutoffsPreserveCrashBudgetAcrossClaims(t *testing.T) {
 		t.Fatal("third unexpected interruption should stop the turn")
 	}
 }
+
+func TestCancelledTurnContextAfterReopen(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "start"}, "", true))
+	requireOK(t, s.InterruptTurn("partial", &model.TurnSummary{}))
+	requireOK(t, s.Close())
+	resumed, err := OpenID(root, repo, s.ID())
+	requireOK(t, err)
+	defer resumed.Close()
+	requireOK(t, resumed.BeginTurn(model.Message{Role: "user", Content: "next"}, "", true))
+	for _, history := range [][]model.Message{resumed.ContextMessages(), resumed.VisionContextMessages()} {
+		if len(history) != 4 || history[1].Role != "assistant" || history[1].Content != "partial\n\nThe previous response ended before completion." || history[2].Role != "user" || history[2].Content != fxAbortedTurnContext || history[3].Content != "next" {
+			t.Fatalf("unexpected cancellation context: %+v", history)
+		}
+	}
+	if saved := resumed.Messages(); len(saved) != 2 || saved[0].ImportedInterruption || saved[0].InterruptedReply != "partial" {
+		t.Fatalf("projection altered saved messages: %+v", saved)
+	}
+}

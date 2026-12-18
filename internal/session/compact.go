@@ -282,7 +282,7 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 			}
 		}
 	}
-	history = appendContext(history, state.Messages[start:], state.Checkpoints)
+	history = state.appendTurnContext(history, start, len(state.Messages))
 	// Older saves record tool failures only in the operation ledger.
 	failed := make(map[string]bool)
 	hosted := make(map[string]model.Call)
@@ -318,6 +318,52 @@ func (s *Session) contextMessages(vision bool) []model.Message {
 
 const fxAbortedTurnContext = "<turn_aborted>\nThe previous turn ended before completion. Any tools or commands may have partially executed. Do not continue this request unless the user explicitly asks to continue.\n</turn_aborted>"
 const fxResumedRequestPrompt = "<session_resumed>\nfx stopped before the previous turn finished, because it crashed or its window was closed. A tool that was running may have partly run. Check what finished, rerun only what is safe to repeat, and continue the previous request.\n</session_resumed>"
+
+// Native sessions seal interrupted turns separately from their messages.
+// Project the same boundary as an imported interruption without changing the
+// saved transcript, its digest, or steering within a still-running turn.
+func (state *snapshot) appendTurnContext(history []model.Message, start, end int) []model.Message {
+	messages := state.Messages[start:end]
+	copied := false
+	first := 0
+	for _, seal := range state.TurnSeals {
+		if seal.End > end {
+			break
+		}
+		begin := first
+		first = seal.End
+		if !seal.Interrupted || begin < start || begin >= seal.End {
+			continue
+		}
+		prompt := state.Messages[begin]
+		last := state.Messages[seal.End-1]
+		if prompt.Role != "user" || prompt.ImportedInterruption || last.TurnSummary == nil || last.TurnSummary.Failed || last.TurnSummary.CancellationOrigin == "compaction" {
+			continue
+		}
+		if !copied {
+			messages = slices.Clone(messages)
+			copied = true
+		}
+		info := new(model.InterruptionDetails)
+		var calls []model.Call
+		for _, msg := range state.Messages[begin:seal.End] {
+			if msg.Role == "assistant" {
+				calls = msg.Calls
+			}
+			if msg.Role == "tool" && !msg.InterruptedTool {
+				for _, call := range calls {
+					if call.ID == msg.ToolCallID {
+						info.CompletedTools = append(info.CompletedTools, call.Name)
+						break
+					}
+				}
+			}
+		}
+		messages[begin-start].ImportedInterruption = true
+		messages[begin-start].InterruptionDetails = info
+	}
+	return appendContext(history, messages, state.Checkpoints)
+}
 
 // The saved turn keeps its interruption boundary. The provider also needs the
 // assistant text already shown to the user when it receives a follow-up.
@@ -763,7 +809,7 @@ func (s *Session) compactionWindow(keep int, foldAll, providerBlock bool) (start
 		return start, start, nil
 	}
 	if providerBlock {
-		older = appendContext(checkpointHistory(s.state), raw[start:end], s.state.Checkpoints)
+		older = s.state.appendTurnContext(checkpointHistory(s.state), start, end)
 		attachSkillContext(older)
 		return start, end, older
 	}
@@ -780,7 +826,7 @@ func (s *Session) compactionWindow(keep int, foldAll, providerBlock bool) (start
 	if start > 0 && !s.memory {
 		older = append([]model.Message{{Role: "assistant", Content: fmt.Sprintf("Earlier compaction (saved as L%d). Include its outstanding goals, decisions and status in the new summary.\n%s", len(s.state.Checkpoints), ledgerText(s.state, len(s.state.Checkpoints)-1))}}, older...)
 	}
-	older = appendContext(older, s.state.Messages[start:end], s.state.Checkpoints)
+	older = s.state.appendTurnContext(older, start, end)
 	attachSkillContext(older)
 	return start, end, older
 }

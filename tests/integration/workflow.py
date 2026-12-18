@@ -3727,9 +3727,9 @@ for protocol, crash, ask in [
         t.expect(b"gx> ")
         t.close()
         sent = requests[-1]["messages"]
-        assert [m["content"] for m in sent if m["role"] == "user"] == [
-            "Fix the failing test and verify the change.", "Check the fork."
-        ]
+        original_request, interruption, follow_up = [m["content"] for m in sent if m["role"] == "user"]
+        assert original_request == repair_request and follow_up == "Check the fork."
+        assert interruption.startswith("<turn_aborted>") and interruption.endswith("</turn_aborted>")
         assert len([m for m in sent if m["role"] == "tool"]) == 5
         assert source.read_bytes() == original_snapshot
         assert note.read_bytes() == original
@@ -3873,6 +3873,24 @@ for protocol in ("chat", "codex"):
     assert len(requests) == 1
     history = json.dumps(requests[0].get("messages") or requests[0]["input"])
     assert "Streaming now" in history and history.count("Explain the partial result.") == 1, history
+
+    assert "<turn_aborted>" in history and "<user_steering>" not in history, history
+
+    # A replacement submitted with Ctrl-C must itself remain cancellable
+    # while the first provider connection is still unwinding.
+    stream_interrupted = threading.Event()
+    t = Terminal(second_http=True)
+    try:
+        t.send(b"Stream until interrupted.")
+        t.expect(b"Streaming now")
+        os.write(t.fd, b"\x03Stream until interrupted.\r")
+        t.expect(b"Streaming now")
+        os.write(t.fd, b"\x03")
+        t.expect(b"Interrupted.")
+        t.expect(b"gx> ")
+    finally:
+        stream_interrupted.set()
+        t.close()
 
     # Deliver both keys together while the foreground command is still live.
     requests = []
