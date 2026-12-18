@@ -693,7 +693,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		a.ReportChildUsage(a.Session.ID(), a.agentName, nil)
 	}
 	if p, ok := a.Provider.(*provider.Client); ok {
-		if a.parentAgent == nil && a.HookSurface != "acp" {
+		if a.parentAgent != nil || a.HookSurface != "acp" {
 			var finish func()
 			ctx, finish = p.BeginTurnSelection(ctx)
 			defer finish()
@@ -1606,7 +1606,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if errors.Is(err, ErrRetryOnSelectedModel) {
 			// Normal preference changes wait until the next turn. Recovery
 			// explicitly replaces the selection for this pending request.
-			if c, ok := a.Provider.(*provider.Client); ok && a.parentAgent == nil {
+			if c, ok := a.Provider.(*provider.Client); ok {
 				var finish func()
 				turnCtx, finish = c.BeginTurnSelection(turnCtx)
 				defer finish()

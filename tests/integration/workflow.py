@@ -278,6 +278,7 @@ stop_credit_visible = threading.Event()
 parent_credit_models = []
 parent_draft_received = threading.Event()
 release_child_credit = threading.Event()
+child_credit_followups = []
 checkpoint_requests = []
 warming_requests = []
 hosted_search_requests = []
@@ -1261,15 +1262,21 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if self.headers.get("Authorization") == "Bearer child-credit-fixture":
                 model = self.headers["ai-language-model-id"]
                 if "You are the subagent" in json.dumps(request["prompt"][0]):
-                    child_credit_turns.append(model)
-                    child_credit_options.append((request.get("reasoning"), request.get("providerOptions", {}), request["prompt"]))
-                    if len(child_credit_turns) == 3:
-                        assert release_child_credit.wait(20)
-                    if model == child_initial_model or len(child_credit_turns) in (4,6):
-                        assert release_child_credit.wait(10)
-                        self.mcp_reply(403, b'{"error":{"code":"credit_card_required"}}')
-                        return
+                    options = (request.get("reasoning"), request.get("providerOptions", {}), request["prompt"])
                     frames = [{"type":"text-delta", "delta":"Child recovered."}]
+                    if request["prompt"][-1]["role"] == "tool":
+                        child_credit_followups.append(options)
+                    else:
+                        child_credit_turns.append(model)
+                        child_credit_options.append(options)
+                        if len(child_credit_turns) == 3:
+                            assert release_child_credit.wait(20)
+                            frames = [{"type":"tool-call","toolCallId":"child-read","toolName":"read_file",
+                                       "input":{"path":"child-speed.txt"}}]
+                        if model == child_initial_model or len(child_credit_turns) in (4,6):
+                            assert release_child_credit.wait(10)
+                            self.mcp_reply(403, b'{"error":{"code":"credit_card_required"}}')
+                            return
                 else:
                     parent_credit_models.append(model)
                     parent_credit_options.append((request.get("reasoning"), request.get("providerOptions", {})))
@@ -13274,7 +13281,7 @@ def check_child_credit_recovery():
         "ConfigChange":[{"hooks":[{"type":"command","command":gate}]}],
         "PreModelSwitch":[{"hooks":[{"type":"command","command":gate}]}],
         "PreToolUse":[{"matcher":"read_file","hooks":[{"type":"command","id":"busy-before-read",
-            "command":'cat >/dev/null; touch "$GX_HOME/parent-busy"; while ! test -f "$GX_HOME/parent-release"; do sleep .05; done'}]}],
+            "command":'if grep -q child-speed.txt; then exit 0; fi; touch "$GX_HOME/parent-busy"; while ! test -f "$GX_HOME/parent-release"; do sleep .05; done'}]}],
         "PostModelSwitch":[{"hooks":[{"type":"command","id":"credit-post",
               "command":'cat >> "$GX_HOME/events"; echo >> "$GX_HOME/events"; while ! test -f "$GX_HOME/post-release"; do sleep .05; done; printf %s '+shlex.quote(post)}]}]}}))
     subprocess.run([binary,"hook","trust"],cwd=repo,env=dict(os.environ,**env),capture_output=True,check=True)
@@ -13365,6 +13372,7 @@ def check_child_credit_recovery():
     t.expect(b"Reasoning effort: low")
     os.write(t.fd,b"\x1b")
     t.expect(b"gx> ")
+    (repo / "child-speed.txt").write_text("Child speed probe")
     release_child_credit.clear()
     t.send(b"Deliver the post-switch context")
     t.wait_for(lambda:len(child_credit_turns)==3, "the next child turn receives the post-switch context")
@@ -13381,14 +13389,22 @@ def check_child_credit_recovery():
         t.send(b"/fast off")
         t.expect(b"credit-choice-locked")
         (state / "block").unlink()
-        os.write(t.fd,b"\x1b")
+        os.write(t.fd,b"\x18")
+        t.expect(b"Agents 2")
+        os.write(t.fd,b"main\r")
+        t.expect(b"gx> ")
     finally:
         release_child_credit.set()
     assert "context for payer only" not in json.dumps(child_credit_options[1][2])
     assert "context for payer only" in json.dumps(child_credit_options[2][2])
     t.expect(b"Parent finished.")
+    t.wait_for(lambda: len(child_credit_followups) == 1, "the child continued after its read")
+    _, tool_options, tool_prompt = child_credit_followups[0]
+    assert "Child speed probe" in json.dumps(tool_prompt)
+    assert not tool_options.get("gateway", {}).get("speed"), tool_options
     t.close()
     t = Terminal(True, model=child_initial_model, extra_env=env, second_http=True)
+    release_child_credit.clear()
     t.send(b"Reopen the saved payer")
     t.wait_for(lambda: len(child_credit_turns) == 4, "the resumed child uses its saved model options")
     assert child_credit_turns[-1] == child_speed_model
@@ -13399,12 +13415,30 @@ def check_child_credit_recovery():
     assert not child_credit_options[2][1].get("gateway", {}).get("speed"), child_credit_options[2][1]
     for effort, options, _ in [child_credit_options[1], child_credit_options[3]]:
         assert effort == "high" and options["gateway"]["speed"] == "fast", (effort, options)
+    try:
+        os.write(t.fd,b"\x18")
+        t.expect(b"Agents 2")
+        os.write(t.fd,b"\x1b[B\r")
+        t.expect(b"Ctrl+X agents")
+        t.send(b"/ultrafast on")
+        t.expect(b"ultrafast: on")
+        os.write(t.fd,b"\x18")
+        t.expect(b"Agents 2")
+        os.write(t.fd,b"main\r")
+        t.expect(b"gx> ")
+    finally:
+        release_child_credit.set()
     t.expect(card)
     os.write(t.fd, b"2")
     t.expect(b"Model [")
     os.write(t.fd, b"\r")
     t.expect(b"Reasoning [")
-    t.expect("⚡︎ fast".encode())
+    t.expect("⚡︎ ultrafast".encode())
+    os.write(t.fd,b"\r")
+    t.expect(b"Speed [")
+    os.write(t.fd,b"\x1b[D")
+    t.expect(b"Reasoning [")
+    t.expect("⚡︎ ultrafast".encode())
     t.send(b"low")
     t.expect(b"Speed [")
     t.send(b"ultrafast")

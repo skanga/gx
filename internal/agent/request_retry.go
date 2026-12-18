@@ -177,7 +177,10 @@ func (a *Agent) chooseChildModel(ctx context.Context, c *provider.Client, query 
 			return model.TurnSelection{}, err
 		}
 	}
-	return a.PickChildModel(ctx, a, c, a.agentName, query, c.TurnSelection(ctx), catalog)
+	// The picker previews the child's current preferences, which can
+	// change while the failed request still holds its turn selection.
+	current := c.TurnSelection(context.Background())
+	return a.PickChildModel(ctx, a, c, a.agentName, query, current, catalog)
 }
 
 func (a *Agent) applyChildModel(c *provider.Client, selected model.TurnSelection, r *session.RequestRetry) error {
