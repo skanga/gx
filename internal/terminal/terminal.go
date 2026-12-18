@@ -243,6 +243,7 @@ type Terminal struct {
 	activeReply        *replyStream
 	approvalScreenOpen bool
 	viewerOpen         bool
+	inlineAgents       bool
 	viewerThemeChanged bool
 	viewerOutput       strings.Builder
 }
@@ -430,7 +431,7 @@ func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteE
 	defer t.mu.Unlock()
 	t.clearProgressLocked()
 	if t.viewerOpen {
-		fmt.Fprint(t.Out, leaveTranscriptScreen)
+		fmt.Fprint(t.Out, t.leaveViewer())
 		t.resumeWrites.alternateScreen(false)
 	} else if t.frame != "" {
 		t.eraseFrame()
@@ -465,7 +466,7 @@ func (t *Terminal) suspend(fd uintptr, cooked **term.State, clear string, pasteE
 	}
 	if t.viewerOpen {
 		t.resumeWrites.alternateScreen(true)
-		fmt.Fprint(t.Out, enterTranscriptScreen)
+		fmt.Fprint(t.Out, t.enterViewer())
 	}
 	return nil
 }
@@ -714,6 +715,14 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 			feedback = wrapRows(statusText, max(1, width-1))
 			feedback = feedback[:min(spare, len(feedback))]
 			spare -= len(feedback)
+		}
+		if spare > 0 && len(t.images) > 0 {
+			var images []string
+			for i, img := range t.images {
+				images = append(images, fmt.Sprintf("[Image %d] %s", i+1, clean(img.Name)))
+			}
+			feedback = append(feedback, clipPanelText(strings.Join(images, " · "), width-1))
+			spare--
 		}
 		var number, total int
 		if t.instance != nil {
@@ -3282,7 +3291,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if waiting != nil && waiting.childID == id && waiting.approval != nil {
 				list.approval = waiting
 			}
-			t.openTranscript()
+			t.openViewer(true)
 			pager.render(t, 0)
 			pagerTimer = time.NewTicker(400 * time.Millisecond)
 			pagerTick = pagerTimer.C
@@ -3905,7 +3914,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if pager != nil {
 					pager.lastFrame = ""
 				}
-				fmt.Fprint(t.Out, enterTranscriptScreen)
+				fmt.Fprint(t.Out, t.enterViewer())
 			}
 			t.mu.Unlock()
 			if t.raw {
@@ -5063,7 +5072,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				disarmEscape()
 				clipboard.stop()
 				wireClipboard.abandon()
-				t.openTranscript()
+				t.openViewer(true)
 				pager.render(t, 0)
 				if done != nil {
 					pagerTimer = time.NewTicker(400 * time.Millisecond)

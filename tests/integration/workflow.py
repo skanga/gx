@@ -5110,7 +5110,7 @@ try:
     os.write(t.fd, b"\x1b")
     t.expect(b"Ctrl+X agents")
     os.write(t.fd, b"\x1b")
-    t.expect(b"\x1b[?1049l")
+    t.expect(b"\x1b[?1000l")
 finally:
     shell_release.touch()
 os.write(t.fd, b"\x1b[A")
@@ -5249,7 +5249,7 @@ finally:
     release.set()
     del suspended_requests[prompt]
 os.write(t.fd, b"\x1b")
-t.expect(b"\x1b[?1049l")
+t.expect(b"\x1b[?1000l")
 os.write(t.fd, b"pending draft")
 t.expect(b"pending draft")
 os.write(t.fd, b"\x18")
@@ -5269,6 +5269,7 @@ os.write(t.fd, b"\x1b")
 t.expect(b"Which output?")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Session continued.")
+t.wait_for(lambda: len(requests) >= 2, "main received the answer")
 assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Long"
 t.expect(b"state=done:app=gx")
 # Off-screen input must leave the current transcript and its draft on screen.
@@ -5296,6 +5297,7 @@ try:
     t.expect(b"Which output?")
     os.write(t.fd, b"\r")
     t.expect(b"Session continued.")
+    t.wait_for(lambda: len(requests) >= 2, "main received the answer")
     assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Short"
 finally:
     release.set()
@@ -5426,7 +5428,7 @@ msgs = requests[-1]["messages"]
 assert any(m.get("content") == "Check the nested fixture." for m in msgs)
 assert not any(m.get("content") in ("Launch nested review.", "Lead the nested review.") for m in msgs)
 os.write(t.fd, b"\x1b")
-t.expect(b"\x1b[?1049l")
+t.expect(b"\x1b[?1000l")
 t.close()
 requests.clear()
 
@@ -5513,7 +5515,7 @@ try:
     assert history[-1] == "Answer from the second sibling." and "Seed second." in history
     assert "Seed first." not in history and "Hold the first sibling." not in history
     os.write(t.fd, b"\x1b")
-    t.expect(b"\x1b[?1049l")
+    t.expect(b"\x1b[?1000l")
     os.write(t.fd, b"\x1b[Z")
     t.expect(b"Permission mode: ask")
     os.write(t.fd, b"\x18")
@@ -5530,7 +5532,7 @@ try:
     t.expect(b"Child turn finished.")
     assert not (repo / "sibling-mode.txt").exists()
     os.write(t.fd, b"\x1b")
-    t.expect(b"\x1b[?1049l")
+    t.expect(b"\x1b[?1000l")
 finally:
     release_file.touch()
 t.close()
@@ -5578,7 +5580,7 @@ try:
     os.write(t.fd, b"second\r")
     t.expect("auto · PgUp/PgDn scroll".encode())
     os.write(t.fd, b"\x1b")
-    t.expect(b"\x1b[?1049l")
+    t.expect(b"\x1b[?1000l")
     t.send(b"/mode")
     t.expect(b"Permission mode: full-access")
 finally:
@@ -5659,7 +5661,7 @@ t.expect(b"Checking hooks for the permission mode")
 os.write(t.fd, b"\x18")
 t.expect(b"Agents 3")
 os.write(t.fd, b"main\r")
-t.expect(b"\x1b[?1049l")
+t.expect(b"\x1b[?1000l")
 (screen_home / "screen-release").touch()
 t.expect(b"Permission mode change dropped because the selected child changed.")
 t.send(b"/mode")
@@ -5702,7 +5704,7 @@ try:
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 3")
     os.write(t.fd, b"main\r")
-    t.expect(b"\x1b[?1049l")
+    t.expect(b"\x1b[?1000l")
     t.expect(b"waiting on 1 subagent (")
     t.expect(b"2 subagents working")
     helper_release.set()
@@ -5755,6 +5757,49 @@ os.write(t.fd, b"\x1b")
 t.expect(b"gx> ")
 t.close()
 requests.clear()
+
+# Switching agents redraws inline and keeps images with their original draft.
+switch_image = repo / "switch-draft.png"
+switch_image.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="))
+steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Review."}})]
+t = Terminal(extra_env=dict(env, GX_HOME=str(tmp / "switch-drafts")))
+t.send(b"Delegate the review.")
+t.expect(b"Session continued.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+requests.clear()
+steps = []
+t.send(b"/image switch-draft.png")
+t.expect(b"attached image: switch-draft.png")
+os.write(t.fd, b"main-draft")
+t.expect(b"[Image 1] switch-draft.png")
+t.expect(b"gx> main-draft")
+switch_start = len(t.output)
+for first_visit in (True, False):
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    if first_visit:
+        os.write(t.fd, b"child-draft")
+    t.expect(b"> child-draft")
+    child_frame = t.output.rsplit(b"\x1b[H\x1b[2J", 1)[-1]
+    assert b"main-draft" not in child_frame and b"[Image 1]" not in child_frame
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd, b"\x1b[A\r")
+    t.expect(b"[Image 1] switch-draft.png")
+    t.expect(b"gx> main-draft")
+    assert b"child-draft" not in t.output.rsplit(b"\x1b[H\x1b[2J", 1)[-1]
+assert b"\x1b[?1049h" not in t.output[switch_start:]
+t.send(b"")
+t.expect(b"Session continued.")
+parts = requests[-1]["messages"][-1]["content"]
+assert "main-draft" in str(parts) and "child-draft" not in str(parts)
+assert any(part["type"] == "image_url" for part in parts)
+requests.clear()
+t.close()
+switch_image.unlink()
 
 # The settled view recaps the repair, including the unsuccessful first command.
 recap_env = dict(env, GX_HOME=str(tmp / "turn-recaps"), GX_MODE="full-access", NO_COLOR="1")
@@ -13081,7 +13126,7 @@ def check_child_credit_recovery():
     t.wait_for(hook_stopped,"closed child's hook process exited")
     assert len(child_credit_turns)==6
     os.write(t.fd,b"\x1b")
-    t.expect(b"\x1b[?1049l")
+    t.expect(b"\x1b[?1000l")
     t.expect(b"gx> ")
     t.close()
 

@@ -754,10 +754,28 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 	p.width, p.height = w, h
 }
 
-const enterTranscriptScreen = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h"
-const leaveTranscriptScreen = "\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l"
+const viewerInputOn = "\x1b[?25l\x1b[?1000h\x1b[?1006h"
+const enterTranscriptScreen = "\x1b[?1049h" + viewerInputOn
+const viewerInputOff = "\x1b[?1006l\x1b[?1000l\x1b[?25h"
+const leaveTranscriptScreen = viewerInputOff + "\x1b[?1049l"
 
-func (t *Terminal) openTranscript() {
+func (t *Terminal) enterViewer() string {
+	if t.inlineAgents {
+		return viewerInputOn
+	}
+	return enterTranscriptScreen
+}
+
+func (t *Terminal) leaveViewer() string {
+	if t.inlineAgents {
+		return viewerInputOff + "\x1b[H\x1b[2J"
+	}
+	return leaveTranscriptScreen
+}
+
+func (t *Terminal) openTranscript() { t.openViewer(false) }
+
+func (t *Terminal) openViewer(inlineAgents bool) {
 	t.hide()
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -765,8 +783,9 @@ func (t *Terminal) openTranscript() {
 	t.approvalScreenOpen = false
 	if !t.viewerOpen {
 		t.viewerOpen = true
+		t.inlineAgents = inlineAgents
 		t.resumeWrites.alternateScreen(true)
-		fmt.Fprint(t.Out, enterTranscriptScreen)
+		fmt.Fprint(t.Out, t.enterViewer())
 	}
 }
 
@@ -779,8 +798,21 @@ func (t *Terminal) closeTranscript() {
 	t.flushGroupLocked()
 	t.viewerOpen = false
 	t.approvalScreenOpen = false
-	fmt.Fprint(t.Out, leaveTranscriptScreen)
+	fmt.Fprint(t.Out, t.leaveViewer())
 	t.resumeWrites.alternateScreen(false)
+	if t.inlineAgents {
+		t.inlineAgents = false
+		// The agent view replaced the visible rows. Rebuild main from
+		// the display log, including output received during the switch.
+		if w, h, err := t.size(); err == nil && w > 0 && h >= 2 {
+			t.frame, t.frameAbove, t.lineOpen = "", 0, false
+			t.display.painted, t.display.next = "", len(t.display.entries)
+			t.repaintTranscriptLocked(w, h, 1, nil)
+			t.viewerOutput.Reset()
+			t.viewerThemeChanged = false
+			return
+		}
+	}
 	t.printLocked(t.viewerOutput.String())
 	t.viewerOutput.Reset()
 	if t.viewerThemeChanged {
