@@ -219,6 +219,8 @@ func (c *rpcClient) legacyExchange(req map[string]any, method string) (map[strin
 	return w.exchange(req, false)
 }
 
+var errDiscoveryTimeout = errors.New("MCP discovery probe timed out")
+
 var legacyVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26"}
 
 func (c *rpcClient) discover() (version string, tools bool, err error) {
@@ -241,6 +243,8 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 	var offered []string
 	legacy := false
 	switch {
+	case errors.Is(err, errDiscoveryTimeout):
+		legacy = true
 	case errors.As(err, &rpc):
 		switch rpc.Code {
 		case -32020, -32021: // Header mismatch or missing client capability.
@@ -508,6 +512,9 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms b
 		return nil
 	})
 	if err != nil {
+		if s.Transport == "stdio" && c.version == "" && parent.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || err.Error() == context.DeadlineExceeded.Error()) {
+			err = errors.New("it refused or never answered gx's initialize request")
+		}
 		c.close()
 		return nil, err
 	}

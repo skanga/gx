@@ -321,6 +321,7 @@ func TestStdioDiscoveryFallback(t *testing.T) {
 		legacy       bool
 	}{
 		{"empty", `"result":{}`, true},
+		{"silent", "", true},
 		{"unknown method", `"error":{"code":-32600,"message":"unsupported request"}`, true},
 		{"invalid list", `"result":{"resultType":"complete","supportedVersions":null}`, true},
 		{"legacy version", `"result":{"resultType":"complete","supportedVersions":["2025-03-26"]}`, true},
@@ -331,7 +332,7 @@ func TestStdioDiscoveryFallback(t *testing.T) {
 			client, server := net.Pipe()
 			defer client.Close()
 			defer server.Close()
-			server.SetDeadline(time.Now().Add(3 * time.Second))
+			server.SetDeadline(time.Now().Add(15 * time.Second))
 			c := newStdioClient(client)
 			go c.readStdio(bufio.NewScanner(client))
 			done := make(chan error, 1)
@@ -358,9 +359,17 @@ func TestStdioDiscoveryFallback(t *testing.T) {
 				}
 				return req.ID
 			}
-			fmt.Fprintf(server, "{\"jsonrpc\":\"2.0\",\"id\":%d,%s}\n", read("server/discover"), tc.answer)
+			probe := read("server/discover")
+			if tc.answer != "" {
+				fmt.Fprintf(server, "{\"jsonrpc\":\"2.0\",\"id\":%d,%s}\n", probe, tc.answer)
+			}
 			if tc.legacy {
-				fmt.Fprintf(server, "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}}}}\n", read("initialize"))
+				id := read("initialize")
+				if tc.answer == "" {
+					// A delayed discovery response must not satisfy initialize.
+					fmt.Fprintf(server, "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{}}\n", probe)
+				}
+				fmt.Fprintf(server, "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}}}}\n", id)
 				read("notifications/initialized")
 			}
 			select {

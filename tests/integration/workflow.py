@@ -17336,7 +17336,8 @@ for mode in ("modern", "legacy", "refuse", *bad_list, "partial-ack", "cursor-res
     shown = json.loads(result.stdout)
     assert not result.stderr
     if mode == "stall":
-        assert result.returncode == 1 and shown["status"] == "failed" and "deadline" in shown["error"]
+        assert result.returncode == 1 and shown["status"] == "retrying", shown
+        assert shown["error"] == "it refused or never answered gx's initialize request", shown
         continue
     assert result.returncode == 0 and shown["status"] == "ready"
     assert shown["version"] == ("2025-03-26" if mode == "legacy" else "2026-07-28")

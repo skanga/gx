@@ -144,7 +144,18 @@ type wireReply struct {
 }
 
 func (c *rpcClient) callStdio(req map[string]any, method string) (map[string]json.RawMessage, error) {
-	msg, err := c.exchangeStdio(req, method, context.Background())
+	ctx := context.Background()
+	if method == "server/discover" {
+		// Some older servers ignore unknown methods. Leave the transport open
+		// for initialize while retiring the unanswered discovery request ID.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
+	msg, err := c.exchangeStdio(req, method, ctx)
+	if method == "server/discover" && errors.Is(err, context.DeadlineExceeded) {
+		return nil, errDiscoveryTimeout
+	}
 	if err != nil {
 		return nil, err
 	}
