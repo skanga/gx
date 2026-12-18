@@ -50,22 +50,27 @@ func (w *resumeOutput) Write(p []byte) (int, error) {
 		}
 		// A fast stream must not build an unbounded queue behind slow history.
 		w.finishLocked()
-	}
-	if w.err != nil {
-		return 0, w.err
+		total := 0
+		for len(p) > 0 && w.err == nil {
+			part := p[:resumeSliceEnd(p)]
+			total += w.write(part)
+			p = p[len(part):]
+		}
+		return total, w.err
 	}
 	return w.out.Write(p)
 }
 
-func (w *resumeOutput) write(p []byte) {
+func (w *resumeOutput) write(p []byte) int {
 	if len(p) == 0 || w.err != nil {
-		return
+		return 0
 	}
 	n, err := w.out.Write(p)
 	if err == nil && n != len(p) {
 		err = io.ErrShortWrite
 	}
 	w.err = err
+	return n
 }
 
 func (w *resumeOutput) begin() {
@@ -112,6 +117,35 @@ type resumeFooter struct {
 	showActivity  bool
 }
 
+// Replace the disposable footer with the committed prompts atomically.
+// Queued composer redraws have their own update delimiters. Flatten those
+// pairs so an early redraw cannot expose the cleared prompt mid-frame.
+func (w *resumeOutput) finishFrame() {
+	const begin, end = "\x1b[?2026h", "\x1b[?2026l"
+	const budget = 160 * 1024
+	size := len(begin) + len(w.erase) + w.history.Len() + w.live.Len() + len(end)
+	defer w.finishLocked()
+	if w.err != nil || w.partial || w.erase == "" || size > budget || !syncUpdatesEnabled() {
+		return
+	}
+	live := w.live.Bytes()
+	if bytes.Count(live, []byte(begin)) != bytes.Count(live, []byte(end)) {
+		return
+	}
+	var frame bytes.Buffer
+	frame.Grow(size)
+	frame.WriteString(begin)
+	frame.WriteString(w.erase)
+	frame.Write(w.history.Bytes())
+	live = bytes.ReplaceAll(live, []byte(begin), nil)
+	frame.Write(bytes.ReplaceAll(live, []byte(end), nil))
+	frame.WriteString(end)
+	w.write(frame.Bytes())
+	w.erase = ""
+	w.history.Reset()
+	w.live.Reset()
+}
+
 func (w *resumeOutput) advance(footer resumeFooter) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -119,7 +153,7 @@ func (w *resumeOutput) advance(footer resumeFooter) {
 		return
 	}
 	if w.history.Len() <= resumeSliceBytes || w.err != nil {
-		w.finishLocked()
+		w.finishFrame()
 		return
 	}
 	slice := w.history.Next(resumeSliceEnd(w.history.Bytes()))

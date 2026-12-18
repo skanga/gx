@@ -216,3 +216,48 @@ func TestResumeToolProgressReplacesOldPaints(t *testing.T) {
 		t.Fatal("shell progress outlived replay or displaced history")
 	}
 }
+
+func TestResumeFinalFrame(t *testing.T) {
+	t.Setenv("GX_SYNC_UPDATES", "1")
+	var tape resumeTape
+	out := resumeOutput{out: &tape}
+	history := strings.Repeat("past\r\n", 8000)
+	out.begin()
+	fmt.Fprint(&out, history)
+	out.end()
+	defer out.finish()
+	footer := resumeFooter{width: 80, height: 24}
+	out.submitted("gx> first")
+	out.advance(footer)
+	out.interrupt()
+	out.submitted("gx> second")
+	const live = "gx> first\r\nInterrupted.\r\ngx> second\r\n"
+	// A composer redraw queued before the prompt must not expose an empty frame.
+	fmt.Fprint(&out, "\x1b[?2026h\r\x1b[K\x1b[?2026l", live)
+	before := tape.data.Len()
+	out.advance(footer)
+	final := tape.data.String()[before:]
+	if out.tick() != nil || !strings.HasPrefix(final, "\x1b[?2026h") || !strings.HasSuffix(final, live+"\x1b[?2026l") || strings.Count(final, "\x1b[?2026l") != 1 {
+		t.Fatal("last history rows and both live prompts must arrive in one synchronized frame")
+	}
+	main := strings.NewReplacer("\x1b[?2026h", "", "\x1b[?2026l", "").Replace(tape.data.String())
+	main = strings.NewReplacer("gx> first\r\x1b[K", "", "\r\x1b[K", "").Replace(main)
+	if main != history+live {
+		t.Fatal("history or prompt order changed")
+	}
+}
+
+func TestResumeLiveOverflow(t *testing.T) {
+	var tape resumeTape
+	out := resumeOutput{out: &tape}
+	history := strings.Repeat("past\r\n", 8000)
+	out.begin()
+	fmt.Fprint(&out, history)
+	out.end()
+	defer out.finish()
+	live := strings.Repeat("界", 100000)
+	n, err := out.Write([]byte(live))
+	if err != nil || n != len(live) || tape.brokenUTF8 || tape.data.String() != history+live || tape.largest > 160*1024 {
+		t.Fatalf("overflow write returned %d, %v, largest write %d", n, err, tape.largest)
+	}
+}
