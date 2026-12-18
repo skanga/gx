@@ -3119,7 +3119,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			return
 		}
 		if result.text != "" {
-			pager.agents.editChild(inputEvent{pasted: true, line: result.text}, t.launchDirectory())
+			pager.agents.editChild(inputEvent{pasted: true, line: result.text}, t.launchDirectory(), "")
 		}
 		if result.image != nil && draft.insertImage(result.image) {
 			result.notice = "attached image: " + result.image.Name
@@ -4921,6 +4921,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pager.render(t, 0)
 					continue
 				}
+				var childShortcut string
 				if !list.browsing && list.index(list.selected) > 0 {
 					draft := list.draft()
 					if list.help != nil {
@@ -4947,6 +4948,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						continue
 					}
 					draft.loadSkills = t.Agent.Workspace.SkillCatalog
+					if action, ok := shortcuts.Keys[ev.chord].(string); ok && !ev.pasted && draft.files == nil && draft.inline == nil && len(draft.slash.items) == 0 && wireClipboard.timer == nil {
+						childShortcut = list.childShortcut(action)
+						if childShortcut == "" {
+							pager.render(t, 0)
+							continue
+						}
+						ev = inputEvent{}
+					}
 					if !ev.pasted && (files.handleKey(draft, ev.pickerKey(), t.Agent.Workspace) ||
 						draft.slashKey(ev.pickerKey()) || draft.inlineKey(ev.pickerKey())) {
 						pager.render(t, 0)
@@ -5005,7 +5014,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pager.render(t, 0)
 					continue
 				}
-				if submission, handled := list.editChild(ev, t.launchDirectory()); handled {
+				if submission, handled := list.editChild(ev, t.launchDirectory(), childShortcut); handled {
 					if submission == nil {
 						files.update(list.draft(), t.Agent.Workspace)
 					}
@@ -5074,12 +5083,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							pager.render(t, 0)
 							continue
 						case "/help", "/version", "/status", "/stats":
-							rememberInput(list.draft(), prompt)
+							if childShortcut == "" {
+								rememberInput(list.draft(), prompt)
+							}
 							switch name := firstCommand(prompt); {
 							case len(strings.Fields(prompt)) > 1:
 								list.notice = "usage: " + name
 							case name == "/help":
-								list.help = openCommandHelp(t.ModCommand != nil, false)
+								list.help = openCommandHelp(t.ModCommand != nil, list.draft().hasUnsentDraft())
 							case name == "/version":
 								list.notice = "gx " + cmp.Or(t.Version, terminalBuild())
 							case name == "/stats":
@@ -5167,7 +5178,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 									list.notice = waiting.childRecoveryHint()
 									break
 								}
-								if ev.key != 16 {
+								if ev.key != 16 && childShortcut == "" {
 									rememberInput(list.draft(), prompt)
 								}
 								waiting.response <- prompt
@@ -5180,7 +5191,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								query := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(prompt), command))
 								if ev.key == 20 {
 									command = "Ctrl-T"
-								} else if ev.key != 16 {
+								} else if ev.key != 16 && childShortcut == "" {
 									rememberInput(list.draft(), prompt)
 								}
 								startChildModelCommand(list, row, command, query)

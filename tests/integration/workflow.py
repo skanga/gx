@@ -6044,6 +6044,9 @@ if sys.platform.startswith("linux") or sys.platform == "darwin":
     helper.write_text('#!/bin/sh\nif [ "$3" = "-o" ]; then cat "$GX_COPY_CAPTURE"; else cat > "$GX_COPY_CAPTURE"; fi\n')
     helper.chmod(0o755)
     direct_env.update(PATH=str(handoff_home) + os.pathsep + os.environ["PATH"], GX_COPY_CAPTURE=str(child_clipboard))
+(handoff_home / "direct").mkdir(exist_ok=True)
+(handoff_home / "direct" / "settings.json").write_text(json.dumps({"shortcuts": {
+    "f5": "/stats", "f6": "/effort", "f8": "/help", "f9": "/status"}}))
 t = Terminal(extra_env=direct_env)
 t.send(b"Delegate a review.")
 t.expect(b"Session continued.")
@@ -6054,6 +6057,23 @@ t.expect(b"Agents 2")
 os.write(t.fd, b"\x1b[B\r")
 t.expect(b"Ctrl+X agents")
 requests.clear()
+# Personal shortcuts keep the selected child's draft and insertion point.
+os.write(t.fd,b"private draft\x01\x1b[19~")
+t.expect(b"tab category")
+os.write(t.fd,b"status\r")
+t.expect(b"Help kept your draft")
+os.write(t.fd,b"X\x1b[15~")
+t.expect(b"ansi_bytes=")
+t.expect(b"> Xprivate draft")
+os.write(t.fd,b"\x1b[20~")
+t.expect("Status · reviewer".encode())
+t.expect(b"> Xprivate draft")
+os.write(t.fd,b"\x1b[17~")
+t.expect(b"Clear the draft")
+os.write(t.fd,b"\x05\x15\x1b[17~")
+t.expect(b"> /effort")
+os.write(t.fd,b"\x15")
+assert not requests
 # The workspace picker returns to the same child after browsing agents.
 mention = repo / "childfile-picker.txt"
 mention.write_text("fixture")
@@ -13494,7 +13514,8 @@ check_gateway_credit_recovery()
 def check_child_credit_recovery():
     state = tmp / "child-credit-wait"
     state.mkdir()
-    (state / "settings.json").write_text(json.dumps({"session_titles": False,"experimental":{"hooks":True}}))
+    (state / "settings.json").write_text(json.dumps({"session_titles": False,"experimental":{"hooks":True},
+        "shortcuts":{"f5":"/model","f6":"/effort high","f7":"/effort low","f8":"/fast off"}}))
     env = dict(gateway_env, GX_PROVIDER="gateway", GX_HOME=str(state), AI_GATEWAY_API_KEY="child-credit-fixture")
     gate = ('payload=$(cat); echo "$payload" >> "$GX_HOME/events"; '
             'if test -f "$GX_HOME/hold" && echo "$payload" | grep -q PreModelSwitch; '
@@ -13628,6 +13649,15 @@ def check_child_credit_recovery():
     os.write(t.fd,b"\x14")
     t.expect(b"Reasoning effort: low")
     t.expect(b"keep my draft")
+    os.write(t.fd,b"\x1b[15~")
+    t.expect(b"Choose a model for payer.")
+    t.expect(b"Model [")
+    os.write(t.fd,b"\x1b")
+    t.expect(b"keep my draft")
+    for key, effort in [(b"\x1b[17~", b"high"), (b"\x1b[18~", b"low")]:
+        os.write(t.fd,key)
+        t.expect(b"Reasoning effort: " + effort)
+        t.expect(b"keep my draft")
     os.write(t.fd,b"\x15")
     os.write(t.fd,b"\x1b")
     t.expect(b"gx> ")
@@ -13647,6 +13677,10 @@ def check_child_credit_recovery():
         (state / "block").write_text("fast_mode")
         t.send(b"/fast off")
         t.expect(b"credit-choice-locked")
+        os.write(t.fd,b"pending speed draft\x1b[19~")
+        t.expect(b"credit-choice-locked")
+        t.expect(b"pending speed draft")
+        os.write(t.fd,b"\x15")
         (state / "block").unlink()
         os.write(t.fd,b"\x18")
         t.expect(b"Agents 2")

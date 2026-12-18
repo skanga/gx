@@ -322,13 +322,15 @@ func (l *agentList) draft() *composer {
 	return c
 }
 
-func (l *agentList) editChild(ev inputEvent, root string) (*model.Message, bool) {
+func (l *agentList) editChild(ev inputEvent, root, shortcut string) (*model.Message, bool) {
 	if l.browsing || l.index(l.selected) <= 0 {
 		return nil, false
 	}
 	c := l.draft()
 	var notice string
 	switch {
+	case shortcut != "":
+		return &model.Message{Content: shortcut}, true
 	case !ev.pasted && ev.key == 16:
 		return &model.Message{Content: "/model"}, true
 	case !ev.pasted && ev.key == 20:
@@ -377,16 +379,45 @@ func (l *agentList) editChild(ev inputEvent, root string) (*model.Message, bool)
 	return nil, true
 }
 
+// A shortcut runs separately from the draft, even when it opens a picker.
+func (l *agentList) childShortcut(action string) string {
+	c := l.draft()
+	l.notice = ""
+	switch profile.ShortcutCommandRoute(action) {
+	case profile.ShortcutPreview:
+		if c.hasUnsentDraft() {
+			l.notice = "Clear the draft to use this shortcut."
+		} else {
+			c.set(action)
+		}
+	case profile.ShortcutRun, profile.ShortcutCatalog:
+		if action == "/usage" {
+			l.notice = "/usage works on main's screen. Press Ctrl+X and pick main to go back."
+		} else {
+			return action
+		}
+	default:
+		l.notice = "This command is unavailable from shortcuts."
+	}
+	return ""
+}
+
 // editHelp returns true when a selection should run through normal child input.
 func (l *agentList) editHelp(ev inputEvent) bool {
 	switch {
 	case !ev.pasted && (ev.key == 3 || ev.key == 27):
 		l.help = nil
 	case !ev.pasted && (ev.key == '\r' || ev.key == '\n'):
+		if l.help.overDraft {
+			l.help = nil
+			l.notice = "Help kept your draft. Open help with an empty composer to run a command."
+			return false
+		}
 		if name, stage := l.help.selection(); name != "" {
 			l.help = nil
 			if stage {
 				l.draft().set(name + " ")
+				l.draft().slash.update(l.draft())
 			} else {
 				l.draft().set(name)
 				return true
