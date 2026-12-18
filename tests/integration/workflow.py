@@ -57,8 +57,15 @@ def stream(protocol, index, answer="Session continued.", prompt_tokens=None):
         answer, step = step, None
     if step is not None:
         if isinstance(step, list):
-            assert protocol == "chat"
-            return chat_tool_batch(step)
+            if protocol == "chat":
+                return chat_tool_batch(step)
+            assert protocol == "codex"
+            items = [dict(type="function_call", call_id=call_id, name=name, arguments=json.dumps(args), status="completed")
+                     for call_id, name, args in step]
+            frames = [{"type": "response.output_item.added", "output_index": i,
+                       "item": dict(item, status="in_progress", arguments="")} for i, item in enumerate(items)]
+            frames.append({"type": "response.completed", "response": {"status": "completed", "output": items}})
+            return "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames).encode()
         name, args = step
         if callable(args):
             args = args(requests[-1])
@@ -3923,6 +3930,41 @@ for protocol in ("chat", "codex"):
     else:
         raise AssertionError("double Ctrl-C left the foreground command running")
     print(protocol, "stream steering and double Ctrl-C passed")
+# Check the provider history after interrupting the middle of a tool batch.
+for protocol in ("chat", "codex"):
+    repo = tmp / ("interrupt-batch-" + protocol) / "repo"
+    repo.mkdir(parents=True)
+    (repo / "sample.txt").write_text("batch input")
+    requests, reviews = [], []
+    steps = [[("first", "read_file", {"path": "sample.txt"}),
+              ("active", "shell", {"command": "echo running > started; sleep 60", "yield_time_ms": 30000}),
+              ("queued", "shell", {"command": "echo unexpected > skipped"})]]
+    t = Terminal(flags=("-mode", "full-access"))
+    try:
+        t.send(b"Run a batch of tools.")
+        t.wait_for(lambda: (repo / "started").exists(), "middle command started")
+        os.write(t.fd, b"\x03")
+        t.expect(b"Interrupted.")
+        t.expect(b"gx> ")
+        t.send(b"What ran?")
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+    finally:
+        t.close()
+    assert not (repo / "skipped").exists()
+    assert len(requests) == 2
+    if protocol == "chat":
+        sent = requests[-1]["messages"]
+        assert [[c["id"] for c in m["tool_calls"]] for m in sent if m.get("tool_calls")] == [["first"], ["active"]], sent[-8:]
+        assert [m["tool_call_id"] for m in sent if m["role"] == "tool"] == ["first", "active"]
+        assert sent[-3]["content"].startswith("aborted by user")
+    else:
+        sent = requests[-1]["input"]
+        assert [m["call_id"] for m in sent if m.get("type") == "function_call"] == ["first", "active"], sent[-8:]
+        assert [m["call_id"] for m in sent if m.get("type") == "function_call_output"] == ["first", "active"]
+        assert sent[-3]["output"].startswith("aborted by user")
+    assert "<turn_aborted>" in json.dumps(sent[-2]) and "What ran?" in json.dumps(sent[-1])
+    print(protocol, "batch cancellation passed")
 steps = repair_steps
 requests, reviews = [], []
 

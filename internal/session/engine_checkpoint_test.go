@@ -483,3 +483,45 @@ func TestGrokAssistantReplayCheckpoint(t *testing.T) {
 		t.Fatal("Grok reasoning changed during checkpoint restore")
 	}
 }
+
+func TestCancelledBatchProviderHistoryMatchesCheckpoint(t *testing.T) {
+	for _, mode := range []string{"queued", "parallel"} {
+		t.Run(mode, func(t *testing.T) {
+			s := NewEphemeral(t.TempDir())
+			calls := []model.Call{{ID: "read", Name: "read_file", Arguments: "{}"}, {ID: "active", Name: "shell", Arguments: `{"action":"run"}`}, {ID: "later", Name: "edit_file", Arguments: "{}"}}
+			requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "fix"}, "", false))
+			requireOK(t, s.Append(model.Message{Role: "assistant", Content: "checking", Calls: calls}))
+			requireOK(t, s.Start(calls[0], "approved"))
+			requireOK(t, s.Finish("read", "completed", "file", nil))
+			requireOK(t, s.Start(calls[1], "approved"))
+			if mode == "parallel" {
+				requireOK(t, s.Start(calls[2], "approved"))
+				requireOK(t, s.Finish("later", "cancelled", "context canceled", nil))
+			}
+			requireOK(t, s.Finish("active", "cancelled", "context canceled", nil))
+			requireOK(t, s.InterruptTurn("", &model.TurnSummary{}))
+			requireOK(t, s.RecoverPending())
+			data, err := s.EngineCheckpoint()
+			requireOK(t, err)
+			restored := NewEphemeral(t.TempDir())
+			requireOK(t, restored.RestoreEngineCheckpoint(data))
+			originalMessages, originalOps := s.Messages(), s.Operations()
+			for _, session := range []*Session{s, restored} {
+				requireOK(t, session.BeginTurn(model.Message{Role: "user", Content: "what happened?"}, "", false))
+				history := session.ContextMessages()
+				if len(history) != 7 || history[0].Content != "fix" || history[5].Content != fxAbortedTurnContext || history[6].Content != "what happened?" {
+					t.Fatalf("missing interruption boundary before follow-up, got %d messages", len(history))
+				}
+				if history[1].Content != "checking" || len(history[1].Calls) != 1 || history[1].Calls[0].ID != "read" || history[2].ToolCallID != "read" || history[2].Content != "file" {
+					t.Fatalf("wrong settled step: %+v", history[1:3])
+				}
+				if history[3].Content != "Interrupted by user after completing 1 tool call: read_file." || len(history[3].Calls) != 1 || history[3].Calls[0].ID != "active" || history[4].Content != "aborted by user" || history[4].ToolCallID != "active" {
+					t.Fatalf("wrong interrupted step: %+v", history[3:5])
+				}
+			}
+			if len(originalOps) != 3 || !reflect.DeepEqual(originalOps, s.Operations()) || !reflect.DeepEqual(originalMessages, s.Messages()[:len(originalMessages)]) {
+				t.Fatal("provider history changed the saved batch")
+			}
+		})
+	}
+}

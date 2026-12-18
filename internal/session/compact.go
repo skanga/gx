@@ -323,10 +323,9 @@ const fxResumedRequestPrompt = "<session_resumed>\nfx stopped before the previou
 // Project the same boundary as an imported interruption without changing the
 // saved transcript, its digest, or steering within a still-running turn.
 func (state *snapshot) appendTurnContext(history []model.Message, start, end int) []model.Message {
-	messages := state.Messages[start:end]
-	copied := false
+	var projected []model.Message
 	var operations map[string]Operation
-	first := 0
+	first, from := 0, start
 	for _, seal := range state.TurnSeals {
 		if seal.End > end {
 			break
@@ -336,23 +335,70 @@ func (state *snapshot) appendTurnContext(history []model.Message, start, end int
 		if !seal.Interrupted || begin < start || begin >= seal.End {
 			continue
 		}
-		prompt := state.Messages[begin]
-		last := state.Messages[seal.End-1]
-		if prompt.Role != "user" || prompt.ImportedInterruption || last.TurnSummary == nil || last.TurnSummary.Failed || last.TurnSummary.CancellationOrigin == "compaction" {
+		turn := state.Messages[begin:seal.End]
+		if turn[0].Role != "user" || turn[0].ImportedInterruption {
 			continue
 		}
-		if !copied {
-			messages = slices.Clone(messages)
-			copied = true
+		// Recovery may insert receipts for queued calls after the summary.
+		i := len(turn) - 1
+		for i > 0 && turn[i].Role == "tool" && turn[i].TurnSummary == nil {
+			i--
 		}
-		if operations == nil && seal.End > begin+1 {
+		summary := turn[i].TurnSummary
+		if summary == nil || summary.Failed || summary.CancellationOrigin == "compaction" {
+			continue
+		}
+		if operations == nil && len(turn) > 1 {
 			operations = state.operationIndex()
 		}
-		info := projectCancelledTools(messages[begin-start:seal.End-start], operations)
-		messages[begin-start].ImportedInterruption = true
-		messages[begin-start].InterruptionDetails = info
+		if projected == nil {
+			projected = make([]model.Message, 0, end-start+1)
+		}
+		projected = append(projected, state.Messages[from:begin]...)
+		offset := len(projected)
+		projected = append(projected, cancelledBatchContext(turn, operations)...)
+		prompt := &projected[offset]
+		prompt.ImportedInterruption = true
+		prompt.InterruptionDetails = projectCancelledTools(projected[offset:], operations)
+		from = seal.End
+	}
+	messages := state.Messages[from:end]
+	if projected != nil {
+		messages = append(projected, messages...)
 	}
 	return appendContext(history, messages, state.Checkpoints)
+}
+
+// Match checkpoint replay by separating settled calls from the interrupted
+// call. Keep the original ledger intact, including every uncertain outcome.
+func cancelledBatchContext(turn []model.Message, operations map[string]Operation) []model.Message {
+	i := len(turn) - 1
+	for i > 0 && turn[i].Role == "tool" {
+		i--
+	}
+	if len(turn[i].Calls) < 2 {
+		return turn
+	}
+	for _, call := range turn[i].Calls {
+		switch operations[call.ID].Status {
+		case "uncertain", "started":
+			return turn
+		}
+	}
+	split, err := splitStoppedBatches(turn, operations, true)
+	if err != nil || len(split) == 0 {
+		return turn
+	}
+	last := split[len(split)-1]
+	if last.Role != "assistant" || !last.InterruptedTool {
+		return split
+	}
+	for _, result := range turn[i+1:] {
+		if result.ToolCallID == last.Calls[0].ID {
+			return append(split, result)
+		}
+	}
+	return turn
 }
 
 // A cancelled tool has a receipt too. Count settled calls in request order,
