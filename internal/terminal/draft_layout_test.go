@@ -86,3 +86,29 @@ func TestPageMovementAcrossWrappedRows(t *testing.T) {
 		t.Fatal(c.cursor)
 	}
 }
+
+// Mirrors fx's multiline prompt history navigation, including the draft
+// set aside while browsing older prompts.
+func TestRecallAfterMovingThroughDraftRows(t *testing.T) {
+	const recent = "newer top\nnewer bottom"
+	const draft = "draft\ntail"
+	var c composer
+	c.remember("older")
+	c.remember(recent)
+	c.setDraft(draft)
+	for i, step := range []struct {
+		k      key
+		text   string
+		cursor int
+	}{
+		{up, draft, 4}, {up, draft, 0}, {up, recent, len(recent)},
+		{left, recent, len(recent) - 1}, {up, recent, len("newer top")},
+		{up, recent, 0}, {up, "older", 5}, {down, recent, len(recent)}, {down, draft, len(draft)},
+	} {
+		c.layoutDraft(60, 58)
+		c.edit(step.k)
+		if string(c.text) != step.text || c.cursor != step.cursor {
+			t.Fatalf("step %d got %q at %d, want %q at %d", i, string(c.text), c.cursor, step.text, step.cursor)
+		}
+	}
+}

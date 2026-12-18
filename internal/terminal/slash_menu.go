@@ -592,6 +592,14 @@ func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata boo
 		if i+m.first == m.selected {
 			marker = "❯ "
 		}
+		if width < 12 {
+			name := item.name
+			if uniseg.StringWidth(name) > width-2 {
+				name = clipPanelText(name, width-3) + "…"
+			}
+			rows = append(rows, marker+name)
+			continue
+		}
 		name := clipPanelText(item.name, nameWidth)
 		line := marker + name + strings.Repeat(" ", nameWidth-uniseg.StringWidth(name)+2)
 		if categoryWidth > 0 {
@@ -767,7 +775,12 @@ func (c *composer) slashKey(k key) bool {
 		return m.dismissed && k == '\t'
 	}
 	switch k {
-	case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
+	case up, down, selectUp, selectDown, pageUp, pageDown, selectPageUp, selectPageDown:
+		// A wrapped draft owns vertical motion unless the terminal caps
+		// it at one row. Dedicated argument pickers retain their keys.
+		if m.command == "" && len(c.rows) > 1 && c.pageRows > 1 {
+			return false
+		}
 		if m.copySnapshot != nil {
 			m.copySnapshot.moved = true
 		}

@@ -570,7 +570,7 @@ func (l *agentList) input(ev inputEvent) bool {
 	}
 	i := l.matchIndex()
 	switch k {
-	case up, 11, pageUp, selectPageUp:
+	case up, selectUp, 11, pageUp, selectPageUp:
 		if i > 0 {
 			step := min(-1, verticalDelta(k, ev.pageRows))
 			l.selected = l.matches[max(0, i+step)].agent.ID
@@ -589,7 +589,7 @@ func (l *agentList) input(ev inputEvent) bool {
 			l.selected = l.origin
 		}
 		l.browsing = false
-	case down, '\n', pageDown, selectPageDown:
+	case down, selectDown, '\n', pageDown, selectPageDown:
 		if i+1 < len(l.matches) {
 			step := max(1, verticalDelta(k, ev.pageRows))
 			l.selected = l.matches[min(len(l.matches)-1, i+step)].agent.ID

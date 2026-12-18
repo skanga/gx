@@ -99,9 +99,9 @@ func draftPageRows(height int) int {
 
 func verticalDelta(k key, rows int) int {
 	switch k {
-	case up:
+	case up, selectUp:
 		return -1
-	case down:
+	case down, selectDown:
 		return 1
 	case pageUp, selectPageUp:
 		return -max(1, rows)

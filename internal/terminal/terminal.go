@@ -671,7 +671,11 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		c.checkCopySnapshot()
 	}
 	if len(c.slash.items) > 0 || (c.slash.copySnapshot != nil || c.slash.effortHasLevels || c.slash.modelNotice != "") && !c.slash.dismissed {
-		rows = c.slash.rows(width-1, height-1, palette, t.slashMenuCategories)
+		menuHeight := height - 1
+		if isDraft && c.slash.command == "" {
+			menuHeight -= max(0, min(len(c.rows), c.pageRows)-1)
+		}
+		rows = c.slash.rows(width-1, menuHeight, palette, t.slashMenuCategories)
 	}
 	// Use the available rows around the active line. The frame ends with
 	// the cursor on that line so editing and streamed output can coexist.

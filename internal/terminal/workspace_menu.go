@@ -122,7 +122,7 @@ func (c *composer) workspaceActionKey(k key) bool {
 	}
 	action := c.workspaceActions[c.workspaceAction]
 	switch k {
-	case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
+	case up, down, selectUp, selectDown, pageUp, pageDown, selectPageUp, selectPageDown:
 		delta := verticalDelta(k, c.pageRows)
 		c.workspaceAction = wrapSelection(c.workspaceAction, delta, len(c.workspaceActions))
 	case 27:

@@ -298,7 +298,7 @@ func (c *composer) inlineKey(k key) bool {
 		return false
 	}
 	switch k {
-	case up, down, pageUp, pageDown, selectPageUp, selectPageDown:
+	case up, down, selectUp, selectDown, pageUp, pageDown, selectPageUp, selectPageDown:
 		delta := verticalDelta(k, c.pageRows)
 		p.selected = max(0, min(len(p.matches)-1, p.selected+delta))
 	case 27:

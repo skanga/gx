@@ -670,3 +670,46 @@ func TestRecalledSlashCommandLeavesArrowsForHistory(t *testing.T) {
 		t.Fatalf("missing completion after editing: %v", c.slash.items)
 	}
 }
+
+// Ported from fx/tests/e2e/tui-input-navigation.test.ts.
+func TestSlashArrowRoutingAfterResize(t *testing.T) {
+	var c composer
+	c.set("       /")
+	c.slash.update(&c)
+	resize := func(cols, height int) { c.pageRows = draftPageRows(height); c.layoutDraft(cols, cols-2) }
+	resize(80, 24)
+	if !c.slashKey(selectDown) || c.slash.selected != 1 {
+		t.Fatal("Shift+Down should highlight the next command")
+	}
+	if !c.slashKey(selectUp) || c.slash.selected != 0 {
+		t.Fatal("Shift+Up should highlight the previous command")
+	}
+	resize(8, 10)
+	if len(c.rows) < 2 {
+		t.Fatal("expected wrapped draft")
+	}
+	for _, k := range []key{up, down, selectDown, selectUp, pageDown, selectPageUp} {
+		if c.slashKey(k) {
+			t.Errorf("menu took %v from wrapped draft", k)
+		}
+	}
+	if c.slash.selected != 0 {
+		t.Fatal("changed highlight")
+	}
+	c.edit(selectUp)
+	if !c.selecting || draftRowAt(c.rows, c.cursor) != 0 {
+		t.Fatal("selection did not move to first row")
+	}
+	c.edit(draftEnd)
+	resize(8, 6)
+	if !c.slashKey(down) || c.slash.selected != 1 {
+		t.Fatal("single visible row should navigate commands")
+	}
+	if rows := c.slash.rows(7, 5, syntax.Palette{}, true); len(rows) < 3 || rows[1] != "  /help" || rows[2] != "❯ /cle…" {
+		t.Fatalf("tiny picker %q", rows)
+	}
+	resize(80, 24)
+	if !c.slashKey(up) || c.slash.selected != 0 {
+		t.Fatal("wide menu should navigate again")
+	}
+}
