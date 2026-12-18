@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"gx/internal/model"
+	"gx/internal/syntax"
 )
 
 func TestPendingImages(t *testing.T) {
@@ -153,5 +154,38 @@ func TestImageCommandNotices(t *testing.T) {
 		if got := term.imageCommand(cmd, &term.images); got != want || len(term.images) > 0 {
 			t.Errorf("%s: %q, want %q", cmd, got, want)
 		}
+	}
+}
+
+func TestImageLinksInDraftAndTranscript(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(root, "\\") {
+		t.Skip("file links require slash paths")
+	}
+	path := filepath.Join(root, "photo #1.png")
+	if err := os.WriteFile(path, []byte("image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	im := model.Image{ID: 1, LocalPath: path}
+	var c composer
+	c.set("[Image 1] ")
+	c.insertImage(&im)
+	draft := c.draftLiteral(0, len(c.text))
+	if !strings.HasPrefix(draft, "[Image 1] \x1b]8;;file://") || !strings.HasSuffix(draft, "/photo%20%231.png\x1b\\[Image 1]"+closeBlockLink) || blockWidth(draft) != 19 {
+		t.Fatalf("draft %q", draft)
+	}
+	labels := imageLabels([]model.Image{{ID: 1, Name: path}})
+	render := func() string { return userPromptText("[Image #2] [Image #1]", nil, labels, syntax.Palette{}, "") }
+	if got := render(); got != "[Image #2] "+strings.TrimPrefix(draft, "[Image 1] ") {
+		t.Fatalf("resume %q", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := render(); got != "[Image #2] [Image 1]" {
+		t.Fatalf("missing %q", got)
 	}
 }

@@ -1034,7 +1034,7 @@ func (t *Terminal) transcript() {
 						}
 						t.print(row + "\n")
 					} else {
-						t.printUserMessage(transcriptPrompt(m), m.Content, m.SkillSpans)
+						t.printUserMessage(transcriptPrompt(m), m.Content, m.SkillSpans, m.Images...)
 					}
 				} else {
 					t.print(m.Role + "> " + m.Content + "\n")
@@ -6504,7 +6504,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					checkedSession = nil
 					marker = "gx> "
 				}
-				t.printUserMessage(marker, line, spans)
+				t.printUserMessage(marker, line, spans, input.draftImages()...)
 				t.images = nil
 				rememberInput(&input, line)
 				t.draw(prefix, &input)
@@ -6525,7 +6525,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					closeApprovalScreen()
 				}
 				if waiting == nil && !localCommand && (strings.TrimSpace(line) != "" || len(t.images)+len(input.draftImages()) > 0) {
-					t.printUserMessage(prefix, line, spans)
+					t.printUserMessage(prefix, line, spans, input.draftImages()...)
 				} else {
 					t.print(prefix + line + "\n")
 				}

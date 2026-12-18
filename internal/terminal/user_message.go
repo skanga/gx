@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"gx/internal/model"
@@ -68,11 +69,62 @@ func userMessageRows(text, marker, fill string, width int) []string {
 	return rows
 }
 
+// Keep attachment bytes out of scrollback layout closures.
+type imageLabel struct{ marker, label, path string }
+
+func imageLabels(images []model.Image) []imageLabel {
+	var labels []imageLabel
+	for _, im := range images {
+		if im.ID <= 0 {
+			continue
+		}
+		path := imagePathForLink(im)
+		labels = append(labels, imageLabel{im.Placeholder(), fmt.Sprintf("[Image %d]", im.ID), path})
+	}
+	return labels
+}
+
+func imagePathForLink(im model.Image) string {
+	if im.LocalPath != "" {
+		return im.LocalPath
+	}
+	return im.Name
+}
+
+func (l imageLabel) render() string {
+	if filepath.IsAbs(l.path) && !strings.ContainsAny(l.path, "\\…") {
+		switch strings.ToLower(filepath.Ext(l.path)) {
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+			return localFileLink(l.label, l.path)
+		}
+	}
+	return l.label
+}
+
 // Render only validated bindings. Byte offsets refer to the original, unsanitized
 // prompt; clean each literal segment before adding terminal styles.
-func userSkillText(text string, spans []model.SkillSpan, palette syntax.Palette, fill string) string {
+func userPromptText(text string, spans []model.SkillSpan, labels []imageLabel, palette syntax.Palette, fill string) string {
+	literal := func(raw string) string {
+		if len(labels) == 0 {
+			return clean(raw)
+		}
+		var out strings.Builder
+		start := 0
+		for _, match := range literalImageMarker.FindAllStringIndex(raw, -1) {
+			for _, l := range labels {
+				if raw[match[0]:match[1]] == l.marker {
+					out.WriteString(clean(raw[start:match[0]]))
+					out.WriteString(l.render())
+					start = match[1]
+					break
+				}
+			}
+		}
+		out.WriteString(clean(raw[start:]))
+		return out.String()
+	}
 	if len(spans) == 0 {
-		return clean(text)
+		return literal(text)
 	}
 	var b strings.Builder
 	at := 0
@@ -80,18 +132,19 @@ func userSkillText(text string, spans []model.SkillSpan, palette syntax.Palette,
 		if span.Start < at || !span.Matches(text) {
 			continue
 		}
-		b.WriteString(clean(text[at:span.Start]))
+		b.WriteString(literal(text[at:span.Start]))
 		b.WriteString(palette.Paint("user_card_accent", clean(span.Name)))
 		b.WriteString(fill)
 		b.WriteString("\x1b[1m")
 		at = span.Start + len(span.Name) + 1
 	}
-	b.WriteString(clean(text[at:]))
+	b.WriteString(literal(text[at:]))
 	return b.String()
 }
 
 // Retain the unstyled prompt for theme changes, preference changes and resizes.
-func (t *Terminal) printUserMessage(prefix, text string, spans []model.SkillSpan) {
+func (t *Terminal) printUserMessage(prefix, text string, spans []model.SkillSpan, images ...model.Image) {
+	labels := imageLabels(images)
 	plain := clean(prefix) + clean(text) + "\n"
 	if t.resumeWrites != nil {
 		t.resumeWrites.submitted(plain)
@@ -107,7 +160,7 @@ func (t *Terminal) printUserMessage(prefix, text string, spans []model.SkillSpan
 		if width <= 0 {
 			width = 80
 		}
-		return strings.Join(userMessageRows(userSkillText(text, spans, t.currentPalette(t.colorEnabled()), fill), marker, fill, width), "\n") + "\n"
+		return strings.Join(userMessageRows(userPromptText(text, spans, labels, t.currentPalette(t.colorEnabled()), fill), marker, fill, width), "\n") + "\n"
 	}
 	t.printWithLayoutLocked(render(t.display.width), render)
 }

@@ -735,9 +735,27 @@ func (c *composer) hiddenSkillPrefix(i int) bool {
 
 // Render the visible slice of each selected name. The dollar sign remains in
 // the editable buffer and the prompt passed to the provider.
+func (c *composer) draftLiteral(start, stop int) string {
+	var out strings.Builder
+	for _, block := range c.pastes {
+		if block.image == nil || block.start < start || block.end > stop {
+			continue
+		}
+		out.WriteString(displayText(c.text[start:block.start]))
+		label := imageLabel{label: displayText(c.text[block.start:block.end]), path: imagePathForLink(*block.image)}
+		out.WriteString(label.render())
+		start = block.end
+	}
+	if out.Len() == 0 {
+		return displayText(c.text[start:stop])
+	}
+	out.WriteString(displayText(c.text[start:stop]))
+	return out.String()
+}
+
 func (c *composer) renderDraftRange(start, stop int, palette syntax.Palette) string {
 	if len(c.bound) == 0 {
-		return displayText(c.text[start:stop])
+		return c.draftLiteral(start, stop)
 	}
 	var out strings.Builder
 	at := start
@@ -749,7 +767,7 @@ func (c *composer) renderDraftRange(start, stop int, palette syntax.Palette) str
 			break
 		}
 		if at < b.start {
-			out.WriteString(displayText(c.text[at:b.start]))
+			out.WriteString(c.draftLiteral(at, b.start))
 		}
 		lo, hi := max(at, b.start+1), min(stop, b.end())
 		if lo < hi {
@@ -757,7 +775,7 @@ func (c *composer) renderDraftRange(start, stop int, palette syntax.Palette) str
 		}
 		at = hi
 	}
-	out.WriteString(displayText(c.text[at:stop]))
+	out.WriteString(c.draftLiteral(at, stop))
 	return out.String()
 }
 

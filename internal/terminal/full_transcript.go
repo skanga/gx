@@ -132,18 +132,19 @@ func callLine(r model.CallRecord, previousMS int64) string {
 }
 
 type transcriptEntry struct {
-	answers    []model.QuestionAnswer
-	skillSpans []model.SkillSpan
-	userPrefix string
-	slot       string
-	text       string
-	assistant  bool
-	patch      bool
-	metadata   bool
+	answers     []model.QuestionAnswer
+	skillSpans  []model.SkillSpan
+	imageLabels []imageLabel
+	userPrefix  string
+	slot        string
+	text        string
+	assistant   bool
+	patch       bool
+	metadata    bool
 }
 
 func (e transcriptEntry) equal(other transcriptEntry) bool {
-	return slices.Equal(e.answers, other.answers) && e.text == other.text && e.userPrefix == other.userPrefix && e.slot == other.slot && e.assistant == other.assistant && e.patch == other.patch && e.metadata == other.metadata && slices.Equal(e.skillSpans, other.skillSpans)
+	return slices.Equal(e.answers, other.answers) && e.text == other.text && e.userPrefix == other.userPrefix && e.slot == other.slot && e.assistant == other.assistant && e.patch == other.patch && e.metadata == other.metadata && slices.Equal(e.imageLabels, other.imageLabels) && slices.Equal(e.skillSpans, other.skillSpans)
 }
 
 func (e transcriptEntry) wrap(width int, complete bool) []string {
@@ -555,7 +556,7 @@ func (p *transcriptPager) rowsAt(index int) []string {
 			rows = append(rows, wrapRows(line, p.width)...)
 		}
 	} else if entry.userPrefix != "" && p.messageMarker != "" {
-		rows = userMessageRows(userSkillText(entry.text, entry.skillSpans, p.palette, p.messageFill), p.messageMarker, p.messageFill, p.width)
+		rows = userMessageRows(userPromptText(entry.text, entry.skillSpans, entry.imageLabels, p.palette, p.messageFill), p.messageMarker, p.messageFill, p.width)
 	} else {
 		rows = entry.wrap(p.width, true)
 	}
@@ -1004,5 +1005,5 @@ func transcriptInputEntry(m model.Message) transcriptEntry {
 	if m.ParentAuthored || m.ParentFeedbackID != "" {
 		return transcriptEntry{userPrefix: transcriptPrompt(m), text: delegatedText(m.Content)}
 	}
-	return transcriptEntry{userPrefix: transcriptPrompt(m), text: m.Content, skillSpans: m.SkillSpans}
+	return transcriptEntry{userPrefix: transcriptPrompt(m), text: m.Content, skillSpans: m.SkillSpans, imageLabels: imageLabels(m.Images)}
 }
