@@ -192,6 +192,7 @@ release_parent_question = threading.Event()
 child_answer_received = threading.Event()
 release_child_answer = threading.Event()
 release_markdown = threading.Event()
+release_midline = threading.Event()
 release_argument_frame = threading.Event()
 release_ask_reply = threading.Event()
 release_copy_reply = threading.Event()
@@ -1017,6 +1018,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 other_requests.append(request["prompt"])
                 other_choices.append(request["toolChoice"]["type"])
                 frames = other_replies.pop(0)
+                if frames is release_midline:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b'data: {"type":"text-delta","delta":"Streaming **bold** run and two more"}\n\n')
+                    self.wfile.flush()
+                    release_midline.wait(15)
+                    self.close_connection = True
+                    return
                 if callable(frames):
                     frames = frames()
                 if frames is None:
@@ -13128,6 +13138,7 @@ check_terminal_retry_draft()
 # fx tui-gateway-stream-lifecycle. A resize replays gx's retained transcript.
 def check_restarted_answer():
     for name, partial, keep in (
+        ("midline","Obsolete **bold",False),
         ("short","Obsolete short answer.",False),
         ("medium","\n\n".join("Obsolete line %d." % i for i in range(6)),False),
         ("tall","\n\n".join("Obsolete line %d." % i for i in range(80)),True),
@@ -13140,7 +13151,10 @@ def check_restarted_answer():
                    TERM_PROGRAM="fixture", NO_COLOR="1")
         before = len(other_requests)
         retries = 9 if name == "short" else 0
-        other_replies.extend([[{"type":"text-delta","delta":partial}],
+        first = [{"type":"text-delta","delta":partial}]
+        if name == "midline":
+            first.append({"type":"finish","finishReason":{"unified":"error","raw":"provider_error"}})
+        other_replies.extend([first,
             *[(503,{},{"Retry-After":"1"})]*retries,
             [{"type":"text-delta","delta":"Replacement once."},{"type":"finish","finishReason":{"unified":"stop"}}]])
         t = Terminal(model="native-model",extra_env=env)
@@ -13163,17 +13177,80 @@ def check_restarted_answer():
             screen = grid.read_text()
             assert screen.count("Replacement once.") == 1 and "gx> keep this draft" in screen, screen
             assert ("Obsolete" in screen) == keep, screen
+            if name == "midline":
+                assert "**" not in screen and "bold" not in screen, screen
             fcntl.ioctl(t.fd,termios.TIOCSWINSZ,struct.pack("HHHH",34,96,0,0))
             t.expect(b"\x1b[2J\x1b[3J\x1b[H")
             transcript = t.expect(b"gx> keep this draft")
             assert transcript.count(b"Replacement once.")==1
             assert (b"Obsolete" in transcript)==keep, transcript
+            if name == "midline":
+                assert b"**" not in transcript and b"bold" not in transcript, transcript
             if keep:
                 assert transcript.index(b"Obsolete") < transcript.index(marker) < transcript.index(b"Replacement once.")
         finally:
             t.close(terminate=True)
 
 check_restarted_answer()
+
+def check_midline_interrupt():
+    state = tmp / "midline-interrupt"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               TERM_PROGRAM="fixture", TERM="xterm-256color", NO_COLOR=None)
+    release_midline.clear()
+    other_replies.extend([release_midline,
+                          [{"type":"text-delta","delta":"After cancel answer."},{"type":"finish","finishReason":{"unified":"stop"}}]])
+    t = Terminal(model="native-model",extra_env=env,second_http=True)
+    try:
+        t.send(b"Cancel mid line.")
+        t.expect(b"bold")
+        assert b"\x1b[1mbold" in t.output and b"**" not in t.output, t.output[-1000:]
+        os.write(t.fd,b"\x1b")
+        t.expect(b"esc again to interrupt")
+        os.write(t.fd,b"\x1b")
+        t.expect(b"Interrupted.")
+        release_midline.set()
+        t.expect(b"gx> ")
+        t.send(b"Next prompt.")
+        t.expect(b"After cancel answer.")
+        t.expect(b"gx> ")
+    finally:
+        release_midline.set()
+        t.close(terminate=True)
+    resumed = Terminal(model="native-model",resume=True,extra_env=env)
+    resumed.close(terminate=True)
+    for output in (t.output,resumed.output):
+        clean = re.sub(rb"\x1b\[[0-9;]*m",b"",output)
+        assert clean.count(b"Streaming bold")==1 and b"**" not in clean, clean[-2000:]
+        assert clean.index(b"Streaming bold") < clean.index(b"Next prompt.") < clean.index(b"After cancel answer.")
+
+check_midline_interrupt()
+
+def check_unstarted_tool_recovery():
+    state = tmp / "unstarted-tool"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               TERM_PROGRAM="fixture", NO_COLOR="1")
+    before = len(other_requests)
+    other_replies.extend([
+        [{"type":"tool-input-start","id":"read_1","toolName":"read_file"},
+         {"type":"finish","finishReason":{"unified":"error","raw":"provider_error"}}],
+        [{"type":"text-delta","delta":"Recovered after tool start."},{"type":"finish","finishReason":{"unified":"stop"}}]])
+    t = Terminal(model="native-model",extra_env=env)
+    try:
+        t.send(b"Fail after tool start.")
+        t.expect(b"Recovered after tool start.")
+        t.expect(b"gx> ")
+        assert len(other_requests)==before+2 and other_choices[-2:]==["auto","auto"]
+        assert b"What should gx do?" not in t.output and b"Allow?" not in t.output
+        assert "read_1" not in json.dumps(other_requests[-1])
+    finally:
+        t.close(terminate=True)
+
+check_unstarted_tool_recovery()
 
 def check_cancel_recovery():
     state = tmp / "cancel-recovery"
