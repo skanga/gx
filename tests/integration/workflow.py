@@ -182,6 +182,8 @@ def sibling_credit_reply(prompt):
 copy_fixture = "Copy café.\n\n```go\r\nfmt.Println(\"$x\")\r\n```"
 stream_interrupted = threading.Event()
 ultrafast_requests = []
+speed_round = 0
+speed_children = []
 speed_models = []
 speed_catalog_release = threading.Event()
 speed_catalog_release.set()
@@ -1188,7 +1190,20 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 ultrafast_requests.append(request)
                 speed_models.append(self.headers.get("ai-language-model-id"))
                 reply = [{"type":"text-delta","delta":"Fixture speed reply."},{"type":"finish","finishReason":{"unified":"stop"}}]
-                if "Hold the request while I change speed." in json.dumps(request["prompt"][-1]):
+                if speed_round:
+                    last = json.dumps(request["prompt"][-1])
+                    if f"Ask the named reviewer for round {speed_round}." in last and request["prompt"][-1]["role"] == "user":
+                        msg = {"action":"message","agent":"reviewer","message":f"speed review round {speed_round}"}
+                        if speed_round == 1:
+                            msg["instructions"] = "Follow ULTRA_REVIEWER_RULES."
+                        reply = [{"type":"tool-call","toolCallId":f"speed-{speed_round}","toolName":"subagent","input":{"request":msg}},
+                                 {"type":"finish","finishReason":{"unified":"tool-calls"}}]
+                    elif f"speed review round {speed_round}" in last and request["prompt"][-1]["role"] == "user":
+                        speed_children.append(request)
+                        reply[0]["delta"] = f"ULTRA_CHILD_{speed_round}"
+                    else:
+                        reply[0]["delta"] = "ULTRA_PARENT" if request["prompt"][-1]["role"] == "tool" else "ULTRA_REPORT"
+                elif "Hold the request while I change speed." in json.dumps(request["prompt"][-1]):
                     assert speed_shortcut_release.wait(15)
                     reply = [{"type":"tool-call","toolCallId":"speed_read","toolName":"read_file","input":{"path":"speed.txt"}},
                              {"type":"finish","finishReason":{"unified":"tool-calls"}}]
@@ -12954,6 +12969,41 @@ def check_interactive_speed_overrides():
         finally:
             t.close()
 check_interactive_speed_overrides()
+
+def check_named_child_speed():
+    global speed_round
+    state = tmp / "named-speed"
+    state.mkdir()
+    (state / "settings.json").write_text(json.dumps({"session_titles":False,"ultrafast_mode":True}))
+    env = dict(ultra_env, GX_HOME=str(state))
+    sid = None
+    children = set()
+    for speed_round in (1,2,3):
+        args = ("--resume",sid) if sid else ()
+        if speed_round == 3:
+            args += ("--no-ultrafast",)
+        t = Terminal(model="openai/fixture", extra_env=env, second_http=True,
+                     flags=("ask","--full-access","--json",*args,f"Ask the named reviewer for round {speed_round}."),
+                     first_output=b"ULTRA_PARENT")
+        t.close(finished=True)
+        result = json.loads(next(line for line in t.output.splitlines() if line.startswith(b'{"')))
+        assert "ULTRA_REPORT" in result["output"], result
+        assert not sid or result["session_id"] == sid
+        sid = result["session_id"]
+        journal = next((state / "sessions").glob(f"*/{sid}.json"))
+        children.add(json.loads(journal.read_text())["Children"]["reviewer"])
+        assert len(children) == 1
+        assert len(speed_children) == speed_round
+        history = json.dumps(speed_children[-1]["prompt"])
+        assert "ULTRA_REVIEWER_RULES" in history and "speed review round 1" in history
+        for previous in range(1,speed_round):
+            assert f"ULTRA_CHILD_{previous}" in history
+        options = [r["providerOptions"] for r in ultrafast_requests]
+        assert options == [normal_options if speed_round == 3 else ultra_options]*4, options
+        ultrafast_requests.clear()
+    assert json.loads((state / "settings.json").read_text())["ultrafast_mode"] is True
+    speed_round = 0
+check_named_child_speed()
 # The hook decides a speed change before it reaches the profile or the provider.
 ultra_env["AI_AGENT"] = ""
 ultra_settings = json.loads(ultra_file.read_text())
