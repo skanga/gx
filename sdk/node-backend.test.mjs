@@ -31,6 +31,8 @@ test('Go WebAssembly fallback runs a prompt and a terminal', { skip: !assets, ti
   await checkCodexHost({workspace, stateDir:join(workspace,"codex"), backend:"wasm", wasm});
   const {checkCustomHost} = await import('./testdata/custom-host.mjs');
   await checkCustomHost({workspace, stateDir:join(workspace,'custom'), backend:'wasm', wasm});
+  const {checkGatewayHost} = await import('./testdata/gateway-host.mjs');
+  await checkGatewayHost({workspace, stateDir:join(workspace,'gateway'), backend:'wasm', wasm});
   const {checkGoogleHost} = await import('./testdata/google-host.mjs');
   const {checkGrokHost} = await import('./testdata/grok-host.mjs');
   await checkGoogleHost({workspace, stateDir:join(workspace,'google'), backend:'wasm', wasm});

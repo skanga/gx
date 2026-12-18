@@ -83,7 +83,9 @@ func (c *Client) gatewayModels(ctx context.Context, browse bool, credential [sha
 	var cat gateway.Catalog
 	var notice string
 	var err error
-	if browse {
+	if c.HostCredentials {
+		cat, err = gateway.FetchSDKCatalog(ctx, c.httpClient(), c.APIKey)
+	} else if browse {
 		cat, notice, err = c.browseGatewayCatalog(ctx, credential)
 	} else {
 		cat, err = gateway.FetchPrivateCatalog(ctx)

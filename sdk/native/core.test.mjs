@@ -1311,6 +1311,7 @@ test('native Codex host refreshes a durable session and retries a cut reply', {t
 });
 
 for (const [provider, checkHost] of [
+  ['gateway', (await import('../testdata/gateway-host.mjs')).checkGatewayHost],
   ['google', (await import('../testdata/google-host.mjs')).checkGoogleHost],
   ['grok', (await import('../testdata/grok-host.mjs')).checkGrokHost],
   ['custom', (await import('../testdata/custom-host.mjs')).checkCustomHost],

@@ -13,7 +13,7 @@ const maxErrorBodyBytes = 64 * 1024;
  * the token, masks it the way fx masks error details from its own providers.
  * JSON is normalized first, so an escaped copy cannot survive.
  */
-async function withoutCredentials(response, ...credentials) {
+export async function withoutCredentials(response, ...credentials) {
   if (response.status < 400) return response;
   const raw = await boundedText(response, maxErrorBodyBytes);
   let body = raw ?? "Provider error details exceeded the local limit";

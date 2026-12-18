@@ -1,3 +1,4 @@
+import { gatewayFetch } from './gateway-fetch.mjs';
 import { codexSubscription } from './chatgpt.mjs';
 import { googleApiKeySpec } from './google.mjs';
 import { grokSubscription } from './grok.mjs';
@@ -16,6 +17,7 @@ export function providerFetch(options) {
     if (refreshLock !== undefined) throw new TypeError('refreshLock needs provider "codex" or "grok"');
   }
   const hasCallbacks = credentials !== undefined || onCredentials !== undefined || refreshLock !== undefined;
+  if (provider === 'gateway' && !hasCallbacks) return gatewayFetch(core);
   if (!google && provider !== 'grok' && !hasCallbacks) return core;
   const custom = provider !== null && typeof provider === 'object';
   if (!custom && !google && !subscription) throw new TypeError('credentials needs provider "google", "codex", "grok" or a custom provider');

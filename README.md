@@ -382,6 +382,14 @@ An optional `credentials({ provider, sessionId })` callback returns
 `{ apiKey }`. The SDK attaches that key only to the provider's chat
 completions URL. Omit the callback for an anonymous local endpoint.
 
+For Vercel AI Gateway, set `provider: 'gateway'` and supply `apiKey`.
+The SDK sends catalog and generation requests through the host's `fetch`
+to fixed Gateway endpoints. It ignores CLI logins and rejects `baseURL`.
+Use `onEvent` to monitor request attempts, responses, stream activity,
+errors and retries. Select a model with `model: { id, effort: 'high' }`
+or request `ultrafast: true` on a supported OpenAI model. The SDK warns
+in the reply if Gateway does not confirm Ultrafast service.
+
 For an embedded Codex subscription, set `provider: 'codex'`, select a model,
 and supply `credentials({ provider, sessionId })` returning an access token
 as `accessToken`, with optional `refreshToken`, `accountId` and `expiresAt`

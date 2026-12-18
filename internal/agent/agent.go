@@ -170,6 +170,7 @@ type Agent struct {
 	Observer                TurnObserver
 	ObserveChild            func(parentID, childID, workID, prompt string, resumed bool) TurnObserver
 	Notice                  func(string)
+	UltrafastWarning        func(string)
 	TurnFailureText         func(error, string) // Final text already saved with a failed turn.
 	OperationalNotice       func(string)        // A transient turn update shown while work continues.
 	RetryStatus             func(model.RetryStatus)
@@ -241,7 +242,9 @@ func (a *Agent) appendReply(reply model.Message, progress *turnProgress, failed 
 	}
 	if reply.UltrafastUnconfirmed {
 		const notice = "Ultrafast was requested, but Gateway did not confirm it was served; this response may have used a standard or lower tier."
-		if a.Notice != nil {
+		if a.UltrafastWarning != nil {
+			a.UltrafastWarning(notice)
+		} else if a.Notice != nil {
 			a.Notice(notice)
 		} else if a.Print != nil {
 			a.Print("[notice] " + notice + "\n")
@@ -1121,10 +1124,19 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		TurnSelection(context.Context) model.TurnSelection
 	})
 	requestHistory := func(ctx context.Context) ([]model.Message, error) {
+		if gatewayEffort != "" {
+			listed, err := effortProvider.GatewayEffortLevels(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if err := a.Session.PrepareGatewayEffort(gatewayEffort, listed); err != nil {
+				return nil, err
+			}
+		}
 		if a.HostInstructions != nil {
 			var history []model.Message
 			if *a.HostInstructions != "" {
-				history = append(history, model.Message{Role: "system", Content: *a.HostInstructions})
+				history = append(history, model.Message{Role: "system", Content: *a.HostInstructions, CacheBreaks: [2]int{len(*a.HostInstructions)}})
 			}
 			history = append(history, contextMessages()...)
 			projectToolOutput(history, a.Workspace.MaxToolResultBytes)
@@ -1132,15 +1144,6 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		if inventory != nil {
 			if err := a.Session.PrepareToolboxMenu(candidate, inventory.ChangeNote); err != nil {
-				return nil, err
-			}
-		}
-		if gatewayEffort != "" {
-			listed, err := effortProvider.GatewayEffortLevels(ctx)
-			if err != nil {
-				return nil, err
-			}
-			if err := a.Session.PrepareGatewayEffort(gatewayEffort, listed); err != nil {
 				return nil, err
 			}
 		}
@@ -1348,7 +1351,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				}
 			}
 		}
-		if host, ok := a.Provider.(interface{ GatewaySearchTool() (model.Tool, error) }); ok && a.HostTools == nil && !visionRequired && turnWorkspace.AllowsAgentTool("web_search") && !turnWorkspace.Placement["web_search"] {
+		if host, ok := a.Provider.(interface{ GatewaySearchTool() (model.Tool, error) }); ok && a.HostInstructions == nil && a.HostTools == nil && !visionRequired && turnWorkspace.AllowsAgentTool("web_search") && !turnWorkspace.Placement["web_search"] {
 			search, err := host.GatewaySearchTool()
 			if err != nil {
 				return model.Message{}, err

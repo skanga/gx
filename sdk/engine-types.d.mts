@@ -18,7 +18,7 @@ export interface GxCredentialOptions {
 export type GxCoreOptions = ModelOptions & GxCredentialOptions & {
   workspace: string;
   stateDir: string;
-  provider?: 'chat' | 'codex' | 'google' | 'grok' | Parameters<typeof import('./custom-provider.mjs').customProviderDefinition>[0];
+  provider?: 'chat' | 'gateway' | 'codex' | 'google' | 'grok' | Parameters<typeof import('./custom-provider.mjs').customProviderDefinition>[0];
   nativeAddon?: string | URL | object;
   fetch?: import('./wasm.mjs').GxWasmOptions['fetch'];
   readCheckpointImage?(sha256: string): ArrayBuffer | ArrayBufferView | null | undefined |
@@ -58,6 +58,14 @@ export type GxHostTool =
   | { providerExecuted: true; execute?: never };
 
 type NodeOptions<T> = T extends unknown ? Omit<T, 'nativeAddon'> & import('./node.mjs').GxBackendOptions : never;
+export type GxTransportEvent = { timestamp: number; attempt: number } & (
+  | { type: 'transport.start'; method: string; endpoint: string; model: string }
+  | { type: 'transport.response'; status: number; elapsedMs: number; requestId: string | null; generationId: string | null; model: string; provider: string | null }
+  | { type: 'transport.activity'; chunkBytes: number; totalBytes: number }
+  | { type: 'transport.error'; elapsedMs: number; error: string }
+  | { type: 'transport.retry'; nextAttempt: number; elapsedMs: number; error: string }
+);
+
 export type GxEngineOptions = NodeOptions<GxCoreOptions> & {
   observe?: GxObserve;
   /** @deprecated Use observe. */
@@ -73,7 +81,7 @@ export type GxEngineOptions = NodeOptions<GxCoreOptions> & {
   checkpoint?: ArrayBuffer | ArrayBufferView;
   journalRecords?: Iterable<JournalInput> | AsyncIterable<JournalInput>;
   journalSnapshot?: ArrayBuffer | ArrayBufferView;
-  onEvent?(event: { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown } | { type: 'runtime.exit'; timestamp: number; code: number } | { type: 'output.backpressure'; timestamp: number; bufferedBytes: number; bufferedEvents: number } | { type: 'output.discarded'; timestamp: number; reason: 'cancelled'; bytes: number } | { type: 'journal.open'; timestamp: number; events: number; checkpoint: boolean; turns: number | undefined; resumable: boolean } | { type: 'journal.append'; timestamp: number; events: number; barrier: boolean } | { type: 'journal.error'; timestamp: number; error: string } | { type: 'checkpoint.save'; timestamp: number; through: string; bytes: number } | { type: 'checkpoint.error'; timestamp: number; error: string; message: string } | { type: 'checkpoint.mismatch'; timestamp: number; sessionId: string; changed: (keyof GxCheckpointMeta)[]; saved: GxCheckpointMeta; current: GxCheckpointMeta }): void;
+  onEvent?(event: GxTransportEvent | { type: 'runtime.start' | 'runtime.ready' | 'acp.send' | 'acp.receive'; timestamp: number; message?: unknown } | { type: 'runtime.exit'; timestamp: number; code: number } | { type: 'output.backpressure'; timestamp: number; bufferedBytes: number; bufferedEvents: number } | { type: 'output.discarded'; timestamp: number; reason: 'cancelled'; bytes: number } | { type: 'journal.open'; timestamp: number; events: number; checkpoint: boolean; turns: number | undefined; resumable: boolean } | { type: 'journal.append'; timestamp: number; events: number; barrier: boolean } | { type: 'journal.error'; timestamp: number; error: string } | { type: 'checkpoint.save'; timestamp: number; through: string; bytes: number } | { type: 'checkpoint.error'; timestamp: number; error: string; message: string } | { type: 'checkpoint.mismatch'; timestamp: number; sessionId: string; changed: (keyof GxCheckpointMeta)[]; saved: GxCheckpointMeta; current: GxCheckpointMeta }): void;
   confirm?(params: {
     sessionId: string;
     toolCall: { toolCallId: string; title: string; [key: string]: unknown };

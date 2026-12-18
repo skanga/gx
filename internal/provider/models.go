@@ -45,6 +45,9 @@ type capabilityCatalog struct {
 
 func (c *Client) catalogCredential() [sha256.Size]byte {
 	if c.Protocol == "gateway" {
+		if c.HostCredentials {
+			return sha256.Sum256([]byte(c.APIKey))
+		}
 		return gateway.LocalRequestAuth().Fingerprint()
 	}
 	if c.grok() && !c.HostCredentials {
@@ -453,7 +456,7 @@ func (c *Client) ValidateSDKOptions(ctx context.Context, effort string, fast, ul
 	namedEffort := effort != "" && effort != "auto"
 	// Plain chat endpoints have no standard capability catalog. Custom
 	// connections carry their model declarations in the host configuration.
-	if (namedEffort || fast) && (c.Connection != nil || c.Protocol == "codex") {
+	if (namedEffort || fast || ultra && c.Protocol == "gateway") && (c.Connection != nil || c.Protocol == "codex" || c.Protocol == "gateway") {
 		var caps Capabilities
 		known := true
 		if c.Connection != nil {
@@ -468,6 +471,9 @@ func (c *Client) ValidateSDKOptions(ctx context.Context, effort string, fast, ul
 			if known {
 				caps = catalog.models[c.Model]
 			}
+		}
+		if ultra && c.Protocol == "gateway" && (!known || !caps.Ultrafast || !strings.HasPrefix(c.Model, "openai/")) {
+			return reject("ultrafast", fmt.Sprintf("Ultrafast mode is not available for model %q", c.Model))
 		}
 		if known && namedEffort && !slices.Contains(caps.Efforts, effort) {
 			message := "Reasoning effort is unavailable for the active model"

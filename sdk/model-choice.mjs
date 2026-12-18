@@ -20,7 +20,7 @@ export function modelChoice(options) {
   if (effort !== undefined) {
     if (typeof effort !== 'string' || !effort.length) throw new TypeError('effort must be a non-empty string');
     if (byteLength(effort) > 64) throw new RangeError('effort exceeds the 64 byte limit');
-    if (/[^A-Za-z0-9._-]/.test(effort)) throw new TypeError('invalid effort name');
+    if (/[^A-Za-z0-9._-]/.test(effort)) throw new TypeError('effort must contain only letters, digits, periods, underscores or hyphens');
   }
   for (const [name, value] of Object.entries({ fast, ultrafast })) {
     if (value !== undefined && typeof value !== 'boolean') throw new TypeError(name + ' must be a boolean');

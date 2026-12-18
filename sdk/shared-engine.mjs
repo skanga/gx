@@ -579,6 +579,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
       result = Promise.resolve({ stopReason: alreadyEnded ? 'end_turn' : 'cancelled', usage: {} });
     } else {
       active = turn;
+      if (identity) { identity.attempt = 0; identity.signal = controller.signal; }
       signal?.addEventListener('abort', cancel, { once: true });
       function submit(prepared, markReady) {
         const images = [];
@@ -626,6 +627,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         })
         .finally(() => {
           active = undefined;
+          if (identity) identity.signal = undefined;
           if (discardedBytes) emit('output.discarded', { reason: 'cancelled', bytes: discardedBytes });
           signal?.removeEventListener('abort', cancel);
           controller.abort();

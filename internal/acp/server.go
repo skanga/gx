@@ -1400,6 +1400,9 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 			output.chunk("\n", true)
 		}
 	}
+	if a.HostInstructions != nil {
+		a.UltrafastWarning = func(text string) { output.chunk(text+"\n", true) }
+	}
 	a.RestartAnswer = func(int) {
 		publishNotice("\n\n↻ Restarted the answer\n\n")
 	}

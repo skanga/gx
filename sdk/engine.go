@@ -30,7 +30,7 @@ type Options struct {
 	Workspace, StateDir    string
 	SessionID              string          // Empty starts a new session.
 	InMemory               bool            // Keep session history in memory. Export Checkpoint to reopen it.
-	Provider               string          // chat (default), codex, host-authorized google or grok, or a custom provider name.
+	Provider               string          // chat (default), gateway, codex, host-authorized google or grok, or a custom provider name.
 	CustomProvider         json.RawMessage // Settings-style definition for a custom chat provider.
 	Model, BaseURL, APIKey string
 	Effort                 string
@@ -83,6 +83,12 @@ func Open(opts Options) (*Engine, error) {
 // Google and Grok in the SDK use a host-authorized transport, independent
 // of CLI sign-ins. Reject a missing transport before consulting local state.
 func (opts Options) hostProvider() (bool, error) {
+	if opts.CustomProvider == nil && opts.Provider == "gateway" {
+		if opts.APIKey == "" || opts.BaseURL != "" {
+			return false, errors.New("gateway requires apiKey and uses a fixed endpoint")
+		}
+		return true, nil
+	}
 	if opts.CustomProvider != nil && !opts.HostAuthorizedCustom {
 		return false, nil
 	}
@@ -98,6 +104,9 @@ func (opts Options) hostProvider() (bool, error) {
 func openAgent(ctx context.Context, opts Options) (*agent.Agent, error) {
 	if opts.Workspace == "" || opts.StateDir == "" {
 		return nil, errors.New("workspace and state directory are required")
+	}
+	if opts.CustomProvider == nil && opts.Provider == "gateway" && opts.Model == "" && opts.SessionID == "" {
+		opts.Model = provider.GatewayDefaultModel
 	}
 	if opts.Model == "" && opts.SessionID == "" {
 		return nil, errors.New("model is required for a new session")
@@ -128,7 +137,7 @@ func openAgent(ctx context.Context, opts Options) (*agent.Agent, error) {
 		switch opts.Provider {
 		case "":
 			opts.Provider = "chat"
-		case "chat", "codex", "google", "grok":
+		case "chat", "codex", "google", "grok", "gateway":
 		default:
 			return nil, errors.New("unsupported gx SDK provider: " + opts.Provider)
 		}

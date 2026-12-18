@@ -80,6 +80,9 @@ func (s *server) refreshCatalog(ctx context.Context, v *active, client *provider
 func (s *server) configOptions(ctx context.Context, v *active) (object, []object) {
 	modes, mode := modeOptions(v.a.PermissionMode())
 	client, ok := v.a.Provider.(*provider.Client)
+	if ok && s.opts.NewProvider == nil && client.HostCredentials && client.Protocol == "gateway" && client.UltrafastMode != nil && client.UltrafastMode() {
+		return modes, append(mode, speedOption("ultrafast", true))
+	}
 	if !ok || s.opts.NewProvider == nil {
 		return modes, mode
 	}
@@ -131,14 +134,20 @@ func (s *server) configOptions(ctx context.Context, v *active) (object, []object
 			continue
 		}
 		current := editorFastMode(v, client)
-		label := "Fast Mode"
 		if speed == "ultrafast" {
 			current = v.a.EditorUltrafastMode()
-			label = "Ultrafast Mode"
 		}
-		options = append(options, object{"id": speed, "name": label, "category": "model_config", "type": "select", "currentValue": strconv.FormatBool(current), "options": []object{{"value": "false", "name": "off"}, {"value": "true", "name": "on"}}})
+		options = append(options, speedOption(speed, current))
 	}
 	return modes, options
+}
+
+func speedOption(speed string, current bool) object {
+	label := "Fast Mode"
+	if speed == "ultrafast" {
+		label = "Ultrafast Mode"
+	}
+	return object{"id": speed, "name": label, "category": "model_config", "type": "select", "currentValue": strconv.FormatBool(current), "options": []object{{"value": "false", "name": "off"}, {"value": "true", "name": "on"}}}
 }
 
 func editorFastMode(v *active, c *provider.Client) bool {

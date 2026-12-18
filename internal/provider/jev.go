@@ -20,7 +20,7 @@ import (
 const jevGatewayModel = "typesafe-ai/jev"
 
 func (c *Client) UsesJevReviewer(name string) bool {
-	return c.Protocol == "gateway" && (name == "typesafeai/jev" || name == jevGatewayModel)
+	return !c.HostCredentials && c.Protocol == "gateway" && (name == "typesafeai/jev" || name == jevGatewayModel)
 }
 
 func jevModel(key string) string {

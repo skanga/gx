@@ -553,7 +553,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 	var usable uint64
 	var supported *bool
 	catalogFast := fast && (c.Protocol == "gateway" || c.Protocol == "codex") && c.Connection == nil
-	if rebuilt || catalogFast || hasToolImages(history) || (format == nil && hasPromptImages(history)) {
+	if c.HostCredentials && c.Protocol == "gateway" || rebuilt || catalogFast || hasToolImages(history) || (format == nil && hasPromptImages(history)) {
 		caps, err := c.modelCapabilities(ctx, name)
 		if err != nil {
 			return zero, err
@@ -1074,6 +1074,9 @@ func (c *Client) baseURL() string {
 		return c.Connection.BaseURL
 	}
 	if c.Protocol == "gateway" {
+		if c.HostCredentials {
+			return gateway.SDKOrigin
+		}
 		base, _ := gateway.Origin()
 		return base
 	}
@@ -1177,7 +1180,10 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 	base := c.baseURL()
 	var requestTeam gatewayTeam
 	var gatewayAuth gateway.RequestAuth
-	if c.Protocol == "gateway" {
+	if c.Protocol == "gateway" && c.HostCredentials {
+		gatewayAuth = gateway.RequestAuth{Key: c.APIKey, Source: "API key"}
+		requestTeam = gatewayTeam{c.ConnectionID(), gatewayAuth.Fingerprint()}
+	} else if c.Protocol == "gateway" {
 		var err error
 		base, err = gateway.Origin()
 		if err != nil {
@@ -1226,7 +1232,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			req.Header.Set("ai-language-model-specification-version", "4")
 			req.Header.Set("ai-language-model-id", name)
 			req.Header.Set("ai-language-model-streaming", "true")
-			req.Header.Set("x-vercel-gateway-extended-time", "true")
+			if !c.HostCredentials {
+				req.Header.Set("x-vercel-gateway-extended-time", "true")
+			}
 			req.Header.Set("X-Title", "gx")
 			if method == http.MethodPost && !title {
 				setGatewaySessionHeaders(ctx, req.Header)

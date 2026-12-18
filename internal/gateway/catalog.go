@@ -169,6 +169,10 @@ func fetchCatalog(ctx context.Context, publicFallback bool) (Catalog, error) {
 	return catalog, err
 }
 func catalogResponse(ctx context.Context, origin, key, team string) (*http.Response, error) {
+	return requestCatalog(ctx, gatewayHTTPClient(), origin, key, team)
+}
+
+func requestCatalog(ctx context.Context, client *http.Client, origin, key, team string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/coding-agent/v1/models", nil)
 	if err != nil {
 		return nil, err
@@ -180,7 +184,7 @@ func catalogResponse(ctx context.Context, origin, key, team string) (*http.Respo
 			req.URL.RawQuery = "teamId=" + team
 		}
 	}
-	resp, err := gatewayHTTPClient().Do(req)
+	resp, err := client.Do(req)
 	if ctx.Err() != nil {
 		if resp != nil {
 			resp.Body.Close()
@@ -198,6 +202,17 @@ func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Cat
 	if err != nil {
 		return Catalog{}, err
 	}
+	return loadCatalog(ctx, gatewayHTTPClient(), origin, auth, publicFallback)
+}
+
+// SDKOrigin is independent of the CLI's local test endpoint and login.
+const SDKOrigin = defaultOrigin
+
+func FetchSDKCatalog(ctx context.Context, client *http.Client, key string) (Catalog, error) {
+	return loadCatalog(ctx, client, SDKOrigin, RequestAuth{Key: key, Source: "API key"}, false)
+}
+
+func loadCatalog(ctx context.Context, client *http.Client, origin string, auth RequestAuth, publicFallback bool) (Catalog, error) {
 	key := auth.Key
 	catalog := Catalog{source: auth.Source}
 	if key == "" {
@@ -207,7 +222,7 @@ func catalogFor(ctx context.Context, auth RequestAuth, publicFallback bool) (Cat
 		catalog.PublicNotice = PublicCatalogNotice
 	}
 	for {
-		resp, err := catalogResponse(ctx, origin, key, auth.Team)
+		resp, err := requestCatalog(ctx, client, origin, key, auth.Team)
 		if err != nil {
 			return catalog, err
 		}

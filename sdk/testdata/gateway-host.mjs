@@ -1,0 +1,87 @@
+// Adapted from fx/sdk/tests/test-agent-{request-context,effort,ultrafast-options,transport-retry}.mjs.
+// See notices/fx-LICENSE.
+import assert from 'node:assert/strict';
+import { createGxEngine } from '../node.mjs';
+
+export async function checkGatewayHost(options) {
+  const id = 'openai/gpt-6.1-sol';
+  const apiKey = 'host-only-gateway-key';
+  const events = [], bodies = [], requests = [];
+  let failOnce = true;
+  const base = {
+    ...options, provider: 'gateway', apiKey, confirm: () => true,
+    onEvent(event) { events.push(event); },
+    async fetch(url, init) {
+      requests.push([url, init.headers.get('authorization'), init.redirect]);
+      if (init.method === 'GET') return Response.json({ object: 'list', data: [{
+        id, owned_by: 'openai', type: 'language', tags: ['reasoning'],
+        reasoning_options: [{ type: 'effort', values: ['low', 'medium', 'high'] }],
+        pricing: { service_tiers: { ultrafast: { input: 0.00006, output: 0.0003 } } },
+      }] });
+      if (failOnce) {
+        failOnce = false;
+        throw new TypeError('connection reset');
+      }
+      const session = init.headers.get('x-session-id');
+      assert.ok(session);
+      assert.equal(init.headers.get('x-session-affinity'), session);
+      assert.equal(init.headers.has('x-vercel-gateway-extended-time'), false);
+      bodies.push(JSON.parse(new TextDecoder().decode(init.body)));
+      return new Response('data: {"type":"text-delta","delta":"ok"}\n\n' +
+        'data: {"type":"finish","finishReason":{"unified":"stop","raw":"stop"},"usage":{"inputTokens":{"total":3},"outputTokens":{"total":2}}}\n\n' +
+        'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    },
+  };
+  async function prompt(overrides) {
+    const engine = await createGxEngine({ ...base, ...overrides });
+    try {
+      const turn = engine.prompt('say ok');
+      let text = '';
+      for await (const event of turn) if (event.type === 'text_delta') text += event.delta;
+      assert.equal((await turn.result).stopReason, 'end_turn');
+      return { checkpoint: await engine.checkpoint(), text };
+    } finally { await engine.close(); }
+  }
+
+  await assert.rejects(createGxEngine({ ...base, model: id, baseURL: 'https://fixture.invalid' }), /fixed endpoint/);
+  const { checkpoint } = await prompt({ model: { id, effort: 'high' } });
+  assert.deepEqual(events.filter(e => e.type === 'transport.start').map(e => [e.method, e.attempt]),
+    [['GET', 1], ['POST', 1], ['POST', 2]]);
+  assert.equal(events.find(e => e.type === 'transport.retry').nextAttempt, 2);
+  assert.deepEqual(bodies[0].prompt.filter(m => m.role === 'system'), []);
+  await prompt({ model: { id, effort: 'low' }, checkpoint });
+  assert.equal(bodies[1].reasoning, 'high');
+  assert.equal(bodies[1].prompt.at(-2).providerOptions.openai.reasoningEffortUpdate, 'low');
+
+  const { text } = await prompt({ model: { id, ultrafast: true }, instructions: 'host only' });
+  assert.match(text, /^ok\n\nUltrafast was requested/);
+  assert.deepEqual(bodies[2].prompt.filter(m => m.role === 'system').map(m => m.content), ['host only']);
+  assert.equal(bodies[2].providerOptions.openai.serviceTier, 'ultrafast');
+  assert.deepEqual(bodies[2].providerOptions.gateway.only, ['openai']);
+  assert.ok(!JSON.stringify(events).includes(apiKey));
+  for (const [url, auth, redirect] of requests) {
+    assert.ok(['https://ai-gateway.vercel.sh/coding-agent/v1/models',
+      'https://ai-gateway.vercel.sh/v4/ai/language-model'].includes(url));
+    assert.equal(auth, 'Bearer ' + apiKey);
+    assert.equal(redirect, 'error');
+  }
+
+  const controller = new AbortController();
+  let posts = 0;
+  const engine = await createGxEngine({
+    ...base, model: id,
+    fetch(url, init) {
+      if (init.method === 'GET') return base.fetch(url, init);
+      posts++;
+      throw new TypeError('connection reset');
+    },
+    onEvent(event) {
+      if (event.type === 'transport.retry') controller.abort();
+    },
+  });
+  try {
+    const turn = engine.prompt('cancel at retry', { signal: controller.signal });
+    assert.equal((await turn.result).stopReason, 'cancelled');
+    assert.equal(posts, 1);
+  } finally { await engine.close(); }
+}
