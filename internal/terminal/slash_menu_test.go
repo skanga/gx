@@ -760,3 +760,29 @@ func TestVerbSuggestionsRequireTab(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPConfiguredNamesInComposer(t *testing.T) {
+	rows := []mcp.ServerCompletion{{Name: "two words", Source: "project"}, {Name: "two-words", Source: "project"}, {Name: "can't", Source: "project"}, {Name: "--all", Source: "project"}}
+	c := composer{loadServers: func() []mcp.ServerCompletion { return rows }}
+	for _, draft := range []string{"/mcp approve ", "/mcp show\ttwo", "/mcp remove two wo"} {
+		c.set(draft)
+		c.slash.update(&c)
+		if len(c.slash.items) != 1 || !strings.HasSuffix(c.slash.items[0].name, " two-words") {
+			t.Fatalf("%q: %v", draft, c.slash.items)
+		}
+	}
+	for _, name := range []string{"two words", "can't", "two --all", "λ server"} {
+		menu := mcpMenu{detail: &mcp.ServerDetails{Server: mcp.Server{Name: name, Source: "project", Status: "waiting_for_approval"}}}
+		for _, entry := range menu.entries() {
+			args, err := commandArgs(entry.description)
+			if err != nil || !slices.Equal(args, []string{"/mcp", entry.verb, name}) {
+				t.Fatalf("%q: %v %v", entry.description, args, err)
+			}
+			c.set(entry.description)
+			c.slash.update(&c)
+			if len(c.slash.items) != 0 || c.slashKey('\r') || string(c.text) != entry.description {
+				t.Fatalf("changed quoted command %q", entry.description)
+			}
+		}
+	}
+}

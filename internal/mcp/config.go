@@ -166,6 +166,9 @@ func boundedName(name string) (string, bool) {
 	return b.String(), false
 }
 
+// CommandName renders the server name as a single command argument.
+func (s *Server) CommandName() string { return commandWord(s.Name) }
+
 // A suggested command must pass the exact configured name as one shell word.
 func commandWord(name string) string {
 	if plainArg.MatchString(name) {

@@ -488,7 +488,7 @@ func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) 
 		}
 		return
 	}
-	verb, target, hasTarget := strings.Cut(query, " ")
+	verb, target, hasTarget := pickerArgument(query)
 	verb = strings.ToLower(verb)
 	if !hasTarget {
 		for _, item := range mcpVerbs {
@@ -498,7 +498,7 @@ func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) 
 		}
 		return
 	}
-	if load == nil || slices.ContainsFunc(strings.Fields(target), func(word string) bool { return strings.HasPrefix(word, "--") }) {
+	if load == nil || strings.ContainsAny(target, `'"\`) || slices.ContainsFunc(strings.Fields(target), func(word string) bool { return strings.HasPrefix(word, "--") }) {
 		return
 	}
 	switch verb {
@@ -518,8 +518,11 @@ func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) 
 		if (verb == "login" || verb == "logout") && server.Transport == "stdio" {
 			continue
 		}
+		if !server.CanComplete() {
+			continue
+		}
 		score := menuMatch(target, 1, server.Name)
-		if strings.HasPrefix(server.Name, "-") || score == 0 {
+		if score == 0 {
 			continue
 		}
 		m.items = append(m.items, slashCommand{name: verb + " " + server.Name, description: server.Description, rank: score})

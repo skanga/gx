@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 
 	"gx/internal/profile"
@@ -83,6 +84,12 @@ func (v *CompletionStatuses) Attention() string {
 type ServerCompletion struct {
 	Name, Source, Description, Mod, Transport string
 	key                                       inventoryKey
+}
+
+// Inline commands insert the name without quoting. Other configured
+// names remain available in the server browser.
+func (row ServerCompletion) CanComplete() bool {
+	return validName.MatchString(row.Name) && !strings.HasPrefix(row.Name, "-")
 }
 
 func (row ServerCompletion) matches(s Server) bool {

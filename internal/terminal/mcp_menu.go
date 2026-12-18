@@ -83,7 +83,7 @@ func (m *mcpMenu) entries() []mcpMenuEntry {
 	d := m.detail
 	var rows []mcpMenuEntry
 	add := func(label, verb string) {
-		rows = append(rows, mcpMenuEntry{label, "/mcp " + verb + " " + d.Name, verb})
+		rows = append(rows, mcpMenuEntry{label, "/mcp " + verb + " " + d.CommandName(), verb})
 	}
 	if d.Status == "needs_login" {
 		add("Log in", "login")

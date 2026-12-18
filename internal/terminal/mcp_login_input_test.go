@@ -29,3 +29,18 @@ func TestLoginInput(t *testing.T) {
 		t.Fatal("reader did not cancel", err)
 	}
 }
+
+func TestLoginCommandTargets(t *testing.T) {
+	p := loginInput{commands: make(chan string, 4), lines: make(chan string, 4)}
+	p.input(inputEvent{submit: true, line: "/mcp logout 'two words'"})
+	p.input(inputEvent{submit: true, line: "/mcp remove two words"})
+	p.input(inputEvent{submit: true, line: "/mcp remove 'unterminated"})
+	p.input(inputEvent{submit: true, pasted: true, line: "/mcp remove 'two words'"})
+	p.input(inputEvent{submit: true, line: "/mcp list --json"})
+	if len(p.commands) != 2 || <-p.commands != "/mcp logout two words" || <-p.commands != "/mcp list --json" {
+		t.Fatal("incorrect command dispatch")
+	}
+	if len(p.lines) != 1 || <-p.lines != "/mcp remove 'two words'" {
+		t.Fatal("pasted input was interpreted as a command")
+	}
+}

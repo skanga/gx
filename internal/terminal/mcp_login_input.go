@@ -41,10 +41,12 @@ func (p *loginInput) input(ev inputEvent) {
 		p.append(ev.line)
 		if !p.tooLong {
 			line := strings.TrimSpace(string(p.draft))
-			if !ev.pasted && !p.pasted && p.commands != nil && (line == "/mcp list" || line == "/mcp list --json" || strings.HasPrefix(line, "/mcp logout ") || strings.HasPrefix(line, "/mcp remove ")) {
-				select {
-				case p.commands <- line:
-				default:
+			if !ev.pasted && !p.pasted && p.commands != nil && strings.HasPrefix(line, "/mcp ") {
+				if command := loginCommand(line); command != "" {
+					select {
+					case p.commands <- command:
+					default:
+					}
 				}
 			} else if line != "" {
 				select {
@@ -67,4 +69,24 @@ func (p *loginInput) input(ev inputEvent) {
 	case ev.key >= 32 && ev.key <= utf8.MaxRune:
 		p.append(string(rune(ev.key)))
 	}
+}
+
+// The login runtime compares a verb and an exact name while waiting for a
+// callback. Decode a quoted target only after excluding pasted input.
+func loginCommand(line string) string {
+	args, err := commandArgs(line)
+	if err != nil || len(args) < 2 || args[0] != "/mcp" {
+		return ""
+	}
+	switch args[1] {
+	case "list":
+		if len(args) == 2 || len(args) == 3 && args[2] == "--json" {
+			return strings.Join(args, " ")
+		}
+	case "logout", "remove":
+		if len(args) == 3 && !strings.HasPrefix(args[2], "-") {
+			return strings.Join(args, " ")
+		}
+	}
+	return ""
 }
