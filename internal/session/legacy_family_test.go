@@ -43,10 +43,8 @@ func TestResumeLegacyFamily(t *testing.T) {
 		return map[string]any{"id": id, "kind": "persistent", "persistent": map[string]string{"agent": name, "instructions": "Inspect changes."}, "phase": "idle", "work_generation": 1, "active": nil, "last_work_id": "saved-work", "last_request_fingerprint": nil, "last_outcome": "completed", "last_failure": nil}
 	}
 	save(filepath.Join(registry, "children.json"), map[string]any{"schema_version": 2, "parent_id": parent, "generation": 2, "children": []any{entry("lost", missing), entry("helper", child)}})
-	d, err := Inspect(root, repo, parent+"/helper", 1)
-	requireOK(t, err)
-	if d.ID != child || len(d.History) != 1 || *d.History[0].Assistant != "review complete" {
-		t.Fatal(d)
+	if _, err := Inspect(root, repo, parent+"/helper", 1); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("unconverted child should be hidden", err)
 	}
 	lock, err := filelock.Try(filepath.Join(base, child, "session.lock"))
 	requireOK(t, err)
@@ -61,6 +59,11 @@ func TestResumeLegacyFamily(t *testing.T) {
 	s, err := OpenStoredID(root, repo, parent)
 	requireOK(t, err)
 	requireOK(t, s.Close())
+	d, err := Inspect(root, repo, parent+"/helper", 1)
+	requireOK(t, err)
+	if d.ID != child || len(d.History) != 1 || *d.History[0].Assistant != "review complete" {
+		t.Fatal(d)
+	}
 	lock, err = filelock.Try(filepath.Join(base, child, "session.lock"))
 	requireOK(t, err)
 	held, err := ConvertLegacySessions(root)

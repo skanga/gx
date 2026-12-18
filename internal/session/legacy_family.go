@@ -266,37 +266,3 @@ func (c legacyChild) setChildWork(state *snapshot) error {
 	state.AgentProfile = &profile.AgentProfile{Name: "main", Model: state.Model.ID, Provider: state.Model.Connection, Effort: state.Effort}
 	return nil
 }
-
-func inspectLegacyAddress(base string, parts []string, tail int) (Detail, error) {
-	id := parts[0]
-	for i, name := range parts[1:] {
-		dir := filepath.Join(base, id)
-		if err := checkLegacyAccess(dir, i > 0); err != nil {
-			return Detail{}, err
-		}
-		meta, err := readLegacyHeader(dir, id)
-		if err != nil {
-			return Detail{}, err
-		}
-		if meta.Child != (i > 0) {
-			return Detail{}, os.ErrNotExist
-		}
-		children, err := readLegacyChildren(filepath.Join(dir, "subagent"), id)
-		if err != nil {
-			return Detail{}, err
-		}
-		var roster fxFamily
-		for j, c := range children {
-			if c.Persistent != nil && (c.Active != nil || c.LastWork != nil) {
-				roster.children = append(roster.children, fxChild{id: c.ID, name: c.Persistent.Agent, seq: uint64(j + 1)})
-			}
-		}
-		id, err = roster.named(strings.Join(parts[:i+1], "/"), name)
-		if err != nil {
-			return Detail{}, err
-		}
-	}
-	d, err := inspectLegacyMember(filepath.Join(base, id), id, tail, true)
-	d.Address = strings.Join(parts, "/")
-	return d, err
-}

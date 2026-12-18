@@ -45,11 +45,11 @@ def inspect(call, targets):
 
 
 def exercise(call, name, ids):
-    before = inspect(call, ids)
-    report = call("sessions", "convert")
     # fx exposes named children only after converting their parent.
     if name == "family":
         ids = [*ids, ids[0] + "/helper", ids[0] + "/second"]
+    before = inspect(call, ids)
+    report = call("sessions", "convert")
     after = inspect(call, ids)
     for key in ids:
         if "/" in key and after[key][0] != 0:

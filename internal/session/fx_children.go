@@ -2,7 +2,6 @@ package session
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -173,11 +172,7 @@ func inspectFXAddress(root string, parts []string, tail int) (Detail, error) {
 	if err := checkStoreDirectory(v2); err != nil {
 		return Detail{}, err
 	}
-	if _, err := os.Lstat(filepath.Join(v2, parts[0])); errors.Is(err, os.ErrNotExist) {
-		return inspectLegacyAddress(base, parts, tail)
-	} else if err != nil {
-		return Detail{}, err
-	}
+	// Named children become visible only after family conversion.
 	base = v2
 	id := parts[0]
 	for i, name := range parts[1:] {

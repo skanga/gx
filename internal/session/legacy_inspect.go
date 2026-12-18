@@ -604,19 +604,15 @@ func inspectLegacy(root, id string, tail int) (Detail, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
-	return inspectLegacyMember(filepath.Join(base, id), id, tail, false)
-}
-
-func inspectLegacyMember(dir, id string, tail int, child bool) (Detail, error) {
-	var result Detail
-	if err := checkLegacyAccess(dir, child); err != nil {
+	dir := filepath.Join(base, id)
+	if err := checkLegacyAccess(dir, false); err != nil {
 		return result, err
 	}
 	meta, err := readLegacyHeader(dir, id)
 	if err != nil {
 		return result, err
 	}
-	if meta.Child != child {
+	if meta.Child {
 		return result, os.ErrNotExist
 	}
 	result = Detail{ID: id, Kind: "session_detail", Created: meta.Created, Updated: meta.Updated, Language: meta.Language, History: []InspectTurn{}}
