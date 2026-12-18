@@ -48,7 +48,10 @@ jobs:
           grep -F '<body data-result="passed">' "$RUNNER_TEMP/browser-models.out"
       - name: Check SDK adapter declarations
         if: runner.os == 'Linux'
-        run: npm exec --yes --package=typescript@5.9.3 -- tsc --noEmit --strict --module nodenext --target es2022 --exactOptionalPropertyTypes --noUncheckedIndexedAccess sdk/adapters.test.mts sdk/browser.d.mts sdk/durable/*.d.mts
+        run: |
+          deps="$RUNNER_TEMP/sdk-types"
+          npm install --prefix "$deps" --no-audit --no-fund --ignore-scripts typescript@5.9.3 @types/node@22
+          "$deps/node_modules/.bin/tsc" --typeRoots "$deps/node_modules/@types" --noEmit --strict --module nodenext --target es2022 --exactOptionalPropertyTypes --noUncheckedIndexedAccess sdk/adapters.test.mts sdk/node.d.mts sdk/browser.d.mts sdk/durable/*.d.mts
       - if: runner.os == 'Linux'
         run: node sdk/adapters.test.mts
       - run: go env GOOS GOARCH

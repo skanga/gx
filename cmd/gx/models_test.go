@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"gx/internal/gateway"
 	"gx/internal/provider"
 )
 
@@ -185,7 +186,7 @@ func TestModelsCLI(t *testing.T) {
 func TestGrokModelsCLI(t *testing.T) {
 	profile := t.TempDir()
 	grant := fmt.Sprintf(`{"version":1,"access_token":"fixture-token","refresh_token":"fixture-refresh","account_id":"account","expires_at_ms":%d}`, time.Now().Add(time.Hour).UnixMilli())
-	if err := os.WriteFile(filepath.Join(profile, "grok-auth.json"), []byte(grant), 0600); err != nil {
+	if err := gateway.WritePrivateFile(filepath.Join(profile, "grok-auth.json"), []byte(grant)); err != nil {
 		t.Fatal(err)
 	}
 	for _, format := range []string{"text", "json"} {
