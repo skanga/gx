@@ -1231,3 +1231,74 @@ test('host tool registration identifies invalid schemas and ignores host flags o
   }});
   await engine.close();
 });
+
+// Port fx/sdk/tests/test-agent-step-limit.mjs through the native host transport.
+test('host fetch streams a turn beyond 64 tool steps', { timeout: 30000 }, async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-host-steps-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const requests = [];
+  const executed = [];
+  const engine = await createGxEngine({
+    workspace, stateDir: join(workspace, 'state'), backend: 'native', nativeAddon: process.env.GX_NATIVE_ADDON,
+    model: 'fixture', apiKey: 'fixture', baseURL: 'https://fixture.invalid/v1',
+    confirm: () => true, readCheckpointImage: () => null,
+    tools: { tick: {
+      description: 'Record a step', inputSchema: { type: 'object', properties: { index: { type: 'integer' } } },
+      execute({ index }) { executed.push(index); return 'step ' + index; },
+    } },
+    fetch(url, init) {
+      if (init.method === 'GET') return Response.json({ data: [{ id: 'fixture' }] });
+      requests.push({url, auth: init.headers.get('authorization'), model: JSON.parse(init.body).model});
+      const index = requests.length;
+      const done = index > 65;
+      const delta = done ? { content: 'finished' } : {
+        tool_calls: [{ index: 0, id: 'step-' + index, type: 'function',
+          function: { name: 'tick', arguments: JSON.stringify({ index }) } }],
+      };
+      const frame = { choices: [{ delta, finish_reason: done ? 'stop' : 'tool_calls' }] };
+      return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+  try {
+    const turn = engine.prompt('Run 65 steps.');
+    const events = [];
+    for await (const event of turn) events.push(event);
+    assert.equal((await turn.result).stopReason, 'end_turn');
+    assert.equal(requests.length, 66);
+    assert.deepEqual(requests[0], {url:'https://fixture.invalid/v1/chat/completions', auth:'Bearer fixture', model:'fixture'});
+    assert.deepEqual(executed, Array.from({length:65}, (_, i) => i + 1));
+    assert.equal(events.filter(e => e.type === 'tool_end').length, 65);
+    assert.equal(events.filter(e => e.type === 'text_delta').map(e => e.delta).join(''), 'finished');
+  } finally { await engine.close(); }
+});
+
+for (const stage of ['headers', 'body']) {
+  test('native fetch aborts while waiting for ' + stage, {timeout: 10000}, async t => {
+    const workspace = await mkdtemp(join(tmpdir(), 'gx-host-abort-'));
+    t.after(() => rm(workspace, { recursive: true, force: true }));
+    let ready, aborted;
+    const started = new Promise(resolve => { ready = resolve; });
+    const stopped = new Promise(resolve => { aborted = resolve; });
+    const engine = await createGxEngine({
+      workspace, stateDir:join(workspace,'state'), model:'fixture', apiKey:'fixture',
+      backend:'native', nativeAddon:process.env.GX_NATIVE_ADDON, baseURL:'https://fixture.invalid/v1',
+      fetch(url, init) {
+        if (init.method === 'GET') return Response.json({data:[{id:'fixture'}]});
+        init.signal.addEventListener('abort', aborted, {once:true});
+        if (stage === 'headers') {
+          ready();
+          return new Promise(() => {});
+        }
+        return new Response(new ReadableStream({pull() { ready(); }}), {headers:{'content-type':'text/event-stream'}});
+      },
+    });
+    try {
+      const turn = engine.prompt('wait');
+      await started;
+      turn.cancel();
+      assert.equal((await turn.result).stopReason, 'cancelled');
+      await stopped;
+    } finally { await engine.close(); }
+  });
+}

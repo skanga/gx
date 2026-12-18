@@ -6,6 +6,7 @@ import { createDurableAgentFactory, checkHandOffBound } from './durable.mjs';
 import { gxHarness } from './gx-harness.mjs';
 import { connectEngine } from './node-engine.mjs';
 import { closeSync } from 'node:fs';
+import { serveFetch } from './node-fetch.mjs';
 import { loadAddon, resolveBackend } from './node-backend.mjs';
 import { Duplex } from 'node:stream';
 import { createInterface } from 'node:readline';
@@ -20,16 +21,17 @@ export { encodeXtermKeyEvent, xtermAdapter } from './xterm.mjs';
 export { listModels } from './models.mjs';
 
 /** Open an in-process, duplex ACP transport. End the stream to release the session. */
-export function openCore({ nativeAddon, workspace, stateDir, readCheckpointImage, ...options }) {
+export function openCore({ nativeAddon, workspace, stateDir, readCheckpointImage, fetch, ...options }) {
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
   const provider = coreProviderOptions(options.provider, options.model, options.sessionId);
   const addon = loadAddon(nativeAddon);
   if (readCheckpointImage !== undefined && typeof readCheckpointImage !== 'function') {
     throw new TypeError('readCheckpointImage must be a function');
   }
+  if (fetch !== undefined && typeof fetch !== 'function') throw new TypeError('fetch must be a function');
   const fds = addon.openCore(JSON.stringify({
     ...options, ...provider, ...modelChoice(options), workspace: resolve(workspace), stateDir: resolve(stateDir),
-    checkpointImageReader: readCheckpointImage !== undefined,
+    checkpointImageReader: readCheckpointImage !== undefined, hostFetch: fetch !== undefined,
   }));
   const sockets = [];
   try {
@@ -46,6 +48,11 @@ export function openCore({ nativeAddon, workspace, stateDir, readCheckpointImage
       writable.once('finish', stopImages);
       imageReplies.on('error', error => stream.destroy(error));
       serveImageReads(imageQueries, imageReplies, readCheckpointImage).catch(error => stream.destroy(error));
+    }
+    if (fetch) {
+      const offset = readCheckpointImage ? 4 : 2;
+      if (sockets.length !== offset + 2) throw new Error('native addon does not support host fetch');
+      serveFetch(sockets[offset], sockets[offset + 1], fetch, stream);
     }
     return stream;
   } catch (error) {

@@ -13,7 +13,7 @@ export interface GxWasmOptions {
   stateDir: string;
   model?: string;
   provider?: import('./engine-types.mjs').GxCoreOptions['provider'];
-  fetch?(url: string, init: RequestInit): Promise<Response>;
+  fetch?(url: string, init: RequestInit): Response | Promise<Response>;
   baseURL?: string;
   apiKey?: string;
   effort?: string;

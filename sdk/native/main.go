@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"unsafe"
 
@@ -29,17 +30,20 @@ func gxStartCore(raw *C.char, descriptors *C.int) C.int {
 		Effort                                                                              string
 		Fast, Ultrafast                                                                     *bool
 		Workspace, StateDir, Provider, Model, BaseURL, APIKey, SystemPrompt, PermissionMode string
-		CheckpointImageReader                                                               bool
+		CheckpointImageReader, HostFetch                                                    bool
 		HostInstructions                                                                    *string
 	}
 	if err := json.Unmarshal([]byte(C.GoString(raw)), &config); err != nil || config.Workspace == "" || config.StateDir == "" {
 		return -1
 	}
 	// Node and Go own opposite ends of each nonblocking channel.
-	// Two additional channels carry checkpoint image queries and replies.
+	// Image reads and host fetch each use a separate request/reply pair.
 	count := 2
 	if config.CheckpointImageReader {
 		count = 4
+	}
+	if config.HostFetch {
+		count += 2
 	}
 	var files []*os.File
 	fds := unsafe.Slice(descriptors, count)
@@ -59,6 +63,9 @@ func gxStartCore(raw *C.char, descriptors *C.int) C.int {
 	opts := sdk.Options{Workspace: config.Workspace, StateDir: config.StateDir, Provider: config.Provider, CustomProvider: config.CustomProvider, Model: config.Model, Effort: config.Effort, Fast: config.Fast, Ultrafast: config.Ultrafast, BaseURL: config.BaseURL, APIKey: config.APIKey, SystemPrompt: config.SystemPrompt, HostInstructions: config.HostInstructions, PermissionMode: config.PermissionMode}
 	if config.CheckpointImageReader {
 		opts.ReadCheckpointImage = func(digest string) ([]byte, error) { return readHostImage(files[2], files[3], digest) }
+	}
+	if config.HostFetch {
+		opts.HTTPClient = &http.Client{Transport: newFetchTransport(files[count-2], files[count-1]), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	go func() {
 		defer func() {

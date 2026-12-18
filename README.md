@@ -370,6 +370,12 @@ stream carrying newline-delimited ACP JSON-RPC. Send `initialize` followed by
 End its writable side and consume output through EOF to finish shutdown.
 The optional `nativeAddon` setting selects an alternate addon path.
 
+Pass a trusted `fetch(url, init)` callback to `openCore`, `createGxEngine` or
+`createGxAgent` to handle provider requests in JavaScript. It receives the
+request headers (including provider credentials), body bytes and abort signal.
+Return a Fetch `Response` or a promise of one. The native addon streams the
+response on demand. Rebuild the addon before using this option.
+
 For a JavaScript conversation, import `createGxEngine` from the same module.
 The engine accepts one prompt at a time. Iterate the turn to consume text,
 reasoning, and tool events, then await its result for the stop reason and token

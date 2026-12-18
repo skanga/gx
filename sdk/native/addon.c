@@ -20,7 +20,7 @@ static napi_value open_core(napi_env env, napi_callback_info info) {
         napi_throw_error(env, NULL, "cannot read gx configuration");
         return NULL;
     }
-    int descriptors[4];
+    int descriptors[6];
     int count = gxStartCore(config, descriptors);
     free(config);
     napi_status status = count < 0 ? napi_generic_failure :
