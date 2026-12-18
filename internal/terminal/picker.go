@@ -92,6 +92,8 @@ func resumeWorkspace(s *session.Summary) string {
 // Keep catalog order. A literal match anywhere in the current scope suppresses
 // word and subsequence matches, even when the latter are more recent.
 func (p *sessionPicker) filterResume(query string) {
+	// fx stores a 256-byte search prefix separately from the editable draft.
+	query = query[:min(len(query), 256)]
 	if strings.Trim(query, " \t\r\n") == "" {
 		p.resumeMatches = p.all
 		p.loadResumePage()

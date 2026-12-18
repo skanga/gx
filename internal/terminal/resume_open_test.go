@@ -116,3 +116,25 @@ func TestResumeDismissedDuringHandoff(t *testing.T) {
 	}
 	reopened.Close()
 }
+
+func TestResumeOpeningKeepsTitleOnNarrowTerminals(t *testing.T) {
+	s := &session.Summary{ID: "one", Workspace: "/work/alpha"}
+	s.Title = "Review changes"
+	p := sessionPicker{label: "Resume", openingID: s.ID, openingLit: true}
+	p.resumeSource.repo = s.Workspace
+	p.replaceResumeRows([]session.Summary{*s})
+	for _, tc := range []struct {
+		width int
+		want  string
+	}{
+		{12, "  Review ch…"},
+		{18, "  Revi… • Opening…"},
+		{28, "  Review changes • Opening…"},
+		{80, "  Review changes    • Opening…"},
+	} {
+		rows := p.resumeMenuRows(tc.width, 2, syntax.Palette{}, time.Now())
+		if len(rows) != 2 || rows[1] != tc.want {
+			t.Errorf("width %d got %q, want %q", tc.width, rows, tc.want)
+		}
+	}
+}

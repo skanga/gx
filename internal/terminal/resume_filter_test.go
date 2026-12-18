@@ -194,3 +194,28 @@ func TestResumeSearchEditsAndRowNavigation(t *testing.T) {
 		t.Fatalf("horizontal cursor motion changed selected session to %d", p.selected)
 	}
 }
+
+func TestResumeSearchLimitsMatchBytesButKeepsDraft(t *testing.T) {
+	p := sessionPicker{label: "Resume"}
+	s := session.Summary{ID: "one"}
+	s.Title = "界"
+	p.replaceResumeRows([]session.Summary{s})
+	query := s.Title + strings.Repeat(" ", 256-len(s.Title)) + "missing"
+	p.input(inputEvent{pasted: true, line: query})
+	check := func() {
+		t.Helper()
+		if len(p.items) != 1 || p.items[0].id != s.ID || string(p.searchEditor().text) != query || p.searchEditor().cursor != len([]rune(query)) {
+			t.Fatalf("matches %d, draft %q, cursor %d", len(p.items), string(p.searchEditor().text), p.searchEditor().cursor)
+		}
+	}
+	check()
+	p.replaceResumeRows([]session.Summary{s})
+	check()
+	p.input(inputEvent{key: '\t'})
+	check()
+	p.input(inputEvent{key: home})
+	p.input(inputEvent{key: 'x'})
+	if len(p.items) != 0 {
+		t.Fatal("edit within search prefix did not filter results")
+	}
+}
