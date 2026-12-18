@@ -52,6 +52,7 @@ func responsesLimitError(protocol, code string) StreamDecodeError {
 
 type callParts struct {
 	previewed, labeled bool
+	provisionalID      string
 	id, name, itemID   string
 	arguments          strings.Builder
 	complete           bool
@@ -68,6 +69,8 @@ type stream struct {
 	preview        model.ToolPreview
 	provisional    model.ProvisionalTool
 	activePreview  *callParts
+	previewIDs     *gatewayCallIDs
+	priorIDs       map[string]bool
 	protocol       string
 	visionCapture  *visionCapture
 	progress       streamProgress
@@ -95,14 +98,18 @@ type stream struct {
 // Only Responses announces tool starts. Chat fragments can provide a
 // display target but cannot establish a call that survived a cutoff.
 func (s *stream) previewCall(c *callParts) {
-	if c.id == "" || c.name == "" || (s.preview == nil || c.previewed) && (s.provisional == nil || c.labeled) {
+	id := c.provisionalID
+	if id == "" {
+		id = c.id
+	}
+	if id == "" || c.name == "" || (s.preview == nil || c.previewed) && (s.provisional == nil || c.labeled) {
 		return
 	}
 	const limit = 16 << 10
 	raw := c.arguments.String()
 	prefix := raw[:min(len(raw), limit)]
 	if s.provisional != nil && !c.labeled {
-		c.labeled = reportProvisional(s.provisional, c.id, c.name, prefix)
+		c.labeled = reportProvisional(s.provisional, id, c.name, prefix)
 	}
 	if s.preview != nil && !c.previewed && prefix != "" && s.preview(c.name, prefix) {
 		c.previewed = true
@@ -204,6 +211,14 @@ func readModelStreamContext(ctx context.Context, body io.Reader, protocol, reque
 		s.preview = model.ToolPreviewFrom(ctx)
 		if responses {
 			s.provisional = model.ProvisionalToolFrom(ctx)
+			if s.preview != nil || s.provisional != nil {
+				// Each start needs its own identity, even if the response ends
+				// before this call can be admitted. Leave the session IDs untouched.
+				s.previewIDs = &gatewayCallIDs{}
+				if prior != nil {
+					s.priorIDs = prior.taken
+				}
+			}
 		}
 		defer s.clearPreview()
 	}
@@ -286,9 +301,16 @@ func (s *stream) result(prior *gatewayCallIDs) (model.Message, error) {
 		if c.name == "" {
 			return model.Message{}, errInvalid
 		}
-		msg.Calls = append(msg.Calls, functionCall(c.id, c.name, c.arguments.String(), 256))
+		call := functionCall(c.id, c.name, c.arguments.String(), 256)
+		call.ProvisionalID = c.provisionalID
+		msg.Calls = append(msg.Calls, call)
 	}
 	assignReplyCallIDs(msg.Calls, prior)
+	for i := range msg.Calls {
+		if msg.Calls[i].ProvisionalID == msg.Calls[i].ID {
+			msg.Calls[i].ProvisionalID = ""
+		}
+	}
 	if msg.OutputCut == nil || msg.OutputCut.Skipped == 0 {
 		var err error
 		msg.Chat, err = s.chatReasoning.replay(msg.Calls)
@@ -336,9 +358,6 @@ func assignReplyCallIDs(calls []model.Call, prior *gatewayCallIDs) {
 			id := "gx_call_" + strconv.Itoa(next)
 			next++
 			if !taken[id] && !reserved[id] {
-				if len(source) <= maxToolIDBytes && strings.TrimSpace(source) != "" {
-					call.ProvisionalID = source
-				}
 				call.ID = id
 				break
 			}
@@ -548,6 +567,13 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 		}
 		if existing && !final {
 			return nil
+		}
+		if !existing && s.previewIDs != nil {
+			if s.previewIDs.taken == nil {
+				s.previewIDs.taken = make(map[string]bool, len(s.priorIDs))
+				maps.Copy(s.previewIDs.taken, s.priorIDs)
+			}
+			c.provisionalID = s.previewIDs.assign(c.id, false)
 		}
 		if item.Arguments == nil {
 			// The snapshot may contain only identity and status.

@@ -221,6 +221,12 @@ func TestEditorRecoveryAttemptsAndCountdown(t *testing.T) {
 	}
 }
 
+func retryResponsesClient(wire string) *provider.Client {
+	return &provider.Client{Protocol: "codex", Model: "fixture", BaseURL: "http://fixture", APIKey: "synthetic", HTTP: &http.Client{Transport: searchGatewayTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(wire))}, nil
+	})}}
+}
+
 func TestReassignedResponsesCallSettlesOriginalStart(t *testing.T) {
 
 	history := []model.Message{
@@ -252,13 +258,14 @@ data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"
 	}{
 		{"recovered", complete, nil, "lost Connection interrupted before lost.txt ran"},
 		{"cutoff", cutoff, model.ErrOutputLimit, "lost Cut off at the output limit before lost.txt ran"},
+		{"duplicate", strings.Replace(cutoff, `"call_id":"lost"`, `"call_id":"one"`, 1), model.ErrOutputLimit, "gx_call_2 Cut off at the output limit before lost.txt ran"},
+		{"missing", strings.Replace(cutoff, `"call_id":"lost",`, "", 1), model.ErrOutputLimit, "gx_call_2 Cut off at the output limit before lost.txt ran"},
+		{"reserved", strings.Replace(cutoff, `"call_id":"lost"`, `"call_id":"gx_call_1"`, 1), model.ErrOutputLimit, "gx_call_2 Cut off at the output limit before lost.txt ran"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, _ := newTestAgent(t, "full-access")
 			wire := start + tc.end
-			client := provider.Client{Protocol: "codex", Model: "fixture", BaseURL: "http://fixture", APIKey: "synthetic", HTTP: &http.Client{Transport: searchGatewayTransport(func(*http.Request) (*http.Response, error) {
-				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(wire))}, nil
-			})}}
+			client := retryResponsesClient(wire)
 			var notices []string
 			a.UnexecutedTool = func(id, name, reason string) { notices = append(notices, id+" "+reason) }
 			msg, err := a.requestWithRetry(context.Background(), false, nil, func(ctx context.Context, _ requestAttempt) (model.Message, error) {
@@ -274,5 +281,30 @@ data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"
 				t.Fatal(notices)
 			}
 		})
+	}
+}
+
+func TestCutoffKeepsUnfinishedReadBeforeAcceptedDuplicate(t *testing.T) {
+	a, _ := newTestAgent(t, "full-access")
+	const wire = `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"dup","name":"read_file","arguments":"{\"path\":\"partial.txt\","}}
+
+data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"dup","name":"read_file","arguments":"{\"path\":\"ready.txt\"}"}}
+
+data: {"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","call_id":"last","name":"read_file","arguments":"{\"path\":\"last.txt\","}}
+
+data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+
+`
+	client := retryResponsesClient(wire)
+	var notices []string
+	a.UnexecutedTool = func(id, name, reason string) { notices = append(notices, reason) }
+	msg, err := a.requestWithRetry(context.Background(), false, nil, func(ctx context.Context, _ requestAttempt) (model.Message, error) {
+		return client.Turn(ctx, []model.Message{{Role: "user", Content: "read files"}}, nil, nil)
+	})
+	if !errors.Is(err, model.ErrOutputLimit) || len(msg.Calls) != 1 || msg.Calls[0].Arguments != `{"path":"ready.txt"}` {
+		t.Fatal(err, msg.Calls)
+	}
+	if !reflect.DeepEqual(notices, []string{"Cut off at the output limit before last.txt ran", "Cut off at the output limit before partial.txt ran"}) {
+		t.Fatal(notices)
 	}
 }

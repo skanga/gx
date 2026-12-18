@@ -394,9 +394,12 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 				return
 			}
 			for _, call := range settled.Calls {
-				delete(pending, call.ID)
+				// Only admitted calls receive session IDs. After a cutoff
+				// that ID can belong to an earlier, skipped stream start.
 				if call.ProvisionalID != "" {
 					delete(pending, call.ProvisionalID)
+				} else {
+					delete(pending, call.ID)
 				}
 			}
 			reason := "Connection interrupted before "
