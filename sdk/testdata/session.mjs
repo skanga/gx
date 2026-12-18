@@ -529,6 +529,10 @@ try {
     const turn = engine.prompt('Reject this tool before it executes.');
     const fenced = error => error.code === 'FX_JOURNAL_APPEND_FAILED' && error.cause instanceof FxFencedError;
     await Promise.all([assert.rejects(turn.result, fenced), assert.rejects(async () => { for await (const _ of turn) {} }, fenced)]);
+    const before = sent.length;
+    const queued = engine.followUp("Do not queue after losing the lease.");
+    await Promise.all([assert.rejects(queued, fenced), assert.rejects(queued.accepted, fenced)]);
+    assert.equal(sent.length, before);
     assert.deepEqual(hostTrace, []);
     assert.equal(approvals, 0);
     await assert.rejects(readFile(join(workspace, 'fenced.txt')), {code:'ENOENT'});

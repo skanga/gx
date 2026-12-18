@@ -496,6 +496,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     started.catch(() => {});
     const entry = { id, resolve, reject, stored: false };
     const accepted = (async () => {
+      if (journalFailure) { journalFailureReported = true; throw journalFailure; }
       if (ended || closing || handedOff) throw new Error('gx engine cannot accept follow-ups');
       const text = steeringText(input);
       following.push(entry);
