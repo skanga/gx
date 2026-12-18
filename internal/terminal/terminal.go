@@ -1715,7 +1715,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 			var args []string
 			args, err = commandArgs(line)
 			if err == nil {
-				err = t.Agent.MCP.Command(context.Background(), t.Agent.Profile, cwd, args[1:], &output, &output)
+				err = t.Agent.MCP.ShellCommand(context.Background(), t.Agent.Profile, cwd, args[1:], &output, &output)
 			}
 		}
 		if err != nil {
@@ -3140,6 +3140,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	httpChanged := make(chan struct{}, 1)
 	var authMenu *mcpMenu
 	startMCPCommand := func(args []string, selected *mcp.ServerCompletion) {
+		if selected == nil && mcp.WantsHelp(args) {
+			var out strings.Builder
+			if err := t.Agent.MCP.ShellCommand(turns, t.Agent.Profile, "", args, &out, &out); err != nil {
+				fmt.Fprintln(&out, err)
+			}
+			t.print(out.String())
+			t.draw(prefix, &input)
+			return
+		}
 		ctx, stop := context.WithCancel(turns)
 		cancel = stop
 		done = make(chan error, 1)
@@ -3165,7 +3174,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if selected != nil {
 					err = t.Agent.MCP.MenuAuth(ctx, t.Agent.Profile, cwd, *selected, args[0], output)
 				} else {
-					err = t.Agent.MCP.Command(ctx, t.Agent.Profile, cwd, args, output, output)
+					err = t.Agent.MCP.ShellCommand(ctx, t.Agent.Profile, cwd, args, output, output)
 					if err == nil && args[0] == "add" && t.raw && ctx.Err() == nil {
 						t.Agent.MCP.StartConfigured(turns, t.Agent.Profile, cwd, httpChanged)
 					}
@@ -6916,17 +6925,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				go func(result chan error, line string) { result <- t.runMods(ctx, line) }(done, line)
 				continue
 			}
-			if len(fields) >= 2 && fields[0] == "/mcp" && fields[1] == "add" {
+			if len(fields) >= 2 && fields[0] == "/mcp" && (fields[1] == "add" || fields[1] == "show" || fields[1] == "login" || fields[1] == "logout") {
 				args, err := commandArgs(line)
 				if err != nil {
 					t.print(err.Error() + "\n")
+					t.draw(prefix, &input)
 				} else {
 					startMCPCommand(args[1:], nil)
 				}
-				continue
-			}
-			if len(fields) >= 2 && fields[0] == "/mcp" && (fields[1] == "show" || fields[1] == "logout" || fields[1] == "login") {
-				startMCPCommand(fields[1:], nil)
 				continue
 			}
 			if len(fields) >= 2 && fields[0] == "/permissions" && (strings.EqualFold(fields[1], "remember") || strings.EqualFold(fields[1], "revoke")) {

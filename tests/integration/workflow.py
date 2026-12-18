@@ -17230,6 +17230,25 @@ os.write(t.fd, b"\x1b")
 t.expect(b"gx> ")
 t.close()
 assert not marker.exists()
+# Interactive MCP arguments use shell quoting and reserve JSON for the CLI.
+t = Terminal()
+try:
+    for line, expected in [
+        (b"/mcp list --json", b"/mcp list: unknown flag --json"),
+        (b"/mcp show fixture --json", b"/mcp show: unknown flag --json"),
+        (b"/mcp show 'absent server'", b"No MCP server named absent server. /mcp list shows them."),
+        (b"/mcp show 'unfinished", b"unterminated"),
+        (b"/mcp call list fixture", b"/mcp call runs only in a command"),
+        (b"/mcp list -h", b"usage: /mcp list"),
+        (b"/mcp login -h", b"usage: /mcp login [--no-browser] NAME"),
+    ]:
+        t.send(line)
+        before = t.expect(expected)
+        assert b"Callback URL" not in before
+        t.expect(b"gx> ")
+finally:
+    t.close(terminate=True)
+# End interactive MCP arguments
 # Server-name completion reads inventory and respects project scope.
 t = Terminal()
 os.write(t.fd, b"/mcp approve ")

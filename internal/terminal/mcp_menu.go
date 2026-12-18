@@ -205,7 +205,7 @@ func (m *mcpMenu) enter(t *Terminal, ctx context.Context, load func() []mcp.Serv
 	cwd, err := os.Getwd()
 	var output strings.Builder
 	if err == nil {
-		err = t.Agent.MCP.Command(ctx, t.Agent.Profile, cwd, args, &output, &output)
+		err = t.Agent.MCP.ShellCommand(ctx, t.Agent.Profile, cwd, args, &output, &output)
 	}
 	if err != nil {
 		m.notice = err.Error()

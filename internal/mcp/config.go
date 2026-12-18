@@ -565,12 +565,12 @@ func modInventory(storage string, mods []profile.PinnedMod, seen map[string]bool
 	return servers, notes
 }
 
-func List(out io.Writer, servers []Server, asJSON bool) error {
+func writeList(out io.Writer, servers []Server, asJSON bool, prog string) error {
 	if asJSON {
 		return json.NewEncoder(out).Encode(map[string]any{"servers": servers})
 	}
 	if len(servers) == 0 {
-		_, err := fmt.Fprintln(out, "No MCP servers configured. Add one with: gx mcp add NAME URL")
+		_, err := fmt.Fprintln(out, "No MCP servers configured. Add one with: "+prog+" add NAME URL")
 		return err
 	}
 	w := tabwriter.NewWriter(out, 0, 1, 2, ' ', 0)
@@ -612,21 +612,66 @@ func Command(ctx context.Context, storage, cwd string, args []string, out, notes
 var errAgentApproval = errors.New("approve needs a person, so it does not run inside gx's own agent.")
 
 func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []string, out, notesOut io.Writer) error {
-	if len(args) > 0 && (args[0] == "add" || args[0] == "remove") {
-		options := args[1:]
-		if end := slices.Index(options, "--"); end >= 0 {
-			options = options[:end]
-		}
-		if slices.Contains(options, "--help") || slices.Contains(options, "-h") {
-			usage := addUsage
-			if args[0] == "remove" {
-				usage = removeUsage
+	return r.command(ctx, storage, cwd, args, out, notesOut, false)
+}
+
+// ShellCommand handles the interactive /mcp surface. JSON output and the
+// command bridge are only available to the standalone executable.
+func (r *Runtime) ShellCommand(ctx context.Context, storage, cwd string, args []string, out, notesOut io.Writer) error {
+	return r.command(ctx, storage, cwd, args, out, notesOut, true)
+}
+
+// WantsHelp stops at the stdio command boundary so a server's own help
+// flag is passed through. Help does not start a login or refresh servers.
+func WantsHelp(args []string) bool {
+	options := args
+	if end := slices.Index(options, "--"); end >= 0 {
+		options = options[:end]
+	}
+	return len(args) == 0 || args[0] == "help" || slices.Contains(options, "--help") || slices.Contains(options, "-h")
+}
+
+func (r *Runtime) command(ctx context.Context, storage, cwd string, args []string, out, notesOut io.Writer, shell bool) error {
+	prog := "gx mcp"
+	if shell {
+		prog = "/mcp"
+	}
+	if WantsHelp(args) {
+		usage := Usage
+		if len(args) > 0 {
+			switch args[0] {
+			case "add":
+				usage = "usage: " + addUsage
+			case "remove":
+				usage = "usage: " + removeUsage
+			case "login":
+				usage = LoginUsage
+			case "logout", "reject":
+				usage = "usage: gx mcp " + args[0] + " NAME"
+			case "approve":
+				usage = "usage: gx mcp approve NAME | --all"
+			case "list":
+				usage = "usage: gx mcp list [--json]"
+			case "show":
+				usage = "usage: gx mcp show NAME [--json]"
+			case "call":
+				usage = "usage: gx mcp call TOOL [JSON | -] | list SERVER | search QUERY... | help TOOL"
 			}
-			_, err := fmt.Fprintln(out, usage)
-			return err
 		}
+		if shell {
+			usage = strings.ReplaceAll(usage, "gx mcp", prog)
+			usage = strings.ReplaceAll(usage, " [--json]", "")
+		}
+		_, err := fmt.Fprintln(out, usage)
+		return err
+	}
+	if args[0] == "add" || args[0] == "remove" {
 		edit, err := parseEdit(args[0], args[1:])
 		if err != nil {
+			var usage UsageError
+			if shell && errors.As(err, &usage) && strings.HasPrefix(usage.Message, "gx mcp ") {
+				return UsageError{prog + strings.TrimPrefix(usage.Message, "gx mcp")}
+			}
 			return err
 		}
 		err = editConfig(ctx, storage, cwd, args[0], edit, out)
@@ -645,42 +690,21 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 		r.refreshAfterEdit(ctx, storage, cwd, notesOut)
 		return nil
 	}
-	options := args
-	if end := slices.Index(options, "--"); end >= 0 {
-		options = options[:end]
-	}
-	if len(args) == 0 || args[0] == "help" || slices.Contains(options, "--help") || slices.Contains(options, "-h") {
-		usage := Usage
-		if len(args) > 0 {
-			switch args[0] {
-			case "login":
-				usage = LoginUsage
-			case "logout":
-				usage = "usage: gx mcp logout NAME"
-			case "list":
-				usage = "usage: gx mcp list [--json]"
-			case "show":
-				usage = "usage: gx mcp show NAME [--json]"
-			}
-		}
-		_, err := fmt.Fprintln(out, usage)
-		return err
-	}
 	browser := true
 	var showName string
 	op := args[0]
 	args = args[1:]
 	switch op {
 	case "auth":
-		return UsageError{"gx mcp auth is now gx mcp login NAME."}
+		return UsageError{prog + " auth is now " + prog + " login NAME."}
 	case "trust":
-		return UsageError{"gx mcp trust is now gx mcp approve NAME and gx mcp reject NAME."}
+		return UsageError{prog + " trust is now " + prog + " approve NAME and " + prog + " reject NAME."}
 	case "path":
-		return UsageError{"gx mcp path is gone: gx mcp list shows each server's file."}
+		return UsageError{prog + " path is gone: " + prog + " list shows each server's file."}
 	case "reload":
-		return UsageError{"gx mcp reload is gone: gx loads MCP config changes at your next prompt or /mcp command."}
+		return UsageError{prog + " reload is gone: gx loads MCP config changes at your next prompt or /mcp command."}
 	case "resource", "prompt":
-		return UsageError{"gx mcp " + op + " is gone: gx doesn't support MCP resources and prompts yet."}
+		return UsageError{prog + " " + op + " is gone: gx doesn't support MCP resources and prompts yet."}
 	case "list", "show", "login", "logout", "approve", "reject":
 		var names []string
 		all := false
@@ -688,36 +712,36 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 			arg, _, attached := splitOption(raw)
 			switch {
 			case raw == "--":
-				return UsageError{"gx mcp " + op + " takes no command after --."}
+				return UsageError{prog + " " + op + " takes no command after --."}
 			case arg == "--no-browser" && op == "login":
 				browser = false
 			case arg == "--all" && op == "approve":
 				all = true
-			case arg == "--json" && (op == "list" || op == "show"):
+			case !shell && arg == "--json" && (op == "list" || op == "show"):
 			case raw == "--connect" && op == "list":
-				return UsageError{"gx mcp list --connect is now gx mcp show NAME."}
+				return UsageError{prog + " list --connect is now " + prog + " show NAME."}
 			case raw != "-" && strings.HasPrefix(raw, "-"):
-				return UsageError{"gx mcp " + op + ": unknown flag " + safeText(arg)}
+				return UsageError{prog + " " + op + ": unknown flag " + safeText(arg)}
 			default:
 				names = append(names, raw)
 				continue
 			}
 			if attached {
-				return UsageError{"gx mcp " + op + ": " + arg + " doesn't take a value"}
+				return UsageError{prog + " " + op + ": " + arg + " doesn't take a value"}
 			}
 		}
 		switch {
 		case op == "list":
 			if len(names) > 0 {
-				return UsageError{"gx mcp list takes no server name."}
+				return UsageError{prog + " list takes no server name."}
 			}
 		case all:
 			if len(names) > 0 {
-				return UsageError{"gx mcp approve takes a NAME or --all, not both."}
+				return UsageError{prog + " approve takes a NAME or --all, not both."}
 			}
 			showName = "--all"
 		case len(names) != 1:
-			return UsageError{"gx mcp " + op + " needs one server NAME."}
+			return UsageError{prog + " " + op + " needs one server NAME."}
 		default:
 			showName = names[0]
 		}
@@ -725,6 +749,12 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 			return errAgentApproval
 		}
 	default:
+		if shell {
+			if op == "call" {
+				return UsageError{"/mcp call runs only in a command that gx's shell tool runs: gx mcp call TOOL [JSON]."}
+			}
+			return UsageError{"'" + safeText(op) + "' isn't a /mcp command."}
+		}
 		return UsageError{Usage}
 	}
 	notes, err := r.Refresh(ctx, storage, cwd)
@@ -759,7 +789,7 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 				}
 			}
 		}
-		return List(out, display, slices.Contains(args, "--json"))
+		return writeList(out, display, slices.Contains(args, "--json"), prog)
 	}
 	if op == "show" || op == "logout" || op == "login" {
 		for _, server := range servers {
@@ -775,7 +805,7 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 				return r.show(ctx, server, out, slices.Contains(args, "--json"))
 			}
 		}
-		return fmt.Errorf("No MCP server named %s. gx mcp list shows them.", safeText(showName))
+		return fmt.Errorf("No MCP server named %s. %s list shows them.", safeText(showName), prog)
 	}
 	var names, lines []string
 	for _, s := range servers {
