@@ -11,8 +11,9 @@ import (
 // Only the catalog watcher touches the reader until the dispatch loop resumes.
 // Peeking leaves cancellations and unrelated frames in their original order.
 type catalogInput struct {
-	reader *bufio.Reader
-	file   *os.File
+	reader  *bufio.Reader
+	file    *os.File
+	request packet
 }
 
 func cancelsCatalog(line []byte, request packet) bool {
@@ -20,14 +21,31 @@ func cancelsCatalog(line []byte, request packet) bool {
 		return false
 	}
 	p, issue := parsePacket(line)
-	if issue != nil || p.ID != nil || p.Method != "$/cancel_request" {
+	if issue != nil || p.ID != nil {
 		return false
 	}
 	var fields map[string]json.RawMessage
-	return json.Unmarshal(p.Params, &fields) == nil && sameRequestID(request.ID, fields["requestId"])
+	if json.Unmarshal(p.Params, &fields) != nil {
+		return false
+	}
+	switch p.Method {
+	case "$/cancel_request":
+		return sameRequestID(request.ID, fields["requestId"])
+	case "session/cancel":
+		if request.Method != "session/load" && request.Method != "session/resume" {
+			return false
+		}
+		var opened map[string]json.RawMessage
+		if json.Unmarshal(request.Params, &opened) != nil {
+			return false
+		}
+		named := fields["sessionId"]
+		return len(named) > 0 && named[0] == '"' && sameRequestID(opened["sessionId"], named)
+	}
+	return false
 }
 
-func (in *catalogInput) watch(ctx context.Context, request packet, load func(context.Context)) bool {
+func (in *catalogInput) watch(ctx context.Context, load func(context.Context)) bool {
 	if in == nil || in.file == nil {
 		load(ctx)
 		return false
@@ -43,7 +61,7 @@ func (in *catalogInput) watch(ctx context.Context, request packet, load func(con
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		if in.cancelled(request, wake) {
+		if in.cancelled(in.request, wake) {
 			cancel()
 		}
 	}()

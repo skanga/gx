@@ -18,20 +18,36 @@ import (
 	"gx/internal/provider"
 )
 
-func (s *server) refreshCatalog(ctx context.Context, v *active, client *provider.Client) {
+// A cancelled first lookup stops session creation. Later refreshes are
+// optional, so callers can still return the existing options and retry later.
+func (s *server) refreshCatalog(ctx context.Context, v *active, client *provider.Client) bool {
 	if v.a.EditorChildrenWorking() {
 		s.trace.Line("acp", "event=model_catalog_refresh_skipped session=%s reason=subagents_working", v.a.Session.ID())
-		return
+		return false
 	}
-	if time.Since(v.catalogChecked) >= time.Minute {
-		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
-		rows, err := client.Models(bounded)
-		cancel()
-		if err == nil {
-			v.catalog = rows
+	if time.Since(v.catalogChecked) < time.Minute {
+		return false
+	}
+	var rows []provider.CatalogModel
+	var err error
+	load := func(wait context.Context) {
+		bounded, cancel := context.WithTimeout(wait, 2*time.Second)
+		defer cancel()
+		rows, err = client.Models(bounded)
+	}
+	if s.input != nil && !s.embeddedClient && client.Connection == nil && client.Protocol != "chat" {
+		if s.input.watch(ctx, load) {
+			s.trace.Line("acp", "event=model_catalog_refresh_cancelled session=%s", v.a.Session.ID())
+			return true
 		}
-		v.catalogChecked = time.Now()
+	} else {
+		load(ctx)
 	}
+	if err == nil {
+		v.catalog = rows
+	}
+	v.catalogChecked = time.Now()
+	return false
 }
 
 func (s *server) configOptions(ctx context.Context, v *active) (object, []object) {

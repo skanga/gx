@@ -249,7 +249,9 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 			continue
 		}
 		p.images = images
+		s.input.request = p
 		result, issue := s.dispatch(ctx, p)
+		s.input.request = packet{}
 		if p.ID == nil || result == nil && issue == nil {
 			continue
 		}
@@ -754,7 +756,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			v = &active{a: run}
 			if client, ok := run.Provider.(*provider.Client); ok && p.Method == "session/new" && !s.embeddedClient && s.opts.NewProvider != nil && client.Connection == nil && client.Protocol != "chat" {
 				s.stopPrompt(new(agent.SessionSwitch))
-				if s.input.watch(ctx, p, func(wait context.Context) { s.refreshCatalog(wait, v, client) }) {
+				if s.refreshCatalog(ctx, v, client) {
 					run.Session.Close()
 					return nil, &rpcError{-32800, "Request cancelled"}
 				}

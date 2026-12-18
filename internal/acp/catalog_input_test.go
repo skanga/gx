@@ -51,7 +51,8 @@ func TestCatalogInputWatch(t *testing.T) {
 				}
 				written <- err
 			}()
-			interrupted := input.watch(ctx, packet{ID: json.RawMessage("7"), Method: "session/new"}, func(wait context.Context) {
+			input.request = packet{ID: json.RawMessage("7"), Method: "session/new"}
+			interrupted := input.watch(ctx, func(wait context.Context) {
 				if tc.interrupt {
 					<-wait.Done()
 					return
@@ -154,5 +155,85 @@ func TestCancelNewSessionDuringCatalogRequest(t *testing.T) {
 	writer.Close()
 	if err := <-ended; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCatalogCancelTarget(t *testing.T) {
+	for _, method := range []string{"session/new", "session/load", "session/resume", "session/set_config_option"} {
+		request := packet{Method: method, ID: json.RawMessage(`"seven"`), Params: json.RawMessage(`{"sessionId":"s-1"}`)}
+		opens := method == "session/load" || method == "session/resume"
+		for _, tc := range []struct {
+			line string
+			want bool
+		}{
+			{`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s-1"}}`, opens},
+			{`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s-2"}}`, false},
+			{`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":1}}`, false},
+			{`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s-1"},"id":9}`, false},
+			{`{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":"seven"}}`, true},
+			{`{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":"seven"},"result":1}`, false},
+		} {
+			if got := cancelsCatalog([]byte(tc.line), request); got != tc.want {
+				t.Errorf("%s %s cancelled=%v", method, tc.line, got)
+			}
+		}
+	}
+	for _, levels := range []int{255, 256} {
+		line := `{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":7,"padding":` + strings.Repeat("[", levels) + strings.Repeat("]", levels) + `}}`
+		if got := cancelsCatalog([]byte(line), packet{ID: json.RawMessage("7")}); got != (levels == 255) {
+			t.Errorf("depth %d cancelled=%v", levels+1, got)
+		}
+	}
+}
+
+func TestCancelledRefreshKeepsOptionsAndRetries(t *testing.T) {
+	for _, method := range []string{"session/load", "session/resume", "session/set_config_option"} {
+		t.Run(method, func(t *testing.T) {
+			saved, err := session.Open(t.TempDir(), t.TempDir(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer saved.Close()
+			in, out, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			defer out.Close()
+			request := packet{ID: json.RawMessage("8"), Method: method, Params: json.RawMessage(`{"sessionId":"saved"}`)}
+			input := &catalogInput{file: in, reader: bufio.NewReader(in), request: request}
+			calls := 0
+			client := &provider.Client{Protocol: "codex", Model: "old", APIKey: "fixture", HTTP: &http.Client{Transport: compactTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					msg := object{"jsonrpc": "2.0", "method": "session/cancel", "params": object{"sessionId": "saved"}}
+					if method == "session/set_config_option" {
+						msg["method"] = "$/cancel_request"
+						msg["params"] = object{"requestId": 8}
+					}
+					if err := json.NewEncoder(out).Encode(msg); err != nil {
+						return nil, err
+					}
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				rows := `{"models":[{"slug":"gpt-5.6-luna","supported_in_api":true,"visibility":"list"}]}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(rows))}, nil
+			})}}
+			s := server{input: input, opts: Options{NewProvider: func(string) *provider.Client { return client }}}
+			v := &active{a: &agent.Agent{Provider: client, Session: saved}, catalog: []provider.CatalogModel{{ID: "old"}}}
+			_, options := s.configOptions(context.Background(), v)
+			if calls != 1 || !v.catalogChecked.IsZero() || len(v.catalog) != 1 || v.catalog[0].ID != "old" || options[1]["currentValue"] != "old" {
+				t.Fatalf("cancelled refresh changed options: %+v, calls %d", options, calls)
+			}
+			if _, _, err := readFrame(input.reader); err != nil {
+				t.Fatal(err)
+			}
+			input.request = packet{ID: json.RawMessage("9"), Method: "session/set_config_option"}
+			s.configOptions(context.Background(), v)
+			if calls != 2 || len(v.catalog) != 1 || v.catalog[0].ID != "gpt-5.6-luna" || v.catalogChecked.IsZero() {
+				t.Fatalf("retry: %+v, calls %d", v.catalog, calls)
+			}
+		})
 	}
 }
