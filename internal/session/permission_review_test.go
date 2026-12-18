@@ -102,3 +102,26 @@ func TestLegacyReviewFeedbackSurvivesCheckpoint(t *testing.T) {
 	requireOK(t, restored.RestoreEngineCheckpoint(checkpoint))
 	check(restored)
 }
+
+func TestDirectChildReviewUsesOnlyCurrentHumanTurn(t *testing.T) {
+	s := newSession(t, t.TempDir(), t.TempDir())
+	for _, m := range []model.Message{
+		{Role: "user", Content: "earlier", ChildWorkID: "one"},
+		{Role: "user", Content: "delegation", ParentAuthored: true, ChildWorkID: "two"},
+		{Role: "user", Content: "current", ChildWorkID: "three"},
+		{Role: "assistant", Content: "checking"},
+	} {
+		requireOK(t, s.Append(m))
+	}
+	ctx := context.Background()
+	if got := s.DirectChildReviewHistory(ctx).Requests; len(got) != 1 || got[0] != "current" {
+		t.Fatalf("direct review requests: %q", got)
+	}
+	if got := s.RootReviewHistory(ctx).Requests; len(got) != 0 {
+		t.Fatalf("child requests entered root history: %q", got)
+	}
+	requireOK(t, s.Append(model.Message{Role: "user", ChildMail: true, Content: "report"}))
+	if got := s.DirectChildReviewHistory(ctx).Requests; len(got) != 0 {
+		t.Fatalf("report inherited prior request: %q", got)
+	}
+}

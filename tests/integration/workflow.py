@@ -1602,7 +1602,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             if not held.is_set():
                 held.set()
                 release.wait(15)
-                if prompt not in ("Ask while I view the reviewer.", "Wait while I use the second instance."):
+                if prompt not in ("HANDOFF_PARENT_TASK", "Ask while I view the reviewer.", "Wait while I use the second instance."):
                     self.close_connection = True
                     return
         if self.path == "/v1/responses":
@@ -1668,7 +1668,17 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     measured = 4200
                 elif len(requests) == 1 and prompt == "Read both files in this turn.":
                     measured = 4000
-            body = stream(protocol, len(requests) - 1, answer, prompt_tokens=measured)
+            index = len(requests) - 1
+            # The parent and child can share a fixture connection. Choose
+            # handoff replies by conversation, independent of arrival order.
+            if "HANDOFF_PARENT_TASK" in suspended_requests:
+                if prompt == "HANDOFF_PARENT_TASK":
+                    index = 2
+                elif "HANDOFF_USER_REQUEST" in str(request["messages"]):
+                    index = 4 if request["messages"][-1]["role"] == "tool" else 3
+                elif index:
+                    index = 1
+            body = stream(protocol, index, answer, prompt_tokens=measured)
         elif "Summarize the work in the following archived conversation" in json.dumps(request):
             summary_requests.append(request)
             answer = summary_replies.pop(0) if summary_replies else "Read large.txt and verified its contents."
@@ -5835,6 +5845,69 @@ for quit_from_child in (False, True):
     assert "gx quit before it finished." in detail["output"]
     t.close()
     assert len(requests) == 1
+steps = []
+requests.clear()
+
+# A skill picked during delegated work starts a separate user turn.
+handoff_home = tmp / "skill-handoff"
+handoff_skill = handoff_home / "skills" / "handoff-check"
+handoff_skill.mkdir(parents=True)
+(handoff_skill / "SKILL.md").write_text("---\nname: handoff-check\ndescription: Child handoff fixture\n---\nHANDOFF_SKILL_BODY\n")
+prompt = "HANDOFF_PARENT_TASK"
+held, release = threading.Event(), threading.Event()
+suspended_requests[prompt] = held, release
+steps = [("subagent", {"request": {"action": "message", "agent": "helper", "message": prompt, "report": "never"}}),
+         "HANDOFF_MAIN_DONE", "HANDOFF_PARENT_DONE", ("shell", {"command": "sh -c 'echo HANDOFF_PROBE'"}), "HANDOFF_USER_DONE"]
+t = Terminal(extra_env=dict(env, GX_HOME=str(handoff_home)), second_http=True)
+try:
+    t.send(b"HANDOFF_MAIN_REQUEST delegate the check.")
+    t.wait_for(held.is_set, "child received delegated work")
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    os.write(t.fd, b"$handoff-che")
+    t.expect(b"handoff-check")
+    t.expect(b"enter use")
+    os.write(t.fd, b"\r")
+    t.expect(b"> handoff-check ")
+    t.send(b"HANDOFF_USER_REQUEST run the probe")
+    t.expect(b"Sent to helper")
+    release.set()
+    t.expect(b"HANDOFF_USER_DONE")
+    body = next(json.dumps(r["messages"]) for r in requests if "HANDOFF_USER_REQUEST" in str(r["messages"]))
+    assert "HANDOFF_SKILL_BODY" in body and "HANDOFF_PARENT_DONE" in body, body[-900:]
+    review = next(json.dumps(r) for r in reviews if "HANDOFF_PROBE" in json.dumps(r))
+    assert "HANDOFF_USER_REQUEST" in review and "HANDOFF_PARENT_TASK" not in review and "HANDOFF_MAIN_REQUEST" not in review, review[-900:]
+finally:
+    release.set()
+    del suspended_requests[prompt]
+    t.close(terminate=True)
+requests.clear()
+steps = []
+
+# A direct turn on an idle child reports its author under every_turn.
+steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Initial review.", "report": "every_turn"}})]
+t = Terminal(extra_env=dict(env, GX_HOME=str(handoff_home / "direct")))
+t.send(b"Delegate a review.")
+t.expect(b"Session continued.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 2")
+os.write(t.fd, b"\x1b[B\r")
+t.expect(b"Ctrl+X agents")
+requests.clear()
+steps = ["Direct review finished.", "Main received the review."]
+t.send(b"Check my follow-up.")
+t.expect(b"Direct review finished.")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 2")
+os.write(t.fd, b"main\r")
+t.expect(b"Main received the review.")
+report = json.loads(requests[1]["messages"][-1]["content"].splitlines()[1])
+assert report["started_by"] == "user" and report["output"] == "Direct review finished.", report
+t.close()
 steps = []
 requests.clear()
 

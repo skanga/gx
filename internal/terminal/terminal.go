@@ -4818,6 +4818,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pager.render(t, 0)
 					continue
 				}
+				if !list.browsing && list.index(list.selected) > 0 {
+					draft := list.draft()
+					draft.loadSkills = t.Agent.Workspace.SkillCatalog
+					if !ev.pasted && draft.inlineKey(ev.pickerKey()) {
+						pager.render(t, 0)
+						continue
+					}
+				}
 				if (t.settingCheck.report != nil || modelCommandChild != nil && t.settingCheck.childReply != nil) && !list.browsing && !ev.pasted && (ev.key == 27 || ev.key == 3) {
 					if ev.key == 3 || time.Now().Before(list.interruptDeadline) {
 						list.interruptDeadline = time.Time{}
@@ -4983,7 +4991,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: toolApprovalMenu(p), text: "Request from " + row.Name + "\n" + p.Text, status: permissionStatus(p), response: make(chan string, 1)})
 						}
 						if done != nil {
-							if err := t.Agent.SubmitChildPrompt(turnCtx, row, prompt, confirm); err != nil {
+							if err := t.Agent.SubmitChildPrompt(turnCtx, row, prompt, confirm, list.draft().skillSpans(prompt)...); err != nil {
 								list.notice = clean(err.Error())
 							} else {
 								rememberInput(list.draft(), prompt)
@@ -4992,6 +5000,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							pager.render(t, 0)
 							continue
 						}
+						spans := list.draft().skillSpans(prompt)
 						rememberInput(list.draft(), prompt)
 						ctx := startTurnContext()
 						done = make(chan error, 1)
@@ -5008,7 +5017,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							pagerTick = pagerTimer.C
 						}
 						go func(result chan error) {
-							result <- t.Agent.RunInteractiveChild(ctx, ctx, row, prompt, confirm, func(err error) { completion <- err })
+							result <- t.Agent.RunInteractiveChild(ctx, ctx, row, prompt, confirm, func(err error) { completion <- err }, spans...)
 						}(done)
 					}
 					pager.render(t, 0)

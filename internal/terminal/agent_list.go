@@ -314,7 +314,11 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 	case !ev.pasted && ev.key == 16:
 		return "/model", true
 	case ev.pasted:
+		start, end := c.selectedRange()
 		c.insertPaste(ev.line, false)
+		if c.loadSkills != nil {
+			c.pastedSkills(start, end)
+		}
 	case ev.key == insertNewline:
 		c.edit(10)
 	case ev.key == '\r':
@@ -334,6 +338,9 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 		return "", false
 	default:
 		c.edit(ev.key)
+	}
+	if !ev.pasted && c.loadSkills != nil {
+		c.updateInline()
 	}
 	l.notice = ""
 	return "", true
@@ -520,6 +527,9 @@ func (l *agentList) footer(height, width int, note agent.ActivityNote, working b
 			hint = "esc again to interrupt"
 		}
 		lines := []string{hint}
+		if menu := draft.inline.rows(width-1, min(8, max(0, height-6)), syntax.Palette{}); len(menu) > 0 {
+			lines = append(menu, "↑↓ navigate · enter use · esc close")
+		}
 		if wait := subagentWaitLabel(note, agentSwitchKey(draft, false)); wait != "" {
 			lines = append([]string{wait}, lines...)
 		}

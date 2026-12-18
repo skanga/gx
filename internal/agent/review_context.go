@@ -179,7 +179,12 @@ func (a *Agent) reviewHistory(ctx context.Context, packet *reviewPacket, pending
 		wirePacket.Request = ""
 		packet.Request = ""
 		if subagent || packet.Shell != nil || packet.Receiver != nil || packet.Schema != "" {
-			h := a.rootAgent().Session.RootReviewHistory(ctx)
+			var h session.ReviewHistory
+			if a.parentAgent != nil && a.userStartedChildTurn {
+				h = a.Session.DirectChildReviewHistory(ctx)
+			} else {
+				h = a.rootAgent().Session.RootReviewHistory(ctx)
+			}
 			if root := rootReviewContext(h); root != "" {
 				view = "contextual"
 				packet.Request = root

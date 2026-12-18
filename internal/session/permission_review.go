@@ -104,7 +104,17 @@ type ReviewHistory struct {
 }
 
 // A checkpoint's summary belongs to the model and cannot supply user intent.
-func (s *Session) RootReviewHistory(ctx context.Context) (h ReviewHistory) {
+func (s *Session) RootReviewHistory(ctx context.Context) ReviewHistory {
+	return s.reviewHistory(ctx, false)
+}
+
+// DirectChildReviewHistory uses only the current human request on this
+// child's screen. A later message from another agent ends that authority.
+func (s *Session) DirectChildReviewHistory(ctx context.Context) ReviewHistory {
+	return s.reviewHistory(ctx, true)
+}
+
+func (s *Session) reviewHistory(ctx context.Context, directChild bool) (h ReviewHistory) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cut := 0
@@ -148,7 +158,10 @@ func (s *Session) RootReviewHistory(ctx context.Context) (h ReviewHistory) {
 				h.CurrentFeedback = append(h.CurrentFeedback, m.Content)
 			}
 		}
-		if i >= cut && m.IsHumanPrompt() && m.ChildWorkID == "" && m.Content != "" {
+		if directChild && m.Role == "user" {
+			h.Requests = nil
+		}
+		if i >= cut && m.IsHumanPrompt() && (directChild || m.ChildWorkID == "") && m.Content != "" {
 			h.Requests = append(h.Requests, m.Content)
 		}
 	}

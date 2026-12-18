@@ -164,8 +164,9 @@ func (s *Session) savedChildState(name string) (snapshot, error) {
 
 // ChildTask identifies a message accepted by the parent for one child.
 type ChildTask struct {
-	WaitingMessage         string `json:",omitempty"`
-	Followup               string `json:",omitempty"` // Joined prompt committed before starting the next delegated turn.
+	SkillSpans             []model.SkillSpan `json:",omitempty"`
+	WaitingMessage         string            `json:",omitempty"`
+	Followup               string            `json:",omitempty"` // Joined prompt committed before starting the next delegated turn.
 	Agent, ChildID, WorkID string
 	UserStarted            bool `json:",omitempty"`
 	RecoveredChildren      bool `json:",omitempty"`
