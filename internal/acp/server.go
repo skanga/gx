@@ -126,6 +126,7 @@ type server struct {
 	permissionMode      string
 	sessionHooks        agent.SessionHooks
 	opts                Options
+	initialCatalog      provider.EditorCatalog
 	input               *catalogInput
 	embeddedClient      bool
 	imageBatches        bool
@@ -180,6 +181,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	defer func() {
 		s.closing.Store(true)
 		cancel()
+		s.initialCatalog.Wait()
 		s.opts.GatewayStartup.Wait()
 		s.workers.Wait()
 		s.endSession("exit", context.Canceled)
@@ -478,6 +480,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		launchCtx := ctx
 		if s.input != nil && !s.embeddedClient {
 			launchCtx = context.WithValue(ctx, launchInputKey{}, s.input)
+			launchCtx = context.WithValue(launchCtx, launchCatalogKey{}, &s.initialCatalog)
 		}
 		if err := s.opts.Authenticate(launchCtx); err != nil {
 			if errors.Is(err, context.Canceled) {
@@ -767,11 +770,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 			run.EmbeddedClient = s.embeddedClient
 			v = &active{a: run}
-			if p.Method == "session/new" {
-				if issue := s.prepareNewModel(ctx, v); issue != nil {
-					run.Session.Close()
-					return nil, issue
-				}
+			if issue := s.prepareSessionModel(ctx, v, p.Method == "session/new"); issue != nil {
+				run.Session.Close()
+				return nil, issue
 			}
 			if err := s.releaseSession(); err != nil {
 				run.Session.Close()

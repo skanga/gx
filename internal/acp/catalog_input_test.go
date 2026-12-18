@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gx/internal/agent"
+	"gx/internal/model"
 	"gx/internal/provider"
 	"gx/internal/session"
 	"gx/internal/workspace"
@@ -80,7 +81,13 @@ func TestCatalogInputWatch(t *testing.T) {
 	}
 }
 
-func TestCancelNewSessionDuringCatalogRequest(t *testing.T) {
+func TestCancelSessionDuringCatalogRequest(t *testing.T) {
+	for _, method := range []string{"session/new", "session/load", "session/resume"} {
+		t.Run(method, func(t *testing.T) { checkCancelSessionCatalog(t, method) })
+	}
+}
+
+func checkCancelSessionCatalog(t *testing.T, method string) {
 	root, storage := t.TempDir(), t.TempDir()
 	in, writer, err := os.Pipe()
 	if err != nil {
@@ -103,7 +110,12 @@ func TestCancelNewSessionDuringCatalogRequest(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			saved, err := session.Open(storage, cwd, false)
+			var saved *session.Session
+			if id == "" {
+				saved, err = session.Open(storage, cwd, false)
+			} else {
+				saved, err = session.OpenID(storage, cwd, id)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -125,14 +137,32 @@ func TestCancelNewSessionDuringCatalogRequest(t *testing.T) {
 	if err := dec.Decode(&init); err != nil || init["result"] == nil {
 		t.Fatalf("initialize: %v %v", init, err)
 	}
-	send.Encode(object{"jsonrpc": "2.0", "id": "new", "method": "session/new", "params": object{"cwd": root}})
+	params := object{"cwd": root}
+	if method != "session/new" {
+		saved, err := session.Open(storage, root, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := saved.Append(model.Message{Role: "user", Content: "remember"}); err != nil {
+			t.Fatal(err)
+		}
+		params["sessionId"] = saved.ID()
+		if err := saved.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send.Encode(object{"jsonrpc": "2.0", "id": "new", "method": method, "params": params})
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("catalog request did not start")
 	}
 	send.Encode(object{"jsonrpc": "2.0", "id": 3, "method": "session/list", "params": object{"cwd": root}})
-	send.Encode(object{"jsonrpc": "2.0", "method": "$/cancel_request", "params": object{"requestId": "new"}})
+	if method == "session/new" {
+		send.Encode(object{"jsonrpc": "2.0", "method": "$/cancel_request", "params": object{"requestId": "new"}})
+	} else {
+		send.Encode(object{"jsonrpc": "2.0", "method": "session/cancel", "params": object{"sessionId": params["sessionId"]}})
+	}
 	// Keep the pipe open until the server has replied, to distinguish cancellation from EOF.
 	var reply struct {
 		ID     any
@@ -151,6 +181,13 @@ func TestCancelNewSessionDuringCatalogRequest(t *testing.T) {
 		} else if reply.Error != nil {
 			t.Fatal(reply.Error)
 		}
+	}
+	if id, ok := params["sessionId"].(string); ok {
+		reopened, err := session.OpenID(storage, root, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reopened.Close()
 	}
 	writer.Close()
 	if err := <-ended; err != nil {

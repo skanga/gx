@@ -1083,3 +1083,52 @@ func TestEditorSpeedInitialization(t *testing.T) {
 		})
 	}
 }
+
+func TestEditorBackgroundCatalog(t *testing.T) {
+	t.Setenv("AI_GATEWAY_API_KEY", "")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	for _, eof := range []bool{false, true} {
+		t.Run(fmt.Sprintf("eof=%v", eof), func(t *testing.T) {
+			started, release := make(chan struct{}, 4), make(chan struct{})
+			root, store := testutil.Workspace(t), t.TempDir()
+			transport := editorTransport(func(r *http.Request) (*http.Response, error) {
+				started <- struct{}{}
+				select {
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				case <-release:
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"openai/demo","reasoning_options":[{"type":"effort","values":["low","high"]}]}]}`))}, nil
+			})
+			factory := func(string) *provider.Client {
+				return &provider.Client{Protocol: "gateway", Model: "openai/demo", HostCredentials: true, APIKey: "fixture", HTTP: &http.Client{Transport: transport}}
+			}
+			opts := editorOptions(store, "ask", true, "", nil, nil, "gateway", "gateway", []string{"gateway"}, factory, editorLaunch{})
+			request, stop := openEditorTest(t, opts, nil)
+			defer stop()
+			type obj = map[string]any
+			if result := request("initialize", obj{"protocolVersion": 1}); result["error"] != nil {
+				t.Fatal(result)
+			}
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("initialize did not start catalog")
+			}
+			if result := request("session/list", obj{"cwd": root}); result["error"] != nil {
+				t.Fatal(result)
+			}
+			if result := request("session/new", obj{"cwd": root, "systemPromptMode": "append"}); result["error"] == nil {
+				t.Fatal("accepted invalid prompt mode")
+			}
+			if eof {
+				return
+			}
+			close(release)
+			result := request("session/new", obj{"cwd": root})
+			if result["error"] != nil || !strings.Contains(fmt.Sprint(result), "value:high") || len(started) != 0 {
+				t.Fatal(result, len(started))
+			}
+		})
+	}
+}

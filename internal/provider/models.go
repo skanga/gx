@@ -450,16 +450,16 @@ type ModelOptionError struct {
 func (e *ModelOptionError) Error() string { return e.message }
 
 func (c *Client) ValidateSDKOptions(ctx context.Context, effort string, fast, ultra bool) error {
-	return c.validateOptions(ctx, effort, fast, ultra, nil)
+	return c.validateOptions(ctx, effort, fast, ultra, nil, nil)
 }
 
 // ValidateEditorOptions resolves the startup model from the same catalog used
 // for validation. The caller owns this temporary initialization client.
-func (c *Client) ValidateEditorOptions(ctx context.Context, effort string, fast, ultra bool, startup *GatewayStartup) error {
-	return c.validateOptions(ctx, effort, fast, ultra, startup)
+func (c *Client) ValidateEditorOptions(ctx context.Context, effort string, fast, ultra bool, startup *GatewayStartup, initial *EditorCatalog) error {
+	return c.validateOptions(ctx, effort, fast, ultra, startup, initial)
 }
 
-func (c *Client) validateOptions(ctx context.Context, effort string, fast, ultra bool, startup *GatewayStartup) error {
+func (c *Client) validateOptions(ctx context.Context, effort string, fast, ultra bool, startup *GatewayStartup, initial *EditorCatalog) error {
 	reject := func(capability, message string) error {
 		return &ModelOptionError{"LIBFX_MODEL_UNSUPPORTED_" + strings.ToUpper(capability), c.Model, capability, message}
 	}
@@ -472,7 +472,7 @@ func (c *Client) validateOptions(ctx context.Context, effort string, fast, ultra
 		if c.Connection != nil {
 			caps = connectionCapabilities(c.Connection.ModelMetadata(c.Model))
 		} else {
-			rows, err := c.Models(ctx)
+			rows, err := initial.Models(ctx, c)
 			if startup != nil && c.Protocol == "gateway" && c.Model == "" {
 				var covered bool
 				c.Model, covered = startup.EditorModel(ctx, c, rows)

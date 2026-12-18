@@ -19,7 +19,14 @@ import (
 	"gx/internal/provider"
 )
 
-func (s *server) prepareNewModel(ctx context.Context, v *active) *rpcError {
+type launchCatalogKey struct{}
+
+func LaunchCatalog(ctx context.Context) *provider.EditorCatalog {
+	initial, _ := ctx.Value(launchCatalogKey{}).(*provider.EditorCatalog)
+	return initial
+}
+
+func (s *server) prepareSessionModel(ctx context.Context, v *active, fresh bool) *rpcError {
 	client, ok := v.a.Provider.(*provider.Client)
 	if !ok || client.Connection != nil || client.Protocol == "chat" {
 		return nil
@@ -30,7 +37,7 @@ func (s *server) prepareNewModel(ctx context.Context, v *active) *rpcError {
 			return &rpcError{-32800, "Request cancelled"}
 		}
 	}
-	if client.Protocol != "gateway" || client.Model != "" || s.opts.GatewayStartup == nil {
+	if !fresh || client.Protocol != "gateway" || client.Model != "" || s.opts.GatewayStartup == nil {
 		return nil
 	}
 	name, paid := s.opts.GatewayStartup.EditorModel(ctx, client, v.catalog)
@@ -60,7 +67,7 @@ func (s *server) refreshCatalog(ctx context.Context, v *active, client *provider
 	load := func(wait context.Context) {
 		bounded, cancel := context.WithTimeout(wait, 2*time.Second)
 		defer cancel()
-		rows, err = client.Models(bounded)
+		rows, err = s.initialCatalog.Models(bounded, client)
 	}
 	if s.input != nil && !s.embeddedClient && client.Connection == nil && client.Protocol != "chat" {
 		if s.input.watch(ctx, load) {

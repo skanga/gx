@@ -141,6 +141,8 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		if storage != "" && c.Protocol == "gateway" && c.Connection == nil {
 			opts.GatewayStartup.Begin(ctx, c, storage, true)
 		}
+		initialCatalog := acp.LaunchCatalog(ctx)
+		initialCatalog.Start(ctx, newClient(c.Protocol))
 		enabled := false
 		if ultra != nil {
 			enabled = *ultra
@@ -158,7 +160,7 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 				}
 			}
 			return acp.CheckLaunchCatalog(ctx, func(wait context.Context) error {
-				return c.ValidateEditorOptions(wait, effort, fast != nil && *fast, enabled, startup)
+				return c.ValidateEditorOptions(wait, effort, fast != nil && *fast, enabled, startup, initialCatalog)
 			})
 		}
 		return nil

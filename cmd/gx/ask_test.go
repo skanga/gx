@@ -32,6 +32,9 @@ func (f *askFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	if os.Getenv("GX_TEST_NO_HTTP") == "1" {
 		panic("unexpected HTTP request in offline CLI test")
 	}
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/models") {
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"data":[]}`))}, nil
+	}
 	if marker := os.Getenv("GX_TEST_HELD_REQUEST"); marker != "" {
 		if err := os.WriteFile(marker, nil, 0600); err != nil {
 			return nil, err
