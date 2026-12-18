@@ -3738,7 +3738,7 @@ for protocol, crash, ask in [
         approve_tool("shell", b"go test ./...")
         approve_tool("shell", b"echo invoked >> count")
     else:
-        t.expect(b"Running echo")
+        t.expect("Running go test, echo, sleep · 2 calls".encode())
     deadline = time.monotonic() + 5
     while not (repo / "count").exists() and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -13380,6 +13380,41 @@ def check_command_summary():
     assert str(nested) in json.dumps(outputs[1])
 
 check_command_summary()
+
+def check_shell_syntax():
+    state = tmp / "shell-syntax"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               TERM_PROGRAM="fixture", NO_COLOR="1", GX_MODE="full-access")
+    cases = [
+        ("echo $(echo 1)#2; printf ok","echo, printf","1#2"),
+        ("cat <\\\n<'EOF'\nThe model's notes\nEOF\nwc -c /dev/null","cat, wc","The model's notes"),
+    ]
+    before = len(other_requests)
+    for i,(command,_,_) in enumerate(cases):
+        other_replies.append([{"type":"tool-call","toolCallId":f"script_{i}","toolName":"shell",
+                               "input":{"request":{"action":"run","yield_time_ms":30000,"command":command}}},
+                              {"type":"finish","finishReason":{"unified":"tool-calls"}}])
+        other_replies.append([{"type":"text-delta","delta":f"Script {i} done."},
+                              {"type":"finish","finishReason":{"unified":"stop"}}])
+    for resume in (False,True):
+        t = Terminal(model="native-model",extra_env=env,resume=resume)
+        try:
+            for i,(_,summary,_) in enumerate(cases):
+                if not resume:
+                    t.send(f"Run script {i}.".encode())
+                    t.expect(f"Script {i} done.".encode())
+                    t.expect(b"gx> ")
+                assert ("● Ran "+summary+" ✓").encode() in t.output, t.output[-1500:]
+            assert b"The model's notes" not in t.output and b"$(echo" not in t.output
+        finally:
+            t.close(terminate=True)
+    assert len(other_requests)==before+2*len(cases)
+    for i,(_,_,output) in enumerate(cases):
+        assert output in json.dumps(other_requests[before+2*i+1][-1])
+
+check_shell_syntax()
 
 def check_read_ranges():
     state = tmp / "read-ranges"

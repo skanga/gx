@@ -1,6 +1,10 @@
 package terminal
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestCompoundShellSteps(t *testing.T) {
 	for _, tc := range []struct{ command, want string }{
@@ -37,5 +41,74 @@ func TestCompoundShellSteps(t *testing.T) {
 		if got := shellSteps(tc.command); got != tc.want {
 			t.Errorf("%q: got %q, want %q", tc.command, got, tc.want)
 		}
+	}
+}
+
+// Ported from the shell syntax cases in fx's tui-tool-story suite.
+func TestShellStorySyntax(t *testing.T) {
+	for _, tc := range []struct{ command, want string }{
+		{"echo \"$(( $(printf \"\\\\\n\" | wc -c) ))\"\nls -la", "echo, ls"},
+		{"cat > notes.md <\\\n<'EOF'\nThe model's notes\nEOF\nwc -l notes.md", "cat, wc"},
+		{"echo $(( 1 + $(echo 2 # don't\n) ))\nls -la", "echo, ls"},
+		{"echo \"$(( $(echo \"$(printf \")))\" | wc -c)\") ))\"\nls -la", "echo, ls"},
+		{"echo $(( 1 + $(printf %s $(echo 1)#2 | wc -c) ))\nls -la", "echo, ls"},
+		{"echo $(( 1 + $(printf %s \"$(echo 1)\"#2 | wc -c) ))\nls -la", "echo, ls"},
+		{"echo $(( 1 + $(printf %s $(( 1 + $(echo 2) ))#2 | wc -c) ))\nls -la", "echo, ls"},
+		{"echo $(( 1 + $(printf %s <(echo 1)#2 | wc -c) ))\nls -la", "echo, ls"},
+		{"echo $(( 1 + $(printf %s >(cat >/dev/null)#2 | wc -c) ))\nls -la", "echo, ls"},
+		{"echo $(echo 1)#2; ls -la", "echo, ls"},
+		{"echo $(echo 1)#2; printf $(echo 3)#4; ls -la", "echo, printf, ls"},
+		{"(echo ok)# comment; hidden\nls", "echo, ls"},
+		{"echo $(echo 1) # ignored; not_a_step\nls", "echo, ls"},
+		{"printf '%s' ')#not a command; hidden'; ls", "printf, ls"},
+		{"echo $(( 1 + 1 ))#2; ls -la", "echo, ls"},
+		{"echo $(printf %s $(echo 1)#2 | wc -c)\nls -la", "echo, ls"},
+		{"echo <(echo 1)#2; ls -la", "echo, ls"},
+		{"shopt -s extglob\necho @(a|b)#2; ls -la", "echo, ls"},
+		{"shopt -s extglob\necho $(( 1 + $(printf %s @(a|b)#2 | wc -c) ))\nls -la", "echo, ls"},
+		{"echo $(( $(a=(\n 1 # don't\n 2\n); echo ${#a[@]}) ))\nls -la", "echo, ls"},
+		{"echo $(( $(f( )# don't\n{ echo 2; }; f) ))\nls -la", "echo, ls"},
+		{"shopt -s extglob\necho @(#a|b)#2; ls -la", "echo, ls"},
+		{"echo $(( $(a+\\\n=(\n 1 # don't\n 2\n); echo ${#a[@]}) ))\nls -la", "echo, ls"},
+		{"a\\\n=(\n 1 # don't\n 2\n); echo ${#a[@]}\nls -la", "echo, ls"},
+		{"echo x\\ a=(#qN); ls -la", "echo, ls"},
+		{"echo 1a=(#qN); ls -la", "echo, ls"},
+		{"echo $(( $( # x\\\n(echo 1 # don't\n) ) ))\nls -la", "echo, ls"},
+		{"shopt -s extglob\necho @( )#2; ls -la", "echo, ls"},
+		{"shopt -s extglob\necho ${x#@( )#2}; ls -la", "echo, ls"},
+		{"shopt -s extglob\necho $(( $(printf %s @( )#2 | wc -c) ))\nls -la", "echo, ls"},
+		{"# a=\\\n(echo subshell_ok)\nls -la", "echo, ls"},
+		{"#\\\na=(\n 1 # don't\n 2\n); echo ${#a[@]}\nls -la", "echo, ls"},
+		{"cat <<'a=\\'\nhi\na=\\\n(echo subshell_ok)\nls -la", "cat, echo, ls"},
+		{"cat <<'x-y\\'\nhi\nx-y\\\na=(\n 1 # don't\n 2\n); echo ${#a[@]}\nls -la", "cat, echo, ls"},
+		{"echo $(f\\@( )# don't\n{ echo 2; }; f@)\nls -la", "echo, ls"},
+		{"echo $(( $(f\\*()# don't\n{ echo 2; }; f\\*) ))\nls -la", "echo, ls"},
+	} {
+		if got := shellSteps(tc.command); got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.command, got, tc.want)
+		}
+	}
+}
+
+func TestLargeShellStory(t *testing.T) {
+	if got := shellSteps("echo " + strings.Repeat("$(", 50000) + "x"); got != "echo" {
+		t.Fatal(got)
+	}
+	if got := shellSteps(strings.Repeat("a=$(b);", 20000) + " echo done"); got != "b, echo" {
+		t.Fatal(got)
+	}
+}
+
+func TestLargeCommandBatchKeepsLatestSteps(t *testing.T) {
+	var script strings.Builder
+	for i := 0; i < 20000; i++ {
+		fmt.Fprintf(&script, "tool%d;", i)
+	}
+	var batch commandAttempts
+	batch.addSteps(script.String())
+	batch.addSteps("tool1;tool999;tool1")
+	batch.runs = 2
+	if got := batch.batchRow().phrase; got != "Ran +19997, tool19999, tool999, tool1 · 2 calls" {
+		t.Fatal(got)
 	}
 }

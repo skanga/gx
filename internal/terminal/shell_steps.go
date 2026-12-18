@@ -35,7 +35,7 @@ type shellStepList struct {
 }
 
 func (s *shellStepList) parse(command string, depth int) bool {
-	f, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	f, err := parseShellDisplay(command)
 	if err != nil {
 		return false
 	}

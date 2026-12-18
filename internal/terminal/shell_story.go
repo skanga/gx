@@ -431,12 +431,20 @@ func (c *commandAttempts) addSteps(command string) {
 	if len(parsed.steps) == 0 {
 		parsed.steps = []string{ShellProgram(command)}
 	}
-	for _, step := range parsed.steps {
-		if i := slices.Index(c.steps, step); i >= 0 {
-			c.steps = slices.Delete(c.steps, i, i+1)
+	// A generated script may contain thousands of distinct steps. Keep
+	// only their last occurrences in one pass, preserving execution order.
+	joined := append(c.steps, parsed.steps...)
+	seen := make(map[string]bool)
+	start := len(joined)
+	for i := len(joined) - 1; i >= 0; i-- {
+		step := joined[i]
+		if !seen[step] {
+			seen[step] = true
+			start--
+			joined[start] = step
 		}
-		c.steps = append(c.steps, step)
 	}
+	c.steps = joined[start:]
 }
 
 func (c commandAttempts) batchRow() commandRow {
