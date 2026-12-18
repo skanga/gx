@@ -14106,6 +14106,36 @@ def check_rejected_child():
 
 check_rejected_child()
 
+# fx tui-host-switch S5e. A child's rejection card owns picker keys while
+# the slash menu remains open behind it on main.
+def check_child_card_over_slash_menu():
+    state = tmp / "rejection-slash-menu"
+    state.mkdir()
+    (state / "settings.json").write_text(json.dumps({"session_titles": False}))
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="rejected-fixture")
+    release_rejection.clear()
+    before = len(rejected_child_calls)
+    t = Terminal(model="native-model", extra_env=env, second_http=True)
+    try:
+        t.send(b"Start reviewer")
+        t.expect(b"Parent ready.")
+        os.write(t.fd,b"/")
+        t.expect("❯ /help".encode())
+        release_rejection.set()
+        t.expect(b"reviewer: The provider rejected this request")
+        t.expect(b"[5] Stop reviewer")
+        os.write(t.fd,b"\x0b\x0b\x0a\x0b\x1b[106;5u")
+        os.write(t.fd,b"5")
+        t.expect(b"gx> /")
+        os.write(t.fd,b"\t")
+        t.expect(b"gx> /help")
+        assert len(rejected_child_calls) == before + 1
+    finally:
+        release_rejection.set()
+        t.close(terminate=True)
+
+check_child_card_over_slash_menu()
+
 def check_gateway_signin_recovery():
     for refresh in ("signin-valid", "signin-invalid"):
         state = tmp / refresh
