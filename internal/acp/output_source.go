@@ -1,7 +1,6 @@
 package acp
 
 import (
-	"encoding/json"
 	"strings"
 
 	"gx/internal/model"
@@ -26,7 +25,7 @@ func nameOutputSource(card object, operations []session.Operation, root string) 
 	}
 	for i := len(operations) - 1; i >= 0; i-- {
 		op := &operations[i]
-		if !ownsOutput(op, handle) {
+		if !op.OwnsOutput(handle) {
 			continue
 		}
 		name := outputSourceLabel(op.Call, root)
@@ -40,39 +39,6 @@ func nameOutputSource(card object, operations []session.Operation, root string) 
 		}
 		return
 	}
-}
-
-func ownsOutput(op *session.Operation, handle string) bool {
-	if legacy := op.Legacy; legacy != nil {
-		if legacy.Replay == handle || (legacy.ResultMetadata != nil && legacy.Handle == handle) {
-			return true
-		}
-	}
-	if details := op.CheckpointCommand; details != nil {
-		if details.Handle != nil && *details.Handle == handle {
-			return true
-		}
-		if replay := details.Replay; replay != nil && replay.Handle != nil && string(*replay.Handle) == handle {
-			return true
-		}
-	}
-	if op.Status != "completed" && op.Status != "error" {
-		return false
-	}
-	if strings.HasPrefix(handle, "result-") {
-		return session.ResultHandle(op.Result) == handle
-	}
-	if op.HasShellResult() {
-		var snapshot struct {
-			Handle    string  `json:"full_output_handle"`
-			Output    *string `json:"output"`
-			Truncated bool
-		}
-		if json.Unmarshal([]byte(op.Result), &snapshot) == nil {
-			return snapshot.Handle == handle || (strings.HasPrefix(handle, "shell-output-") && snapshot.Output != nil && !snapshot.Truncated && session.ShellOutputHandle(*snapshot.Output) == handle)
-		}
-	}
-	return false
 }
 
 func outputSourceLabel(call model.Call, root string) string {

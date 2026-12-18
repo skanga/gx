@@ -423,6 +423,8 @@ func (g toolGroup) summary(collapsed bool) toolHeader {
 			} else if len(names) == 1 && c.first != "" {
 				part = "ran " + c.first
 			}
+		case "output read":
+			part = "read more output"
 		case "toolbox search":
 			part = "searched the toolbox"
 		case "tool open", "skill open":
@@ -567,13 +569,7 @@ func (t *Terminal) groupsTool(c model.Call) bool {
 	switch c.Name {
 	case "subagent":
 		return subagentMessageTarget(c) != ""
-	case "read_tool_result":
-		if reopenedID(c) != "" {
-			return true
-		}
-		_, q := t.savedWebQuery(c)
-		return q != ""
-	case "shell", "monitor":
+	case "read_tool_result", "shell", "monitor":
 		return true
 	case "web_fetch", "web_search", "read_file", "edit_file", "write_file", "search", "grep_files", "glob_files", "list_files":
 		return true
@@ -668,6 +664,20 @@ func (t *Terminal) previewRow(index int, text string) {
 func (t *Terminal) acknowledgeToolInterrupt() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	// Previewed searches have no operation receipt yet. Show the cancelled
+	// searches now and let session replay use the turn's interruption notice.
+	if len(t.progress.previewQueries) > 0 {
+		t.flushGroupLocked()
+		for _, q := range t.progress.previewQueries {
+			label := "Cancelled " + t.progress.previewSubject + " for " + q
+			t.group.rows = append(t.group.rows, label)
+			t.group.cancelledCalls++
+			t.group.cancellationNotices = append(t.group.cancellationNotices, "▪ "+label+cancellationFollowUp)
+		}
+		t.progress.previewQueries = nil
+		t.progress.preview = ""
+		t.flushGroupLocked()
+	}
 	if notice := t.progress.interruptNotice; notice != "" {
 		t.progress.interruptNotice = ""
 		t.printWithLayoutLocked(notice+"\n", nil)
@@ -710,6 +720,10 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		return
 	}
 	handle, query := t.savedWebQuery(c)
+	var saved savedOutputRow
+	if c.Name == "read_tool_result" && query == "" && reopenedID(c) == "" {
+		saved = t.describeSavedOutput(c)
+	}
 	if status == "started" {
 		if live && t.raw && !t.collapseTools {
 			var args struct{ Path string }
@@ -721,6 +735,8 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 				}
 			} else if query != "" {
 				t.progress.phase = "Searching web results for " + query
+			} else if saved.subject != "" {
+				t.progress.phase = saved.label(true)
 			} else if c.Name == "shell" {
 				sh := shellRunForDisplay(c.Arguments)
 				t.progress.phase = t.group.shellActivity(sh)
@@ -781,6 +797,8 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		t.group.endingFailures = 0
 		t.group.count("search").n++
 		t.group.explore(handle, "Searched web results for", query, query, "")
+	} else if saved.subject != "" {
+		t.group.addSavedOutput(saved, status, result)
 	} else {
 		t.group.shellInterruptShown = live && t.progress.shellInterruptShown
 		t.group.add(c, target, status, result, edit)

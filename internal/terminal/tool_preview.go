@@ -3,6 +3,8 @@ package terminal
 import (
 	"encoding/json"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"gx/internal/model"
 )
@@ -55,11 +57,44 @@ func streamingToolLabel(name, prefix string) string {
 
 func (t *Terminal) previewTool(name, prefix string) bool {
 	label := streamingToolLabel(name, prefix)
+	var handle string
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if name == "read_tool_result" {
+		// Wait for the full selector so a handle arriving before a query
+		// does not turn the search into a range read.
+		if !json.Valid([]byte(prefix)) {
+			return false
+		}
+		call := model.Call{Name: name, Arguments: prefix}
+		if id := reopenedID(call); id != "" {
+			label = ReopenedRow(id, "started", nil)
+		} else if _, query := t.savedWebQuery(call); query != "" {
+			label = "Searching web results for " + query
+		} else {
+			row := t.describeSavedOutput(call)
+			if row.query != "" && row.source != "" {
+				handle = row.handle
+				t.progress.previewSubject = row.subject
+				if handle != t.progress.previewHandle {
+					t.progress.previewQueries = nil
+				}
+				if !slices.Contains(t.progress.previewQueries, row.query) {
+					t.progress.previewQueries = append(t.progress.previewQueries, row.query)
+				}
+				row.query = strings.Join(t.progress.previewQueries, ", ")
+			}
+			label = row.label(true)
+		}
+	}
 	if name != "" && label == "" {
 		return false
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.progress.previewHandle = handle
+	if handle == "" {
+		t.progress.previewSubject = ""
+		t.progress.previewQueries = nil
+	}
 	t.progress.preview = label
 	t.paintTurnProgressLocked()
 	return label != ""

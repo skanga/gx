@@ -453,3 +453,24 @@ func TestEditorGatewayCreditsAndSessionObservations(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewaySavedSearchPreviewLastsUntilFinish(t *testing.T) {
+	var previews []string
+	ctx := model.WithToolPreview(context.Background(), func(name, prefix string) bool {
+		previews = append(previews, name)
+		return name != ""
+	})
+	var frames []string
+	for _, id := range []string{"one", "two"} {
+		frames = append(frames,
+			`{"type":"tool-input-start","id":"`+id+`","toolName":"read_tool_result"}`,
+			`{"type":"tool-input-delta","id":"`+id+`","delta":"{\"handle\":\"test\",\"query\":\"`+id+`\"}"}`,
+			`{"type":"tool-input-end","id":"`+id+`"}`,
+			`{"type":"tool-call","toolCallId":"`+id+`"}`)
+	}
+	frames = append(frames, `{"type":"finish","finishReason":{"unified":"tool-calls"}}`)
+	_, err := readGatewaySearchReply(ctx, strings.NewReader("data: "+strings.Join(frames, "\n\ndata: ")+"\n\n"), nil, "m", "", "")
+	if err != nil || strings.Join(previews, ",") != "read_tool_result,read_tool_result," {
+		t.Fatal(previews, err)
+	}
+}

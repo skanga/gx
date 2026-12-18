@@ -526,7 +526,9 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 					}
 				}
 			}
-			if inputID == activePreview {
+			// Saved-output searches can arrive as a batch. Keep the preview
+			// through each call until the response settles or a new preview replaces it.
+			if inputID == activePreview && (inputs[inputID] == nil || inputs[inputID].name != "read_tool_result") {
 				clearPreview()
 			}
 			if input := inputs[inputID]; input != nil {

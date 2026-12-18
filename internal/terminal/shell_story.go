@@ -160,19 +160,8 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 			g.programs[id] = name
 		}
 	}
-	// fx keeps a short, single foreground command when its words are plain.
-	if id == "" && run.Action == "run" && len(run.Command) <= 60 && !strings.ContainsAny(run.Command, "\r\n") {
-		words := strings.Fields(run.Command)
-		short := len(words) > 0
-		for _, word := range words {
-			if !plainShellWord(word) {
-				short = false
-				break
-			}
-		}
-		if short {
-			name = strings.Join(words, " ")
-		}
+	if id == "" {
+		name = foregroundName(run, name)
 	}
 	if status == "invalid" && run.Action == "run" && run.Command != "" && g.recordRefusal(name, result) {
 		return
@@ -397,4 +386,22 @@ func (g *toolGroup) recordRefusal(name, result string) bool {
 	}
 	g.rows = append(g.rows, "Couldn't run "+name+" · "+reason)
 	return true
+}
+
+func foregroundName(run workspace.ShellRun, fallback string) string {
+	// fx keeps a short, single foreground command when its words are plain.
+	if run.Action == "run" && len(run.Command) <= 60 && !strings.ContainsAny(run.Command, "\r\n") {
+		words := strings.Fields(run.Command)
+		short := len(words) > 0
+		for _, word := range words {
+			if !plainShellWord(word) {
+				short = false
+				break
+			}
+		}
+		if short {
+			return strings.Join(words, " ")
+		}
+	}
+	return fallback
 }

@@ -39,6 +39,9 @@ type turnStatus struct {
 	openPrompts         int
 	phase               string
 	preview             string
+	previewHandle       string
+	previewSubject      string
+	previewQueries      []string
 	input, output       uint64
 	painted             string
 }

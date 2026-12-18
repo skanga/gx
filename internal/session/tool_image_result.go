@@ -253,7 +253,7 @@ func (s *Session) RecallToolImages(handle string) error {
 			return err
 		}
 	}
-	return errors.New("ResultHandleNotFound: copy an image handle from this conversation")
+	return missingResult(handle)
 }
 
 func (s *Session) FinishImageRecall(id, text, handle string) error {

@@ -303,8 +303,12 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 	add := func(s string) { entries = append(entries, transcriptEntry{text: s}) }
 	assistant := func(text string) { entries = append(entries, transcriptEntry{text: text, assistant: true}) }
 	ops := make(map[string]session.Operation, len(operations))
-	for _, op := range operations {
+	outputDetails := make(map[string]string)
+	for i, op := range operations {
 		op.Call = workspace.CarriedTool(op.Call)
+		if op.Call.Name == "read_tool_result" && op.Status == "completed" && reopenedID(op.Call) == "" {
+			outputDetails[op.Call.ID] = savedOutputDetail(op.Call, operations[:i])
+		}
 		ops[op.Call.ID] = op
 	}
 	// Resolve only recorded question operations. Unrelated tool output
@@ -398,6 +402,9 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 			}
 			if target := subagentMessageTarget(op.Call); target != "" && op.Status == "completed" {
 				add(subagentMessageRow(target, m.Content, op.SubagentStarted))
+			}
+			if detail := outputDetails[m.ToolCallID]; detail != "" {
+				add(detail)
 			}
 			if id := reopenedID(op.Call); id != "" {
 				if row := ReopenedRow(id, op.Status, op.OpenedRecord); row != "" {

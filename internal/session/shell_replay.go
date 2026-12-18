@@ -106,7 +106,7 @@ func (s *Session) OpenShellReplay(handle string) (*os.File, error) {
 			}
 		}
 	}
-	return nil, errors.New("ResultHandleNotFound: use a shell output handle from this conversation")
+	return nil, missingResult(handle)
 }
 
 func (s *Session) openReplayFile(filename string) (*os.File, error) {

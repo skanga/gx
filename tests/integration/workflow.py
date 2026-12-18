@@ -1031,6 +1031,22 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     frames = frames()
                 if frames is None:
                     return
+                if isinstance(frames,tuple) and isinstance(frames[0],threading.Event):
+                    gate, initial, finish = frames
+                    start = "".join("data: "+json.dumps(event)+"\n\n" for event in initial).encode()
+                    rest = ("data: "+json.dumps(finish)+"\n\n").encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type","text/event-stream")
+                    self.send_header("Content-Length",str(len(start)+len(rest)))
+                    self.end_headers()
+                    self.wfile.write(start)
+                    self.wfile.flush()
+                    assert gate.wait(15)
+                    if finish is None:
+                        self.close_connection = True
+                        return
+                    self.wfile.write(rest)
+                    return
                 if isinstance(frames,tuple):
                     status, body, *headers = frames
                     self.mcp_reply(status,json.dumps(body).encode(), **(headers[0] if headers else {}))
@@ -13252,6 +13268,108 @@ def check_unstarted_tool_recovery():
 
 check_unstarted_tool_recovery()
 
+def check_saved_search_rows(cancel):
+    state = tmp / ("cancel-search-rows" if cancel else "saved-search-rows")
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               TERM_PROGRAM="fixture", NO_COLOR="1")
+    path = repo/"reference-notes.md"
+    path.write_text("alpha beta gamma\n" + ("reference line "*10+"\n")*350)
+    release = threading.Event()
+    def searches():
+        handle = re.search(r"result-[0-9a-f]{64}\.txt", json.dumps(other_requests[-1]))[0]
+        frames = [{"type":"text-delta","delta":"Searching the notes."}]
+        for word in ("alpha","beta","gamma"):
+            args = {"handle":handle,"query":word}
+            frames.extend([{"type":"tool-input-start","id":word,"toolName":"read_tool_result"},
+                           {"type":"tool-input-delta","id":word,"delta":json.dumps(args)},
+                           {"type":"tool-input-end","id":word},
+                           {"type":"tool-call","toolCallId":word,"toolName":"read_tool_result","input":args}])
+        return (release,frames,None if cancel else {"type":"finish","finishReason":{"unified":"tool-calls"}})
+    other_replies.extend([
+        [{"type":"tool-call","toolCallId":"source","toolName":"read_file","input":{"path":path.name}},
+         {"type":"finish","finishReason":{"unified":"tool-calls"}}],searches])
+    if not cancel:
+        other_replies.append([{"type":"text-delta","delta":"Searches complete."},{"type":"finish","finishReason":{"unified":"stop"}}])
+    t = Terminal(model="native-model",extra_env=env)
+    suffix = b' reference-notes.md output for "alpha", "beta", "gamma"'
+    try:
+        t.send(b"Read the notes, then search them.")
+        t.expect(b"Searching"+suffix)
+        if cancel:
+            os.write(t.fd,b"\x1b")
+            t.expect(b"esc again to interrupt")
+            os.write(t.fd,b"\x1b")
+            t.expect(b"Interrupted.")
+            for word in ("alpha","beta","gamma"):
+                label = 'Cancelled reference-notes.md output for "' + word + '"'
+                assert (("└ " if word=="gamma" else "├ ")+label).encode() in t.output
+                assert ("▪ "+label+" · What can gx do differently?").encode() in t.output
+        else:
+            release.set()
+            t.expect(b"Searched"+suffix)
+            t.expect(b"Searches complete.")
+        t.expect(b"gx> ")
+        assert b"result-" not in t.output
+        if not cancel:
+            fcntl.ioctl(t.fd,termios.TIOCSWINSZ,struct.pack("HHHH",64,180,0,0))
+            os.write(t.fd,b"\x0f")
+            t.expect(b"Full transcript")
+            details = t.expect(b"Ctrl+O or Esc close")
+            for word in ("alpha","beta","gamma"):
+                assert ('/reference-notes.md output for "'+word+'"').encode() in details, details[-2600:]
+            assert b'output for "alpha", "beta"' not in details
+    finally:
+        release.set()
+        t.close(terminate=True)
+        path.unlink()
+    resumed = Terminal(model="native-model",resume=True,extra_env=env)
+    resumed.close(terminate=True)
+    if cancel:
+        assert b"Searching the notes." in resumed.output and b"Cancelled reference-notes" not in resumed.output
+        assert "▪ Cancelled · What can gx do differently?".encode() in resumed.output, resumed.output[-1500:]
+    else:
+        assert b"Searched"+suffix in resumed.output, resumed.output[-1500:]
+    assert b"result-" not in resumed.output
+
+check_saved_search_rows(False)
+check_saved_search_rows(True)
+
+def check_missing_result():
+    state = tmp / "missing-result"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               TERM_PROGRAM="fixture", NO_COLOR="1", GX_TRACE_LOG=str(state/"trace.log"),
+               GX_RECORD=str(state/"session.fxtape"), GX_RECORD_INPUT="1")
+    before = len(other_requests)
+    expected = ("read_tool_result failed for handle unknown-dogfood-handle: ResultHandleNotFound. "
+                "No exact match exists in the active tool-result store; handles are session-scoped "
+                "and must be copied exactly from the tool result preview.")
+    other_replies.extend([
+        [{"type":"tool-call","toolCallId":"read_result_unknown_1","toolName":"read_tool_result",
+          "input":{"handle":"unknown-dogfood-handle","start_byte":1,"byte_count":64}},
+         {"type":"finish","finishReason":{"unified":"tool-calls"}}],
+        [{"type":"text-delta","delta":"Read failure handled."},{"type":"finish","finishReason":{"unified":"stop"}}]])
+    t = Terminal(model="native-model",extra_env=env)
+    try:
+        t.send(b"Exercise the unavailable tool-result handle.")
+        t.expect(b"Read failure handled.")
+        t.expect(b"gx> ")
+    finally:
+        t.close(terminate=True)
+    assert len(other_requests)==before+2
+    snapshot, = state.glob("sessions/*/*.json")
+    saved = json.loads(subprocess.check_output([binary,"session",snapshot.stem,"--json"],cwd=repo,env={**os.environ,**env}))
+    assert b"Couldn't read more output" in t.output, t.output[-1500:]
+    assert expected in json.dumps(other_requests[-1]), other_requests[-1][-1]
+    result, = saved["history"][0]["execution"]["tool_steps"][0]["tool_results"]
+    assert result["status"]=="failure" and result["output"]==expected, result
+    assert (state/"session.fxtape").stat().st_size and (state/"trace.log").stat().st_size
+
+check_missing_result()
+
 def check_cancel_recovery():
     state = tmp / "cancel-recovery"
     state.mkdir()
@@ -14946,7 +15064,8 @@ assert "tool_result_preview" in json.dumps(hosted_search_requests[1]["prompt"])
 assert "final-fixture-entry" not in json.dumps(hosted_search_requests[1]["prompt"])
 t = Terminal(model="native-model", extra_env=search_env, resume=True)
 t.send(b"Read the saved range.")
-t.expect(b"final-fixture-entry")
+t.expect(b"Read more output")
+assert b"final-fixture-entry" not in t.output
 t.expect(b"See ")
 t.close()
 assert len(hosted_search_requests) == 4

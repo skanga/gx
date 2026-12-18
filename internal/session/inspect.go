@@ -524,11 +524,13 @@ func Inspect(root, repo, id string, tail int) (Detail, error) {
 					if notes := feedback[call.ID]; len(notes) > 0 || review != nil || op.CheckpointCommand != nil {
 						r.ResultMetadata = &ResultMetadata{Feedback: append([]string{}, notes...), Created: resultTimes[call.ID], Presentation: review}
 					}
-					if saved := op.CheckpointCommand; saved != nil {
+					switch {
+					case op.Status == "completed":
+						r.Status = "success"
+					case op.Status == "error" || op.Status == "failed" || op.CheckpointCommand != nil:
 						r.Status = "failure"
-						if op.Status == "completed" {
-							r.Status = "success"
-						}
+					}
+					if saved := op.CheckpointCommand; saved != nil {
 						r.OutputBytes, r.StoredBytes = saved.OutputBytes, saved.StoredBytes
 						r.Preview, r.Truncated = saved.Preview, saved.Truncated
 						if saved.Handle != nil {
