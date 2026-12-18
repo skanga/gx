@@ -23,6 +23,7 @@ type gatewaySegment struct {
 type segmentKey struct{ kind, id string }
 
 type gatewayToolPart struct {
+	startOrder  int // One-based order of distinct tool-input-start events.
 	wire        object
 	options     object
 	optionsSize int
@@ -292,4 +293,25 @@ func selectGatewayToolParts(parts []json.RawMessage, ids map[string]bool, keep b
 		}
 	}
 	return result
+}
+
+// completeBeforeCut keeps only valid calls followed by another observed
+// start. Reindex their replay references before serializing signed parts.
+func (r *gatewayReplay) completeBeforeCut(calls []model.Call, starts int, cut *model.OutputCut) []model.Call {
+	kept := calls[:0]
+	for _, call := range calls {
+		part := r.tools[call.ID]
+		if !cut.ProviderExecuted && part.startOrder > 0 && part.startOrder < starts && call.ArgumentError == "" {
+			part.wire["index"] = len(kept)
+			kept = append(kept, call)
+			continue
+		}
+		part.wire = nil
+		part.signed = false
+		cut.Skipped++
+		if cut.FirstTool == "" {
+			cut.FirstTool = call.Name
+		}
+	}
+	return kept
 }

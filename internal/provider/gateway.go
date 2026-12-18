@@ -276,6 +276,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	}
 	inputs := map[string]*pending{}
 	var inputOrder []string
+	var startCount int
 	var failure gatewayFailure
 	var recovery model.ToolRecovery
 	observeTool := func(toolName string, hosted bool) {
@@ -406,8 +407,15 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		switch event.Type {
 		case "tool-input-start", "tool-input-delta", "tool-input-end":
 			if len(event.ID) <= maxToolIDBytes && strings.Trim(event.ID, " \t\r\n") != "" {
-				if _, err := replay.observeTool(event.ID, event.ProviderMetadata); err != nil {
+				part, err := replay.observeTool(event.ID, event.ProviderMetadata)
+				if err != nil {
 					return zero, err
+				}
+				// Match fx's bounded record of distinct starts. Completion order
+				// cannot prove which parallel call was cut by the output limit.
+				if event.Type == "tool-input-start" && toolName != "" && part.startOrder == 0 && startCount < 64 {
+					startCount++
+					part.startOrder = startCount
 				}
 			}
 		}
@@ -674,6 +682,19 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				return zero, errors.New("MalformedProviderResultIdentity")
 			}
 			msg := assistantReply(text.String(), generation, name, served)
+			if reason == "length" {
+				cut := &model.OutputCut{ProviderExecuted: hasHosted}
+				calls = replay.completeBeforeCut(calls, startCount, cut)
+				for _, id := range inputOrder {
+					if input := inputs[id]; input != nil {
+						cut.Skipped++
+						if cut.FirstTool == "" {
+							cut.FirstTool = input.name
+						}
+					}
+				}
+				msg.OutputCut = cut
+			}
 			parts, err := finishReplay()
 			// A length cutoff can interrupt a signed replay part. Resume with
 			// the completed calls even when its private state is incomplete.
@@ -736,7 +757,6 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				}
 				return msg, nil
 			case "length":
-				msg.OutputCut = &model.OutputCut{Skipped: len(inputs), ProviderExecuted: hasHosted}
 				return msg, model.ErrOutputLimit
 			default:
 				return zero, errInvalid

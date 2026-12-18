@@ -310,12 +310,13 @@ func TestGatewayRestoresEarlierIDOncePerReply(t *testing.T) {
 }
 
 func TestGatewayCutPreservesFinishedCalls(t *testing.T) {
+	const start = `{"type":"tool-input-start","id":"done","toolName":"read_file"}`
 	const done = `{"type":"tool-call","toolCallId":"done","toolName":"read_file","input":{"path":"one"},"providerMetadata":{"vertex":{"thoughtSignature":"sig-done"}}}`
 	const truncated = `{"type":"tool-input-start","id":"cut","toolName":"read_file"}`
 	const delta = `{"type":"tool-input-delta","id":"cut","delta":"{\"path\":\"two"}`
 	const reasoning = `{"type":"reasoning-start","id":"r","providerMetadata":{"vertex":{"thoughtSignature":"sig-open"}}}`
 	for _, open := range []bool{false, true} {
-		frames := []string{done, truncated, delta}
+		frames := []string{start, done, truncated, delta}
 		if open {
 			frames = append(frames, reasoning)
 		}
@@ -372,5 +373,43 @@ func TestGatewayCutAfterHostedSearch(t *testing.T) {
 	msg, err := readGatewaySearchReply(context.Background(), strings.NewReader(wire), nil, "m", "exa_search", "")
 	if !errors.Is(err, model.ErrOutputLimit) || msg.OutputCut == nil || !msg.OutputCut.ProviderExecuted {
 		t.Fatal(msg, err)
+	}
+}
+
+func TestGatewayCutRequiresLaterStart(t *testing.T) {
+	const first = `{"type":"tool-input-start","id":"a","toolName":"read_file"}`
+	const second = `{"type":"tool-input-start","id":"b","toolName":"write_file"}`
+	const read = `{"type":"tool-call","toolCallId":"a","toolName":"read_file","input":{"path":"a"},"providerMetadata":{"vertex":{"thoughtSignature":"keep-me"}}}`
+	const write = `{"type":"tool-call","toolCallId":"b","toolName":"write_file","input":{"path":"b","content":"partial"},"providerMetadata":{"vertex":{"thoughtSignature":"drop-me"}}}`
+	const invalid = `{"type":"tool-call","toolCallId":"a","toolName":"read_file","input":"{"}`
+	const args = `{"type":"tool-input-delta","id":"temp","delta":"{\"path\":\"a\"}"}`
+	const end = `{"type":"tool-input-end","id":"temp"}`
+	temp := strings.Replace(first, `"a"`, `"temp"`, 1)
+	const finish = `{"type":"finish","finishReason":{"unified":"length"}}`
+	for _, tc := range []struct {
+		name          string
+		frames        []string
+		kept, skipped int
+		firstTool     string
+	}{
+		{"no observed start", []string{write}, 0, 1, "write_file"},
+		{"valid final JSON", []string{second, write}, 0, 1, "write_file"},
+		{"repeated provisional start", []string{second, second, write}, 0, 1, "write_file"},
+		{"renamed provisional call", []string{temp, args, end, read, second}, 1, 1, "write_file"},
+		{"incomplete second input", []string{first, read, second}, 1, 1, "write_file"},
+		{"reversed completion order", []string{first, second, write, read}, 1, 1, "write_file"},
+		{"bad earlier arguments", []string{first, invalid, second}, 0, 2, "read_file"},
+		{"no start before later input", []string{read, second}, 0, 2, "read_file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := readGatewayReply(strings.NewReader(events(append(tc.frames, finish)...)), nil, "m")
+			if !errors.Is(err, model.ErrOutputLimit) || msg.OutputCut == nil || len(msg.Calls) != tc.kept || msg.OutputCut.Skipped != tc.skipped || msg.OutputCut.FirstTool != tc.firstTool {
+				t.Fatalf("calls %+v cut %+v err %v", msg.Calls, msg.OutputCut, err)
+			}
+			wire, _ := json.Marshal(gatewayMessageParts("m", msg))
+			if strings.Contains(string(wire), "drop-me") || strings.Contains(string(wire), "keep-me") != (tc.kept == 1) || strings.Contains(string(wire), "write_file") {
+				t.Fatal(string(wire))
+			}
+		})
 	}
 }

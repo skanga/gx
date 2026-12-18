@@ -320,3 +320,49 @@ func TestDeniedBuiltinAdvertisementAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGatewayCutDoesNotWriteLastFile(t *testing.T) {
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	a, _ := newTestAgent(t, "full-access")
+	a.SessionTitles = new(bool)
+	requests := 0
+	transport := searchGatewayTransport(func(r *http.Request) (*http.Response, error) {
+		requests++
+		var body struct{ Prompt []json.RawMessage }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		frames := []string{`{"type":"text-delta","delta":"Done."}`, `{"type":"finish","finishReason":{"unified":"stop"}}`}
+		if requests == 1 {
+			frames = []string{
+				`{"type":"tool-input-start","id":"a","toolName":"write_file"}`,
+				`{"type":"tool-call","toolCallId":"a","toolName":"write_file","input":{"path":"confirmed.txt","content":"complete"}}`,
+				`{"type":"tool-input-start","id":"b","toolName":"write_file"}`,
+				`{"type":"tool-call","toolCallId":"b","toolName":"write_file","input":{"path":"unfinished.txt","content":"partial"}}`,
+				`{"type":"finish","finishReason":{"unified":"length"}}`,
+			}
+		} else {
+			data, _ := json.Marshal(body.Prompt)
+			history := string(data)
+			if strings.Contains(history, "unfinished.txt") || !strings.Contains(history, "confirmed.txt") || !strings.Contains(history, "smaller steps") {
+				t.Error("unexpected recovery history")
+			}
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"))}, nil
+	})
+	a.Provider = &provider.Client{Protocol: "gateway", Model: "fixture", HTTP: &http.Client{Transport: transport}}
+	if err := a.Run(context.Background(), "Write two text files."); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 {
+		t.Fatalf("got %d requests", requests)
+	}
+	if data, err := os.ReadFile(filepath.Join(a.Workspace.Root, "confirmed.txt")); err != nil || string(data) != "complete" {
+		t.Fatal(string(data), err)
+	}
+	if _, err := os.Stat(filepath.Join(a.Workspace.Root, "unfinished.txt")); !os.IsNotExist(err) {
+		t.Fatalf("truncated write was not withheld: %v", err)
+	}
+}
