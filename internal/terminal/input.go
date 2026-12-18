@@ -644,6 +644,10 @@ func navigationKey(name string, bits int) key {
 	case bits&8 != 0:
 		column = 3
 	case bits&2 != 0:
+		// Alt has no H/F movement in fx. It falls back to the plain key.
+		if name == "home" || name == "end" {
+			return navigationMoves[name][0]
+		}
 		column = 1
 	case bits&4 != 0:
 		column = 2

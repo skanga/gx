@@ -87,7 +87,13 @@ func shortcutReport(seq string) (string, key) {
 	if name == "" || bits&48 != 0 {
 		return "", 0
 	}
-	fallback := navigationKey(name, bits)
+	// For tilde Home/End reports only Ctrl changes the destination
+	// to a draft edge. Preserve the full chord for custom bindings.
+	movementBits := bits
+	if strings.HasSuffix(seq, "~") && (name == "home" || name == "end") {
+		movementBits &= 5 // Shift and Ctrl
+	}
+	fallback := navigationKey(name, movementBits)
 	switch {
 	case bits&8 != 0 && name == "backspace":
 		fallback = 21

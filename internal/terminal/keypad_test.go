@@ -12,6 +12,19 @@ func TestKeypadReports(t *testing.T) {
 		report string
 		want   key
 	}{
+		// fx escape_parser.zig distinguishes tilde reports from H/F finals.
+		{"[1;9~", home},
+		{"[7;10~", selectHome},
+		{"[4;9~", end},
+		{"[8;10~", selectEnd},
+		{"[1;7~", draftStart},
+		{"[4;8~", selectDraftEnd},
+		{"[1;9H", draftStart},
+		{"[1;10F", selectDraftEnd},
+		{"[1;4H", home},
+		{"[1;4F", end},
+		{"[57423;4u", home},
+		{"[57424;4u", end},
 		{"[A", up},
 		{"[B", down},
 		{"OA", up},
@@ -226,6 +239,29 @@ func TestKeypadReports(t *testing.T) {
 		ev := <-events
 		if ev.key != tc.want || tc.want != 0 && (ev.ignoredKey || ev.eof) {
 			t.Errorf("report %q decoded to key %v (ignored %t), want %v", tc.report, ev.key, ev.ignoredKey, tc.want)
+		}
+	}
+}
+
+func TestHomeEndSelectionInMultilineDraft(t *testing.T) {
+	for _, tc := range []struct{ report, chord, want string }{
+		{"[7;10~", "shift+super+home", "alpha\nXright\ngamma"},
+		{"[8;10~", "shift+super+end", "alpha\nleftX\ngamma"},
+		{"[1;10H", "shift+super+home", "Xright\ngamma"},
+		{"[1;10F", "shift+super+end", "alpha\nleftX"},
+		{"[1;8~", "ctrl+alt+shift+home", "Xright\ngamma"},
+		{"[4;8~", "ctrl+alt+shift+end", "alpha\nleftX"},
+	} {
+		var c composer
+		c.setDraft("alpha\nleftright\ngamma")
+		c.cursor = len("alpha\nleft")
+		events := make(chan inputEvent, 4)
+		readInput(strings.NewReader("\x1b"+tc.report), true, events, make(chan struct{}))
+		ev := <-events
+		c.edit(ev.key)
+		c.edit('X')
+		if got := string(c.text); got != tc.want || ev.chord != tc.chord {
+			t.Errorf("%s produced chord %q and draft %q, want %q and %q", tc.report, ev.chord, got, tc.chord, tc.want)
 		}
 	}
 }
