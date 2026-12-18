@@ -6585,6 +6585,31 @@ t.close()
 steps = []
 requests.clear()
 
+# Immediate file corrections fold only in the compact transcript.
+retry_edit_env = dict(job_env, GX_HOME=str(tmp / "retry-edit"))
+retry_file = repo / "fix-test.txt"
+retry_file.write_text("broken\n")
+steps = [("edit_file", {"path":retry_file.name, "old_string":old, "new_string":"fixed"})
+         for old in ("missing", "wrong", "broken")]
+requests.clear()
+t = Terminal(extra_env=retry_edit_env)
+t.send(b"Fix the fixture by retrying the edit.")
+fixed_edit = "Edited fix-test.txt +1/-1 · 3rd try".encode()
+t.expect(fixed_edit)
+t.expect(b"Session continued.")
+t.close()
+assert retry_file.read_text() == "fixed\n"
+t = Terminal(True, extra_env=retry_edit_env)
+assert plain_file_links(t.output).count(fixed_edit) == 1 and b"Couldn't edit" not in t.output, t.output[-1200:]
+os.write(t.fd, b"\x0f")
+t.expect(b"Full transcript")
+for _ in range(2):
+    t.expect(b"old_string not found")
+os.write(t.fd, b"\x1b")
+t.expect(b"\x1b[?1049l")
+t.close()
+retry_file.unlink()
+
 # Three executions of one flaky check have one summary and three full results.
 script = repo / "retry-test.sh"
 script.write_text('n=$(cat retry-count 2>/dev/null || echo 0)\nn=$((n+1))\necho "$n" > retry-count\necho "ATTEMPT_OUTPUT_$n"\ntest "$n" -eq 3\n')

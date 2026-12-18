@@ -559,3 +559,58 @@ func TestShellPollTurn(t *testing.T) {
 	}
 	assertRow("Waited for sleep · 2 calls")
 }
+
+func TestFileRetrySummary(t *testing.T) {
+	for _, name := range []string{"edit_file", "write_file", "read_file"} {
+		var g toolGroup
+		call := model.Call{Name: name, Arguments: `{"path":"src/main.go"}`}
+		g.add(call, "", "error", "not found", nil)
+		g.add(call, "", "invalid", "try again", nil)
+		call.Arguments = `{"path":"src/main.go","old_string":"a","new_string":"b"}`
+		g.add(call, "", "completed", "ok", nil)
+		if len(g.rows) != 1 || !strings.HasSuffix(g.rows[0], " · 3rd try") || g.failedCalls != 0 || g.endingFailures != 0 {
+			t.Errorf("%s: %s", name, g.text(false))
+		}
+	}
+	for _, next := range []model.Call{
+		{Name: "edit_file", Arguments: `{"path":"tests/main.go"}`},
+		{Name: "write_file", Arguments: `{"path":"src/main.go"}`},
+	} {
+		var g toolGroup
+		g.add(model.Call{Name: "edit_file", Arguments: `{"path":"src/main.go"}`}, "", "error", "no match", nil)
+		g.add(next, "", "completed", "ok", nil)
+		if !strings.Contains(g.text(false), "Couldn't edit main.go") || strings.Contains(g.text(false), "2nd try") {
+			t.Fatal(g.text(false))
+		}
+	}
+}
+
+func TestMixedFileChanges(t *testing.T) {
+	var g toolGroup
+	call := model.Call{Name: "write_file", Arguments: `{"path":"src/main.go"}`}
+	g.add(call, "", "completed", "", &session.EditSummary{Added: 4})
+	call.Name = "edit_file"
+	g.add(call, "", "error", "no match", nil)
+	g.add(call, "", "completed", "", &session.EditSummary{Added: 1, Removed: 2})
+	if got := g.text(false); got != "● Edited main.go +5/-2 · 2 changes\n" {
+		t.Fatal(got)
+	}
+	g.add(model.Call{Name: "read_file", Arguments: `{"path":"other.go"}`}, "", "completed", "", nil)
+	if got := g.header(false); got != "● Edited a file, read a file\n" {
+		t.Fatal(got)
+	}
+}
+
+func TestRunningFileChangePreview(t *testing.T) {
+	var out strings.Builder
+	term := Terminal{raw: true, Out: &out}
+	call := model.Call{Name: "edit_file", Arguments: `{"path":"src/main.go"}`}
+	term.group.add(call, "", "completed", "", &session.EditSummary{Added: 3, Removed: 2})
+	term.observeTool(call, "", "started", "", nil, true)
+	if !strings.Contains(out.String(), "Editing main.go +3/-2 · 2 edits") {
+		t.Fatalf("%q", out.String())
+	}
+	if got := term.group.text(false); got != "● Edited main.go +3/-2\n" {
+		t.Fatalf("%q", got)
+	}
+}

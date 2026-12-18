@@ -17,7 +17,7 @@ import (
 
 type toolCount struct {
 	identity       string
-	n              int
+	n, writes      int
 	first          string
 	different      bool
 	added, removed int
@@ -60,17 +60,62 @@ type toolGroup struct {
 	published                bool
 	entry                    int
 	files                    map[string]*fileStoryRow
+	fileRetry                fileRetry
 	programs                 map[string]string
 	jobs                     map[string]shellStoryRow
 }
 
 type fileStoryRow struct {
-	index, calls int
-	summary      session.EditSummary
-	name         string
+	index, calls, writes int
+	summary              session.EditSummary
+	name                 string
+}
+
+type fileRetry struct {
+	tool, path string
+	failures   int
+}
+
+// Only consecutive failures on the same requested path can be corrected.
+// Compare the entire argument path, even when the row shows just its basename.
+func (g *toolGroup) fileAttempt(prev fileRetry, tool, path, status string) string {
+	if path == "" || (tool != "read_file" && tool != "edit_file" && tool != "write_file") {
+		return ""
+	}
+	if prev.tool != tool || prev.path != path {
+		prev = fileRetry{tool: tool, path: path}
+	}
+	switch status {
+	case "invalid", "error", "failed":
+		prev.failures++
+		g.fileRetry = prev
+	case "completed":
+		if prev.failures > 0 {
+			g.rows = g.rows[:len(g.rows)-prev.failures]
+			g.failedCalls -= prev.failures
+			return " · " + ordinalRun(prev.failures+1) + " try"
+		}
+	}
+	return ""
+}
+
+func (f fileStoryRow) label(tool string, running bool) string {
+	row := fileChangeLabel(tool, f.name, &f.summary, running)
+	if f.calls < 2 {
+		return row
+	}
+	unit := "changes"
+	if f.writes == 0 {
+		unit = "edits"
+	} else if f.writes == f.calls {
+		unit = "writes"
+	}
+	return fmt.Sprintf("%s · %d %s", row, f.calls, unit)
 }
 
 func (g *toolGroup) add(c model.Call, target, status, result string, e *session.EditSummary) {
+	previous := g.fileRetry
+	g.fileRetry = fileRetry{}
 	if status == "denied" {
 		result = permissions.DenialSummary(result)
 	}
@@ -92,6 +137,7 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		Pattern, Query string
 	}
 	_ = json.Unmarshal([]byte(c.Arguments), &args)
+	retry := g.fileAttempt(previous, c.Name, args.Path, status)
 	if args.Path == "" && e != nil {
 		args.Path = e.Path
 	}
@@ -113,7 +159,14 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		}
 	}
 	g.endingFailures = 0
-	count := g.count(c.Name)
+	kind := c.Name
+	if kind == "write_file" {
+		kind = "edit_file"
+	}
+	count := g.count(kind)
+	if c.Name == "write_file" {
+		count.writes++
+	}
 	label := args.Path
 	failed := status != "completed"
 	if e != nil {
@@ -194,7 +247,7 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		// The next read rebuilds the row from bare names. A range belongs
 		// only to a single call and stays outside the filename hyperlink.
 		if r := g.exploration[c.Name]; r.calls == 1 {
-			g.rows[r.index] += readLineSuffix(args.Start, args.Count)
+			g.rows[r.index] += readLineSuffix(args.Start, args.Count) + retry
 		}
 		return
 	} else if c.Name == "grep_files" || c.Name == "search" || c.Name == "glob_files" {
@@ -214,7 +267,7 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		if g.files == nil {
 			g.files = make(map[string]*fileStoryRow)
 		}
-		key := c.Name + " " + identity
+		key := identity
 		f := g.files[key]
 		if f == nil {
 			f = &fileStoryRow{index: len(g.rows), name: file}
@@ -223,17 +276,15 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		f.calls++
 		f.summary.Added += e.Added
 		f.summary.Removed += e.Removed
+		if c.Name == "write_file" {
+			f.writes++
+		}
 		if f.calls > 1 {
-			unit := "edits"
-			if c.Name == "write_file" {
-				unit = "writes"
-			}
-			base := toolRowLabel(c.Name, f.name, "", "", &f.summary)
-			g.rows[f.index] = fmt.Sprintf("%s · %d %s", base, f.calls, unit)
+			g.rows[f.index] = f.label(c.Name, false)
 			return
 		}
 	}
-	g.rows = append(g.rows, row)
+	g.rows = append(g.rows, row+retry)
 }
 
 // Use the attempted action for an unsuccessful call. Only completed
@@ -426,7 +477,7 @@ func (g toolGroup) summary(collapsed bool) toolHeader {
 		switch name {
 		case "edit_file", "write_file":
 			verb := "edited"
-			if name == "write_file" {
+			if c.writes == c.n {
 				verb = "wrote"
 			}
 			part = verb + " " + file
@@ -544,6 +595,33 @@ func monitorRow(arguments, status string) string {
 	return strings.TrimSpace(label + " " + statusLine(subject, 100))
 }
 
+func fileChangeLabel(name, file string, e *session.EditSummary, running bool) string {
+	verb := "Edited"
+	if running {
+		verb = "Editing"
+	}
+	if name == "write_file" {
+		verb = "Wrote"
+		if running {
+			verb = "Writing"
+		}
+	}
+	row := strings.TrimSpace(verb + " " + file)
+	if e != nil {
+		var counts []string
+		if e.Added > 0 {
+			counts = append(counts, fmt.Sprintf("+%d", e.Added))
+		}
+		if e.Removed > 0 {
+			counts = append(counts, fmt.Sprintf("-%d", e.Removed))
+		}
+		if len(counts) > 0 {
+			row += " " + strings.Join(counts, "/")
+		}
+	}
+	return row
+}
+
 func toolRowLabel(name, file, pattern, query string, e *session.EditSummary) string {
 	switch name {
 	case "vision":
@@ -551,24 +629,7 @@ func toolRowLabel(name, file, pattern, query string, e *session.EditSummary) str
 	case "read_file":
 		return "Read " + file
 	case "edit_file", "write_file":
-		verb := "Edited"
-		if name == "write_file" {
-			verb = "Wrote"
-		}
-		row := verb + " " + file
-		if e != nil {
-			var counts []string
-			if e.Added > 0 {
-				counts = append(counts, fmt.Sprintf("+%d", e.Added))
-			}
-			if e.Removed > 0 {
-				counts = append(counts, fmt.Sprintf("-%d", e.Removed))
-			}
-			if len(counts) > 0 {
-				row += " " + strings.Join(counts, "/")
-			}
-		}
-		return row
+		return fileChangeLabel(name, file, e, false)
 	case "search", "glob_files", "grep_files":
 		if pattern == "" {
 			pattern = query
@@ -789,6 +850,25 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 				t.progress.phase = "Searching web results for " + query
 			} else if saved.subject != "" {
 				t.progress.phase = saved.label(true)
+			} else if c.Name == "edit_file" || c.Name == "write_file" {
+				key := target
+				if key == "" {
+					key = filepath.Clean(args.Path)
+				}
+				if f := t.group.files[key]; f != nil && !t.viewerOpen {
+					preview := *f
+					preview.calls++
+					if c.Name == "write_file" {
+						preview.writes++
+					}
+					t.previewRow(f.index, preview.label(c.Name, true))
+				} else {
+					file := ""
+					if args.Path != "" {
+						file = statusLine(filepath.Base(args.Path), 100)
+					}
+					t.progress.phase = fileChangeLabel(c.Name, file, nil, true)
+				}
 			} else if c.Name == "shell" {
 				sh := shellRunForDisplay(c.Arguments)
 				t.progress.phase = t.group.shellActivity(sh)
@@ -841,6 +921,9 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 	t.group.linkFiles = t.raw && (live || t.Agent.Session.InOriginalWorkspace(t.launchDirectory()))
 	if t.themePalette != nil {
 		t.group.palette = *t.themePalette
+	}
+	if archiveRow != "" || query != "" || saved.subject != "" {
+		t.group.fileRetry = fileRetry{}
 	}
 	if archiveRow != "" {
 		t.group.addReopened(archiveRow, status)
