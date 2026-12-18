@@ -1,5 +1,6 @@
 // Adapted from fx/sdk/tests/test-agent-{request-context,effort,ultrafast-options,transport-retry}.mjs.
 // See notices/fx-LICENSE.
+import { checkSteering } from './gateway-steering.mjs';
 import { checkSignedReplay } from './gateway-signed-replay.mjs';
 import assert from 'node:assert/strict';
 import { createGxEngine } from '../node.mjs';
@@ -86,6 +87,7 @@ export async function checkGatewayHost(options) {
     assert.equal(posts, 1);
   } finally { await engine.close(); }
 
+  await checkSteering(options);
   await checkProviderSearch(options);
   await checkSignedReplay(options);
 }

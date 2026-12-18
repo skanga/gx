@@ -90,3 +90,13 @@ test('a durable checkpoint reports when a host tool stops being idempotent', {ti
     if (index === 1) assert.equal(changed[0].sessionId, 'schema-change');
   }
 });
+
+test('local durable steering is delivered before the tool continuation', {timeout: 30000}, async t => {
+  const { local } = await import('../durable/local.mjs');
+  const { checkToolSteering } = await import('../testdata/gateway-steering.mjs');
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-local-steering-'));
+  t.after(() => rm(workspace, {recursive: true, force: true}));
+  await checkToolSteering({
+    workspace, stateDir: join(workspace, 'state'), backend: 'native', nativeAddon: process.env.GX_NATIVE_ADDON,
+  }, local({dir: join(workspace, 'store')}));
+});
