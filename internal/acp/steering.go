@@ -36,24 +36,21 @@ func undeliveredSteer() *rpcError {
 }
 
 func (q *editorSteering) enqueue(p packet) *rpcError {
-	var params struct {
-		Prompt []struct {
-			Type string
-			Text *string
-		}
-	}
-	if json.Unmarshal(p.Params, &params) != nil || params.Prompt == nil {
+	var params map[string]json.RawMessage
+	var blocks []map[string]any
+	if json.Unmarshal(p.Params, &params) != nil || json.Unmarshal(params["prompt"], &blocks) != nil || blocks == nil {
 		return &rpcError{-32602, "Steering prompts accept text content blocks only"}
 	}
 	var joined strings.Builder
-	for _, block := range params.Prompt {
-		if block.Type != "text" || block.Text == nil {
+	for _, block := range blocks {
+		value, ok := block["text"].(string)
+		if block["type"] != "text" || !ok {
 			return &rpcError{-32602, "Steering prompts accept text content blocks only"}
 		}
 		if joined.Len() > 0 {
 			joined.WriteByte('\n')
 		}
-		joined.WriteString(*block.Text)
+		joined.WriteString(value)
 	}
 	text := joined.String()
 	switch {
@@ -61,8 +58,6 @@ func (q *editorSteering) enqueue(p packet) *rpcError {
 		return &rpcError{-32602, "Steering prompt text cannot be empty"}
 	case len(text) > 64<<10:
 		return &rpcError{-32602, "Steering prompt text exceeds the 64 KiB limit"}
-	case strings.Trim(text, " \t\r\n") == "/compact":
-		return &rpcError{-32600, "Compaction cannot steer a running turn"}
 	}
 	return q.add(steer{id: p.ID, text: text})
 }
@@ -76,6 +71,9 @@ func (q *editorSteering) add(input steer) *rpcError {
 	}
 	if len(q.pending) >= 64 || q.bytes+len(text) > 1<<20 {
 		return &rpcError{-32600, "Steering queue is full"}
+	}
+	if input.inputID == "" && strings.Trim(text, " \t\r\n") == "/compact" {
+		return &rpcError{-32600, "Compaction cannot steer a running turn"}
 	}
 	if input.inputID != "" && slices.ContainsFunc(q.pending, func(item steer) bool { return item.inputID == input.inputID }) {
 		return &rpcError{-32602, "Duplicate steering input ID"}

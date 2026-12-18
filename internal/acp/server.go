@@ -575,12 +575,12 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		SystemPrompt, SystemPromptMode json.RawMessage
 		Meta                           struct {
 			FX struct {
-				Journal                                                  bool
-				TurnID                                                   json.RawMessage
-				SystemPrompt                                             json.RawMessage
-				YieldAt                                                  int64
-				ProfileMCPServers, Steer, Handoff, FollowUp, AfterCutoff bool
-				Rerun, FreshOutput, ContinueRecovery                     json.RawMessage
+				Journal                                           bool
+				TurnID                                            json.RawMessage
+				SystemPrompt                                      json.RawMessage
+				YieldAt                                           int64
+				ProfileMCPServers, Handoff, FollowUp, AfterCutoff bool
+				Rerun, FreshOutput, ContinueRecovery              json.RawMessage
 			}
 		} `json:"_meta"`
 		Prompt []promptBlock
@@ -629,14 +629,20 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	} else {
 		switch p.Method {
 		case "session/prompt":
+			var fields map[string]json.RawMessage
+			_ = json.Unmarshal(p.Params, &fields)
+			if v := s.active; v != nil && v.busy() {
+				var meta, fx map[string]json.RawMessage
+				_ = json.Unmarshal(fields["_meta"], &meta)
+				_ = json.Unmarshal(meta["fx"], &fx)
+				if v.compacting || string(fx["steer"]) != "true" {
+					return nil, &rpcError{-32600, "Prompt already in progress"}
+				}
+			}
 			if p.Params == nil {
 				return nil, &rpcError{-32602, "Missing params"}
 			}
-			var header struct {
-				SessionID string `json:"sessionId"`
-			}
-			_ = json.Unmarshal(p.Params, &header)
-			a.SessionID = header.SessionID
+			_ = json.Unmarshal(fields["sessionId"], &a.SessionID)
 		case "libfx/checkpoint", "libfx/snapshot", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up":
 			if !s.embeddedClient {
 				return nil, &rpcError{-32601, "Method not found"}
@@ -855,6 +861,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	if v.a.Session.ID() != a.SessionID {
 		return nil, &rpcError{-32602, "Session is not active"}
 	}
+	if p.Method == "session/prompt" && v.busy() {
+		if issue := v.steering.enqueue(p); issue != steeringClosed {
+			return nil, issue
+		}
+		// A finishing prompt already closed its input. Start this as the next turn.
+		s.workers.Wait()
+	}
 	if p.Method == "session/prompt" && json.Unmarshal(p.Params, &a) != nil {
 		return nil, &rpcError{-32602, "Invalid params"}
 	}
@@ -963,16 +976,6 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 		}
 		return json.RawMessage("null"), nil
-	}
-	if p.Method == "session/prompt" && v.busy() {
-		if v.compacting || !a.Meta.FX.Steer {
-			return nil, &rpcError{-32600, "Prompt already in progress"}
-		}
-		if issue := v.steering.enqueue(p); issue != steeringClosed {
-			return nil, issue
-		}
-		// A finishing prompt already closed its input. Start this as the next turn.
-		s.workers.Wait()
 	}
 	switch p.Method {
 	case "session/set_mode", "session/set_config_option":

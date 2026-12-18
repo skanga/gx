@@ -93,6 +93,25 @@ func TestEditorSteersRunningPrompt(t *testing.T) {
 			if e := prompt("2", false, "busy"); e == nil || e.Code != -32600 {
 				t.Fatal(e)
 			}
+			for _, params := range []object{
+				{},
+				{"sessionId": "stale"},
+				{"sessionId": ss.ID(), "_meta": object{"fx": object{"steer": "true"}}},
+				{"sessionId": ss.ID(), "_meta": object{"fx": object{"Steer": true}}, "prompt": []object{{"type": "text", "text": "ignore"}}},
+			} {
+				if e := send("2", "session/prompt", params); e == nil || e.Code != -32600 || e.Message != "Prompt already in progress" {
+					t.Fatalf("%v: %v", params, e)
+				}
+			}
+			meta := object{"fx": object{"steer": true}}
+			if e := send("2", "session/prompt", object{"sessionID": ss.ID(), "_meta": meta}); e == nil || e.Message != "Missing sessionId" {
+				t.Fatal(e)
+			}
+			for _, block := range []any{1, object{"Type": "text", "text": "ignore"}, object{"type": "text", "Text": "ignore"}, object{"type": "text", "text": 1}} {
+				if e := send("2", "session/prompt", object{"sessionId": ss.ID(), "_meta": meta, "prompt": []any{block}}); e == nil || e.Code != -32602 || e.Message != "Steering prompts accept text content blocks only" {
+					t.Fatal(block, e)
+				}
+			}
 			if e := prompt("2", true, "/compact"); e == nil || e.Message != "Compaction cannot steer a running turn" {
 				t.Fatal(e)
 			}
@@ -184,7 +203,7 @@ func TestEditorSteeringQueueLimits(t *testing.T) {
 				t.Fatal(issue)
 			}
 		}
-		if issue := q.enqueue(text("x")); issue == nil || issue.Code != -32600 || issue.Message != "Steering queue is full" {
+		if issue := q.enqueue(text("/compact")); issue == nil || issue.Code != -32600 || issue.Message != "Steering queue is full" {
 			t.Fatal(issue)
 		}
 	}
