@@ -353,6 +353,25 @@ func (a *Agent) malformedCallFeedback(ctx context.Context, count int, failure *p
 	return "Your tool call" + name + " could not be read again (MALFORMED_FUNCTION_CALL), and gx did not run it. Long or deeply nested arguments often cause this: make smaller calls with short arguments, such as writing a large file in several steps, or answer in text.", nil
 }
 
+type terminalRetryFailure struct {
+	cause    error
+	attempts int
+}
+
+func (e *terminalRetryFailure) Error() string {
+	return fmt.Sprintf("%s · stopped after %d attempts", e.cause, e.attempts)
+}
+
+func (e *terminalRetryFailure) Unwrap() error { return e.cause }
+
+// RestoreFailedPrompt reports whether the request ended without an active
+// recovery choice. The caller owns the draft and decides if it is empty.
+func RestoreFailedPrompt(err error) bool {
+	var exhausted *terminalRetryFailure
+	var stream *provider.GatewayStreamFailure
+	return errors.As(err, &exhausted) || errors.As(err, &stream) && stream.ErrorFinish
+}
+
 func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools []model.Tool, send func(context.Context, requestAttempt) (model.Message, error)) (settled model.Message, requestErr error) {
 	if a.UnexecutedTool != nil {
 		// The gateway may regenerate a call on a later attempt in this step.
@@ -493,7 +512,9 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 		if !retryable {
 			route.Trace(ctx, a.Profile, r.Attempt, false)
 		}
-		rejected := errors.Is(err, model.ErrRequestRejected)
+		// A completed Gateway error returns the prompt to the root composer.
+		// An interrupted stream or an HTTP rejection still offers recovery.
+		rejected := errors.Is(err, model.ErrRequestRejected) && !(route != nil && route.ErrorFinish && a.parentAgent == nil)
 		tooLong := afterOverflow && errors.Is(err, model.ErrContextOverflow)
 		var signIn *provider.SignInExpired
 		var daily *provider.GoogleDailyLimit
@@ -537,6 +558,10 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 				if err == nil || errors.Is(err, model.ErrOutputLimit) {
 					show("recovered", "")
 				} else {
+					var decode provider.StreamDecodeError
+					if errors.As(err, &decode) {
+						err = &terminalRetryFailure{cause: err, attempts: r.Attempt}
+					}
 					show("failed", "")
 				}
 			}

@@ -661,6 +661,9 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 					failure.detail = finish.eventDetail(source, code, credential)
 				}
 				streamErr := routeFailure(reason, err)
+				if f, ok := streamErr.(*GatewayStreamFailure); ok {
+					f.ErrorFinish = reason == "error"
+				}
 				if reason == "error" && fields.str("raw") == "MALFORMED_FUNCTION_CALL" && failure.rank <= gatewayTransient {
 					if reconciling {
 						return zero, ToolReviewRequired("malformed tool call during reconciliation")

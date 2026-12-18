@@ -277,6 +277,9 @@ func (e ToolReviewRequired) Error() string {
 // GatewayStreamFailure carries observations from one HTTP 200 stream to the
 // agent, which decides whether the same request will be sent again.
 type GatewayStreamFailure struct {
+	// ErrorFinish distinguishes an explicit error finish from a stream
+	// that stopped after a diagnostic with no final disposition.
+	ErrorFinish                     bool
 	cause                           error
 	selected, route, finish, detail string
 	fast, sawContent, sawTool       bool

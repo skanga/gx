@@ -311,6 +311,10 @@ func TestGatewayStreamFailureDetail(t *testing.T) {
 		if !errors.Is(err, model.ErrRequestRejected) || err.Error() != "invalid_request_error: bad input" {
 			t.Fatal(err)
 		}
+		var stream *GatewayStreamFailure
+		if !errors.As(err, &stream) || stream.ErrorFinish != (end != "[DONE]") {
+			t.Fatalf("wrong terminal stream classification for %s: %+v", end, stream)
+		}
 	}
 }
 

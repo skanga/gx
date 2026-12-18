@@ -2347,6 +2347,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var childOperationID, childOperationNotice string
 	var undoResult string
 	var workingTurn bool
+	var submittedPrompt model.Message
 	var progressTick <-chan time.Time
 	var progressTimer *time.Ticker
 	if t.raw {
@@ -4290,6 +4291,34 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			modelCommandNotice = ""
 			redraw()
 		case err := <-done:
+			prompt := submittedPrompt
+			submittedPrompt = model.Message{}
+			if prompt.Content != "" && !errors.Is(err, context.Canceled) && agent.RestoreFailedPrompt(err) {
+				// The main draft can be hidden behind a menu or another agent.
+				// Only dismiss views that borrowed the main composer.
+				if pager != nil && pager.agents != nil && pager.agents.browsing && pager.agents.origin == t.Agent.Session.ID() {
+					closePager()
+				}
+				if pager == nil {
+					if usage.open || helpMenu != nil {
+						usage.close()
+						helpMenu = nil
+						statusOffset = -1
+						t.hide()
+					}
+					if shortcutModel && picker != nil {
+						stopShortcutCatalog()
+						shortcutModel, picker, prefix = false, nil, "gx> "
+						t.hide()
+					}
+				}
+				if input.hasUnsentDraft() || len(t.images) > 0 {
+					t.frameTrace.Line("worker", "event=restore_failed_prompt_skipped reason=composer_occupied prompt_bytes=%d", len(prompt.Content))
+				} else {
+					input.clear()
+					t.images = input.restoreMessage(prompt)
+				}
+			}
 			wasQuestion := questionInterrupted
 			questionInterrupted = false
 			if errors.Is(err, context.Canceled) {
@@ -6859,6 +6888,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			workingTurn = true
 			if t.raw {
 				t.startTurnClock()
+			}
+			if t.raw {
+				submittedPrompt = model.Message{Content: line, Images: images, SkillSpans: spans}
 			}
 			go func(result chan error) { result <- t.Agent.RunWithSkills(ctx, line, images, selectedSkills, spans...) }(done)
 		}

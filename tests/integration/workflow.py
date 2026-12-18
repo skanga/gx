@@ -406,7 +406,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 assert parse_qs(self.path.partition("?")[2])["teamId"] == ["team_one"]
                 self.mcp_reply(200, b'{"users":[]}')
             return
-        if self.path.startswith("/v1/report?") and self.headers.get("Authorization") == "Bearer child-credit-fixture":
+        if self.path.startswith("/v1/report?") and self.headers.get("Authorization") in ("Bearer child-credit-fixture", "Bearer other-fixture"):
             payload = {"results":[{"model":child_speed_model,"request_count":2,"input_tokens":19,"total_cost":0.25}]}
             self.mcp_reply(200, json.dumps(payload).encode())
             return
@@ -13047,6 +13047,84 @@ def check_streamed_rejection():
     t.close()
 
 check_streamed_rejection()
+# fx tui-usage B1828. A failed root prompt gives the borrowed composer back.
+def check_failed_usage_prompt():
+    for mode in ("empty", "filtered", "browsed", "occupied", "help"):
+        state = tmp / ("failed-usage-" + mode)
+        state.mkdir()
+        (state / "settings.json").write_text(json.dumps({"session_titles":False,"shortcuts":{"f10":"/usage","f8":"/help"}}))
+        env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+                   GX_TRACE_LOG=str(state / "trace.log"), GX_TRACE_SCOPES="worker")
+        held, release = threading.Event(), threading.Event()
+        def reject():
+            held.set()
+            assert release.wait(15)
+            return [{"type":"error","error":{"code":"invalid_request_error","message":"bad input"}},
+                    {"type":"finish","finishReason":{"unified":"error","raw":"provider_error"}}]
+        other_replies.append(reject)
+        before = len(other_requests)
+        t = Terminal(model="native-model",extra_env=env,second_http=True)
+        try:
+            t.send(b"restore my failed prompt")
+            t.wait_for(held.is_set,"wait for prompt before opening usage")
+            if mode in ("empty","filtered"):
+                t.send(b"/usage")
+            else:
+                os.write(t.fd,b"keep my draft")
+                t.expect(b"gx> keep my draft")
+                if mode == "browsed":
+                    os.write(t.fd,b"\x01\x1b[A")
+                    t.expect(b"gx> restore my failed prompt")
+                    os.write(t.fd,b"\x15")
+                os.write(t.fd,b"\x1b[19~" if mode == "help" else b"\x1b[21~")
+            t.expect(b"tab category" if mode == "help" else b"tab period")
+            if mode == "filtered":
+                os.write(t.fd,b"sol")
+                t.expect("┃ sol".encode())
+            release.set()
+            t.expect(b"invalid_request_error: bad input")
+            t.expect(b"gx> ")
+            if mode == "browsed":
+                os.write(t.fd,b"\x1b[B")
+            os.write(t.fd,b"Z")
+            t.expect(b"gx> restore my failed promptZ" if mode in ("empty","filtered") else b"gx> keep my draftZ")
+            assert len(other_requests) == before + 1
+            if mode in ("occupied","browsed","help"):
+                trace = (state / "trace.log").read_text()
+                assert "restore_failed_prompt_skipped reason=composer_occupied" in trace
+                assert "keep my draft" not in trace
+        finally:
+            release.set()
+            t.close(terminate=True)
+
+check_failed_usage_prompt()
+
+# fx tui-gateway-stream-lifecycle. The second stream exceeds the JSON depth limit.
+def check_terminal_retry_draft():
+    for occupied in (False,True):
+        state = tmp / ("failed-retry-" + str(occupied))
+        state.mkdir()
+        (state / "settings.json").write_text('{"session_titles":false}')
+        env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture")
+        nested = []
+        for _ in range(300):
+            nested = [nested]
+        before = len(other_requests)
+        other_replies.extend([[],[nested]])
+        t = Terminal(model="native-model",extra_env=env)
+        try:
+            t.send(b"Recover the stalled response.")
+            if occupied:
+                os.write(t.fd,b"another draft")
+            t.expect(b"stopped after 2 attempts")
+            t.expect(b"gx> another draft" if occupied else b"gx> Recover the stalled response.")
+            assert len(other_requests)==before+2
+            assert b"unreadable reply" in t.output and b"InvalidGatewaySseEvent" not in t.output
+        finally:
+            t.close(terminate=True)
+
+check_terminal_retry_draft()
+
 def check_gateway_retry_trace():
     state = tmp / "retry-trace-profile"
     trace = tmp / "retry-trace.log"
