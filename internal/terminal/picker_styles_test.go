@@ -74,3 +74,42 @@ func TestStagePickerWindowAndFiltering(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestEffortQueryAndShortViewport(t *testing.T) {
+	p := &sessionPicker{label: "Effort", modelCurrent: "acme/thinker"}
+	for _, level := range []string{"default", "low", "medium", "high", "xhigh"} {
+		p.all = append(p.all, pickerItem{search: level, text: level})
+	}
+	p.filter("")
+	key := func(k key) {
+		t.Helper()
+		if choose, err := p.input(inputEvent{key: k}); choose || err != nil {
+			t.Fatalf("key %d: choose %v, error %v", k, choose, err)
+		}
+	}
+	for i, it := range p.all {
+		if i > 0 {
+			key(down)
+		}
+		rows := p.stageRows(59, 11, syntax.Palette{})
+		if len(rows) != 2 || rows[0] != "Effort 5  acme/thinker" || rows[1] != "❯ "+it.text {
+			t.Fatalf("step %d: %q", i, rows)
+		}
+	}
+	key('h')
+	key('\t')
+	if len(p.items) != 2 || p.query != "h" || p.selected != 0 {
+		t.Fatalf("filter %q: %v", p.query, p.items)
+	}
+	key(21)
+	if p.query != "" || len(p.items) != 5 {
+		t.Fatalf("clear %q: %v", p.query, p.items)
+	}
+	key('h')
+	key('g')
+	key(left)
+	key('i')
+	if p.query != "hig" || len(p.items) != 2 {
+		t.Fatalf("insert %q: %v", p.query, p.items)
+	}
+}

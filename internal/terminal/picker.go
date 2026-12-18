@@ -281,7 +281,7 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 		t.drawComposer(prefix, &selected, p)
 		return
 	}
-	if (p.label == "Skills" || p.label == "Model") && t.raw {
+	if (p.label == "Skills" || p.label == "Model" || p.label == "Effort") && t.raw {
 		t.drawComposer(prefix, p.searchEditor(), p)
 		return
 	}
@@ -323,7 +323,7 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 }
 
 func (p *sessionPicker) editsQuery() bool {
-	return p.label == "Resume" || p.label == "Model" || p.label == "Skills"
+	return p.label == "Resume" || p.label == "Model" || p.label == "Skills" || p.label == "Effort"
 }
 
 func (p *sessionPicker) searchEditor() *composer {
@@ -609,7 +609,7 @@ func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, 
 		}
 		return nil
 	}
-	p := &sessionPicker{label: "Effort"}
+	p := &sessionPicker{label: "Effort", modelCurrent: t.Model}
 	current := model.EffectiveEffort(levels, t.Agent.Session.ReasoningEffort())
 	for i, level := range levels {
 		label := level
@@ -619,7 +619,7 @@ func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, 
 		item := pickerItem{text: label, id: level, search: strings.ToLower(label)}
 		if current == level {
 			p.selected = i
-			item.text += " (current)"
+			item.text += "  current"
 		}
 		p.all = append(p.all, item)
 	}
@@ -628,7 +628,9 @@ func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, 
 		t.showEffort(levels[(p.selected+1)%len(levels)])
 		return nil
 	}
-	t.print("Choose reasoning effort for " + t.Model + ".\n")
+	if !t.raw {
+		t.print("Choose reasoning effort for " + t.Model + ".\n")
+	}
 	p.showRows(t)
 	return p
 }

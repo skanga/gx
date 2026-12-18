@@ -668,7 +668,11 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 	// the cursor on that line so editing and streamed output can coexist.
 	var above []string
 	if picker != nil && picker.stageMenu() {
-		above = picker.stageRows(width-1, min(16, height-1), palette)
+		limit := min(16, height-1)
+		if picker.label == "Effort" {
+			limit = height - 1
+		}
+		above = picker.stageRows(width-1, limit, palette)
 		if len(above) > 0 {
 			frame = strings.Join(above, "\r\n") + "\r\n" + frame
 		}

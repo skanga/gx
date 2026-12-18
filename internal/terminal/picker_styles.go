@@ -34,8 +34,17 @@ func (p *sessionPicker) stageRows(width, height int, palette syntax.Palette) []s
 	if width < 1 || height < 1 {
 		return nil
 	}
+	var header []string
+	if p.label == "Effort" && height >= 2 {
+		title := fmt.Sprintf("Effort %d", len(p.items))
+		if name := gateway.SafeLine(p.modelCurrent); name != "" && len(title)+2+len(name) <= width {
+			title += "  " + name
+		}
+		header = []string{clipPanelText(title, width)}
+		height = max(1, height-10)
+	}
 	if len(p.items) == 0 {
-		return []string{palette.Paint("dim", clipPanelText("No matches", width))}
+		return append(header, palette.Paint("dim", clipPanelText("No matches", width)))
 	}
 	count := min(len(p.items), height)
 	start := max(0, min(p.selected-count/2, len(p.items)-count))
@@ -47,11 +56,13 @@ func (p *sessionPicker) stageRows(width, height int, palette syntax.Palette) []s
 			marker = "❯ "
 		}
 		text := gateway.SafeLine(item.text)
-		if width > 6 {
+		if p.label == "Effort" && width > 2 {
+			text = marker + text
+		} else if width > 6 {
 			text = fmt.Sprintf("%s%d  %s", marker, start+i+1, text)
 		}
 		rows[i] = clipPanelText(text, width)
 	}
 	paintPickerRows(rows, p.selected-start, palette)
-	return rows
+	return append(header, rows...)
 }
