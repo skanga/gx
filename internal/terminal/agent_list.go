@@ -329,6 +329,8 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 	switch {
 	case !ev.pasted && ev.key == 16:
 		return "/model", true
+	case !ev.pasted && ev.key == 20:
+		return "/effort", true
 	case ev.pasted:
 		start, end := c.selectedRange()
 		c.insertPaste(ev.line, false)

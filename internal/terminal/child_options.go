@@ -35,25 +35,56 @@ func (t *Terminal) childTurnOptions(ctx context.Context, row session.LiveAgent, 
 		return "", err
 	}
 	current := client.TurnSelection(ctx)
+	cycle := command == "Ctrl-T"
+	if cycle {
+		command = "/effort"
+	}
 	var caps provider.Capabilities
-	if command == "/effort" && query != "" || command != "/effort" && !strings.EqualFold(query, "off") {
+	if command == "/effort" || !strings.EqualFold(query, "off") {
 		catalog, err := client.PickerModels(ctx)
 		if err != nil {
 			return "", err
 		}
-		for _, entry := range catalog {
-			if entry.ID == current.Model && entry.Capabilities != nil {
-				caps = *entry.Capabilities
-				break
+		if command == "/effort" {
+			caps.Efforts = modelEffortLevels(client, current.Model, catalog)
+		} else {
+			for _, entry := range catalog {
+				if entry.ID == current.Model && entry.Capabilities != nil {
+					caps = *entry.Capabilities
+					break
+				}
 			}
 		}
 	}
 	picked, notice, err := childOptionChoice(current, command, query, caps)
-	if err != nil || picked == current {
-		return notice, err
+	if err != nil {
+		return "", err
 	}
-	submit := func(reply chan string) { t.checkChildModel(ctx, target, current, picked, reply) }
-	answer, err := t.awaitQuestion(question{ctx: ctx, childID: row.ID, showOnParent: true, submitModel: submit, response: make(chan string, 1)})
+	q := question{ctx: ctx, childID: row.ID, showOnParent: true, response: make(chan string, 1)}
+	if command == "/effort" && query == "" {
+		if len(caps.Efforts) < 2 {
+			return "", fmt.Errorf("Model %s has no reasoning effort levels to choose from.", current.Model)
+		}
+		menu := newEffortPicker(current.Model, caps.Efforts, current.Effort)
+		choose := func(level string) {
+			picked.Effort = level
+			notice = "Reasoning effort: " + level
+		}
+		if cycle {
+			choose(caps.Efforts[menu.nextEffortIndex()])
+		} else {
+			q.text = "Choose reasoning effort for " + row.Name + "."
+			q.modelPicker = menu
+			q.advanceModel = func(p *sessionPicker) *sessionPicker {
+				choose(p.items[p.selected].id)
+				return nil
+			}
+		}
+	} else if picked == current {
+		return notice, nil
+	}
+	q.submitModel = func(reply chan string) { t.checkChildModel(ctx, target, current, picked, reply) }
+	answer, err := t.awaitQuestion(q)
 	if err != nil || answer == "" {
 		return "", err
 	}

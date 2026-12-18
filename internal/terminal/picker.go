@@ -61,6 +61,7 @@ type sessionPicker struct {
 	candidate                            provider.CatalogModel
 	effort                               string
 	childSpeed                           string
+	currentEffortIndex                   int
 }
 
 func (t *Terminal) openResumePicker(allWorkspaces bool, loader *resumeCatalogLoader) *sessionPicker {
@@ -547,12 +548,17 @@ func modelChoices(models []provider.CatalogModel, current string) *sessionPicker
 }
 
 func (t *Terminal) effortLevels(catalog []provider.CatalogModel) []string {
+	client, _ := t.Agent.Provider.(*provider.Client)
+	return modelEffortLevels(client, t.Model, catalog)
+}
+
+func modelEffortLevels(c *provider.Client, id string, catalog []provider.CatalogModel) []string {
 	levels := []string{"auto"}
-	if c, ok := t.Agent.Provider.(*provider.Client); ok && c.Connection != nil {
-		levels = append(levels, c.Connection.ModelMetadata(t.Model).EffortNames()...)
+	if c != nil && c.Connection != nil {
+		levels = append(levels, c.Connection.ModelMetadata(id).EffortNames()...)
 	}
 	for _, entry := range catalog {
-		if entry.ID != t.Model || entry.Capabilities == nil {
+		if entry.ID != id || entry.Capabilities == nil {
 			continue
 		}
 		for _, level := range entry.Efforts {
@@ -617,8 +623,25 @@ func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, 
 		}
 		return nil
 	}
-	p := &sessionPicker{label: "Effort", modelCurrent: t.Model}
-	current := model.EffectiveEffort(levels, t.Agent.Session.ReasoningEffort())
+	p := newEffortPicker(t.Model, levels, t.Agent.Session.ReasoningEffort())
+	if cycle {
+		t.showEffort(levels[p.nextEffortIndex()])
+		return nil
+	}
+	if !t.raw {
+		t.print("Choose reasoning effort for " + t.Model + ".\n")
+	}
+	p.showRows(t)
+	return p
+}
+
+func (p *sessionPicker) nextEffortIndex() int {
+	return (p.currentEffortIndex + 1) % len(p.all)
+}
+
+func newEffortPicker(id string, levels []string, effort string) *sessionPicker {
+	p := &sessionPicker{label: "Effort", modelCurrent: id}
+	current := model.EffectiveEffort(levels, effort)
 	for i, level := range levels {
 		label := level
 		if level == "auto" {
@@ -626,20 +649,12 @@ func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, 
 		}
 		item := pickerItem{text: label, id: level, search: strings.ToLower(label)}
 		if current == level {
-			p.selected = i
+			p.selected, p.currentEffortIndex = i, i
 			item.text += "  current"
 		}
 		p.all = append(p.all, item)
 	}
 	p.items = p.all
-	if cycle {
-		t.showEffort(levels[(p.selected+1)%len(levels)])
-		return nil
-	}
-	if !t.raw {
-		t.print("Choose reasoning effort for " + t.Model + ".\n")
-	}
-	p.showRows(t)
 	return p
 }
 

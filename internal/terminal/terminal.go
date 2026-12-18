@@ -5011,8 +5011,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							case modelCommandDone != nil:
 								list.notice = "A model selection is already open."
 							default:
-								query := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(prompt), fields[0]))
-								if ev.key != 16 {
+								command := fields[0]
+								query := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(prompt), command))
+								if ev.key == 20 {
+									command = "Ctrl-T"
+								} else if ev.key != 16 {
 									rememberInput(list.draft(), prompt)
 								}
 								ctx, stop := context.WithCancel(turns)
@@ -5020,7 +5023,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								modelCommandDone = make(chan childModelResult, 1)
 								list.notice = "Loading models…"
 								go func(result chan childModelResult) {
-									result <- t.selectListedChildModel(ctx, row, fields[0], query, modelAccess)
+									result <- t.selectListedChildModel(ctx, row, command, query, modelAccess)
 								}(modelCommandDone)
 							}
 							pager.render(t, 0)
@@ -5277,6 +5280,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if waiting != nil && waiting.modelPicker != nil {
 				p := waiting.modelPicker
+				if ev.key == 20 && !ev.pasted && p.label == "Effort" {
+					p.items = p.all
+					p.selected = p.nextEffortIndex()
+					ev = inputEvent{key: '\r'}
+				}
 				if ev.key == left && p.previous != nil {
 					waiting.modelPicker = p.previous
 					t.hide()
