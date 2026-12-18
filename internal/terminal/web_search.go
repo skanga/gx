@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 
@@ -61,7 +62,7 @@ func webSearchLabel(call model.Call, status string) (site, row string) {
 			add(siteFromHost(host))
 		}
 	}
-	words := strings.Fields(searchQuotes.Replace(args.Query))
+	words := strings.Fields(searchQuotes.Replace(model.SafeCallText(args.Query, 16384)))
 	if len(sites) == 0 {
 		for _, w := range words {
 			if host, ok := strings.CutPrefix(strings.ToLower(w), "site:"); ok {
@@ -122,12 +123,20 @@ func webSearchLabel(call model.Call, status string) (site, row string) {
 
 // Replay the assistant text and hosted calls in their saved stream order.
 func (t *Terminal) replayGatewayParts(parts []json.RawMessage, remaining string) {
+	walkGatewayParts(parts, remaining, func(text string) {
+		t.flushGroup()
+		t.replayAssistant(text)
+	}, func(call model.Call, status string) {
+		t.observeTool(call, "", status, "", nil, false)
+	})
+}
+
+func walkGatewayParts(parts []json.RawMessage, remaining string, showText func(string), showSearch func(model.Call, string)) {
 	calls := map[string]model.Call{}
 	var text strings.Builder
 	flush := func() {
 		if text.Len() > 0 {
-			t.flushGroup()
-			t.replayAssistant(text.String())
+			showText(text.String())
 			text.Reset()
 		}
 	}
@@ -135,6 +144,7 @@ func (t *Terminal) replayGatewayParts(parts []json.RawMessage, remaining string)
 		var p struct {
 			Type, Text, ToolName, ToolCallID string
 			Input                            json.RawMessage
+			Output                           model.GatewayResultOutput
 		}
 		if json.Unmarshal(raw, &p) != nil {
 			continue
@@ -147,8 +157,10 @@ func (t *Terminal) replayGatewayParts(parts []json.RawMessage, remaining string)
 				}
 				remaining = remaining[2:]
 			}
-			text.WriteString(p.Text)
-			remaining = strings.TrimPrefix(remaining, p.Text)
+			if rest, ok := strings.CutPrefix(remaining, p.Text); ok {
+				text.WriteString(p.Text)
+				remaining = rest
+			}
 		case "tool-call":
 			if !model.IsProviderSearchAlias(p.ToolName) {
 				continue
@@ -157,11 +169,14 @@ func (t *Terminal) replayGatewayParts(parts []json.RawMessage, remaining string)
 		case "tool-result":
 			if call, ok := calls[p.ToolCallID]; ok {
 				flush()
-				t.observeTool(call, "", "completed", "", nil, false)
+				showSearch(call, p.Output.ToolStatus())
 				delete(calls, p.ToolCallID)
 			}
 		}
 	}
+	// A recovered or truncated step may have only tool parts. Keep the
+	// assistant text even if the replay envelope omits its final segment.
+	text.WriteString(remaining)
 	flush()
 }
 
@@ -247,4 +262,51 @@ func (t *Terminal) savedWebQuery(c model.Call) (string, string) {
 		q = `"` + q + `"`
 	}
 	return h, q
+}
+
+// Only show search input fields. Provider metadata and result bodies may
+// contain private replay tokens or large documents.
+func searchArguments(call model.Call) []string {
+	var args map[string]json.RawMessage
+	if json.Unmarshal([]byte(call.Arguments), &args) != nil {
+		return nil
+	}
+	var rows []string
+	for _, key := range []string{"query", "include_domains", "exclude_domains", "allowed_domains", "num_results", "max_results"} {
+		raw, ok := args[key]
+		if !ok {
+			continue
+		}
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			compact, err := json.Marshal(raw)
+			if err != nil {
+				continue
+			}
+			value = string(compact)
+		}
+		rows = append(rows, key+": "+model.SafeCallText(value, 16384))
+	}
+	return rows
+}
+
+// Project the pending queries without counting them as completed calls.
+// Resize callbacks retain their own copy as results arrive.
+func (g toolGroup) withPendingSearches() toolGroup {
+	g.rows = slices.Clone(g.rows)
+	g.order = slices.Clone(g.order)
+	g.webRows = maps.Clone(g.webRows)
+	g.webQueries = maps.Clone(g.webQueries)
+	g.counts = maps.Clone(g.counts)
+	if c := g.counts["web_search"]; c != nil {
+		count := *c
+		g.counts["web_search"] = &count
+	}
+	for _, c := range g.pendingWeb {
+		g.add(c, "", "completed", "", nil)
+	}
+	if len(g.rows) == 1 && strings.HasPrefix(g.rows[0], "Searched ") {
+		g.rows[0] = "Searching " + strings.TrimPrefix(g.rows[0], "Searched ")
+	}
+	return g
 }

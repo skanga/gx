@@ -337,7 +337,20 @@ func transcriptEntriesAt(messages []model.Message, operations []session.Operatio
 	var records []model.CallRecord
 	var previousMS int64
 	steps, steering := 0, 0
-	flush := func(text string, settledReply bool) {
+	flush := func(text string, settledReply bool, replay *model.GatewayReplay) {
+		show := func() {
+			if replay != nil && len(replay.Parts) > 0 {
+				walkGatewayParts(replay.Parts, text, assistant, func(call model.Call, status string) {
+					_, label := webSearchLabel(call, status)
+					add("● " + label)
+					for _, arg := range searchArguments(call) {
+						add("  " + arg)
+					}
+				})
+			} else if text != "" {
+				assistant(text)
+			}
+		}
 		n := 0
 		below := -1
 		for n < len(records) && records[n].AfterSteps <= steps && records[n].AfterSteering <= steering {
@@ -353,16 +366,15 @@ func transcriptEntriesAt(messages []model.Message, operations []session.Operatio
 			below = n - 1
 		}
 		for i, r := range records[:n] {
-			if i == below && text != "" {
-				assistant(text)
-				text = ""
+			if i == below {
+				show()
 			}
 			entries = append(entries, transcriptEntry{text: callLine(r, previousMS), metadata: true})
 			previousMS = r.AtMS
 		}
 		records = records[n:]
-		if text != "" {
-			assistant(text)
+		if below < 0 {
+			show()
 		}
 	}
 	addInput := func(m model.Message) {
@@ -377,15 +389,15 @@ func transcriptEntriesAt(messages []model.Message, operations []session.Operatio
 	for i, m := range messages {
 		switch m.Role {
 		case "user":
-			flush("", false)
+			flush("", false, nil)
 			steps, steering, records = 0, 0, m.ModelCalls
 			addInput(m)
 		case "steering":
-			flush("", false)
+			flush("", false, nil)
 			steering++
 			addInput(m)
 		case "assistant", model.SummaryRequestRole, model.StopContinuationRole:
-			flush(m.Content, true)
+			flush(m.Content, true, m.Gateway)
 			for _, call := range m.Calls {
 				if _, resolved := questions[call.ID]; !resolved && interruptedToolDetail(ops[call.ID], m.InterruptedTool) == "" {
 					op := ops[call.ID]
@@ -419,6 +431,21 @@ func transcriptEntriesAt(messages []model.Message, operations []session.Operatio
 				if json.Unmarshal([]byte(op.Call.Arguments), &read) == nil && read.Path != "" {
 					path := model.WorkspacePathText(read.Path, root)
 					add("● Read " + model.SafeCallText(path, 4096) + readLineSuffix(read.Start, read.Count))
+				}
+			}
+			if op.Status == "completed" && (op.Call.Name == "grep_files" || op.Call.Name == "glob_files" || op.Call.Name == "search") {
+				var args struct{ Pattern, Query string }
+				if json.Unmarshal([]byte(op.Call.Arguments), &args) == nil {
+					if args.Pattern == "" {
+						args.Pattern = args.Query
+					}
+					verb := "Searched"
+					if op.Call.Name == "glob_files" {
+						verb = "Matched"
+					}
+					if args.Pattern != "" {
+						add("● " + verb + " " + model.SafeCallText(args.Pattern, 4096))
+					}
 				}
 			}
 			if detail := outputDetails[m.ToolCallID]; detail != "" {
@@ -470,18 +497,18 @@ func transcriptEntriesAt(messages []model.Message, operations []session.Operatio
 			}
 		}
 		if m.InterruptedReply != "" {
-			flush(m.InterruptedReply, false)
+			flush(m.InterruptedReply, false, nil)
 		}
 		if notice := restoredInterruptionNotice(messages, i, ops[m.ToolCallID]); notice != "" {
 			add(notice)
 		}
 		if summary := m.TurnSummary; summary != nil {
-			flush("", false)
+			flush("", false, nil)
 			entries = append(entries, transcriptEntry{text: turnTotalLine(*summary, previousMS), metadata: true})
 			previousMS = summary.CompletedMS
 		}
 	}
-	flush("", false)
+	flush("", false, nil)
 	return entries
 }
 

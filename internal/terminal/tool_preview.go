@@ -54,7 +54,7 @@ func streamingToolLabel(name, prefix string) string {
 			if name == "glob_files" {
 				verb = "Matching "
 			}
-			return verb + statusLine(pattern, 100)
+			return verb + model.SafeCallText(pattern, 100)
 		}
 	}
 	return ""

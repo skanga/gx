@@ -1,6 +1,8 @@
 package terminal
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"gx/internal/model"
@@ -40,5 +42,44 @@ func TestWebSearchRows(t *testing.T) {
 	}
 	if render(200) != shown {
 		t.Fatal("later call changed the saved layout")
+	}
+}
+
+func TestSearchTranscriptOrder(t *testing.T) {
+	parts := []json.RawMessage{
+		json.RawMessage(`{"type":"text","text":"Before."}`),
+		json.RawMessage(`{"type":"reasoning","text":"private"}`),
+		json.RawMessage(`{"type":"tool-call","toolName":"exa_search","toolCallId":"s","input":{"query":"github zig tls","include_domains":["github.com"],"num_results":5,"secret":"private"}}`),
+		json.RawMessage(`{"type":"tool-result","toolName":"exa_search","toolCallId":"s","output":{"type":"json","value":{"error":{"type":"tool_execution_failed","message":"private"}}}}`),
+	}
+	for _, withTail := range []bool{false, true} {
+		if withTail {
+			parts = append(parts, json.RawMessage(`{"type":"text","text":"After."}`))
+		}
+		messages := []model.Message{{Role: "assistant", Content: "Before.After.", Gateway: &model.GatewayReplay{Parts: parts}}}
+		var rows []string
+		for _, entry := range transcriptEntries(messages, nil) {
+			rows = append(rows, entry.text)
+		}
+		want := []string{"Before.", "● Couldn't search zig tls", "  query: github zig tls", `  include_domains: ["github.com"]`, "  num_results: 5", "After."}
+		if !slices.Equal(rows, want) {
+			t.Fatalf("%q", rows)
+		}
+	}
+}
+
+func TestWebSearchCountsIdenticalCalls(t *testing.T) {
+	var g toolGroup
+	c := model.Call{Name: "web_search", HostedName: "exa_search", Arguments: `{"query":"a\u009b31mred"}`}
+	for range 2 {
+		g.add(c, "", "completed", "", nil)
+	}
+	if got := g.text(false); got != "● Searched the web for a\\u{009b}31mred · 2 calls\n" {
+		t.Fatal(got)
+	}
+	c.Arguments = `{"query":"another"}`
+	g.add(c, "", "completed", "", nil)
+	if got := g.text(false); got != "● Searched the web · 2 queries\n├ a\\u{009b}31mred · 2 calls\n└ another\n" {
+		t.Fatal(got)
 	}
 }

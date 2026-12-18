@@ -1034,7 +1034,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if isinstance(frames,tuple) and isinstance(frames[0],threading.Event):
                     gate, initial, finish = frames
                     start = "".join("data: "+json.dumps(event)+"\n\n" for event in initial).encode()
-                    rest = ("data: "+json.dumps(finish)+"\n\n").encode()
+                    tail = finish if isinstance(finish,list) else [finish]
+                    rest = "".join("data: "+json.dumps(event)+"\n\n" for event in tail).encode()
                     self.send_response(200)
                     self.send_header("Content-Type","text/event-stream")
                     self.send_header("Content-Length",str(len(start)+len(rest)))
@@ -13425,6 +13426,96 @@ def check_read_ranges():
         source.unlink()
 
 check_read_ranges()
+
+def check_running_search_group():
+    state = tmp / "running-search"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               TERM_PROGRAM="fixture", NO_COLOR="1")
+    gate = threading.Event()
+    start, finish = [], []
+    for word in ("alpha","beta","gamma","delta"):
+        event = {"toolCallId":"query_"+word,"toolName":"exa_search","providerExecuted":True}
+        start.append(dict(event,type="tool-call",input={"query":"github "+word,"include_domains":["github.com"]}))
+        finish.append(dict(event,type="tool-result",result={"results":[]}))
+    finish.extend([{"type":"text-delta","delta":"Four searches done."},{"type":"finish","finishReason":{"unified":"stop"}}])
+    other_replies.append((gate,start,finish))
+    t = Terminal(model="native-model",extra_env=env)
+    rows = " GitHub · 4 queries\r\n├ alpha\r\n├ beta\r\n├ gamma\r\n└ delta".encode()
+    try:
+        t.send(b"Search four terms.")
+        t.expect("● Searching".encode()+rows)
+        fcntl.ioctl(t.fd,termios.TIOCSWINSZ,struct.pack("HHHH",40,40,0,0))
+        t.expect("● Searching".encode()+rows)
+        gate.set()
+        t.expect(b"Four searches done.")
+        t.expect(b"gx> ")
+        assert "● Searched".encode()+rows in t.output, t.output[-1800:]
+    finally:
+        gate.set()
+        t.close(terminate=True)
+    resumed = Terminal(model="native-model",extra_env=env,resume=True)
+    resumed.close(terminate=True)
+    assert "● Searched".encode()+rows in resumed.output and b"Searching GitHub" not in resumed.output
+
+check_running_search_group()
+
+def check_search_rows():
+    state = tmp / "search-rows"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               TERM_PROGRAM="fixture", NO_COLOR="1")
+    src = repo/"desktop/src"
+    src.mkdir(parents=True,exist_ok=True)
+    (src/"window.ts").write_text("createWindow()\n")
+    before = len(other_requests)
+    calls = [{"type":"tool-call","toolCallId":"local_"+str(i),"toolName":name,
+              "input":{"path":path,"pattern":pattern}} for i,(name,path,pattern) in enumerate([
+                  ("grep_files","desktop/src","createWindow"),("grep_files","desktop","createWindow"),
+                  ("glob_files","desktop","*.ts")])]
+    hosted = []
+    for i,query in enumerate(("github zig tls client","github zig tls client","a\u009b31mred")):
+        args = {"query":query}
+        if i<2:
+            args.update(include_domains=["github.com"],num_results=5)
+        event = {"toolCallId":"hosted_"+str(i),"toolName":"exa_search","providerExecuted":True}
+        hosted.extend([dict(event,type="tool-call",input=args),dict(event,type="tool-result",result={"results":[]})])
+    event = {"toolCallId":"hosted_failed","toolName":"exa_search","providerExecuted":True}
+    hosted.extend([dict(event,type="tool-call",input={"query":"github broken lookup","include_domains":["github.com"],"num_results":7}),
+                   dict(event,type="tool-result",result={"error":{"type":"tool_execution_failed","message":"search provider limit"}})])
+    stop = {"type":"finish","finishReason":{"unified":"stop"}}
+    other_replies.extend([[*calls,{"type":"finish","finishReason":{"unified":"tool-calls"}}],
+                          [{"type":"text-delta","delta":"Local results complete."},stop],
+                          [*hosted,{"type":"text-delta","delta":"Hosted results complete."},stop]])
+    for resume in (False,True):
+        t = Terminal(model="native-model",extra_env=env,resume=resume)
+        try:
+            if not resume:
+                for kind in ("Local","Hosted"):
+                    t.send((kind+" search fixture.").encode())
+                    t.expect((kind+" results complete.").encode())
+                    t.expect(b"gx> ")
+            for label in ("Couldn't search broken lookup","Searched createWindow in src, desktop","Matched *.ts","Searched GitHub for zig tls client · 2 calls",
+                          r"Searched the web for a\u{009b}31mred"):
+                assert label.encode() in t.output, (label,t.output[-1900:])
+            fcntl.ioctl(t.fd,termios.TIOCSWINSZ,struct.pack("HHHH",80,120,0,0))
+            os.write(t.fd,b"\x0f")
+            t.expect(b"Full transcript")
+            details = t.expect(b"Ctrl+O or Esc close")
+            assert b"Couldn't search broken lookup" in details and b"num_results: 7" in details
+            assert b"search provider limit" not in details and details.count(b'include_domains: ["github.com"]')==3
+            for label in (b"Searched createWindow",b"Searched GitHub for zig tls client",b"query: github zig tls client",
+                          b"num_results: 5"):
+                assert details.count(label)==2, (label,details[-2300:])
+            assert b"Matched *.ts" in details and rb"Searched the web for a\u{009b}31mred" in details
+            assert b"\xc2\x9b" not in t.output
+        finally:
+            t.close(terminate=True)
+    assert len(other_requests)==before+3
+
+check_search_rows()
 
 def check_missing_result():
     state = tmp / "missing-result"

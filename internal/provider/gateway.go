@@ -638,7 +638,8 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				novelIDs = append(novelIDs, id)
 			}
 			if report != nil && !previous[id] && call.HostedName != "" {
-				report(call, "completed", string(event.Result))
+				output := model.GatewayResultOutput{Value: event.Result}
+				report(call, output.ToolStatus(), string(event.Result))
 			}
 		case "error":
 			failure.observe(gatewayErrorEvent(data, credential))

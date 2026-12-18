@@ -23,6 +23,14 @@ func (o GatewayResultOutput) Failed() bool {
 	return json.Unmarshal(o.Value, &status) == nil && status.Error.Type == "tool_execution_failed"
 }
 
+// ToolStatus keeps live and replayed hosted tool events consistent.
+func (o GatewayResultOutput) ToolStatus() string {
+	if o.Failed() {
+		return "error"
+	}
+	return "completed"
+}
+
 func IsProviderSearchAlias(name string) bool {
 	return name == "exa_search" || name == "parallel_search" || name == "perplexity_search"
 }

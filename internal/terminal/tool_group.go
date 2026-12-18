@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -22,7 +23,7 @@ type toolCount struct {
 	added, removed int
 }
 
-type mcpToolRow struct {
+type countedToolRow struct {
 	index, calls int
 }
 
@@ -30,13 +31,15 @@ type toolGroup struct {
 	workspaceRoot            string
 	diagnostics              map[int]commandRow
 	reopenedCalls            int
-	mcpRows                  map[string]mcpToolRow
+	mcpRows                  map[string]countedToolRow
 	previewingRow            bool
 	cancellationNotices      []string
 	shellInterruptShown      bool
 	palette                  syntax.Palette
 	exploration              map[string]*explorationRow
 	webRows                  map[int]bool
+	webQueries               map[string]countedToolRow
+	pendingWeb               []model.Call
 	fetchRows                map[int]bool
 	fetches                  map[string]*fetchPages
 	fetchFailed, fetchDenied int
@@ -121,6 +124,21 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	if c.Name == "web_search" {
 		label, searchRow = webSearchLabel(c, status)
 		identity = label
+		if !failed {
+			if g.webQueries == nil {
+				g.webQueries = map[string]countedToolRow{}
+			}
+			key := c.HostedName + "\x00" + c.Arguments
+			previous := g.webQueries[key]
+			previous.calls++
+			if previous.calls > 1 {
+				g.webQueries[key] = previous
+				g.rows[previous.index] = fmt.Sprintf("%s · %d calls", searchRow, previous.calls)
+				return
+			}
+			previous.index = len(g.rows)
+			g.webQueries[key] = previous
+		}
 	}
 	if identity == "" && e != nil {
 		identity = e.Path
@@ -188,7 +206,7 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 			if c.Name == "glob_files" {
 				verb = "Matched"
 			}
-			g.explore(c.Name, verb, pattern, statusLine(pattern, 100), args.Path)
+			g.explore(c.Name, verb, pattern, model.SafeCallText(pattern, 100), args.Path)
 			return
 		}
 	} else if identity != "" && e != nil && (c.Name == "write_file" || c.Name == "edit_file") {
@@ -255,7 +273,7 @@ func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, resul
 		g.endingFailures = 0
 		if activity.Kind == "mcp" {
 			if g.mcpRows == nil {
-				g.mcpRows = make(map[string]mcpToolRow)
+				g.mcpRows = make(map[string]countedToolRow)
 			}
 			if row, ok := g.mcpRows[activity.Key]; ok {
 				row.calls++
@@ -263,7 +281,7 @@ func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, resul
 				g.rows[row.index] = fmt.Sprintf("%s ×%d", label, row.calls)
 				return
 			}
-			g.mcpRows[activity.Key] = mcpToolRow{index: len(g.rows), calls: 1}
+			g.mcpRows[activity.Key] = countedToolRow{index: len(g.rows), calls: 1}
 		}
 	} else {
 		if activity.Kind == "toolbox search" {
@@ -447,6 +465,9 @@ func (g toolGroup) summary(collapsed bool) toolHeader {
 				site = "the web"
 			}
 			part = "searched " + site
+			if len(g.pendingWeb) > 0 {
+				part = "searching " + site
+			}
 			if c.n > 1 && len(names) == 1 {
 				part += fmt.Sprintf(" · %d queries", c.n)
 			}
@@ -726,6 +747,24 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 	var saved savedOutputRow
 	if c.Name == "read_tool_result" && query == "" && reopenedID(c) == "" {
 		saved = t.describeSavedOutput(c)
+	}
+	if live && t.raw && !t.collapseTools && c.Name == "web_search" && c.HostedName != "" {
+		if status == "started" {
+			t.group.pendingWeb = append(t.group.pendingWeb, c)
+			if len(t.group.pendingWeb) > 1 && !t.viewerOpen {
+				t.progress.phase = ""
+				t.clearProgressLocked()
+				t.publishGroupLocked()
+				return
+			}
+		} else {
+			for i, pending := range t.group.pendingWeb {
+				if pending.ID == c.ID {
+					t.group.pendingWeb = slices.Delete(t.group.pendingWeb, i, i+1)
+					break
+				}
+			}
+		}
 	}
 	if status == "started" {
 		if live && t.raw && !t.collapseTools {

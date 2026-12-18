@@ -48,6 +48,9 @@ func (h toolHeader) line(width int) string {
 // Retain the original text for reflow when a terminal widens. Header
 // clipping runs last because the other layouts use offsets in that text.
 func (g toolGroup) layout(collapsed bool) (string, func(int) string) {
+	if len(g.pendingWeb) > 0 {
+		g = g.withPendingSearches()
+	}
 	shown := g.text(collapsed)
 	var rows func(int) string
 	if !collapsed {
