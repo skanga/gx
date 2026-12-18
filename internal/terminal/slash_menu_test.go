@@ -590,6 +590,8 @@ func TestSlashMCPServerTargets(t *testing.T) {
 		{"/mcp logout loc", nil},
 		{"/mcp show log", []string{"show cloud-catalog"}},
 		{"/mcp show clu gat", []string{"show cluster-gateway"}},
+		{"/mcp show -gat", []string{"show local-gateway", "show cluster-gateway"}},
+		{"/mcp login cloud -cat", []string{"login cloud-catalog"}},
 		{"/mcp approve clu", []string{"approve cluster-gateway"}},
 	} {
 		c.set(tc.line)

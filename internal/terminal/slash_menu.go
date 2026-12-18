@@ -485,7 +485,7 @@ func (m *slashMenu) arguments(query string, load func() []mcp.ServerCompletion) 
 		}
 		return
 	}
-	if load == nil || slices.ContainsFunc(strings.Fields(target), func(word string) bool { return strings.HasPrefix(word, "-") }) {
+	if load == nil || slices.ContainsFunc(strings.Fields(target), func(word string) bool { return strings.HasPrefix(word, "--") }) {
 		return
 	}
 	switch verb {
