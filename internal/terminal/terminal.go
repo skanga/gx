@@ -208,6 +208,7 @@ type Terminal struct {
 	slashMenuCategories bool
 	collapseTools       bool
 	group               toolGroup
+	lastFetchFailure    *fetchFailure
 	rexSessionRename    bool
 	monitorCount        int
 	monitorsStopped     bool
@@ -909,6 +910,7 @@ func (t *Terminal) transcript() {
 	}
 	t.mu.Lock()
 	t.group = toolGroup{}
+	t.lastFetchFailure = nil
 	t.display.resumedScrollback = t.raw
 	t.mu.Unlock()
 	if t.resumeWrites != nil {
@@ -996,6 +998,11 @@ func (t *Terminal) transcript() {
 				result = op.Result
 			}
 			t.observeTool(op.Call, op.Target, status, result, op.EditSummary(), false)
+			if op.Call.Name == "web_fetch" && fetchFailedStatus(status) && lastToolBeforeSummary(messages[i:]) {
+				t.mu.Lock()
+				t.group.explainFetchFailure(fetchReason(result))
+				t.mu.Unlock()
+			}
 		} else if t.raw && m.Role == "assistant" && m.Gateway != nil {
 			t.replayGatewayParts(m.Gateway.Parts, m.Content)
 		} else if m.Content != "" && m.Role != model.SummaryRequestRole && m.Role != model.HookContextRole {
@@ -1236,6 +1243,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	t.mu.Lock()
 	t.display.reset()
 	t.group = toolGroup{}
+	t.lastFetchFailure = nil
 	t.mu.Unlock()
 	t.Agent.ClearGrants()
 	if err := previous.Close(); err != nil {
@@ -4492,7 +4500,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			childFinished = nil
 			directChildID = ""
-			t.flushGroup()
+			t.finishToolTurn()
 			if t.raw {
 				t.refreshContextLabel()
 			}

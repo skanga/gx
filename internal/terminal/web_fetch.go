@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"gx/internal/model"
 )
 
 var fetchScheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.\-]*://`)
@@ -232,4 +234,87 @@ func fetchRow(host, path, status string) string {
 		verb = "Denied"
 	}
 	return verb + " " + label
+}
+
+// A reply can flush the group before the turn ends. Retain its display
+// position until another tool starts or the turn confirms this was last.
+type fetchFailure struct {
+	reason string
+	group  *toolGroup
+}
+
+func fetchFailedStatus(status string) bool {
+	return status == "error" || status == "failed" || status == "invalid"
+}
+
+func lastToolBeforeSummary(messages []model.Message) bool {
+	for i, m := range messages {
+		if i > 0 && (m.Role == "user" || m.Role == "tool" || len(m.Calls) > 0) {
+			return false
+		}
+		if m.TurnSummary != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func fetchReason(result string) string {
+	line := strings.TrimSpace(result)
+	if strings.HasPrefix(line, "{") {
+		var envelope struct {
+			Error   json.RawMessage
+			Message string
+		}
+		if json.Unmarshal([]byte(line), &envelope) != nil {
+			return ""
+		}
+		line = envelope.Message
+		if len(envelope.Error) > 0 && json.Unmarshal(envelope.Error, &line) != nil {
+			var failure struct {
+				Message string
+				Details struct{ Status int }
+			}
+			if json.Unmarshal(envelope.Error, &failure) != nil {
+				return ""
+			}
+			line = failure.Message
+			if code := failure.Details.Status; code >= 100 && code <= 599 && line == "web_fetch received non-success HTTP status" {
+				line = fmt.Sprintf("web_fetch target returned HTTP %d", code)
+			}
+		}
+	}
+	line, _, _ = strings.Cut(strings.TrimSpace(line), "\n")
+	for _, sep := range []string{". ", "! ", "? "} {
+		line, _, _ = strings.Cut(line, sep)
+	}
+	if strings.Contains(line, "://") {
+		return ""
+	}
+	return statusLine(model.RedactDiagnostic(strings.TrimRight(line, ".")), 160)
+}
+
+func (g *toolGroup) explainFetchFailure(reason string) {
+	if i := len(g.rows) - 1; reason != "" && g.fetchRows[i] {
+		g.rows[i] += " · " + reason
+		g.endingFailures++
+	}
+}
+
+func (t *Terminal) finishToolTurn() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f := t.lastFetchFailure
+	t.lastFetchFailure = nil
+	if f != nil {
+		group := f.group
+		if group == nil {
+			group = &t.group
+		}
+		group.explainFetchFailure(f.reason)
+		if group.published && group.entry < len(t.display.entries) {
+			t.publishToolGroupLocked(group)
+		}
+	}
+	t.flushGroupLocked()
 }

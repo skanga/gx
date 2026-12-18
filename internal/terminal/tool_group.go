@@ -712,6 +712,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if live && t.raw {
+		t.lastFetchFailure = nil
 		t.progress.interruptNotice = ""
 		if status == "started" {
 			t.progress.shellInterruptShown = false
@@ -849,22 +850,31 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 	if live && t.raw && !t.collapseTools && !t.viewerOpen {
 		t.publishGroupLocked()
 	}
+	if live && t.raw && c.Name == "web_fetch" && fetchFailedStatus(status) {
+		if reason := fetchReason(result); reason != "" {
+			t.lastFetchFailure = &fetchFailure{reason: reason}
+		}
+	}
 }
 
 func (t *Terminal) publishGroupLocked() {
-	row, render := t.group.layout(t.collapseTools)
+	t.publishToolGroupLocked(&t.group)
+}
+
+func (t *Terminal) publishToolGroupLocked(group *toolGroup) {
+	row, render := group.layout(t.collapseTools)
 	if render != nil {
 		row = render(t.display.width)
 	}
 	if row == "" {
 		return
 	}
-	if t.group.published {
+	if group.published {
 		d := &t.display
 		above := t.frameAbove
 		rows := strings.Count(t.frame, "\n") + 1
 		repainted := t.repaintTranscriptLocked(d.width, d.height, rows, func() {
-			d.entries[t.group.entry] = displayEntry{row, render}
+			d.entries[group.entry] = displayEntry{row, render}
 		})
 		if repainted && t.frame != "" {
 			fmt.Fprint(t.Out, t.frame)
@@ -872,12 +882,12 @@ func (t *Terminal) publishGroupLocked() {
 		}
 	} else {
 		if t.raw {
-			t.group.entry = len(t.display.entries)
+			group.entry = len(t.display.entries)
 			t.display.append(row, render)
 		}
 		t.printLocked(row)
 	}
-	t.group.published = true
+	group.published = true
 }
 
 func (t *Terminal) flushGroup() {
@@ -889,6 +899,10 @@ func (t *Terminal) flushGroup() {
 func (t *Terminal) flushGroupLocked() {
 	if !t.group.published {
 		t.publishGroupLocked()
+	}
+	if f := t.lastFetchFailure; f != nil && f.group == nil && t.group.published {
+		saved := t.group
+		f.group = &saved
 	}
 	t.group = toolGroup{programs: t.group.programs}
 }

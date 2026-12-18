@@ -125,3 +125,57 @@ func TestFetchRunningGroup(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestFetchTurnEndingReplay(t *testing.T) {
+	const failure = `{"error":{"message":"web_fetch received non-success HTTP status","details":{"status":404,"body_preview":"private response"}}}`
+	for _, later := range []bool{false, true} {
+		s := session.NewEphemeral(t.TempDir())
+		call := fetchCall("https://example.org/docs?token=private")
+		call.ID = "first"
+		check := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(s.Append(model.Message{Role: "user", Content: "read docs"}))
+		check(s.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}))
+		check(s.Start(call, "approved"))
+		check(s.Finish(call.ID, "error", failure, nil))
+		if later {
+			call.ID = "next"
+			check(s.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}))
+			check(s.Start(call, "approved"))
+			check(s.Finish(call.ID, "completed", "ok", nil))
+		}
+		check(s.Append(model.Message{Role: "assistant", Content: "finished", TurnSummary: &model.TurnSummary{}}))
+		var out strings.Builder
+		term := Terminal{Agent: &agent.Agent{Session: s}, Out: &out, raw: true, Host: &HostTerminal{Size: func() (int, int) { return 120, 30 }}}
+		term.transcript()
+		if strings.Contains(out.String(), "private") || strings.Contains(out.String(), "Couldn't fetch docs · example.org · web_fetch target returned HTTP 404") == later {
+			t.Errorf("later=%v: %q", later, out.String())
+		}
+	}
+}
+
+func TestFetchTurnEndingLive(t *testing.T) {
+	for _, later := range []bool{false, true} {
+		var out strings.Builder
+		term := Terminal{raw: true, Out: &out}
+		term.display.width, term.display.height = 100, 24
+		call := fetchCall("https://example.org/docs")
+		term.observeTool(call, "", "error", `{"error":"web_fetch transport failed. Retry later."}`, nil, true)
+		term.print("assistant> finished\n")
+		if strings.Contains(out.String(), "transport failed") {
+			t.Fatal("live reason shown before turn ended")
+		}
+		if later {
+			term.observeTool(call, "", "completed", "ok", nil, true)
+		}
+		term.finishToolTurn()
+		got := term.display.entries[0].shown
+		if strings.Contains(got, "web_fetch transport failed") == later || strings.Contains(got, "Retry later") || !strings.Contains(term.display.entries[1].shown, "finished") {
+			t.Fatalf("later=%v, got %q", later, got)
+		}
+	}
+}
