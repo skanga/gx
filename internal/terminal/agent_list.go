@@ -602,7 +602,9 @@ func (l *agentList) footer(height, width int, note agent.ActivityNote, working b
 			hint = "esc again to interrupt"
 		}
 		lines := []string{hint}
-		if menu := draft.slash.rows(width-1, min(8, height-4), syntax.Palette{}, true); len(menu) > 0 {
+		if menu := draft.files.rows(width-1, min(8, height-4), syntax.Palette{}); len(menu) > 0 {
+			lines = append(menu, lines...)
+		} else if menu := draft.slash.rows(width-1, min(8, height-4), syntax.Palette{}, true); len(menu) > 0 {
 			lines = append(menu, lines...)
 		} else if menu := draft.inline.rows(width-1, min(8, max(0, height-6)), syntax.Palette{}); len(menu) > 0 {
 			lines = append(menu, "↑↓ navigate · enter use · esc close")

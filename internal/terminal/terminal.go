@@ -2143,6 +2143,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	files := newFileCompletions(stopInput, t.raw)
 	defer files.close()
+	fileDraft := &input
 	refreshFiles := func() { files.update(&input, t.Agent.Workspace) }
 	var err error
 	t.statusItems, err = profile.StatusLine(t.Storage, t.launchDirectory())
@@ -3096,7 +3097,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	// Replay keystrokes following Ctrl-V in input order once the clipboard arrives.
 	clipboardKeys := make(chan inputEvent, 64)
 	defer clipboard.stop()
-	clipboardChild := func() *composer {
+	focusedChildDraft := func() *composer {
 		if pager != nil && pager.agents != nil {
 			l := pager.agents
 			if !l.browsing && l.help == nil && !l.showingApproval() && l.index(l.selected) > 0 {
@@ -3106,7 +3107,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		return nil
 	}
 	clipboardNotice := func(message string) {
-		if clipboardChild() != nil {
+		if focusedChildDraft() != nil {
 			pager.agents.notice = clean(message)
 			pager.render(t, 0)
 		} else {
@@ -3114,7 +3115,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	applyChildClipboard := func(draft *composer, result clipboardResult) {
-		if draft != clipboardChild() {
+		if draft != focusedChildDraft() {
 			return
 		}
 		if result.text != "" {
@@ -3123,6 +3124,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if result.image != nil && draft.insertImage(result.image) {
 			result.notice = "attached image: " + result.image.Name
 		}
+		files.update(draft, t.Agent.Workspace)
 		if result.notice != "" {
 			pager.agents.notice = clean(result.notice)
 		}
@@ -3135,7 +3137,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				return
 			}
 			wireClipboard.start()
-			wireClipboard.target = pasteTarget{child: clipboardChild()}
+			wireClipboard.target = pasteTarget{child: focusedChildDraft()}
 			if err := t.writeClipboardControl(clipboardImageRequest); err != nil {
 				wireClipboard.reset()
 				clipboardNotice("could not request the clipboard image")
@@ -3150,7 +3152,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			clipboardNotice("reading clipboard")
 		}
 		clipboard.start(runtime.GOOS, imageOnly)
-		clipboard.child = clipboardChild()
+		clipboard.child = focusedChildDraft()
 	}
 
 	var rexResult <-chan bool
@@ -3423,11 +3425,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(pasteLimitNotice + "\n")
 		}
 
-		if t.raw && files.ensureScope(t.Agent.Workspace) && input.files != nil {
-			refreshFiles()
-		}
-		if input.files == nil || input.files.dismissed {
+		// The workspace index is shared. Only the visible draft owns a ranking job.
+		nextDraft := cmp.Or(focusedChildDraft(), &input)
+		switched := nextDraft != fileDraft
+		fileDraft = nextDraft
+		if t.raw && files.ensureScope(t.Agent.Workspace) && fileDraft.files != nil {
+			files.update(fileDraft, t.Agent.Workspace)
+		} else if fileDraft.files == nil || fileDraft.files.dismissed {
 			files.stopJob()
+		} else if switched {
+			files.retry(fileDraft)
 		}
 		if pendingProfile && picker == nil {
 			if err := t.Agent.Session.SetAgentProfile(launchProfile); err != nil {
@@ -4133,12 +4140,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		case files.sendScan <- files.scanning:
 			files.sendScan = nil
 		case catalog := <-files.scanned:
-			files.adopt(&input, catalog)
+			files.adopt(fileDraft, catalog)
 		case files.sendJob <- files.pending:
 			files.pending = fileJob{}
 			files.sendJob = nil
 		case result := <-files.results:
-			if files.apply(input.files, result) {
+			if files.apply(fileDraft.files, result) {
+				if fileDraft != &input {
+					pager.render(t, 0)
+					continue
+				}
 				if waiting == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
 					t.draw(prefix, &input)
 				}
@@ -4678,7 +4689,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				target := focusedPasteTarget(waiting, picker, loginPaste, workspacePicker != nil || statusOffset >= 0)
-				if child := clipboardChild(); child != nil {
+				if child := focusedChildDraft(); child != nil {
 					target = pasteTarget{child: child}
 				} else if pager != nil && menu == nil || waiting != nil && waiting.approval != nil && (!feedbackFocused || menu != waiting.approval) {
 					target = pasteTarget{blocked: true}
@@ -4936,11 +4947,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						continue
 					}
 					draft.loadSkills = t.Agent.Workspace.SkillCatalog
-					if !ev.pasted && draft.slashKey(ev.pickerKey()) {
-						pager.render(t, 0)
-						continue
-					}
-					if !ev.pasted && draft.inlineKey(ev.pickerKey()) {
+					if !ev.pasted && (files.handleKey(draft, ev.pickerKey(), t.Agent.Workspace) ||
+						draft.slashKey(ev.pickerKey()) || draft.inlineKey(ev.pickerKey())) {
 						pager.render(t, 0)
 						continue
 					}
@@ -4998,6 +5006,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				if submission, handled := list.editChild(ev, t.launchDirectory()); handled {
+					if submission == nil {
+						files.update(list.draft(), t.Agent.Workspace)
+					}
 					if submission != nil {
 						prompt := submission.Content
 						if slashNameEndsAtNewline(prompt) {
@@ -6012,14 +6023,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				if waiting == nil && !ev.pasted {
-					if handled, refresh := input.fileKey(ev.pickerKey()); handled {
-						if refresh {
-							if input.files != nil {
-								files.retry(&input)
-							} else {
-								refreshFiles()
-							}
-						}
+					if files.handleKey(&input, ev.pickerKey(), t.Agent.Workspace) {
 						t.draw(prefix, &input)
 						continue
 					}
