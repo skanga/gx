@@ -3569,8 +3569,8 @@ for protocol, crash, ask in [
     t.send(repair_request.encode())
     def approve_tool(name, command=None):
         if name == "edit_file":
-            t.expect(b"+       return a + b")
-            t.expect(b"Permission needed")
+            review = t.expect(b"Permission needed")
+            assert b"+       return a + b" in re.sub(rb"\x1b\[[0-9;]*m", b"", review), review
             t.expect(b"Apply this change?")
             assert "return a - b" in (repo / "add.go").read_text()
         elif name == "shell":
@@ -3599,9 +3599,9 @@ for protocol, crash, ask in [
     assert (repo / "count").read_text() == "invoked\n"
     assert t.status(1, True) == initial_id
     t.send(b"/diff")
-    t.expect(b"-\treturn a - b")
-    t.expect(b"+\treturn a + b")
-    t.expect(b"gx> ")
+    t.expect(b"@@ -")
+    shown = re.sub(rb"\x1b\[[0-9;]*m", b"", t.expect(b"gx> "))
+    assert b"-\treturn a - b" in shown and b"+\treturn a + b" in shown, shown
     edited = repo / "add.go"
     edit_time = edited.stat().st_mtime_ns
     if crash:
@@ -3637,8 +3637,9 @@ for protocol, crash, ask in [
         t.expect(b"Session continued.")
         t.expect(b"gx> ")
     t.send(b"/diff")
-    t.expect(b"+\treturn a + b")
-    t.expect(b"gx> ")
+    t.expect(b"@@ -")
+    shown = re.sub(rb"\x1b\[[0-9;]*m", b"", t.expect(b"gx> "))
+    assert b"+\treturn a + b" in shown, shown
     t.send(b"Summarize the result.")
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
@@ -7804,12 +7805,14 @@ t = Terminal(flags=("--ask",))
 try:
     t.send(b"Write the long review fixture.")
     t.expect(b"\x1b[?1049h")
-    t.expect(b"+review-line-079")
+    t.expect(b"review-line-079")
     def first_review_row():
         t.expect(b"\x1b[?2026l")
         frame = t.output.rsplit(b"\x1b[2J",1)[1]
-        return int(re.search(rb"\+review-line-(\d+)", frame)[1])
+        plain = re.sub(rb"\x1b\[[0-9;]*m", b"", frame)
+        return int(re.search(rb"\+review-line-(\d+)", plain)[1])
     tail = first_review_row()
+    assert b"+review-line-079" in re.sub(rb"\x1b\[[0-9;]*m", b"", t.output.rsplit(b"\x1b[2J",1)[1])
     os.write(t.fd,b"\x1b[<64;4;4M")
     assert first_review_row() == tail-3
     os.write(t.fd,b"\x1b[5~")
@@ -7973,6 +7976,7 @@ finally:
 menu_home = tmp / "approval-prompt-theme"
 (menu_home / "themes").mkdir(parents=True)
 (menu_home / "themes" / "prompt.json").write_text(json.dumps({"colors":{
+    "diff_added_marker":"#987654","diff_added":"#456789",
     "tag":"#123456","dim":"#6789ab","selected_completion":"#abcdef","user_card_marker":"#4060a0"}}))
 prompt_env = {"GX_HOME":str(menu_home),"GX_THEME":"prompt","NO_COLOR":"",
               "COLORTERM":"truecolor","TERM":"xterm-256color"}
@@ -7985,6 +7989,7 @@ for filename, keys, allowed in (("default-approved.txt", b"\r", True),
     steps = [("write_file", {"path":filename,"content":"confirmed"})]
     t.send(b"Write the fixture.")
     t.expect("\x1b[38;2;64;96;160m┃\x1b[39m \x1b[1mWrite the fixture.".encode())
+    t.expect(b"\x1b[38;2;152;118;84m+\x1b[39m\x1b[38;2;69;103;137mconfirmed")
     t.expect(b"Apply this change?")
     t.expect("\x1b[38;2;18;52;86m❯ 1  Apply once".encode())
     t.expect(b"\x1b[38;2;103;137;171m  3  Don't apply")

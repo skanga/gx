@@ -1607,7 +1607,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 	case "/copy":
 		t.copyReply(strings.TrimSpace(strings.TrimPrefix(line, "/copy")), t.Agent.Session.CopyReplies())
 	case "/diff":
-		t.print(t.Agent.Session.Diff() + "\n")
+		t.printRendered(paintPatch(t.Agent.Session.Diff(), t.currentPalette(t.colorEnabled())) + "\n")
 	case "/rename":
 		title, unchanged, err := t.Agent.Session.Rename(strings.TrimPrefix(line, "/rename"))
 		if err != nil {

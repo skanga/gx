@@ -284,6 +284,7 @@ type fileReview struct {
 	width, height, fromEnd         int
 	patchEnd, hunkStart, historyAt int
 	rows                           []reviewRow
+	styles                         reviewStyles
 	history                        []transcriptEntry
 	observed, ready                bool
 }
@@ -312,8 +313,10 @@ type reviewRow struct {
 
 // Keep the newest visual row first so the initial frame needs only the tail
 // of a large diff. Scrolling extends the cache into earlier changes and turns.
-func (r *fileReview) loadRows(width, needed int) {
-	if r.width != width {
+func (r *fileReview) loadRows(width, needed int, palette syntax.Palette) {
+	styles := fileReviewStyles(palette)
+	if r.width != width || r.styles != styles {
+		r.styles = styles
 		r.rows = nil
 		r.width, r.patchEnd, r.historyAt = width, len(strings.TrimSuffix(r.patch, "\n")), len(r.history)
 		r.hunkStart = strings.Index(r.patch, "\n@@ ")
@@ -326,7 +329,15 @@ func (r *fileReview) loadRows(width, needed int) {
 			line := r.patch[start:r.patchEnd]
 			r.patchEnd = start - 1
 			changed = r.reveal || strings.HasPrefix(line, "Created empty file ") || (r.hunkStart >= 0 && start > r.hunkStart && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")))
-			wrapped = wrapRows(clean(line), width)
+			text := clean(line)
+			if changed && r.hunkStart >= 0 && start > r.hunkStart && len(text) > 0 && (text[0] == '+' || text[0] == '-') {
+				style := styles.added
+				if text[0] == '-' {
+					style = styles.removed
+				}
+				text = style.paint(r.patch, start, text)
+			}
+			wrapped = wrapRows(text, width)
 		} else {
 			r.historyAt--
 			wrapped = r.history[r.historyAt].wrap(width, true)
@@ -378,7 +389,7 @@ func (t *Terminal) paintFileReview(m *approvalMenu, width, height int, typed, he
 	}
 	choiceCount := len(controls)
 	controls = append(controls, clipPanelText(fmt.Sprintf("1–%d choose · ↑↓ options · %swheel scroll · Enter confirm · Esc cancel", len(m.choices), m.feedbackHint()), width))
-	r.loadRows(width, max(0, height+r.fromEnd-len(controls)))
+	r.loadRows(width, max(0, height+r.fromEnd-len(controls)), palette)
 	choicesEnd := len(r.rows) + choiceCount
 	total := len(r.rows) + len(controls)
 	r.fromEnd = min(r.fromEnd, max(0, total-height))

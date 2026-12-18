@@ -136,11 +136,12 @@ type transcriptEntry struct {
 	slot       string
 	text       string
 	assistant  bool
+	patch      bool
 	metadata   bool
 }
 
 func (e transcriptEntry) equal(other transcriptEntry) bool {
-	return slices.Equal(e.answers, other.answers) && e.text == other.text && e.userPrefix == other.userPrefix && e.slot == other.slot && e.assistant == other.assistant && e.metadata == other.metadata && slices.Equal(e.skillSpans, other.skillSpans)
+	return slices.Equal(e.answers, other.answers) && e.text == other.text && e.userPrefix == other.userPrefix && e.slot == other.slot && e.assistant == other.assistant && e.patch == other.patch && e.metadata == other.metadata && slices.Equal(e.skillSpans, other.skillSpans)
 }
 
 func (e transcriptEntry) wrap(width int, complete bool) []string {
@@ -423,9 +424,9 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 				add(process)
 			}
 			if op.Edit != nil {
-				add(session.FormatEdit(*op.Edit))
+				entries = append(entries, transcriptEntry{text: session.FormatEdit(*op.Edit), patch: true})
 			} else if _, review := op.ImportedFileReview(); review != "" {
-				add(review)
+				entries = append(entries, transcriptEntry{text: review, patch: true})
 			}
 		}
 		for _, im := range m.Images {
@@ -484,7 +485,11 @@ func (p *transcriptPager) rowsAt(index int) []string {
 	}
 	entry := p.entries[index]
 	var rows []string
-	if entry.userPrefix != "" && p.messageMarker != "" {
+	if entry.patch && p.color {
+		for _, line := range strings.Split(strings.TrimSuffix(paintPatch(entry.text, p.palette), "\n"), "\n") {
+			rows = append(rows, wrapRows(line, p.width)...)
+		}
+	} else if entry.userPrefix != "" && p.messageMarker != "" {
 		rows = userMessageRows(userSkillText(entry.text, entry.skillSpans, p.palette, p.messageFill), p.messageMarker, p.messageFill, p.width)
 	} else {
 		rows = entry.wrap(p.width, true)

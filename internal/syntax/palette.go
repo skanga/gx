@@ -28,7 +28,7 @@ func Builtin(light bool) Palette {
 		keyword, literal, comment = "\x1b[38;5;238m", "\x1b[38;5;241m", "\x1b[38;5;243m"
 	}
 	return Palette{
-		styles:  map[string]string{"user_card_accent": keyword, "user_card_marker": hint, "tag": selected, "dim": dim, "selected_completion": selected, "hint": hint, "statusline": status, "tool_stdout": "\x1b[38;5;245m", "tool_stderr": "\x1b[38;5;252m"},
+		styles:  map[string]string{"diff_added": keyword, "diff_removed": keyword, "user_card_accent": keyword, "user_card_marker": hint, "tag": selected, "dim": dim, "selected_completion": selected, "hint": hint, "statusline": status, "tool_stdout": "\x1b[38;5;245m", "tool_stderr": "\x1b[38;5;252m"},
 		closing: map[string]string{selected: reset + "\x1b[22m"},
 		Light:   light, keyword: keyword, literal: literal,
 		number: literal, comment: comment, function: keyword,
@@ -40,8 +40,8 @@ func Builtin(light bool) Palette {
 // Off uses the terminal's own ANSI colors.
 func Off() Palette {
 	return Palette{
-		styles:  map[string]string{"user_card_accent": "\x1b[36m", "user_card_marker": "\x1b[39m", "tag": "\x1b[1;39m", "dim": "\x1b[90m", "selected_completion": "\x1b[1;39m", "hint": "\x1b[39m", "statusline": "\x1b[90m", "tool_stdout": "\x1b[90m", "tool_stderr": "\x1b[31m"},
-		closing: map[string]string{"\x1b[1;39m": reset + "\x1b[22m"},
+		styles:  map[string]string{"diff_added": "\x1b[32m", "diff_removed": "\x1b[31m", "diff_added_word": "\x1b[1;32m", "diff_removed_word": "\x1b[1;31m", "user_card_accent": "\x1b[36m", "user_card_marker": "\x1b[39m", "tag": "\x1b[1;39m", "dim": "\x1b[90m", "selected_completion": "\x1b[1;39m", "hint": "\x1b[39m", "statusline": "\x1b[90m", "tool_stdout": "\x1b[90m", "tool_stderr": "\x1b[31m"},
+		closing: map[string]string{"\x1b[1;32m": reset + "\x1b[22m", "\x1b[1;31m": reset + "\x1b[22m", "\x1b[1;39m": reset + "\x1b[22m"},
 		keyword: "\x1b[35m", literal: "\x1b[32m", number: "\x1b[33m",
 		constant: "\x1b[33m", comment: "\x1b[90m", function: "\x1b[34m",
 		call: "\x1b[34m", variable: reset, operator: reset,
@@ -59,7 +59,14 @@ func (p Palette) closeStyle(open string) string {
 
 // Style returns the theme's overrides for a rendered element.
 func (p Palette) Style(slot, open, close string) (string, string) {
-	if themed := p.styles[slot]; themed != "" {
+	themed := p.styles[slot]
+	switch slot {
+	case "diff_added_marker":
+		themed = p.added
+	case "diff_removed_marker":
+		themed = p.removed
+	}
+	if themed != "" {
 		return themed, p.closeStyle(themed)
 	}
 	return open, close
@@ -209,7 +216,7 @@ func ParsePalette(data []byte, truecolor bool) (Palette, bool) {
 				return Palette{}, false
 			}
 			switch key {
-			case "user_card_accent", "user_card_marker", "dim", "tag", "selected_completion", "hint", "statusline", "tool_stdout", "tool_stderr", "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
+			case "diff_added", "diff_removed", "diff_added_word", "diff_removed_word", "user_card_accent", "user_card_marker", "dim", "tag", "selected_completion", "hint", "statusline", "tool_stdout", "tool_stderr", "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
 				p.styles[key] = open
 				p.closing[open] = close
 			case "foreground", "diff_added_marker", "diff_removed_marker":

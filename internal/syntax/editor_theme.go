@@ -85,6 +85,8 @@ func editorPaletteSlots(root map[string]any) (map[string]any, bool) {
 		name    string
 		sources []string
 	}{
+		{"diff_added_word", []string{"diffEditor.insertedTextBackground", "diffEditor.insertedLineBackground"}},
+		{"diff_removed_word", []string{"diffEditor.removedTextBackground", "diffEditor.removedLineBackground"}},
 		{"diff_added_marker", []string{"editorGutter.addedBackground", "terminal.ansiGreen"}},
 		{"diff_removed_marker", []string{"editorGutter.deletedBackground", "terminal.ansiRed"}},
 		{"link", []string{"textLink.foreground"}},
@@ -102,7 +104,9 @@ func editorPaletteSlots(root map[string]any) (map[string]any, bool) {
 	} {
 		for _, key := range slot.sources {
 			if c, ok := editorColor(colors[key], bg); ok {
-				if slot.name == "selected_completion" || slot.name == "tag" {
+				if slot.name == "diff_added_word" || slot.name == "diff_removed_word" {
+					workbench[slot.name] = map[string]any{"bg": c.hex()}
+				} else if slot.name == "selected_completion" || slot.name == "tag" {
 					workbench[slot.name] = map[string]any{"fg": c.hex(), "bold": true}
 				} else {
 					workbench[slot.name] = c.hex()
