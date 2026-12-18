@@ -3710,7 +3710,9 @@ for protocol, crash, ask in [
         t.expect(b"Reasoning effort: default")
         t.send(b"/model")
         t.expect(b"Model [1/2]> ")
-        t.send(b"luna")
+        os.write(t.fd, b"luxna\x02\x02\x02\x04")
+        t.expect(b"Model [1/1]> luna")
+        t.send(b"")
         t.expect(b"Model: gpt-5.6-luna")
         t.send(b"/fast on")
         t.expect(b"This model does not come with a fast mode")
@@ -6808,6 +6810,20 @@ def workspace_cmd(*args, cwd=repo, code=0):
     r = subprocess.run([binary, "workspace", "--json", *args], cwd=cwd, env=env, capture_output=True)
     assert r.returncode == code and not r.stderr, r
     return json.loads(r.stdout)
+
+# Ctrl+D deletes forward inside a search. Only an empty search closes
+# the menu, leaving the terminal ready for the next command.
+t = Terminal()
+for command, heading in [(b"/help", b"tab category"), (b"/settings", b"tab category"),
+                         (b"/mcp", b"MCP servers"), (b"/skills", b"Skills ["),
+                         (b"/resume", b"Resume [")]:
+    t.send(command)
+    t.expect(heading)
+    os.write(t.fd, b"qxz\x02\x02\x04")
+    t.expect(b"> qz")
+    os.write(t.fd, b"\x05\x15\x04")
+    t.expect(b"gx> ")
+t.close(terminate=True)
 
 # An empty bracketed paste disarms exit and draft clearing at its start.
 # Wait for the redraw before supplying the end marker.

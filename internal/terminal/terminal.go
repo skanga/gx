@@ -5901,6 +5901,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if browser != nil {
+				if browser.confirm == "" {
+					filter := &browser.listFilter
+					if browser.open != nil {
+						filter = &browser.toolFilter
+					}
+					ev.key = ev.queryKey(len(filter.text) == 0)
+				}
 				switch ev.key {
 				case 3, 4, 27:
 					if inspecting != nil {
@@ -5936,7 +5943,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				continue
 			}
 			if helpMenu != nil {
-				switch ev.key {
+				switch ev.queryKey(len(helpMenu.query.text) == 0) {
 				case 3, 27:
 					helpMenu = nil
 					statusOffset = -1
@@ -6035,6 +6042,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					opening.stop()
 					redraw()
 					continue
+				}
+				if picker.editsQuery() && picker.label != "Effort" && !shortcutModel {
+					ev.key = ev.queryKey(picker.query == "")
 				}
 				if ev.key == 3 || ev.key == 4 || ev.key == 27 || shortcutModel && ev.key == 21 && picker.previous != nil {
 					interrupt()

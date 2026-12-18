@@ -81,7 +81,7 @@ func (p *settingsPanel) input(ev inputEvent) (close bool, change string) {
 			p.query.insertPaste(strings.Join(strings.Fields(ev.line), " "), false)
 			p.selected = 0
 		}
-	case ev.key == 3 || ev.key == 27:
+	case ev.key == 3 || ev.queryKey(len(p.query.text) == 0) == 27:
 		return true, ""
 	case verticalDelta(ev.key, ev.pageRows) != 0:
 		p.selected = wrapSelection(p.selected, verticalDelta(ev.key, ev.pageRows), len(rows))

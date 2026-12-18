@@ -352,6 +352,18 @@ func (ev inputEvent) pickerKey() key {
 	}
 }
 
+// Ctrl+D closes an empty search and deletes forward in a populated one.
+// Menus holding a draft for a shortcut handle Ctrl+D separately.
+func (ev inputEvent) queryKey(empty bool) key {
+	if ev.key != 4 {
+		return ev.key
+	}
+	if empty {
+		return 27
+	}
+	return del
+}
+
 func wheelKey(button int) key {
 	if button&64 != 0 {
 		switch button & 3 {
