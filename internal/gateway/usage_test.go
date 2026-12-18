@@ -137,3 +137,93 @@ func TestDashboardRetainsOnlyEligibleCompletedRanges(t *testing.T) {
 		t.Fatal("earlier snapshots mutated")
 	}
 }
+
+// fx tui-usage: another process can replace a saved token during a report.
+func TestUsageRetriesRotatedTeamLogin(t *testing.T) {
+	const issuer = "http://localhost:8764"
+	t.Setenv("GX_TEST_OAUTH_ISSUER_URL", issuer)
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	t.Setenv("AI_GATEWAY_API_KEY", "")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	for _, tc := range []struct {
+		name             string
+		rejectedAt, want int
+	}{
+		{"rotated", 1, 5}, {"midway", 2, 6}, {"unchanged", 1, 1}, {"other team", 1, 1}, {"other login", 1, 1}, {"refused twice", 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GX_HOME", t.TempDir())
+			path, err := loginPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			login := deviceSession{ID: strings.Repeat("1", 32), Issuer: issuer, Client: "fixture", Access: "launch", TeamID: "team_one", Expires: time.Now().Add(time.Hour).Unix()}
+			if err := writeLogin(path, login); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			http.DefaultTransport = transportFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				token := "launch"
+				if calls > tc.rejectedAt {
+					token = "rotated"
+				}
+				if req.Header.Get("Authorization") != "Bearer "+token {
+					t.Fatal("unexpected credential")
+				}
+				status, body := 200, `{"results":[{"model":"fixture","total_cost":1}]}`
+				switch req.URL.Path {
+				case "/v1/report":
+					if req.Header.Get("x-vercel-ai-gateway-team") != "team_one" {
+						t.Fatal("wrong team")
+					}
+					if calls == tc.rejectedAt || tc.name == "refused twice" {
+						status, body = 401, "{}"
+						login.Access = "rotated"
+						switch tc.name {
+						case "unchanged":
+							login.Access = "launch"
+						case "other team":
+							login.TeamID = "team_two"
+						case "other login":
+							login.ID = strings.Repeat("2", 32)
+						case "refused twice":
+							if calls > 1 {
+								login.Access = "third"
+							}
+						}
+						if err := writeLogin(path, login); err != nil {
+							t.Fatal(err)
+						}
+					}
+				case "/ai-gateway/usage-report":
+					if req.URL.Query().Get("teamId") != "team_one" {
+						t.Fatal("wrong budget team")
+					}
+					body = `{"users":[]}`
+				default:
+					t.Fatalf("unexpected request %s", req.URL.Path)
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			now := time.Date(2026, 10, 12, 5, 0, 0, 0, time.UTC)
+			r := fetchUsageAt(context.Background(), "month", "gateway", now, nil)
+			if calls != tc.want {
+				t.Fatalf("got %d requests, want %d", calls, tc.want)
+			}
+			if tc.want > 2 {
+				if r.Status != "ready" || r.Totals.Spend != 2 {
+					t.Fatal(r)
+				}
+				r = fetchUsageAt(context.Background(), "month", "gateway", now, nil)
+				if r.Status != "ready" || calls != tc.want+2 {
+					t.Fatal("subsequent refresh did not reuse completed ranges")
+				}
+			} else if r.Reason == nil || *r.Reason != "refused" {
+				t.Fatal(r)
+			}
+		})
+	}
+}

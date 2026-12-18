@@ -430,6 +430,18 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 		return r.problem("failed", "network")
 	}
 
+	result := fetchGatewayReport(ctx, r, origin, auth, now, progress)
+	// A different process may have renewed this login during the fetch.
+	// Restart the whole report once, after releasing the cache lock.
+	if result.Reason != nil && *result.Reason == "refused" && ctx.Err() == nil {
+		if next, ok := auth.StoredReplacement(); ok {
+			return fetchGatewayReport(ctx, r, origin, next, now, progress)
+		}
+	}
+	return result
+}
+
+func fetchGatewayReport(ctx context.Context, r UsageReport, origin string, auth RequestAuth, now time.Time, progress UsageProgress) UsageReport {
 	today := now.Format(time.DateOnly)
 	r.Label = map[string]string{"API key": "API key (AI_GATEWAY_API_KEY)", "stored API key": "API key (stored)", "Vercel login": auth.Team + " (gx login)"}[auth.Source]
 	member := auth.Source == "Vercel login"

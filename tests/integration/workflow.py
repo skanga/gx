@@ -285,6 +285,7 @@ hosted_search_requests = []
 preview_target = threading.Event()
 preview_finish = threading.Event()
 usage_queries = []
+rotating_usage_tokens = []
 usage_week_started = threading.Event()
 usage_week_release = threading.Event()
 team_step_up = False
@@ -388,6 +389,22 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.mcp_reply(200, "".join(frames).encode(), "text/event-stream")
             else:
                 self.mcp_reply(405)
+            return
+        if self.path.startswith(("/v1/report?", "/ai-gateway/usage-report?")) and self.headers.get("Authorization","").startswith("Bearer signin-usage-"):
+            token = self.headers["Authorization"]
+            rotating_usage_tokens.append(token)
+            if token == "Bearer signin-usage-launch":
+                login = tmp / "usage-rotation" / "vercel-auth.json"
+                record = json.loads(login.read_text())
+                record["access_token"] = "signin-usage-rotated"
+                login.write_text(json.dumps(record))
+                self.mcp_reply(401, b'{"error":{"message":"token expired"}}')
+            elif self.path.startswith("/v1/report?"):
+                assert self.headers.get("x-vercel-ai-gateway-team") == "team_one"
+                self.mcp_reply(200, b'{"results":[{"model":"rotated/model","request_count":1,"total_cost":1}]}')
+            else:
+                assert parse_qs(self.path.partition("?")[2])["teamId"] == ["team_one"]
+                self.mcp_reply(200, b'{"users":[]}')
             return
         if self.path.startswith("/v1/report?") and self.headers.get("Authorization") == "Bearer child-credit-fixture":
             payload = {"results":[{"model":child_speed_model,"request_count":2,"input_tokens":19,"total_cost":0.25}]}
@@ -14257,6 +14274,30 @@ def check_child_card_over_slash_menu():
         t.close(terminate=True)
 
 check_child_card_over_slash_menu()
+
+# fx tui-usage. Another terminal rotates the login during the first report.
+def check_usage_rotation():
+    state = tmp / "usage-rotation"
+    state.mkdir()
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="",
+               GX_TEST_OAUTH_ISSUER_URL=gateway_env["GX_GATEWAY_BASE_URL"])
+    login = state / "vercel-auth.json"
+    login.write_text(json.dumps(dict(login_id="b"*32, issuer=env["GX_TEST_OAUTH_ISSUER_URL"],
+        client_id="gx-fixture", access_token="signin-usage-launch", expires_at=int(time.time())+3600, team_id="team_one")))
+    login.chmod(0o600)
+    t = Terminal(model="native-model", extra_env=env, second_http=True)
+    try:
+        t.send(b"/usage")
+        t.expect(b"team_one (gx login)")
+        t.expect(b"updated just now")
+        t.expect(b"rotated/model")
+        assert rotating_usage_tokens[0] == "Bearer signin-usage-launch"
+        assert len(rotating_usage_tokens) in (4,5)
+        assert set(rotating_usage_tokens[1:]) == {"Bearer signin-usage-rotated"}
+    finally:
+        t.close(terminate=True)
+
+check_usage_rotation()
 
 def check_gateway_signin_recovery():
     for refresh in ("signin-valid", "signin-invalid"):
