@@ -43,9 +43,16 @@ func checkCatalog(ctx context.Context, c *provider.Client, model string) catalog
 
 // Start alongside the MCP and GitHub probes. Custom providers may run a
 // credential command or return static settings, so doctor leaves them alone.
-func (d *diagnosis) startCatalog(ctx context.Context, c *provider.Client) func() {
+func (d *diagnosis) catalogLabel(c *provider.Client) string {
 	label := map[string]string{"gateway": "AI Gateway", "codex": "ChatGPT", "google": "Google", "grok": "Grok"}[c.Protocol]
 	if label == "" || c.Connection != nil || d.Expired || d.Model == "" || d.Auth == "missing" || d.Auth == "unavailable" {
+		return ""
+	}
+	return label
+}
+func (d *diagnosis) startCatalog(ctx context.Context, c *provider.Client) func() {
+	label := d.catalogLabel(c)
+	if label == "" {
 		return func() {}
 	}
 	model := d.Model

@@ -31,6 +31,10 @@ type SessionDiagnostics struct {
 // DiagnoseSessions reads all workspaces in the profile. Any files materialized
 // by legacy journal replay belong to a disposable copy, as in recovery.
 func DiagnoseSessions(ctx context.Context, root, repo string, deep bool) (SessionDiagnostics, error) {
+	return DiagnoseSessionsWithProgress(ctx, root, repo, deep, nil)
+}
+
+func DiagnoseSessionsWithProgress(ctx context.Context, root, repo string, deep bool, progress func(int, int)) (SessionDiagnostics, error) {
 	var d SessionDiagnostics
 	dir, canonical, err := location(root, repo)
 	if err != nil {
@@ -44,7 +48,11 @@ func DiagnoseSessions(ctx context.Context, root, repo string, deep bool) (Sessio
 	if err != nil {
 		return d, err
 	}
-	for _, saved := range d.Saved.Sessions[:min(DoctorSessionLimit, len(d.Saved.Sessions))] {
+	total := min(DoctorSessionLimit, len(d.Saved.Sessions))
+	for index, saved := range d.Saved.Sessions[:total] {
+		if progress != nil {
+			progress(index+1, total)
+		}
 		if err := ctx.Err(); err != nil {
 			return d, err
 		}

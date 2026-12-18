@@ -839,9 +839,9 @@ Options:
 
 	client := newClient(*protocol)
 	if verb == "doctor" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return doctor(ctx, storage, *mode, client, configErr, command[1:], os.Stdout)
+		return runDoctor(func(ctx context.Context) error {
+			return doctor(ctx, storage, *mode, client, configErr, command[1:], os.Stdout)
+		})
 	}
 	if verb == "status" {
 		return showStatus(storage, *mode, effort, ultra, client, newClient, modelFlag, slices.Contains(command, "--json"), os.Stdout)

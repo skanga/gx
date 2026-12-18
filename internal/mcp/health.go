@@ -3,9 +3,13 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
+	"gx/internal/debugtrace"
 	"gx/internal/profile"
 )
 
@@ -60,6 +64,12 @@ type Probe struct{ Status, Detail, Fix string }
 // CheckHealth probes admitted servers with the same handshake and tool
 // discovery as mcp show. Keep report order stable as workers finish.
 func CheckHealth(ctx context.Context, storage, cwd string) (Health, []Probe) {
+	return CheckHealthWithProgress(ctx, storage, cwd, 0, nil)
+}
+
+// CheckHealthWithProgress reports the number of admitted servers before
+// probing. The deadline is shared with doctor's other network checks.
+func CheckHealthWithProgress(ctx context.Context, storage, cwd string, limit time.Duration, ready func(int)) (Health, []Probe) {
 	mods, release := profile.PinMCPMods(storage)
 	defer release()
 	var clashes []Probe
@@ -68,21 +78,31 @@ func CheckHealth(ctx context.Context, storage, cwd string) (Health, []Probe) {
 	})
 	health := healthSnapshot(servers, issues, err)
 	reports := make([]Probe, len(health.Servers))
-	if len(reports) == 0 {
+	var pending []int
+	for i := range reports {
+		reports[i] = localProbe(servers[i])
+		if reports[i].Detail == "" {
+			pending = append(pending, i)
+		}
+	}
+	if ready != nil {
+		ready(len(pending))
+	}
+	if len(pending) == 0 {
 		return health, append(clashes, reports...)
 	}
 	indices := make(chan int)
 	var workers sync.WaitGroup
-	for range min(16, len(reports)) {
+	for range min(16, max(4, runtime.NumCPU()), len(pending)) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			for i := range indices {
-				reports[i] = probe(ctx, storage, cwd, servers[i], &health.Servers[i])
+				reports[i] = probe(ctx, storage, cwd, servers[i], &health.Servers[i], limit)
 			}
 		}()
 	}
-	for i := range reports {
+	for _, i := range pending {
 		indices <- i
 	}
 	close(indices)
@@ -96,7 +116,7 @@ func CheckHealth(ctx context.Context, storage, cwd string) (Health, []Probe) {
 	return health, append(clashes, reports...)
 }
 
-func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer) Probe {
+func localProbe(s Server) Probe {
 	result := Probe{Status: "warn", Fix: "gx mcp show " + s.Name}
 	switch s.Status {
 	case "invalid_env":
@@ -123,13 +143,29 @@ func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer
 		}
 		result.Fix = "rename the server in " + s.label + " so its name does not start with a dash"
 	}
-	if result.Detail != "" {
-		return result
+	return result
+}
+
+func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer, limit time.Duration) Probe {
+	result := Probe{Status: "fail", Fix: "gx mcp show " + s.Name}
+	started := time.Now()
+	deadline, bounded := ctx.Deadline()
+	if bounded && limit <= 0 {
+		limit = max(0, deadline.Sub(started))
 	}
-	result.Status = "fail"
-	if ctx.Err() != nil {
+	seconds := max(1, (limit+time.Second-1)/time.Second)
+	late := bounded && deadline.Sub(started) <= min(time.Second, limit/4)
+	if ctx.Err() != nil || late {
 		row.Connection = "timed_out"
-		result.Detail = s.Name + " was not checked before the deadline"
+		why := "doctor's limit came while it waited for a slot"
+		result.Detail = fmt.Sprintf("%s was not checked: doctor reached its %d s limit before it could start the check", s.Name, seconds)
+		if late && started.Before(deadline) && ctx.Err() == nil {
+			why = "too little of doctor's limit was left to start it"
+			result.Detail = fmt.Sprintf("%s was not checked: too little of doctor's %d s limit was left to start it", s.Name, seconds)
+		}
+		trace := debugtrace.OpenContext(ctx, storage)
+		trace.Line("doctor", "check %s was never started, since %s; dropping it", s.Name, why)
+		trace.Close()
 		return result
 	}
 	// A diagnostic owns its stdio child through cancellation and shutdown.
@@ -141,7 +177,14 @@ func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer
 	switch {
 	case ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
 		row.Connection = "timed_out"
-		result.Detail = s.Name + " did not answer before the deadline"
+		elapsed := time.Since(started)
+		if bounded {
+			elapsed = min(elapsed, deadline.Sub(started))
+		}
+		result.Detail = fmt.Sprintf("%s did not answer in %.1f s", s.Name, elapsed.Seconds())
+		if ctx.Err() == context.DeadlineExceeded {
+			result.Detail += fmt.Sprintf(", when doctor's %d s limit ended", seconds)
+		}
 	case needsHTTPLogin(err):
 		row.Connection, row.Authentication = "failed", "needs_login"
 		result.Detail = s.Name + " needs sign-in"

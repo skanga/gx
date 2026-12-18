@@ -247,6 +247,8 @@ func (d *diagnosis) checkEnvironment() {
 }
 
 func doctor(parent context.Context, storage, mode string, c *provider.Client, configErr error, args []string, out io.Writer) error {
+	progress := newDoctorProgress(slices.Contains(args, "--json"))
+	defer progress.clear()
 	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
@@ -304,15 +306,21 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		probes []mcp.Probe
 	}
 	result := make(chan mcpResult, 1)
-	go func() { h, p := mcp.CheckHealth(ctx, storage, cwd); result <- mcpResult{h, p} }()
+	mcpReady := make(chan int, 1)
+	ghReady := make(chan bool, 1)
+	go func() {
+		h, p := mcp.CheckHealthWithProgress(ctx, storage, cwd, doctorTimeout, func(n int) { mcpReady <- n })
+		result <- mcpResult{h, p}
+	}()
 	toolsDone := make(chan diagnosis, 1)
-	go func() { var local diagnosis; local.tools(ctx, cwd); toolsDone <- local }()
+	go func() { var local diagnosis; local.tools(ctx, cwd, ghReady); toolsDone <- local }()
+	progress.wait(d.catalogLabel(c), <-mcpReady, <-ghReady)
 	deep := slices.Contains(args, "--deep")
 	scanCtx := ctx
 	if deep {
 		scanCtx = parent
 	}
-	d.sessions(scanCtx, storage, cwd, deep)
+	d.checkSessions(scanCtx, storage, cwd, deep, progress.sessions)
 	sweep, sweepErr := session.SweepOrphans(scanCtx, storage, slices.Contains(args, "--fix"))
 	if sweep.Removable > 0 {
 		d.add("Sessions", "session", "warn", fmt.Sprintf("%d old terminal or side folder(s) whose session is gone can be removed", sweep.Removable), "gx doctor --fix")
@@ -346,6 +354,7 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	for _, p := range m.probes {
 		d.add("Tools", "mcp", p.Status, p.Detail, p.Fix)
 	}
+	progress.clear()
 	if parent.Err() != nil {
 		return parent.Err()
 	}
@@ -364,7 +373,10 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 }
 
 func (d *diagnosis) sessions(ctx context.Context, storage, repo string, deep bool) {
-	report, err := session.DiagnoseSessions(ctx, storage, repo, deep)
+	d.checkSessions(ctx, storage, repo, deep, nil)
+}
+func (d *diagnosis) checkSessions(ctx context.Context, storage, repo string, deep bool, progress func(int, int)) {
+	report, err := session.DiagnoseSessionsWithProgress(ctx, storage, repo, deep, progress)
 	if err != nil && ctx.Err() == nil {
 		d.add("Sessions", "state", "fail", err.Error(), "check GX_HOME and its permissions")
 		return
@@ -418,24 +430,32 @@ func (d *diagnosis) sessions(ctx context.Context, storage, repo string, deep boo
 	}
 }
 
-func (d *diagnosis) tools(ctx context.Context, cwd string) {
+func (d *diagnosis) tools(ctx context.Context, cwd string, ready chan<- bool) {
+	defer close(ready)
 	marker, err := os.Stat(filepath.Join(repositoryRoot(cwd), ".git"))
 	if err != nil || !(marker.IsDir() || marker.Mode().IsRegular()) {
 		d.add("Tools", "git", "warn", "this folder is not in a git repository; gx pr and gx issue need one", "run git init here, or run gx in a repository")
 		return
 	}
-	d.checkGit(ctx, cwd)
 	gh, err := exec.LookPath("gh")
 	if errors.Is(err, exec.ErrNotFound) {
+		ready <- false
+		d.checkGit(ctx, cwd)
 		d.add("Tools", "gh", "warn", "GitHub CLI not found on PATH; gx pr --create and gx issue --create need it", "install gh from https://cli.github.com")
 		return
 	}
+	var cmd *exec.Cmd
 	if err == nil {
-		cmd := exec.CommandContext(ctx, gh, "repo", "view", "--json", "url")
+		cmd = exec.CommandContext(ctx, gh, "repo", "view", "--json", "url")
 		cmd.Dir = cwd
 		cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GIT_TERMINAL_PROMPT=0")
 		subprocess.Configure(cmd)
-		err = cmd.Run()
+		err = cmd.Start()
+	}
+	ready <- err == nil
+	d.checkGit(ctx, cwd)
+	if err == nil {
+		err = cmd.Wait()
 	}
 	const seeWhy = "run gh repo view to see why"
 	var exit *exec.ExitError
