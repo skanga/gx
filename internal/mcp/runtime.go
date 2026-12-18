@@ -44,7 +44,7 @@ type Runtime struct {
 	storage, cwd    string
 	servers         []Server
 	challenges      map[string]loginChallenge
-	refreshRetries  map[string]refreshRetry
+	startupRetries  map[string]startupRetry
 	starting        map[string]*serverStartup
 	connections     map[string]*connection
 	aliases         map[string]Match
@@ -150,10 +150,10 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 			delete(r.challenges, name)
 		}
 	}
-	for name, retry := range r.refreshRetries {
+	for name, retry := range r.startupRetries {
 		s := r.server(name)
 		if s == nil || retry.key != (inventoryKey{s.identity, s.Source, s.File, s.Status}) {
-			delete(r.refreshRetries, name)
+			delete(r.startupRetries, name)
 		}
 	}
 	for name, job := range r.starting {
@@ -250,9 +250,9 @@ func (r *Runtime) Close() {
 func (r *Runtime) Configured() bool { return r != nil && len(r.servers) > 0 }
 
 func (r *Runtime) display(s Server) Server {
-	if retry, ok := r.refreshRetries[s.Name]; ok {
+	if retry, ok := r.startupRetries[s.Name]; ok {
 		s.Status = retry.status()
-		msg := errRefreshUnavailable.Error()
+		msg := safeText(retry.failure.Error())
 		s.Error = &msg
 		return s
 	}
@@ -471,14 +471,17 @@ func (r *Runtime) load(s *Server) (loadErr error) {
 		r.publishCompletions("")
 		return fmt.Errorf("MCP server %q changed; start a new turn", s.Name)
 	}
-	retry, wasRetrying := r.refreshRetries[s.Name]
+	retry, wasRetrying := r.startupRetries[s.Name]
 	if wasRetrying {
 		if !retry.due() {
+			if s.Transport == "stdio" {
+				return retry.failure
+			}
 			_, encoded, err := readGrant(r.ctx, r.storage, r.cwd, *s)
 			if err == nil && sha256.Sum256([]byte(encoded)) == retry.grantHash {
 				return errRefreshUnavailable
 			}
-			delete(r.refreshRetries, s.Name)
+			delete(r.startupRetries, s.Name)
 		}
 		delete(r.failures, s.Name)
 		r.dropServer(s.Name)
@@ -564,6 +567,13 @@ func (r *Runtime) load(s *Server) (loadErr error) {
 			}
 		} else {
 			c, err = startServer(startup, r.storage, r.cwd, &copy, r.Confirm != nil, r.EditorInput)
+		}
+		if s.Transport == "stdio" && s.Source != "acp" && lifetime == nil {
+			if err == nil {
+				delete(r.startupRetries, s.Name)
+			} else if startup.Err() == nil && !errors.Is(err, context.Canceled) {
+				r.recordStartupRetry(s, err, [sha256.Size]byte{})
+			}
 		}
 		if err != nil {
 			r.failures[s.Name] = err

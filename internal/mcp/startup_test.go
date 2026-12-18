@@ -1,8 +1,12 @@
 package mcp
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"gx/internal/profile"
 	"io"
 	"net/http"
 	"os"
@@ -86,11 +90,11 @@ func TestRefreshRetrySchedule(t *testing.T) {
 	var hash [32]byte
 	for i, seconds := range []int{1, 2, 4, 8, 16, 30, 30, 0} {
 		before := time.Now()
-		r.recordRefreshRetry(&s, hash)
+		r.recordStartupRetry(&s, errRefreshUnavailable, hash)
 		after := time.Now()
-		next := r.NextHTTPRetry()
+		next := r.NextStartupRetry()
 		if seconds == 0 {
-			if !next.IsZero() || r.refreshRetries[s.Name].status() != "failed" {
+			if !next.IsZero() || r.startupRetries[s.Name].status() != "failed" {
 				t.Fatal("expected eighth failure to end retries")
 			}
 		} else {
@@ -101,8 +105,128 @@ func TestRefreshRetrySchedule(t *testing.T) {
 		}
 	}
 	hash[0]++
-	r.recordRefreshRetry(&s, hash)
-	if r.refreshRetries[s.Name].attempts != 1 || r.NextHTTPRetry().IsZero() {
+	r.recordStartupRetry(&s, errRefreshUnavailable, hash)
+	if r.startupRetries[s.Name].attempts != 1 || r.NextStartupRetry().IsZero() {
 		t.Fatal("new grant inherited the previous retry limit")
+	}
+}
+
+// TestRetryServerProcess is a stdio server launched by TestStdioStartupRetry.
+func TestRetryServerProcess(t *testing.T) {
+	if os.Getenv("GX_RETRY_FIXTURE") != "1" {
+		return
+	}
+	marker, err := os.OpenFile("started", os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if err != nil {
+		os.Exit(1)
+	}
+	marker.WriteString("x")
+	marker.Close()
+	scan := bufio.NewScanner(os.Stdin)
+	for scan.Scan() {
+		var req struct {
+			ID     int
+			Method string
+		}
+		if json.Unmarshal(scan.Bytes(), &req) != nil {
+			os.Exit(1)
+		}
+		switch req.Method {
+		case "server/discover":
+			if _, err := os.Stat("recover"); err != nil {
+				fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[]}}\n", req.ID)
+			} else {
+				fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":%d,\"error\":{\"code\":-32601,\"message\":\"not found\"}}\n", req.ID)
+			}
+		case "initialize":
+			fmt.Printf("{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{}}}\n", req.ID)
+		}
+	}
+	os.Exit(0)
+}
+
+func TestStdioStartupRetry(t *testing.T) {
+	for _, action := range []string{"recover", "reject", "fail"} {
+		t.Run(action, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			storage, cwd := t.TempDir(), t.TempDir()
+			cwd, err := filepath.EvalSymlinks(cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"fixture": map[string]any{"command": exe, "args": []string{"-test.run=^TestRetryServerProcess$"}, "env": map[string]string{"GX_RETRY_FIXTURE": "1"}, "shared": false}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(cwd, ".mcp.json"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			names := []string{"fixture"}
+			if err := profile.DecideMCP(storage, cwd, names, true); err != nil {
+				t.Fatal(err)
+			}
+			r := Runtime{Completions: new(CompletionStatuses)}
+			defer r.Close()
+			if _, err := r.Refresh(ctx, storage, cwd); err != nil {
+				t.Fatal(err)
+			}
+			s := r.server("fixture")
+			if s == nil {
+				t.Fatal("missing fixture")
+			}
+			for range 2 {
+				d, err := r.inspect(ctx, *s)
+				if err != nil || d.Status != "retrying" || d.Error == nil || !strings.Contains(*d.Error, "no MCP version") {
+					t.Fatalf("inspect: %+v %v", d, err)
+				}
+			}
+			retry := r.startupRetries["fixture"]
+			if retry.attempts != 1 || r.NextStartupRetry().IsZero() {
+				t.Fatalf("retry %+v", retry)
+			}
+			retry.next = time.Now().Add(-time.Second)
+			r.startupRetries["fixture"] = retry
+			switch action {
+			case "reject":
+				if err := profile.DecideMCP(storage, cwd, names, false); err != nil {
+					t.Fatal(err)
+				}
+			case "recover":
+				if err := os.WriteFile(filepath.Join(cwd, "recover"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			changed := make(chan struct{}, 1)
+			r.RetryStartup(ctx, changed)
+			want := "xx"
+			if action == "reject" {
+				want = "x"
+				if len(r.starting) != 0 || len(r.startupRetries) != 0 {
+					t.Fatal("retry after rejection")
+				}
+			} else {
+				select {
+				case <-changed:
+					r.CollectStartup()
+				case <-ctx.Done():
+					t.Fatal("startup stalled")
+				}
+				if action == "recover" {
+					if len(r.startupRetries) != 0 || r.display(*r.server("fixture")).Status != "ready" {
+						t.Fatalf("did not recover: %v", r.failures)
+					}
+				} else if r.startupRetries["fixture"].attempts != 2 {
+					t.Fatal("missing second retry")
+				}
+			}
+			if got, err := os.ReadFile(filepath.Join(cwd, "started")); err != nil || string(got) != want {
+				t.Fatalf("launches %q, want %q: %v", got, want, err)
+			}
+		})
 	}
 }

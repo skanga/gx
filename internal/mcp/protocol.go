@@ -270,7 +270,7 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 	if version == "" && !legacy {
 		legacy = slices.ContainsFunc(legacyVersions, func(v string) bool { return slices.Contains(offered, v) })
 		if !legacy {
-			return "", false, errors.New("unsupported MCP discovery response")
+			return "", false, errors.New("it supports no MCP version gx speaks")
 		}
 	}
 	if legacy {

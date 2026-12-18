@@ -80,7 +80,7 @@ func (r *Runtime) inspect(ctx context.Context, s Server) (ServerDetails, error) 
 			if err != nil {
 				msg := safeText(err.Error())
 				result.Status = "failed"
-				if retry, ok := r.refreshRetries[s.Name]; ok {
+				if retry, ok := r.startupRetries[s.Name]; ok {
 					result.Status = retry.status()
 				}
 				result.Error = &msg

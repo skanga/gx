@@ -3865,7 +3865,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		refreshPicker.watch(turns, activePicker)
 		var retryTick <-chan time.Time
 		if t.raw && done == nil && !workingTurn && !pendingProfile {
-			if next := t.Agent.MCP.NextHTTPRetry(); !next.IsZero() {
+			if next := t.Agent.MCP.NextStartupRetry(); !next.IsZero() {
 				retryTick = time.After(time.Until(next))
 			}
 		}
@@ -3977,7 +3977,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		case <-titleDone:
 		// Refresh the tab and status line on the next pass.
 		case <-retryTick:
-			t.Agent.MCP.RetryHTTP(turns, httpChanged)
+			t.Agent.MCP.RetryStartup(turns, httpChanged)
 			redraw()
 		case refreshed := <-refreshPicker.result:
 			refreshPicker.watch(turns, nil)

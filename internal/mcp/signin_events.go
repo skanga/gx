@@ -76,11 +76,11 @@ func (r *Runtime) observeLogin(s *Server, err error) {
 	}
 	var attempted grantChallenge
 	if errors.As(err, &attempted) && errors.Is(err, errRefreshUnavailable) {
-		r.recordRefreshRetry(s, attempted.credentialHash)
+		r.recordStartupRetry(s, errRefreshUnavailable, attempted.credentialHash)
 		delete(r.challenges, s.Name)
 		return
 	}
-	delete(r.refreshRetries, s.Name)
+	delete(r.startupRetries, s.Name)
 	if err == nil {
 		if challenge, ok := r.challenges[s.Name]; ok && challenge.announceRecovery(time.Now()) {
 			grant, encoded, _ := readGrant(r.ctx, r.storage, r.cwd, *s)

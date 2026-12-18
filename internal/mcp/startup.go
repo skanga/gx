@@ -19,44 +19,46 @@ type serverStartup struct {
 }
 
 // fx retries discovery after 1, 2, 4, 8, 16, 30 and 30 seconds.
-type refreshRetry struct {
+type startupRetry struct {
+	failure   error
 	key       inventoryKey
 	grantHash [sha256.Size]byte
 	attempts  int
 	next      time.Time
 }
 
-func (retry refreshRetry) due() bool { return !retry.next.IsZero() && !time.Now().Before(retry.next) }
+func (retry startupRetry) due() bool { return !retry.next.IsZero() && !time.Now().Before(retry.next) }
 
-func (retry refreshRetry) status() string {
+func (retry startupRetry) status() string {
 	if retry.next.IsZero() {
 		return "failed"
 	}
 	return "retrying"
 }
 
-func (r *Runtime) recordRefreshRetry(s *Server, hash [sha256.Size]byte) {
-	if r.refreshRetries == nil {
-		r.refreshRetries = make(map[string]refreshRetry)
+func (r *Runtime) recordStartupRetry(s *Server, failure error, hash [sha256.Size]byte) {
+	if r.startupRetries == nil {
+		r.startupRetries = make(map[string]startupRetry)
 	}
-	retry := r.refreshRetries[s.Name]
+	retry := r.startupRetries[s.Name]
 	retry.key = inventoryKey{s.identity, s.Source, s.File, s.Status}
 	if retry.grantHash != hash {
 		retry.attempts = 0
 	}
+	retry.failure = failure
 	retry.grantHash = hash
 	retry.attempts++
 	retry.next = time.Time{}
 	if retry.attempts < 8 {
 		retry.next = time.Now().Add(min(30*time.Second, time.Second<<(retry.attempts-1)))
 	}
-	r.refreshRetries[s.Name] = retry
+	r.startupRetries[s.Name] = retry
 }
 
-// NextHTTPRetry is read by the idle terminal between foreground operations.
-func (r *Runtime) NextHTTPRetry() time.Time {
+// NextStartupRetry is read by the idle terminal between foreground operations.
+func (r *Runtime) NextStartupRetry() time.Time {
 	var next time.Time
-	for name, retry := range r.refreshRetries {
+	for name, retry := range r.startupRetries {
 		if !retry.next.IsZero() && r.starting[name] == nil && (next.IsZero() || retry.next.Before(next)) {
 			next = retry.next
 		}
@@ -78,7 +80,7 @@ func (r *Runtime) ProjectTrustPending() bool {
 	return false
 }
 
-func (r *Runtime) RetryHTTP(ctx context.Context, changed chan<- struct{}) {
+func (r *Runtime) RetryStartup(ctx context.Context, changed chan<- struct{}) {
 	r.startConfigured(ctx, r.storage, r.cwd, changed, true)
 }
 
@@ -90,14 +92,17 @@ func (r *Runtime) startConfigured(ctx context.Context, storage, cwd string, chan
 		r.starting = make(map[string]*serverStartup)
 	}
 	for _, s := range r.servers {
-		retry, retrying := r.refreshRetries[s.Name]
+		retry, retrying := r.startupRetries[s.Name]
 		if retriesOnly && !retrying || retrying && !retry.due() {
 			continue
 		}
 		if retrying {
 			r.dropServer(s.Name)
 		}
-		if (s.Transport != "http" && !(s.folderTrusted && s.Transport == "stdio")) || s.Status != "not_started" || r.connections[s.Name] != nil || r.starting[s.Name] != nil || r.challenges[s.Name].err != nil {
+		// Only retry stdio servers that were previously started. Refresh
+		// above drops the retry if approval or the definition has changed.
+		eligible := s.Transport == "http" || s.Transport == "stdio" && (s.folderTrusted || retrying)
+		if !eligible || s.Status != "not_started" || r.connections[s.Name] != nil || r.starting[s.Name] != nil || r.challenges[s.Name].err != nil {
 			continue
 		}
 		start, stop := context.WithCancel(ctx)

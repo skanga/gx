@@ -113,9 +113,9 @@ func (r *Runtime) publishCompletions(connecting string) {
 		case s.Name == connecting || r.starting[s.Name] != nil:
 			d.State = "connecting"
 			row.description = "connecting"
-		case r.refreshRetries[s.Name].attempts != 0:
-			d.State = r.refreshRetries[s.Name].status()
-			d.Issue, d.Error = d.State, errRefreshUnavailable.Error()
+		case r.startupRetries[s.Name].attempts != 0:
+			d.State = r.startupRetries[s.Name].status()
+			d.Issue, d.Error = d.State, safeText(r.startupRetries[s.Name].failure.Error())
 			row.description = d.State
 		case s.Transport == "http" && needsHTTPLogin(failure):
 			d.NeedsLogin, d.Issue = true, "needs_login"
