@@ -13211,6 +13211,53 @@ def check_title_trace():
     del other_requests[start:], other_choices[start:]
 
 check_title_trace()
+def check_interrupted_tool_display():
+    state = tmp / "interrupted-tool-display"
+    state.mkdir()
+    (state / "settings.json").write_text(json.dumps({"session_titles":False}))
+    env = dict(gateway_env, GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture", GX_HOME=str(state))
+    start = len(other_requests)
+    def reply(text):
+        return [{"type":"text-delta","delta":text},{"type":"finish","finishReason":{"unified":"stop"}}]
+    def read(cid, prefix):
+        return [{"type":"tool-input-start","id":cid,"toolName":"read_file"},
+                {"type":"tool-input-delta","id":cid,"delta":prefix}]
+    target = "gateway-fixture.txt"
+    other_replies.extend([
+        read("interrupted", '{"path":"notes'),
+        reply("After network recovery."),
+        read("regenerated", json.dumps({"path":target})),
+        [{"type":"tool-call","toolCallId":"regenerated","toolName":"read_file","input":{"path":target}},
+         {"type":"finish","finishReason":{"unified":"tool-calls"}}],
+        reply("After regenerated read."),
+        read("cut", '{"path":"cut.txt","extra":') + [{"type":"finish","finishReason":{"unified":"length"}}],
+        reply("After cut."),
+        reply("Later prompt works.")])
+    t = Terminal(model="native-model", extra_env=env, flags=("--full-access",))
+    try:
+        t.send(b"Read notes after a connection failure.")
+        t.expect(b"After network recovery.")
+        t.expect(b"gx> ")
+        notice = b"Connection interrupted before"
+        assert notice in t.output, t.output[-1400:]
+        t.send(b"Read the fixture again.")
+        t.expect(b"After regenerated read.")
+        t.expect(b"gx> ")
+        t.send(b"Read cut.txt.")
+        t.expect(b"Cut off at the output limit before cut.txt ran")
+        t.expect(b"After cut.")
+        t.expect(b"gx> ")
+        t.send(b"Confirm another prompt works.")
+        t.expect(b"Later prompt works.")
+        t.expect(b"gx> ")
+        assert t.output.count(notice)==1 and b"UnknownToolLifecycleIdentity" not in t.output
+        assert len(other_requests)==start+8 and not other_replies
+        assert "native file contents" in json.dumps(other_requests[start+4][-1])
+    finally:
+        t.close()
+    del other_requests[start:], other_choices[start:]
+check_interrupted_tool_display()
+
 def check_gateway_termination():
     state = tmp / "termination-profile"
     env = dict(gateway_env, GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="termination-fixture",

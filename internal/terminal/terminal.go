@@ -2380,6 +2380,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	if t.raw {
 		if !t.collapseTools {
 			t.Agent.ToolPreview = t.previewTool
+			previous := t.Agent.UnexecutedTool
+			t.Agent.UnexecutedTool = func(id, name, reason string) {
+				if previous != nil {
+					previous(id, name, reason)
+				}
+				// Recovery settles before the request's deferred Markdown flush.
+				if t.assistantStream != nil {
+					t.assistantStream.finish()
+				}
+				t.print(statusLine(reason, 256) + "\n")
+			}
+			defer func() { t.Agent.UnexecutedTool = previous }()
 		}
 		t.Agent.TokenProgress = t.updateTurnProgress
 		t.Agent.CompactionProgress = t.updateCompaction
