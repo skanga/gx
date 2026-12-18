@@ -1454,6 +1454,25 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 step = 3
             self.mcp_reply(200, stream("chat", step, "Finished this turn."), "text/event-stream")
             return
+        gc_prompts = ("GC_MAIN_REQUEST", "GC_PARENT_TASK", "GC_CHILD_TASK")
+        if request.get("tools") and any(m.get("content") in gc_prompts for m in request.get("messages", [])):
+            requests.append(request)
+            step = len(steps)
+            answer = "GC_WAITING"
+            if prompt in gc_prompts:
+                step = gc_prompts.index(prompt)
+            elif request["messages"][-1].get("role") == "tool":
+                answer = {"call1": "GC_WORKER_PARENT_DONE", "call2": "GC_CHILD_REPORT",
+                          "call3": "GC_WORKER_DONE"}.get(request["messages"][-1]["tool_call_id"], answer)
+            elif isinstance(prompt, str) and prompt.startswith("Subagent report"):
+                if '"agent":"grandchild"' in prompt:
+                    step = 3
+                elif "GC_WORKER_PARENT_DONE" in prompt:
+                    answer = "MainHeardWorker"
+                elif "GC_WORKER_DONE" in prompt:
+                    answer = "MainSettledWorker"
+            self.mcp_reply(200, stream("chat", step, answer), "text/event-stream")
+            return
         nested_prompts = ("Launch nested review.", "Lead the nested review.", "Check the nested fixture.")
         if request.get("tools") and any(m.get("content") in nested_prompts for m in request.get("messages", [])):
             requests.append(request)
@@ -5910,6 +5929,32 @@ assert report["started_by"] == "user" and report["output"] == "Direct review fin
 t.close()
 steps = []
 requests.clear()
+
+# Once the delegation is over, a helper report supplies no human request.
+gc_release = repo / "release-grandchild"
+steps = [
+    ("subagent", {"request": {"action": "message", "agent": "worker", "message": "GC_PARENT_TASK"}}),
+    ("subagent", {"request": {"action": "message", "agent": "grandchild", "message": "GC_CHILD_TASK"}}),
+    ("shell", {"command": "while [ ! -f release-grandchild ]; do sleep 0.1; done", "timeout_ms": 30000}),
+    ("shell", {"command": "sh -c 'echo GC_PROBE'"}),
+]
+t = Terminal(extra_env=dict(env, GX_HOME=str(tmp / "nested-report-review")), second_http=True)
+try:
+    t.send(b"GC_MAIN_REQUEST")
+    t.expect(b"MainHeardWorker")
+    gc_release.touch()
+    t.expect(b"MainSettledWorker")
+    probes = [json.dumps(r) for r in reviews if "GC_PROBE" in json.dumps(r)]
+    assert len(probes) == 1, len(probes)
+    assert "review_context_kind: normal" in probes[0]
+    assert "GC_MAIN_REQUEST" not in probes[0] and "GC_PARENT_TASK" not in probes[0]
+    assert b"Safety review unavailable" not in t.output
+finally:
+    gc_release.touch()
+    t.close(terminate=True)
+    gc_release.unlink()
+requests.clear()
+steps = []
 
 # The settled view recaps the repair, including the unsuccessful first command.
 recap_env = dict(env, GX_HOME=str(tmp / "turn-recaps"), GX_MODE="full-access", NO_COLOR="1")

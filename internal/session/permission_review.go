@@ -95,6 +95,19 @@ func (s *Session) PermissionReviewContext(ctx context.Context, callID string) (r
 	return request, results, olderOmitted
 }
 
+// ChildMailTurn distinguishes a new turn started by a report from mail
+// folded into an existing human or delegated turn.
+func (s *Session) ChildMailTurn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.state.Messages) - 1; i >= 0; i-- {
+		if m := &s.state.Messages[i]; m.Role == "user" {
+			return m.ChildMail
+		}
+	}
+	return false
+}
+
 // ReviewHistory keeps approval amendments separate from human requests.
 // They count against the context budget but never authorize another action.
 type ReviewHistory struct {

@@ -171,14 +171,25 @@ func (a *Agent) reviewHistory(ctx context.Context, packet *reviewPacket, pending
 	contextMessage := "review_context_kind: normal\n"
 	view := "normal"
 	origin := "root"
+	reportTurn := false
 	if subagent {
 		origin = "subagent"
+		source := a.Session
+		if delegated, ok := ctx.Value(delegatedReviewKey{}).(reviewOrigin); ok {
+			source = delegated.session
+		}
+		// A report starts new work without inheriting the request that
+		// authorized the earlier delegation. Keep the tool evidence.
+		reportTurn = source != nil && source.ChildMailTurn()
+		if reportTurn {
+			packet.Request = ""
+		}
 	}
 	wirePacket := *packet
 	if client != nil {
 		wirePacket.Request = ""
 		packet.Request = ""
-		if subagent || packet.Shell != nil || packet.Receiver != nil || packet.Schema != "" {
+		if !reportTurn && (subagent || packet.Shell != nil || packet.Receiver != nil || packet.Schema != "") {
 			var h session.ReviewHistory
 			if a.parentAgent != nil && a.userStartedChildTurn {
 				h = a.Session.DirectChildReviewHistory(ctx)

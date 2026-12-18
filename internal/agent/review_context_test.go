@@ -256,3 +256,39 @@ func TestShellReviewUsesPreparedAction(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedReportReviewDoesNotInheritHumanRequest(t *testing.T) {
+	root, _ := newTestAgent(t, "auto")
+	worker, _ := newTestAgent(t, "auto")
+	worker.parentAgent = root
+	if err := root.Session.Append(model.Message{Role: "user", Content: "main request"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []model.Message{
+		{Role: "user", Content: "parent task", ParentAuthored: true},
+		{Role: "assistant", Content: "done"},
+		{Role: "user", Content: "helper report", ChildMail: true},
+		{Role: "assistant", Content: "checking"},
+	} {
+		if err := worker.Session.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := model.Call{ID: "check", Name: "shell", Arguments: `{"command":"go test"}`}
+	for _, reviewer := range []*Agent{worker, root} {
+		ctx := context.Background()
+		if reviewer == root {
+			ctx = context.WithValue(ctx, delegatedReviewKey{}, reviewOrigin{session: worker.Session})
+		}
+		for _, client := range []*provider.Client{nil, {Protocol: "chat"}} {
+			packet := &reviewPacket{Request: "old user request", Call: call}
+			history, err := reviewer.reviewHistory(ctx, packet, call, client, false, false, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if packet.Request != "" || strings.Contains(history[1].Content, "old user request") || (client != nil && history[1].Content != "review_context_kind: normal\n") {
+				t.Fatalf("unexpected review context: %q", history[1].Content)
+			}
+		}
+	}
+}
