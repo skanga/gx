@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"regexp"
+	"strings"
 
 	"gx/internal/jsonwire"
 	"gx/internal/model"
@@ -267,6 +268,9 @@ func (s *stream) chatEvent(data string) (bool, error) {
 		}
 		c.name += part.Function.Name
 		c.arguments.WriteString(part.Function.Arguments)
+		if part.ID != "" || part.Function.Name != "" || strings.ContainsAny(part.Function.Arguments, "\"}") {
+			s.previewCall(c)
+		}
 		s.progress.add(&s.progress.arguments, part.Function.Arguments)
 	}
 	switch choice.Finish {

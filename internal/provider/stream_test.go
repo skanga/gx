@@ -836,3 +836,74 @@ func TestResponsesRequiresAnnouncedToolCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestReadPreviewLifecycle(t *testing.T) {
+	start := strings.Replace(responseStart, `"read"`, `"read_file"`, 1)
+	done := strings.Replace(responseDone, `"read"`, `"read_file"`, 1)
+	delta := `{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"path\":\"ok\""}`
+	chat := events(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","function":{"name":"read_","arguments":"{\"path\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"file","arguments":"\"ok\"}"}}]}}]}`, chatTools, "[DONE]")
+	for _, tc := range []struct {
+		protocol, wire string
+		interrupted    bool
+	}{
+		{"chat", chat, false}, {"codex", events(start, delta, done, responseEnd), false},
+		{"openai-responses", events(start, delta), true},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			var seen []string
+			ctx := model.WithToolPreview(context.Background(), func(name, prefix string) bool {
+				if name == "" {
+					seen = append(seen, "clear")
+					return false
+				}
+				if name == "read_file" && strings.Contains(prefix, `"ok"`) {
+					seen = append(seen, "read")
+					return true
+				}
+				return false
+			})
+			var detail string
+			ctx = model.WithProvisionalTool(ctx, func(id, name, target string) { detail = id + "/" + name + "/" + target })
+			msg, err := readModelStreamContext(ctx, strings.NewReader(tc.wire), tc.protocol, "", func(string) {}, nil, nil)
+			if (err != nil) != tc.interrupted || !reflect.DeepEqual(seen, []string{"read", "clear"}) {
+				t.Fatalf("events %v err %v", seen, err)
+			}
+			if tc.protocol != "chat" && detail != "one/read_file/ok" {
+				t.Fatal(detail)
+			}
+			if tc.interrupted && len(msg.Calls) != 0 || !tc.interrupted && (len(msg.Calls) != 1 || msg.Calls[0].Arguments != `{"path":"ok"}`) {
+				t.Fatal(msg.Calls)
+			}
+		})
+	}
+}
+
+func TestPreviewBoundAndInterleavedCompletion(t *testing.T) {
+	var seen []string
+	s := stream{preview: func(name, prefix string) bool {
+		if len(prefix) > 16<<10 {
+			t.Fatalf("preview received %d bytes", len(prefix))
+		}
+		seen = append(seen, name)
+		return name != ""
+	}}
+	first := &callParts{name: "read_file", id: "one"}
+	first.arguments.WriteString(strings.Repeat("a", 20<<10))
+	second := &callParts{name: "grep_files"}
+	second.arguments.WriteString(`{"pattern":"example"}`)
+	s.previewCall(first)
+	s.previewCall(first)
+	s.previewCall(second)
+	second.id = "two"
+	s.previewCall(second)
+	s.previewSnapshot(first, true)
+	if s.activePreview != second {
+		t.Fatal("older completion cleared newer preview")
+	}
+	s.previewSnapshot(second, true)
+	s.clearPreview()
+	if !reflect.DeepEqual(seen, []string{"read_file", "grep_files", ""}) {
+		t.Fatal(seen)
+	}
+}

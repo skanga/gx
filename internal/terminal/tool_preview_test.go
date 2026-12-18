@@ -12,6 +12,12 @@ func TestStreamingToolTargets(t *testing.T) {
 		{"toolbox", `{"arguments":{"url":"https://host.test/x"},"run":"web_fetch"`, "Fetching x · host.test"},
 		{"read_file", `{"ignored":{"path":"private"}}`, ""},
 		{"exa_search", `{"include_domains":["github.com"],"query":"release notes"`, "Searching GitHub for release notes"},
+		{"toolbox", `{"search":"list files"`, "Searching toolbox list files"},
+		{"toolbox", `{"open":"skill:0123456789abcdef:6/ste-english","res`, "Opening ste-english"},
+		{"toolbox", `{"open":"skill:opaque/location","resource":"references/types.md"}`, "Reading skill resource references/types.md"},
+		{"toolbox", `{"run":"write_file","arguments":{"path":"target"`, ""},
+		{"toolbox", `{"run":"read_file","arguments":"{\"path\":\"notes.txt\"}"}`, "Reading notes.txt"},
+		{"edit_file", `{"path":"target"`, ""},
 		{"write_file", `{"path":"target","content":"ignored"`, ""},
 	} {
 		if got := streamingToolLabel(tc.name, tc.prefix); got != tc.want {

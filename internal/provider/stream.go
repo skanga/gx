@@ -51,9 +51,10 @@ func responsesLimitError(protocol, code string) StreamDecodeError {
 }
 
 type callParts struct {
-	id, name, itemID string
-	arguments        strings.Builder
-	complete         bool
+	previewed, labeled bool
+	id, name, itemID   string
+	arguments          strings.Builder
+	complete           bool
 }
 type textKey struct{ item, part int }
 type textPart struct {
@@ -64,6 +65,9 @@ type textPart struct {
 	done     bool
 }
 type stream struct {
+	preview        model.ToolPreview
+	provisional    model.ProvisionalTool
+	activePreview  *callParts
 	protocol       string
 	visionCapture  *visionCapture
 	progress       streamProgress
@@ -86,6 +90,34 @@ type stream struct {
 	usage                                       chatUsageState
 	chatReasoning                               chatReasoning
 	generationID, responseModel, requestedModel string
+}
+
+// Only Responses announces tool starts. Chat fragments can provide a
+// display target but cannot establish a call that survived a cutoff.
+func (s *stream) previewCall(c *callParts) {
+	if c.id == "" || c.name == "" || (s.preview == nil || c.previewed) && (s.provisional == nil || c.labeled) {
+		return
+	}
+	const limit = 16 << 10
+	raw := c.arguments.String()
+	prefix := raw[:min(len(raw), limit)]
+	if s.provisional != nil && !c.labeled {
+		c.labeled = reportProvisional(s.provisional, c.id, c.name, prefix)
+	}
+	if s.preview != nil && !c.previewed && prefix != "" && s.preview(c.name, prefix) {
+		c.previewed = true
+		s.activePreview = c
+	}
+	if len(raw) >= limit {
+		c.previewed, c.labeled = true, true
+	}
+}
+
+func (s *stream) clearPreview() {
+	if s.activePreview != nil {
+		s.preview("", "")
+		s.activePreview = nil
+	}
 }
 
 func (s *stream) call(i int) *callParts {
@@ -168,6 +200,13 @@ func readModelStreamContext(ctx context.Context, body io.Reader, protocol, reque
 	s := stream{protocol: protocol, visionCapture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}, summary: model.ReasoningSummaryFrom(ctx), requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
 	reader := newEventReader(body, protocol)
 	responses := protocol == "codex" || protocol == "grok" || protocol == "openai-responses"
+	if capture == nil {
+		s.preview = model.ToolPreviewFrom(ctx)
+		if responses {
+			s.provisional = model.ProvisionalToolFrom(ctx)
+		}
+		defer s.clearPreview()
+	}
 	jsonBytes := 0
 	for count := 0; ; count++ {
 		data, err := reader.next()
@@ -439,7 +478,17 @@ func (s *stream) setCallArguments(c *callParts, arguments string, final bool) er
 		c.arguments.WriteString(arguments)
 	}
 	c.complete = final
+	s.previewSnapshot(c, final)
 	return nil
+}
+
+func (s *stream) previewSnapshot(c *callParts, final bool) {
+	if !final {
+		s.previewCall(c)
+	} else if s.activePreview == c {
+		s.clearPreview()
+	}
+
 }
 
 func (s *stream) item(i int, item responseItem, final bool) error {
@@ -500,6 +549,7 @@ func (s *stream) item(i int, item responseItem, final bool) error {
 		if item.Arguments == nil {
 			// The snapshot may contain only identity and status.
 			c.complete = c.complete || final
+			s.previewSnapshot(c, final)
 			return nil
 		}
 		var arguments string
@@ -665,6 +715,9 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 			return false, responsesLimitError(s.protocol, "ToolArgumentsTooLarge")
 		}
 		c.arguments.WriteString(e.Delta)
+		if strings.Contains(e.Delta, `"`) || strings.Contains(e.Delta, "}") {
+			s.previewCall(c)
+		}
 		s.progress.add(&s.progress.arguments, e.Delta)
 	case "response.completed":
 		if err := s.usage.observe(chatUsage{Input: e.Response.Usage.Input, Output: e.Response.Usage.Output}, true); err != nil {

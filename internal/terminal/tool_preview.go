@@ -22,6 +22,21 @@ func streamingToolLabel(name, prefix string) string {
 	fields, nested := model.StreamedToolFields(prefix, "arguments")
 	field := func(key string) string { var text string; _ = json.Unmarshal(fields[key], &text); return text }
 	if name == "toolbox" {
+		if field("run") == "" {
+			if query := strings.TrimSpace(field("search")); query != "" {
+				return "Searching toolbox " + model.SafeCallText(query, 100)
+			}
+			if open := field("open"); open != "" {
+				if strings.HasPrefix(open, "skill:") {
+					if resource := field("resource"); resource != "" && resource != "SKILL.md" {
+						return "Reading skill resource " + model.SafeCallText(resource, 100)
+					}
+					open = filepath.Base(open)
+				}
+				return "Opening " + model.SafeCallText(open, 100)
+			}
+			return ""
+		}
 		name, fields = field("run"), nested
 	}
 	switch name {
