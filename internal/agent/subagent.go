@@ -417,13 +417,17 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 						evidence = session.ChildTurnEvidence{}
 					}
 				}
-				if task.Followup != "" && !evidence.Found && !owned && a.children != nil {
-					worker, err := a.configureChild(task.Agent, "", a.inheritedChildProfile(), child)
-					if err != nil {
-						return nil, err
+				if task.Followup != "" && !evidence.Found && a.children != nil {
+					// Multiple saved prompts can share a worker. Schedule each
+					// separately so user skill bindings stay with their prompt.
+					if !owned {
+						worker, err := a.configureChild(task.Agent, "", a.inheritedChildProfile(), child)
+						if err != nil {
+							return nil, err
+						}
+						a.children.observeChild(task.Agent, worker)
+						a.children.named[task.Agent] = worker
 					}
-					a.children.observeChild(task.Agent, worker)
-					a.children.named[task.Agent] = worker
 					resume = append(resume, task)
 					continue
 				}
