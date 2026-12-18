@@ -276,9 +276,14 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		d.add("Config", "config", "warn", file+": "+issue, "fix or remove "+file+", then run gx doctor again")
 	}
 	d.checkHooks(storage)
+	for _, detail := range profile.ModProfileClashes(storage) {
+		d.add("Config", "profiles", "warn", detail, "disable or remove one of those mods, or define the profile in $GX_HOME/agents")
+	}
 	for _, theme := range profile.ThemeCatalog(storage) {
-		if theme.Diagnostic != "" {
-			d.add("Themes", "theme", "warn", theme.Diagnostic, "fix the theme file or select another with /theme")
+		if theme.ModClash != "" {
+			d.add("Themes", "themes", "warn", theme.ModClash+", so neither loads", "disable or remove one of those mods, or place the theme in $GX_HOME/themes")
+		} else if theme.Diagnostic != "" {
+			d.add("Themes", "themes", "warn", theme.Diagnostic+", so /theme can't use it", "fix the file, or remove it")
 		}
 	}
 	unknown, ignored := settingDiagnostics(storage, cwd, false, false, true)

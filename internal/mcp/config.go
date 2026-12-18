@@ -449,19 +449,19 @@ func Inventory(storage, cwd string) ([]Server, []string, error) {
 }
 
 func inventory(storage, cwd string, mods []profile.PinnedMod) ([]Server, []string, error) {
-	return scopedInventory(storage, cwd, mods, false)
+	return scopedInventory(storage, cwd, mods, false, nil)
 }
 
-func scopedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceOnly bool) ([]Server, []string, error) {
+func scopedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceOnly bool, clash func(string)) ([]Server, []string, error) {
 	cwd, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		return nil, nil, err
 	}
-	return resolvedInventory(storage, cwd, mods, workspaceOnly)
+	return resolvedInventory(storage, cwd, mods, workspaceOnly, clash)
 }
 
 // cwd is the resolved workspace used to identify the live server catalog.
-func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceOnly bool) ([]Server, []string, error) {
+func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceOnly bool, clash func(string)) ([]Server, []string, error) {
 	layers, err := profile.SettingsLayers(storage, cwd)
 	if err != nil {
 		return nil, nil, err
@@ -480,7 +480,7 @@ func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceO
 			continue
 		}
 		if src.origin == "project" && !workspaceOnly {
-			added, issues := modInventory(storage, mods, seen)
+			added, issues := modInventory(storage, mods, seen, clash)
 			servers = append(servers, added...)
 			notes = append(notes, issues...)
 		}
@@ -518,7 +518,7 @@ func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceO
 	return servers, notes, nil
 }
 
-func modInventory(storage string, mods []profile.PinnedMod, seen map[string]bool) ([]Server, []string) {
+func modInventory(storage string, mods []profile.PinnedMod, seen map[string]bool, clash func(string)) ([]Server, []string) {
 	type candidate struct {
 		server Server
 		raw    json.RawMessage
@@ -546,7 +546,12 @@ func modInventory(storage string, mods []profile.PinnedMod, seen map[string]bool
 		names := owners[s.Name]
 		if len(names) > 1 {
 			if names[0] == s.Mod {
-				notes = append(notes, fmt.Sprintf("MCP server '%s' is defined by multiple mods (%s), so neither loads.", safeText(s.Name), strings.Join(names, ", ")))
+				detail := fmt.Sprintf("MCP server '%s' is defined by multiple mods (%s), so neither loads", safeText(s.Name), strings.Join(names, ", "))
+				if clash != nil {
+					clash(detail)
+				} else {
+					notes = append(notes, detail+".")
+				}
 			}
 			continue
 		}

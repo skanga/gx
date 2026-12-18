@@ -122,7 +122,7 @@ func (r *Runtime) Refresh(ctx context.Context, storage, cwd string) ([]string, e
 		return nil, err
 	}
 	mods, release := profile.PinMCPMods(storage)
-	servers, notes, err := resolvedInventory(storage, cwd, mods, r.WorkspaceOnly)
+	servers, notes, err := resolvedInventory(storage, cwd, mods, r.WorkspaceOnly, nil)
 	if err != nil {
 		release()
 		r.Close()
@@ -454,7 +454,7 @@ func (r *Runtime) load(s *Server) (loadErr error) {
 	if s.Source != "acp" {
 		mods, release := profile.PinMCPMods(r.storage)
 		defer release()
-		current, _, err = scopedInventory(r.storage, r.cwd, mods, r.WorkspaceOnly)
+		current, _, err = scopedInventory(r.storage, r.cwd, mods, r.WorkspaceOnly, nil)
 		if err != nil {
 			return err
 		}

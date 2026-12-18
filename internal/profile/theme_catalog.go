@@ -19,6 +19,7 @@ type ThemeOption struct {
 	Name, Description string
 	Invalid           bool
 	Diagnostic        string
+	ModClash          string
 }
 
 var standardThemes = []ThemeOption{
@@ -223,10 +224,11 @@ func (s *ThemeScanner) Scan(ctx context.Context, storage string) []ThemeOption {
 			}
 			detail := fmt.Sprintf("theme '%s' is defined by multiple mods (%s)", name, strings.Join(labels, ", "))
 			if builtin {
+				options[index].ModClash = detail
 				options[index].Diagnostic = detail + "; using the bundled theme"
 				continue
 			}
-			item = ThemeOption{Name: name, Invalid: true, Description: detail, Diagnostic: detail}
+			item = ThemeOption{Name: name, Invalid: true, Description: detail, Diagnostic: detail, ModClash: detail}
 		}
 		if builtin {
 			options[index] = item

@@ -62,11 +62,14 @@ type Probe struct{ Status, Detail, Fix string }
 func CheckHealth(ctx context.Context, storage, cwd string) (Health, []Probe) {
 	mods, release := profile.PinMCPMods(storage)
 	defer release()
-	servers, issues, err := inventory(storage, cwd, mods)
+	var clashes []Probe
+	servers, issues, err := scopedInventory(storage, cwd, mods, false, func(detail string) {
+		clashes = append(clashes, Probe{Status: "warn", Detail: detail, Fix: "disable or remove one of those mods, or define the server in $GX_HOME/mcp.json"})
+	})
 	health := healthSnapshot(servers, issues, err)
 	reports := make([]Probe, len(health.Servers))
 	if len(reports) == 0 {
-		return health, reports
+		return health, append(clashes, reports...)
 	}
 	indices := make(chan int)
 	var workers sync.WaitGroup
@@ -90,7 +93,7 @@ func CheckHealth(ctx context.Context, storage, cwd string) (Health, []Probe) {
 			break
 		}
 	}
-	return health, reports
+	return health, append(clashes, reports...)
 }
 
 func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer) Probe {

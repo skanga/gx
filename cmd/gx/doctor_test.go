@@ -524,3 +524,59 @@ func TestDoctorMultipleInstalls(t *testing.T) {
 		t.Fatal(d.Checks)
 	}
 }
+
+func TestDoctorModClashes(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	write := func(root, name, body string) {
+		t.Helper()
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(repo, filepath.Join(home, "probe")); err != nil {
+		t.Skip(err)
+	}
+	write(home, "settings.json", `{"experimental":{"mods":true}}`)
+	for _, name := range []string{"beta", "alpha"} {
+		root := t.TempDir()
+		write(root, "mod.json", `{"name":"`+name+`","version":"1","mcp":{"toolserver":{"command":"unused"}}}`)
+		write(root, "agents/review/profile.json", `{"description":"Review changes"}`)
+		write(root, "themes/ocean.json", `{}`)
+		if _, err := profile.InstallMod(context.Background(), home, root, func(profile.ModShow) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "doctor", "--json")
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_MODEL=fixture", "GX_PROVIDER=chat", "GX_API_KEY=fixture", "GX_BASE_URL=https://configured.invalid")
+		out, err := cmd.Output()
+		var d diagnosis
+		if err != nil || json.Unmarshal(out, &d) != nil || d.Failures != 0 {
+			t.Fatalf("doctor: %v %s", err, out)
+		}
+		var got []string
+		for _, c := range d.Checks {
+			if strings.Contains(c.Detail, "defined by multiple mods") {
+				if c.Status != "warn" || !strings.HasSuffix(c.Detail, "(alpha, beta), so neither loads") || !strings.Contains(c.Fix, "$GX_HOME/") {
+					t.Fatal(c)
+				}
+				got = append(got, c.Name)
+			}
+		}
+		if strings.Join(got, ",") != want {
+			t.Fatalf("got %v, want %s", got, want)
+		}
+	}
+	check("profiles,themes,mcp")
+	write(home, "agents/review/profile.json", `{"description":"mine"}`)
+	write(home, "themes/ocean.json", `{}`)
+	check("mcp")
+	write(home, "settings.json", `{"experimental":{"mods":false}}`)
+	check("")
+}

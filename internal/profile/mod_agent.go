@@ -431,3 +431,46 @@ func changeModLink(storage, name string, change func(string, bool, os.FileInfo) 
 	}
 	return err
 }
+
+// ModProfileClashes follows agent lookup precedence. Check for profile.json
+// without opening it, so even a broken profile or FIFO can be diagnosed.
+func ModProfileClashes(storage string) []string {
+	owners := make(map[string][]string)
+	release := pinModEntries(storage, func(mod PinnedMod) bool {
+		root := filepath.Join(mod.Path, "agents")
+		dir, err := safepath.Open(root, true)
+		if err != nil {
+			return false
+		}
+		defer dir.Close()
+		for {
+			entries, readErr := dir.ReadDir(64)
+			for _, entry := range entries {
+				name := entry.Name()
+				if !entry.IsDir() || name == "main" || !ValidAgentProfileName(name) {
+					continue
+				}
+				if _, err := os.Stat(filepath.Join(root, name, "profile.json")); errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if _, err := os.Stat(filepath.Join(storage, "agents", name, "profile.json")); !errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				owners[name] = append(owners[name], mod.Name)
+			}
+			if readErr != nil {
+				break
+			}
+		}
+		return false
+	})
+	release()
+	var clashes []string
+	for name, mods := range owners {
+		if len(mods) > 1 {
+			clashes = append(clashes, fmt.Sprintf("profile '%s' is defined by multiple mods (%s), so neither loads", name, strings.Join(mods, ", ")))
+		}
+	}
+	slices.Sort(clashes)
+	return clashes
+}
