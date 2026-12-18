@@ -42,6 +42,7 @@ func TestFXCheckpointRequestAfterResume(t *testing.T) {
 				fmt.Fprintf(&lines, "%s,\"crc\":\"%08x\"}\n", prefix, crc32.Checksum([]byte(prefix), crc32.MakeTable(crc32.Castagnoli)))
 			}
 			record(fmt.Sprintf(`"kind":"session_created","role":"root","host":"app","workspace":%s,"id":%q`, jsonText(repo), id))
+			record(fmt.Sprintf(`"kind":"set","key":"prefs","value":{"model":%s,"effort":"auto","fast_mode":false}`, jsonText(tc.name)))
 			turn := func(n int, marker string) {
 				record(fmt.Sprintf(`"kind":"turn_started","turn":%d`, n))
 				item := func(name string, data any) {

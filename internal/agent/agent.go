@@ -197,6 +197,7 @@ type Agent struct {
 	Print                   func(string)
 	SkillDiagnostic         func(string)
 	AssistantText           func(string)
+	ReasoningSummary        model.ReasoningSummarySink
 	AssistantTextDone       func()
 	RestartAnswer           func(discardBytes int)
 	CompactionProgress      func(CompactionStage, int)

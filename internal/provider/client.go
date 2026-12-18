@@ -953,7 +953,7 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		if c.Connection != nil {
 			protocol = c.Connection.Protocol
 		}
-		msg, err = readModelStream(resp.Body, protocol, name, emit, model.StreamProgressFrom(ctx), &prior, capture)
+		msg, err = readModelStreamContext(ctx, resp.Body, protocol, name, emit, &prior, capture)
 	}
 
 	if model.ToolCallsDisabled(ctx) && (c.Connection != nil || c.google() || c.Protocol == "chat" || c.Protocol == "") && len(msg.Calls) > 0 {

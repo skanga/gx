@@ -1342,6 +1342,9 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	output := &editorText{update: update, breaks: 2}
 	a.AssistantText = func(text string) { output.chunk(text, false) }
 	a.AssistantTextDone = output.finish
+	a.ReasoningSummary = func(text string) {
+		update(object{"sessionUpdate": "agent_thought_chunk", "content": object{"type": "text", "text": text}})
+	}
 	publishNotice := func(text string) {
 		if s.notices {
 			output.finish()

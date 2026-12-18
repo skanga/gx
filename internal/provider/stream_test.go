@@ -18,6 +18,10 @@ import (
 	"gx/internal/profile"
 )
 
+func readModelStream(body io.Reader, protocol, requestedModel string, emit func(string), report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
+	return readModelStreamContext(model.WithStreamProgress(context.Background(), report), body, protocol, requestedModel, emit, prior, capture)
+}
+
 func readStream(body io.Reader, codex bool, emit func(string)) (model.Message, error) {
 	protocol := "chat"
 	if codex {
@@ -775,5 +779,17 @@ func TestRepeatedCallArgumentDepth(t *testing.T) {
 		if sameRepeatArguments(bare, `{"request":`+string(encoded)+"}") != (depth+1 <= 64) {
 			t.Errorf("depth %d: encoded wrapper depth check", depth)
 		}
+	}
+}
+
+func TestResponsesSummaryOutputIdentity(t *testing.T) {
+	for _, event := range []string{"response.reasoning_summary_text.delta", "response.reasoning_summary_part.done", "response.reasoning_text.delta"} {
+		t.Run(event, func(t *testing.T) {
+			wire := events(`{"type":"response.output_text.delta","output_index":0,"delta":"answer"}`, `{"type":"`+event+`","output_index":0,"delta":"wrong"}`, responseEnd)
+			ctx := model.WithReasoningSummary(context.Background(), func(text string) { t.Fatalf("unexpected summary %q", text) })
+			if _, err := readModelStreamContext(ctx, strings.NewReader(wire), "codex", "", nil, nil, nil); !errors.Is(err, errInvalid) {
+				t.Fatalf("conflicting output kind: %v", err)
+			}
+		})
 	}
 }

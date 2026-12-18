@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,7 @@ type stream struct {
 	protocol       string
 	visionCapture  *visionCapture
 	progress       streamProgress
+	summary        model.ReasoningSummarySink
 	parts          map[textKey]*textPart
 	itemIndices    map[[2]string]int
 	itemIDs        map[int]string
@@ -154,8 +156,8 @@ func (s *stream) content(key textKey, kind, text string, final bool) error {
 	return nil
 }
 
-func readModelStream(body io.Reader, protocol, requestedModel string, emit func(string), report model.StreamProgress, prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
-	s := stream{protocol: protocol, visionCapture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: report}, requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
+func readModelStreamContext(ctx context.Context, body io.Reader, protocol, requestedModel string, emit func(string), prior *gatewayCallIDs, capture *visionCapture) (model.Message, error) {
+	s := stream{protocol: protocol, visionCapture: capture, progress: streamProgress{firstOutput: traceOutput(body), report: model.StreamProgressFrom(ctx)}, summary: model.ReasoningSummaryFrom(ctx), requestedModel: requestedModel, reasoning: map[int]json.RawMessage{}, emit: emit, parts: map[textKey]*textPart{}, spans: map[int]responseSpan{}, kinds: map[int]string{}, itemIDs: map[int]string{}, itemIndices: map[[2]string]int{}, calls: map[int]*callParts{}}
 	reader := newEventReader(body, protocol)
 	responses := protocol == "codex" || protocol == "grok" || protocol == "openai-responses"
 	jsonBytes := 0
@@ -512,7 +514,7 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		Error                                 json.RawMessage
 		ContentIndex                          int `json:"content_index"`
 		Part                                  contentPart
-		Index                                 int    `json:"output_index"`
+		OutputIndex                           *int   `json:"output_index"`
 		ItemID                                string `json:"item_id"`
 		Item                                  responseItem
 		Response                              *struct {
@@ -532,13 +534,17 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 	if err := decodeStreamEvent(data, &e); err != nil {
 		return false, err
 	}
-	if e.Type == "" || e.Index < 0 || e.ContentIndex < 0 {
+	index := 0
+	if e.OutputIndex != nil {
+		index = *e.OutputIndex
+	}
+	if e.Type == "" || index < 0 || e.ContentIndex < 0 {
 		return false, errInvalid
 	}
-	if err := s.identify(e.Index, "", e.ItemID); err != nil {
+	if err := s.identify(index, "", e.ItemID); err != nil {
 		return false, err
 	}
-	key := textKey{e.Index, e.ContentIndex}
+	key := textKey{index, e.ContentIndex}
 	// Responses servers can send the same terminal metadata under response.done.
 	switch e.Type {
 	case "response.completed", "response.done", "response.failed", "response.incomplete":
@@ -574,11 +580,25 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 		}
 	}
 	switch e.Type {
-	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_part.done":
+		if e.OutputIndex != nil {
+			if err := s.identify(index, "reasoning", e.ItemID); err != nil {
+				return false, err
+			}
+		}
+		if e.Type == "response.reasoning_summary_part.done" {
+			if s.summary != nil {
+				s.summary("\n\n")
+			}
+			return false, nil
+		}
 		s.progress.add(&s.progress.reasoning, e.Delta)
+		if e.Type == "response.reasoning_summary_text.delta" && e.Delta != "" && s.summary != nil {
+			s.summary(e.Delta)
+		}
 		return false, nil
 	case "response.output_text.delta", "response.refusal.delta", "response.output_text.done", "response.refusal.done", "response.content_part.done":
-		if err := s.identify(e.Index, "message", e.ItemID); err != nil {
+		if err := s.identify(index, "message", e.ItemID); err != nil {
 			return false, err
 		}
 		switch e.Type {
@@ -594,12 +614,12 @@ func (s *stream) responsesEvent(data string) (bool, error) {
 			return false, s.content(key, "refusal", e.Refusal, true)
 		}
 	case "response.output_item.added", "response.output_item.done":
-		return false, s.item(e.Index, e.Item, e.Type == "response.output_item.done")
+		return false, s.item(index, e.Item, e.Type == "response.output_item.done")
 	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
-		if err := s.identify(e.Index, "function_call", e.ItemID); err != nil {
+		if err := s.identify(index, "function_call", e.ItemID); err != nil {
 			return false, err
 		}
-		c := s.calls[e.Index]
+		c := s.calls[index]
 		if c == nil {
 			if e.Type == "response.function_call_arguments.delta" {
 				return false, nil

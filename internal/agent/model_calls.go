@@ -99,6 +99,9 @@ func (a *Agent) recordedTurn(ctx context.Context, purpose string, attempt reques
 			return model.Message{}, err
 		}
 	}
+	if purpose == "turn" && a.ReasoningSummary != nil {
+		ctx = model.WithReasoningSummary(ctx, a.ReasoningSummary)
+	}
 	if purpose == "turn" && a.ToolPreview != nil {
 		ctx = model.WithToolPreview(ctx, a.ToolPreview)
 	}
