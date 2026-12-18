@@ -281,8 +281,9 @@ func (t *Terminal) selectListedChildModel(ctx context.Context, row session.LiveA
 }
 
 func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, client *provider.Client, name, query string, current model.TurnSelection, models []provider.CatalogModel) (model.TurnSelection, error) {
+	preset, _ := ctx.Value(childPresetKey{}).(map[string]any)
 	p := liveModelChoices(models, current.Model, client)
-	if len(p.items) == 0 && query == "" && p.retryCatalogAt.IsZero() {
+	if preset == nil && len(p.items) == 0 && query == "" && p.retryCatalogAt.IsZero() {
 		return model.TurnSelection{}, fmt.Errorf("provider returned no models for %s", name)
 	}
 	label := "Choose a model for " + name + "."
@@ -298,7 +299,14 @@ func (t *Terminal) pickChildModel(ctx context.Context, child *agent.Agent, clien
 	submit := func(reply chan string) {
 		t.checkChildModel(ctx, child, current, picked, reply)
 	}
-	if query != "" {
+	if preset != nil {
+		var err error
+		picked, err = shortcutSelection(client, models, preset)
+		if err != nil {
+			return model.TurnSelection{}, err
+		}
+		p = nil
+	} else if query != "" {
 		id, effort, fast, ultra, err := typedModelChoice(client, models, modelCommandArgs(models, query))
 		if err != nil {
 			return model.TurnSelection{}, err

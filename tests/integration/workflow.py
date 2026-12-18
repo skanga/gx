@@ -13515,7 +13515,11 @@ def check_child_credit_recovery():
     state = tmp / "child-credit-wait"
     state.mkdir()
     (state / "settings.json").write_text(json.dumps({"session_titles": False,"experimental":{"hooks":True},
-        "shortcuts":{"f5":"/model","f6":"/effort high","f7":"/effort low","f8":"/fast off"}}))
+        "shortcuts":{"f5":"/model","f6":"/effort high","f7":"/effort low","f8":"/fast off",
+        "f9":{"provider":"gateway","model":child_speed_model,"effort":"high","fast_mode":True},
+        "f10":{"provider":"gateway","model":child_speed_model,"effort":"low","fast_mode":False},
+        "f11":{"provider":"gateway","model":"absent-model","effort":"auto","fast_mode":False},
+        "f12":{"provider":"codex","model":child_speed_model,"effort":"high","fast_mode":True}}}))
     env = dict(gateway_env, GX_PROVIDER="gateway", GX_HOME=str(state), AI_GATEWAY_API_KEY="child-credit-fixture")
     gate = ('payload=$(cat); echo "$payload" >> "$GX_HOME/events"; '
             'if test -f "$GX_HOME/hold" && echo "$payload" | grep -q PreModelSwitch; '
@@ -13658,6 +13662,23 @@ def check_child_credit_recovery():
         os.write(t.fd,key)
         t.expect(b"Reasoning effort: " + effort)
         t.expect(b"keep my draft")
+    before = len(child_credit_options)
+    os.write(t.fd,b"\x1b[24~")
+    t.expect(b"Shortcut requires provider codex.")
+    os.write(t.fd,b"\x1b[23~")
+    t.expect(b"Shortcut model is missing from the active catalog: absent-model")
+    (state / "block").write_text("fast_mode")
+    os.write(t.fd,b"\x1b[20~")
+    t.expect(b"credit-choice-locked")
+    (state / "block").unlink()
+    t.expect(b"keep my draft")
+    os.write(t.fd,b"\x1b[20~")
+    t.expect(f"{child_speed_model} · high · ⚡︎ fast".encode())
+    t.expect(b"keep my draft")
+    os.write(t.fd,b"\x1b[21~")
+    t.expect(f"{child_speed_model} · low".encode())
+    t.expect(b"keep my draft")
+    assert len(child_credit_options) == before
     os.write(t.fd,b"\x15")
     os.write(t.fd,b"\x1b")
     t.expect(b"gx> ")

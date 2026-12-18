@@ -2465,8 +2465,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	defer stopModelCommand()
-	startChildModelCommand := func(list *agentList, row session.LiveAgent, command, query string) {
+	startChildModelCommand := func(list *agentList, row session.LiveAgent, command, query string, preset map[string]any) {
 		ctx, stop := context.WithCancel(turns)
+		if preset != nil {
+			ctx = context.WithValue(ctx, childPresetKey{}, preset)
+		}
 		modelCommandChild, cancelModelCommand = &row, stop
 		modelCommandDone = make(chan childModelResult, 1)
 		list.notice = "Loading models…"
@@ -4922,6 +4925,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					continue
 				}
 				var childShortcut string
+				var childPreset map[string]any
 				if !list.browsing && list.index(list.selected) > 0 {
 					draft := list.draft()
 					if list.help != nil {
@@ -4948,8 +4952,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						continue
 					}
 					draft.loadSkills = t.Agent.Workspace.SkillCatalog
-					if action, ok := shortcuts.Keys[ev.chord].(string); ok && !ev.pasted && draft.files == nil && draft.inline == nil && len(draft.slash.items) == 0 && wireClipboard.timer == nil {
-						childShortcut = list.childShortcut(action)
+					if action := shortcuts.Keys[ev.chord]; action != nil && !ev.pasted && draft.files == nil && draft.inline == nil && len(draft.slash.items) == 0 && wireClipboard.timer == nil {
+						switch value := action.(type) {
+						case string:
+							childShortcut = list.childShortcut(value)
+						case map[string]any:
+							if waiting.childRecoveryCard() && waiting.childID == list.selected {
+								list.notice = waiting.childRecoveryHint()
+							} else {
+								childShortcut, childPreset = "/model", value
+							}
+						}
 						if childShortcut == "" {
 							pager.render(t, 0)
 							continue
@@ -5194,7 +5207,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								} else if ev.key != 16 && childShortcut == "" {
 									rememberInput(list.draft(), prompt)
 								}
-								startChildModelCommand(list, row, command, query)
+								startChildModelCommand(list, row, command, query, childPreset)
 							}
 							pager.render(t, 0)
 							continue
@@ -5459,7 +5472,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					dismissQuestion()
 					stopModelCommand()
 					if focusAgent(row.ID) {
-						startChildModelCommand(pager.agents, row, "/model", "")
+						startChildModelCommand(pager.agents, row, "/model", "", nil)
 						pager.render(t, 0)
 					} else {
 						redraw()
