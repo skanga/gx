@@ -137,3 +137,70 @@ func TestLegacyTurnWithOmittedLists(t *testing.T) {
 		t.Fatalf("healthy turn recovery = %v", err)
 	}
 }
+
+func TestLegacyRecoveryWorkspaceAndClock(t *testing.T) {
+	const id = "IerT7Kltrcr8"
+	for _, tc := range []struct {
+		name                      string
+		corruptLog, removeSummary bool
+		updated                   int64
+	}{
+		{"damaged journal", true, false, 1792257546150},
+		{"no completion time", true, true, 1792257546118},
+		{"damaged permissions only", false, false, 1792257547587},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, repo := t.TempDir(), t.TempDir()
+			requireOK(t, os.CopyFS(home, os.DirFS("../../testdata/legacy-session")))
+			dir := filepath.Join(home, "sessions", id)
+			path := filepath.Join(dir, "session.json")
+			raw, err := os.ReadFile(path)
+			requireOK(t, err)
+			var meta map[string]any
+			requireOK(t, json.Unmarshal(raw, &meta))
+			meta["workspace_root"], meta["origin_workspace_root"] = repo, t.TempDir()
+			raw, err = json.Marshal(meta)
+			requireOK(t, err)
+			requireOK(t, os.WriteFile(path, raw, 0600))
+			log := filepath.Join(dir, "events.jsonl")
+			events, err := os.ReadFile(log)
+			requireOK(t, err)
+			if tc.removeSummary {
+				lines := bytes.Split(events, []byte("\n"))
+				var frame map[string]any
+				requireOK(t, json.Unmarshal(lines[2], &frame))
+				frame["event"].(map[string]any)["turn_completed"].(map[string]any)["turn_summary"] = nil
+				lines[2], err = json.Marshal(frame)
+				requireOK(t, err)
+				events = bytes.Join(lines, []byte("\n"))
+			}
+			if tc.corruptLog {
+				events = append(events, []byte("corrupt\n")...)
+			} else {
+				requireOK(t, os.WriteFile(filepath.Join(dir, "permissions.json"), []byte("{bad"), 0600))
+			}
+			requireOK(t, os.WriteFile(log, events, 0600))
+			result, err := Recover(home, repo, id)
+			requireOK(t, err)
+			if result.Turns != 2 || result.PermissionRulesDropped == tc.corruptLog {
+				t.Fatal(result)
+			}
+			after, err := os.ReadFile(log)
+			requireOK(t, err)
+			if !bytes.Equal(events, after) {
+				t.Fatal("recovery changed the original journal")
+			}
+			recovered, err := OpenWorkspaceID(home, repo, result.RecoveredID)
+			requireOK(t, err)
+			if !recovered.InOriginalWorkspace(repo) {
+				t.Error("copy inherited stale workspace")
+			}
+			requireOK(t, recovered.Close())
+			detail, err := Inspect(home, repo, result.RecoveredID, 0)
+			requireOK(t, err)
+			if detail.Updated != tc.updated || len(detail.History) != 2 {
+				t.Errorf("got %d turns at %d, want two at %d", len(detail.History), detail.Updated, tc.updated)
+			}
+		})
+	}
+}

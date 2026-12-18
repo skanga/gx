@@ -96,7 +96,7 @@ func recoverLegacy(root, id string) (RecoveryResult, error) {
 		return result, err
 	}
 	defer os.RemoveAll(scratch)
-	probe, err := newSavedCopy(scratch, m.Origin)
+	probe, err := newSavedCopy(scratch, m.Workspace)
 	if err != nil {
 		return result, err
 	}
@@ -142,7 +142,7 @@ func recoverLegacy(root, id string) (RecoveryResult, error) {
 	if !cut && !dropped && !fromManifest {
 		return result, ErrRecoveryNotNeeded
 	}
-	dst, err := newSavedCopy(root, m.Origin)
+	dst, err := newSavedCopy(root, m.Workspace)
 	if err != nil {
 		return result, err
 	}

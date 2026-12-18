@@ -108,7 +108,9 @@ func (family *legacyFamilyImport) lockMember(dir string) error {
 }
 
 func (m legacyHeader) initialSnapshot(repo string) snapshot {
-	state := snapshot{Version: 1, Repository: m.Origin, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
+	// Converted journals start in the saved workspace. A subsequent rebind
+	// changes the active workspace without moving the session storage.
+	state := snapshot{Version: 1, Repository: m.Workspace, Workspace: repo, Title: m.Title, Language: m.Language, Effort: m.Effort, Fast: m.Fast, Ultrafast: m.Ultrafast}
 	if m.Model != "" {
 		connection := string(m.Provider)
 		if connection == "" {
@@ -138,9 +140,6 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	}
 
 	state := m.initialSnapshot(repo)
-	// Converted journals start in the saved workspace. A subsequent rebind
-	// changes the active workspace without moving the session storage.
-	state.Repository = m.Workspace
 	if m.Version == 4 {
 		state.LegacyCleanupFingerprint = inspectLegacyCleanupSource(dir).fingerprint
 	}
@@ -210,13 +209,9 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			journal = f
 		}
 	}
-	// fx writes the language preference after the imported turns. A fork
-	// at a committed turn only sees preferences already present at that point.
-	state.Language = "und"
 	if err := s.replayLegacySource(&state, m, dir, journal, nil, false); err != nil {
 		return err
 	}
-	state.Language = m.Language
 	if err := (fxArtifacts{dir: dir}).restoreMovedRecords(&state); err != nil {
 		return err
 	}
@@ -266,9 +261,16 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 }
 
 func (s *Session) replayLegacySource(state *snapshot, meta legacyHeader, dir string, journal io.Reader, boundary *int64, cut bool) error {
+	// fx writes the language preference after the imported turns. A fork
+	// at a committed turn only sees preferences already present at that point.
+	state.Language = "und"
+	defer func() { state.Language = meta.Language }()
+	if cut {
+		state.ActiveAt = max(1, time.UnixMilli(meta.Created).UnixNano())
+	}
 	if meta.Version < 4 {
 		return s.replayLegacyTurns(state, fxArtifacts{dir: dir}, restoreLegacyImages, func(emit legacyEventSink) error {
-			return meta.readInlineTurns(true, func(_ int64, kind string, data json.RawMessage) error { return emit(meta.Created, kind, data) })
+			return meta.readInlineTurns(true, legacyWholeTurns(meta.Created, emit))
 		})
 	}
 	if journal == nil {
@@ -277,10 +279,32 @@ func (s *Session) replayLegacySource(state *snapshot, meta legacyHeader, dir str
 	return s.replayLegacyJournal(state, dir, journal, boundary, cut)
 }
 
+// Inline history and a salvaged journal are imported as whole turns.
+// The clock only advances when a retained turn has a completion time.
+func legacyWholeTurns(created int64, emit legacyEventSink) legacyEventSink {
+	stamp := max(created, 0)
+	return func(_ int64, kind string, data json.RawMessage) error {
+		if kind == "turn_completed" || kind == "interrupted" {
+			var end struct {
+				Summary struct {
+					Completed int64 `json:"completed_at_ms"`
+				} `json:"turn_summary"`
+			}
+			if json.Unmarshal(data, &end) == nil {
+				stamp = max(stamp, end.Summary.Completed)
+			}
+		}
+		return emit(stamp, kind, data)
+	}
+}
+
 // A salvage scan records a boundary only after the frame and its effects have
 // been validated. Replaying a cut must ignore checkpoints from the damaged suffix.
 func (s *Session) replayLegacyJournal(state *snapshot, dir string, f io.Reader, boundary *int64, cut bool) error {
 	return s.replayLegacyTurns(state, fxArtifacts{dir: dir}, restoreLegacyImages, func(emit legacyEventSink) error {
+		if cut {
+			emit = legacyWholeTurns(0, emit)
+		}
 		reader := bufio.NewReader(f)
 		var open bool
 		var lastStamp, offset int64
