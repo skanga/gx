@@ -202,6 +202,7 @@ type Agent struct {
 	AssistantText           func(string)
 	ReasoningSummary        model.ReasoningSummarySink
 	AssistantTextDone       func()
+	DiscardAssistantText    func() bool // Remove a provisional answer before a retry replaces it.
 	RestartAnswer           func(discardBytes int)
 	CompactionProgress      func(CompactionStage, int)
 	TokenProgress           func(phase string, input, output uint64)
@@ -1434,6 +1435,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			obsolete := partial.Len()
 			restart := func() {
 				if obsolete == 0 {
+					return
+				}
+				if a.DiscardAssistantText != nil && a.DiscardAssistantText() {
+					partial.Reset()
+					obsolete = 0
 					return
 				}
 				if a.AssistantTextDone != nil {

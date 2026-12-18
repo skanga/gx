@@ -94,3 +94,46 @@ func TestSettledResizeRestoresHistoryAndKeepsPendingOutput(t *testing.T) {
 		t.Fatal("resize lost pending reply or retained offscreen projection")
 	}
 }
+
+func TestDiscardRestartedAnswerPreservesScrollback(t *testing.T) {
+	var out bytes.Buffer
+	term := Terminal{Out: &out, raw: true, frame: "gx> draft"}
+	term.display.width, term.display.height = 80, 10
+	for i := 0; i < 30; i++ {
+		term.display.append(fmt.Sprintf("previous-%02d\n", i), nil)
+	}
+	s := term.newReplyStream()
+	s.push("abandoned one\n\nabandoned two\n")
+	term.print("Retrying\n")
+	out.Reset()
+	if !s.discard() {
+		t.Fatal("visible response was retained")
+	}
+	if strings.Contains(out.String(), "previous-") || !strings.HasSuffix(out.String(), "Retrying\r\ngx> draft") {
+		t.Fatalf("unrelated history repainted: %q", out.String())
+	}
+	s.push("replacement")
+	s.finish()
+	if got := viewportText("", term.display.entries, true, 80, 50); strings.Contains(got, "abandoned") || strings.Count(got, "previous-") != 30 || !strings.Contains(got, "Retrying\nreplacement") {
+		t.Fatal(got)
+	}
+}
+
+func TestRestartFenceBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		end     string
+		discard bool
+	}{
+		{"", true}, {"~~~", false}, {"~~~\n", false}, {"~~~\nmore", false}, {"~~", true},
+	} {
+		var out bytes.Buffer
+		term := Terminal{Out: &out, raw: true}
+		term.display.width, term.display.height = 80, 24
+		s := term.newReplyStream()
+		s.push("~~~go\nvar x int\n")
+		s.push(tc.end)
+		if s.discard() != tc.discard {
+			t.Errorf("unexpected discard decision for %q", tc.end)
+		}
+	}
+}

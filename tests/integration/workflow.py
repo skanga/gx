@@ -1022,8 +1022,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if frames is None:
                     return
                 if isinstance(frames,tuple):
-                    status, body = frames
-                    self.mcp_reply(status,json.dumps(body).encode())
+                    status, body, *headers = frames
+                    self.mcp_reply(status,json.dumps(body).encode(), **(headers[0] if headers else {}))
                     return
                 self.mcp_reply(200, "".join("data: "+json.dumps(frame)+"\n\n" for frame in frames).encode(), "text/event-stream")
                 return
@@ -13124,6 +13124,56 @@ def check_terminal_retry_draft():
             t.close(terminate=True)
 
 check_terminal_retry_draft()
+
+# fx tui-gateway-stream-lifecycle. A resize replays gx's retained transcript.
+def check_restarted_answer():
+    for name, partial, keep in (
+        ("short","Obsolete short answer.",False),
+        ("medium","\n\n".join("Obsolete line %d." % i for i in range(6)),False),
+        ("tall","\n\n".join("Obsolete line %d." % i for i in range(80)),True),
+        ("code","Obsolete introduction.\n\n```js\nconst kept = 1;\n```\n\nMore words",True),
+    ):
+        state = tmp / ("restart-" + name)
+        state.mkdir()
+        (state / "settings.json").write_text('{"session_titles":false}')
+        env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+                   TERM_PROGRAM="fixture", NO_COLOR="1")
+        before = len(other_requests)
+        retries = 9 if name == "short" else 0
+        other_replies.extend([[{"type":"text-delta","delta":partial}],
+            *[(503,{},{"Retry-After":"1"})]*retries,
+            [{"type":"text-delta","delta":"Replacement once."},{"type":"finish","finishReason":{"unified":"stop"}}]])
+        t = Terminal(model="native-model",extra_env=env)
+        try:
+            t.send(b"Recover this answer.")
+            t.expect(b"Obsolete")
+            t.expect(b"next try in")
+            os.write(t.fd,b"keep this draft")
+            t.expect(b"Replacement once.")
+            t.expect(b"gx> keep this draft")
+            assert len(other_requests)==before+2+retries
+            marker = "↻ Restarted the answer".encode()
+            assert t.output.count(marker)==int(keep), t.output[-1500:]
+            # Check the actual screen before resize can mask a failed erase.
+            tape = state / "restart.fxtape"
+            grid = state / "screen.txt"
+            tape.write_bytes(struct.pack("<5sHHqB",b"FXTP\x01",100,32,1,2)+b"gx"+
+                             struct.pack("<iBI",0,1,len(t.output))+t.output)
+            subprocess.check_output([binary,"replay",tape,"--golden",grid])
+            screen = grid.read_text()
+            assert screen.count("Replacement once.") == 1 and "gx> keep this draft" in screen, screen
+            assert ("Obsolete" in screen) == keep, screen
+            fcntl.ioctl(t.fd,termios.TIOCSWINSZ,struct.pack("HHHH",34,96,0,0))
+            t.expect(b"\x1b[2J\x1b[3J\x1b[H")
+            transcript = t.expect(b"gx> keep this draft")
+            assert transcript.count(b"Replacement once.")==1
+            assert (b"Obsolete" in transcript)==keep, transcript
+            if keep:
+                assert transcript.index(b"Obsolete") < transcript.index(marker) < transcript.index(b"Replacement once.")
+        finally:
+            t.close(terminate=True)
+
+check_restarted_answer()
 
 def check_gateway_retry_trace():
     state = tmp / "retry-trace-profile"

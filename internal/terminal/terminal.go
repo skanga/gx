@@ -2098,6 +2098,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		stream := t.newReplyStream()
 		t.assistantStream = stream
 		t.Agent.AssistantText, t.Agent.AssistantTextDone = stream.push, stream.finish
+		t.Agent.DiscardAssistantText = stream.discard
 	}
 	var shortcuts profile.ShortcutBindings
 	if t.raw {

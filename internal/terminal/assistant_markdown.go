@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"io"
 	"os"
 	"strings"
 )
@@ -59,6 +60,52 @@ func (s *replyStream) push(text string) {
 	}
 	s.renderer.Push(text)
 	s.flush()
+}
+
+// discard removes only the current attempt. Retry notices can follow its
+// last delta and must remain in the transcript. Once any part of the reply
+// may have reached scrollback, keep it and let the agent mark the restart.
+func (s *replyStream) discard() bool {
+	t := s.terminal
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	d := &t.display
+	if !t.raw || t.viewerOpen || s.interleaved || s.renderer.hasCompletedFence() || t.activeReply != s {
+		return false
+	}
+	if s.chunks > 0 {
+		if d.width < 1 || d.height < 2 || s.first+s.chunks > len(d.entries) {
+			return false
+		}
+		frameRows := strings.Count(t.frame, "\n") + 1
+		available := d.height - frameRows
+		if available < 1 {
+			return false
+		}
+		suffix := viewportText("", d.entries[s.first:], false, d.width, available+1)
+		visible := projectViewport(suffix, t.frame != "", d.width, available+2)
+		if len(visible.rows) >= available {
+			return false
+		}
+		// Reserve the rows we are erasing. Filling them from older history
+		// would duplicate the top of a full viewport in native scrollback.
+		remaining := viewportText("", d.entries[s.first+s.chunks:], false, d.width, available+1)
+		kept := projectViewport(remaining, t.frame != "", d.width, available+2)
+		removed := max(0, len(visible.rows)-len(kept.rows))
+		above := t.frameAbove
+		painted := t.repaintTranscriptLocked(d.width, d.height, frameRows+removed, func() {
+			clear(d.entries[s.first : s.first+s.chunks])
+		})
+		if painted && t.frame != "" {
+			io.WriteString(t.Out, t.frame)
+			t.frameAbove = above
+		}
+	}
+	s.renderer = NewMarkdownStream(&s.output, s.renderer.color, s.renderer.palette, s.renderer.width)
+	s.source.Reset()
+	s.chunks = 0
+	t.activeReply = nil
+	return true
 }
 
 func (s *replyStream) finish() {
