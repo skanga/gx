@@ -271,3 +271,24 @@ func TestEditorMessageBoundaries(t *testing.T) {
 		seen[id] = true
 	}
 }
+
+func TestToolCardPreview(t *testing.T) {
+	prefix := strings.Repeat("x", 199)
+	denied := `{"error":{"type":"tool_permission_denied","message":"` + prefix + `"}}`
+	held := strings.Replace(denied, "tool_permission_denied", "tool_review_held", 1)
+	for _, tc := range []struct{ status, result, want string }{
+		{"completed", prefix + "é", prefix},
+		{"error", prefix + "é", prefix},
+		{"completed", prefix + "xy\x00", "binary or non-utf8 tool output omitted"},
+		{"error", "invalid\xff", "binary or non-utf8 tool output omitted"},
+		{"denied", denied, denied},
+		{"error", held, held},
+		{"completed", held, held[:200]},
+	} {
+		card := toolUpdate(model.Call{Name: "read_file"}, tc.status, tc.result)
+		got := card["content"].([]object)[0]["content"].(object)["text"]
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.status, got, tc.want)
+		}
+	}
+}

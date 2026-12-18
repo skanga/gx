@@ -75,7 +75,8 @@ func toolUpdate(c model.Call, status, result string) object {
 		data["status"] = "completed"
 	}
 	if result != "" {
-		if c.Name == "shell" && status != "started" {
+		shell := c.Name == "shell" && status != "started"
+		if shell {
 			var snapshot struct {
 				State     string  `json:"state"`
 				Output    *string `json:"output_delta"`
@@ -84,37 +85,58 @@ func toolUpdate(c model.Call, status, result string) object {
 			}
 			if json.Unmarshal([]byte(result), &snapshot) == nil && snapshot.State != "" && snapshot.Output != nil {
 				result = shellPreview(*snapshot.Output, snapshot.Truncated, snapshot.Notice)
+			} else {
+				shell = false
 			}
+		}
+		if !shell {
+			result, _ = toolPreview(result, status != "completed")
 		}
 		data["content"] = []object{{"type": "content", "content": object{"type": "text", "text": result}}}
 	}
 	return data
 }
 
-func shellPreview(output string, truncated bool, notice *string) string {
+const omittedOutput = "binary or non-utf8 tool output omitted"
+
+func toolPreview(output string, failure bool) (string, bool) {
 	const limit = 200
 	if strings.ContainsRune(output, 0) || !utf8.ValidString(output) {
-		output = "binary or non-utf8 tool output omitted"
-	} else {
-		if len(output) > limit {
-			end := limit
-			for !utf8.RuneStart(output[end]) {
-				end--
-			}
-			output = output[:end]
-			truncated = true
+		return omittedOutput, false
+	}
+	if len(output) <= limit {
+		return output, false
+	}
+	if failure {
+		var fields map[string]json.RawMessage
+		var problem map[string]json.RawMessage
+		var kind string
+		if json.Unmarshal([]byte(output), &fields) == nil &&
+			json.Unmarshal(fields["error"], &problem) == nil &&
+			json.Unmarshal(problem["type"], &kind) == nil &&
+			(kind == "tool_permission_denied" || kind == "tool_review_held") {
+			return output, false
 		}
-		if truncated {
-			if output != "" && !strings.HasSuffix(output, "\n") {
-				output += "\n"
-			}
-			output += "... output truncated ..."
+	}
+	end := limit
+	for !utf8.RuneStart(output[end]) {
+		end--
+	}
+	return output[:end], true
+}
+
+func shellPreview(output string, truncated bool, notice *string) string {
+	preview, clipped := toolPreview(output, false)
+	if clipped || truncated && preview == output {
+		if preview != "" && !strings.HasSuffix(preview, "\n") {
+			preview += "\n"
 		}
+		preview += "... output truncated ..."
 	}
 	if notice != nil {
-		output = *notice + "\n" + output
+		preview = *notice + "\n" + preview
 	}
-	return output
+	return preview
 }
 
 var credentialSeparators = strings.NewReplacer("_", "", "-", "")
