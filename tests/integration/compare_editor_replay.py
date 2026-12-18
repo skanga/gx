@@ -1,5 +1,6 @@
 """Compare ACP session/load updates with a local fx build and its saved fixtures."""
 import argparse
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -16,17 +17,50 @@ def replay(binary, workspace, profile, session_id):
     ]
     lines = [json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params))
              for i, (method, params) in enumerate(requests, 1)]
-    result = subprocess.run(
-        [binary, "acp"], cwd=workspace, timeout=15, capture_output=True,
-        input="\n".join(lines) + "\n", text=True, check=True,
-        env={"PATH": os.environ["PATH"], "HOME": str(workspace),
-             "GX_HOME": str(profile), "AI_GATEWAY_API_KEY": "fixture"},
-    )
+    # Closing stdin during catalog discovery cancels session/load. Keep it
+    # open until its reply, just as a connected editor would.
+    async def exchange(diagnostics):
+        proc = await asyncio.create_subprocess_exec(
+            binary, "acp", cwd=workspace, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=diagnostics,
+            env={"PATH": os.environ["PATH"], "HOME": str(workspace),
+                 "GX_HOME": str(profile), "AI_GATEWAY_API_KEY": "fixture",
+                 "GX_GATEWAY_BASE_URL": "http://127.0.0.1:1",
+                 "FX_GATEWAY_BASE_URL": "http://127.0.0.1:1"},
+            limit=32 << 20,
+        )
+        packets = []
+        try:
+            proc.stdin.write(("\n".join(lines) + "\n").encode())
+            await proc.stdin.drain()
+            while line := await proc.stdout.readline():
+                packet = json.loads(line)
+                packets.append(packet)
+                if packet.get("id") == 2 or "error" in packet:
+                    proc.stdin.close()
+            if await proc.wait():
+                raise subprocess.CalledProcessError(proc.returncode, [binary, "acp"])
+            return packets
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+
+    with tempfile.TemporaryFile() as diagnostics:
+        try:
+            packets = asyncio.run(asyncio.wait_for(exchange(diagnostics), timeout=15))
+            return replay_updates(packets, session_id)
+        except Exception as exc:
+            diagnostics.seek(0)
+            detail = diagnostics.read(4096).decode(errors="replace")
+            raise AssertionError(f"{binary} replay of {session_id} failed: {exc}\n{detail}") from exc
+
+
+def replay_updates(packets, session_id):
     replies = set()
     updates = []
     ids = {}
-    for line in result.stdout.splitlines():
-        packet = json.loads(line)
+    for packet in packets:
         if "result" in packet:
             replies.add(packet["id"])
             continue
