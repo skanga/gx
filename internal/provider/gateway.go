@@ -305,10 +305,11 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		}
 		failed := &GatewayStreamFailure{cause: err, route: safeCallText(name, 64), finish: reason, detail: failure.detail, sawContent: text.Len() > 0, sawTool: recovery != "", sawHosted: sawHosted, ToolRecovery: recovery}
 		if len(novel)+len(repeated) > 0 && !duplicateID && len(inputs) == 0 && len(pendingHosted) == 0 && reason != "" {
+			// Only a wholly provider-executed batch is confirmed. Mixed
+			// batches keep the provider action's recovery policy even though
+			// the local calls never ran.
 			if len(calls) == 0 {
 				failed.ToolRecovery = model.ContinueConfirmedTool
-			} else {
-				failed.ToolRecovery = model.RegenerateLocalTool
 			}
 			if len(novel) > 0 {
 				parts, replayErr := finishReplay()

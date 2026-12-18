@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -490,6 +491,75 @@ func TestGatewayDropAfterMalformedCallFeedback(t *testing.T) {
 			trace, err := os.ReadFile(path)
 			if err != nil || attempt != 3 || !strings.Contains(string(trace), "recovery=regenerate_tool") {
 				t.Fatal(attempt, err, string(trace))
+			}
+		})
+	}
+}
+
+func TestGatewayMixedToolFailureRecovery(t *testing.T) {
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	for _, tc := range []struct {
+		name      string
+		recovery  model.ToolRecovery
+		violation bool
+	}{
+		{"provider_publish", model.ReconcileProviderTool, false},
+		{"provider_update", model.ReconcileProviderTool, true},
+		{"exa_search", model.RepeatProviderSearch, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestAgent(t, "full-access")
+			off := false
+			a.SessionTitles = &off
+			a.CacheWarming = &off
+			attempt := 0
+			a.Provider = &provider.Client{Protocol: "gateway", Model: "fixture", HTTP: &http.Client{Transport: searchGatewayTransport(func(r *http.Request) (*http.Response, error) {
+				var body struct {
+					ToolChoice struct{ Type string }
+					Prompt     json.RawMessage
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					return nil, err
+				}
+				attempt++
+				frames := []string{
+					fmt.Sprintf(`{"type":"tool-call","toolName":%q,"toolCallId":"remote","input":{},"providerExecuted":true}`, tc.name),
+					`{"type":"tool-result","toolCallId":"remote","result":{"receipt":"already-completed"}}`,
+					`{"type":"tool-call","toolName":"write_file","toolCallId":"local","input":{"path":"must-not-run","content":"never"}}`,
+					`{"type":"finish","finishReason":{"unified":"error","raw":"provider_error"}}`,
+				}
+				if attempt > 1 {
+					prompt := string(body.Prompt)
+					if strings.Count(prompt, "already-completed") != 1 || strings.Contains(prompt, "must-not-run") {
+						t.Error("retry must retain only the confirmed provider result")
+					}
+					if (body.ToolChoice.Type == "none") != (tc.recovery == model.ReconcileProviderTool) || !strings.Contains(prompt, tc.recovery.Prompt()) {
+						t.Errorf("expected %s, got tool choice %q and %s", tc.recovery, body.ToolChoice.Type, prompt[max(0, len(prompt)-230):])
+					}
+					if tc.violation {
+						frames = []string{frames[2], `{"type":"finish","finishReason":{"unified":"tool-calls"}}`}
+					} else {
+						frames = []string{`{"type":"text-delta","delta":"Recovered."}`, `{"type":"finish","finishReason":{"unified":"stop"}}`}
+					}
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"))}, nil
+			})}}
+			err := a.Run(context.Background(), "Handle the mixed response.")
+			var review provider.ToolReviewRequired
+			if tc.violation {
+				if !errors.As(err, &review) {
+					t.Fatal("expected a tool review", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if attempt != 2 {
+				t.Fatal(attempt)
+			}
+			if _, err := os.Stat(filepath.Join(a.Workspace.Root, "must-not-run")); !os.IsNotExist(err) {
+				t.Fatal("discarded tool ran", err)
 			}
 		})
 	}
