@@ -28,3 +28,19 @@ func TestChildDraftViewport(t *testing.T) {
 	check(7, 6, "> abcd")
 	check(20, 20, "> abcd界ef")
 }
+
+func TestChildSlashRouting(t *testing.T) {
+	list := agentList{drafts: make(map[string]*composer), selected: "child"}
+	skill := func(prompt string) bool { return prompt == "/review" }
+	for _, prompt := range []string{"/review", "/review this", "/tmp/example.go", "plain text"} {
+		if list.localSlashCommand(prompt, skill) {
+			t.Errorf("intercepted prompt %q", prompt)
+		}
+	}
+	for _, prompt := range []string{"/login provider api-key", "/fork", "/continue"} {
+		list.draft().set(prompt)
+		if !list.localSlashCommand(prompt, skill) || list.draft().expandedDraft() != "" || strings.Contains(list.notice, "api-key") {
+			t.Errorf("unexpected routing for %q: %q", prompt, list.notice)
+		}
+	}
+}

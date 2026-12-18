@@ -24,6 +24,7 @@ type agentListRow struct {
 }
 
 type agentList struct {
+	help             *commandHelp
 	history          *composer
 	drafts           map[string]*composer
 	approval         *question
@@ -71,6 +72,7 @@ func (l *agentList) refresh(t *Terminal) {
 	}
 	l.addChildren(children, "")
 	if l.index(l.selected) < 0 {
+		l.help = nil
 		l.selected = root.ID
 	}
 	if l.armedID != l.selected {
@@ -360,14 +362,38 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 	return "", true
 }
 
-func (l *agentList) mainSessionCommand(prompt string) bool {
-	switch name := firstCommand(prompt); name {
-	case "/new", "/resume", "/fork", "/clear", "/reset":
-		l.draft().clear()
-		l.notice = name + " works on main's screen. Press Ctrl+X and pick main to go back."
-		return true
+// editHelp returns true when a selection should run through normal child input.
+func (l *agentList) editHelp(ev inputEvent) bool {
+	switch {
+	case !ev.pasted && (ev.key == 3 || ev.key == 27):
+		l.help = nil
+	case !ev.pasted && (ev.key == '\r' || ev.key == '\n'):
+		if name, stage := l.help.selection(); name != "" {
+			l.help = nil
+			if stage {
+				l.draft().set(name + " ")
+			} else {
+				l.draft().set(name)
+				return true
+			}
+		}
+	default:
+		l.help.edit(ev)
 	}
 	return false
+}
+
+// After child commands have run, keep other built-ins out of model input.
+func (l *agentList) localSlashCommand(prompt string, skill func(string) bool) bool {
+	if isSlashCommand(prompt) {
+		l.notice = firstCommand(prompt) + " works on main's screen. Press Ctrl+X and pick main to go back."
+	} else if routeSlashCommand(prompt, false) && !skill(strings.TrimSpace(prompt)) {
+		l.notice = "Unknown command. Try /help."
+	} else {
+		return false
+	}
+	l.draft().clear()
+	return true
 }
 
 // Permission commands are handled on the selected screen before model input.

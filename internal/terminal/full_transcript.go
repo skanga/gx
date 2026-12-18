@@ -651,6 +651,18 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 			}
 			return
 		}
+		if menu := list.help; menu != nil && !list.browsing {
+			lines, count, col := menu.rows(w, h)
+			if p.color {
+				paintPickerRows(lines[1:1+count], menu.selected-menu.first, p.palette)
+			}
+			frame := "\x1b[H\x1b[2J" + strings.Join(lines, "\r\n") + fmt.Sprintf("\x1b[%d;%dH\x1b[?25h", len(lines), col+1)
+			if frame != p.lastFrame {
+				_ = t.writeControl(frame)
+				p.lastFrame = frame
+			}
+			return
+		}
 		working, _ := t.Agent.ChildScreenState(row.ID)
 		if !main && !list.browsing {
 			title = list.childTitle(row, working)

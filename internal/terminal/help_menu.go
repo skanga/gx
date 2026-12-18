@@ -145,6 +145,12 @@ func (t *Terminal) drawHelp(p *commandHelp) {
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
 	}
+	lines, count, col := p.rows(w, h)
+	paintPickerRows(lines[1:1+count], p.selected-p.first, t.currentPalette(t.colorEnabled()))
+	t.drawPanelAt(lines, len(lines)-1, col, w, h)
+}
+
+func (p *commandHelp) rows(w, h int) ([]string, int, int) {
 	lines := []string{p.header(w)}
 	count := min(len(p.matches), 20, max(1, h-5))
 	p.first = max(0, min(p.first, p.selected))
@@ -163,8 +169,7 @@ func (t *Terminal) drawHelp(p *commandHelp) {
 	}
 	lines = append(lines, "↑↓ navigate   tab category   enter open   esc close")
 	clipPanelLines(lines[1:], w-1)
-	paintPickerRows(lines[1:1+count], p.selected-p.first, t.currentPalette(t.colorEnabled()))
 	q, back := p.query.viewport(max(0, w-3))
 	lines = append(lines, "> "+q)
-	t.drawPanelAt(lines, len(lines)-1, min(w-1, 2+uniseg.StringWidth(q)-back), w, h)
+	return lines, count, min(w-1, 2+uniseg.StringWidth(q)-back)
 }

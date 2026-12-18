@@ -4825,6 +4825,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				if !list.browsing && list.index(list.selected) > 0 {
 					draft := list.draft()
+					if list.help != nil {
+						if !list.editHelp(ev) {
+							pager.render(t, 0)
+							continue
+						}
+						ev = inputEvent{key: '\r'}
+					}
 					draft.loadSkills = t.Agent.Workspace.SkillCatalog
 					if !ev.pasted && draft.inlineKey(ev.pickerKey()) {
 						pager.render(t, 0)
@@ -4908,6 +4915,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							}
 							pager.render(t, 0)
 							continue
+						case "/help", "/version", "/status":
+							rememberInput(list.draft(), prompt)
+							switch name := firstCommand(prompt); {
+							case len(strings.Fields(prompt)) > 1:
+								list.notice = "usage: " + name
+							case name == "/help":
+								list.help = openCommandHelp(t.ModCommand != nil, false)
+							case name == "/version":
+								list.notice = "gx " + cmp.Or(t.Version, terminalBuild())
+							default:
+								row := list.rows[list.index(list.selected)].agent
+								list.notice = clean(fmt.Sprintf("Status · %s · %s · %s · %s · %s", row.Name, row.State, cmp.Or(row.LiveModel, "default model"), list.mode, row.ID))
+							}
+							pager.render(t, 0)
+							continue
 						case "/trace":
 							rememberInput(list.draft(), prompt)
 							if strings.TrimSpace(prompt) == "/trace" {
@@ -4960,10 +4982,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							pager.render(t, 0)
 							continue
 						}
-						if list.mainSessionCommand(prompt) {
-							pager.render(t, 0)
-							continue
-						}
 						if list.permissionCommand(prompt, changeChildMode) {
 							rememberInput(list.draft(), prompt)
 							pager.render(t, 0)
@@ -4999,6 +5017,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								list.notice = "Loading models…"
 								go func(result chan error) { result <- t.selectListedChildModel(ctx, row, query, modelAccess) }(modelCommandDone)
 							}
+							pager.render(t, 0)
+							continue
+						}
+						if list.localSlashCommand(prompt, t.Agent.Workspace.SlashSkill) {
 							pager.render(t, 0)
 							continue
 						}
