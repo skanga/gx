@@ -84,10 +84,13 @@ func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 	item("subagent_started", `{"$blob":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
 	const encodedFailure = "Path not found: nowhere&quot;dir"
 	const displayFailure = "Path not found: nowhere\"dir"
+	const stopped = "fx stopped while this tool was running, so it may have partly run. Check its effects before running it again."
 	const archivedPage = "page of earlier output"
 	for _, tc := range []struct{ id, name, args, status, output string }{
 		{"reopen", "read_tool_result", `{"handle":"T51","start_byte":4097}`, "success", archivedPage},
 		{"reopen-mcp", "read_tool_result", `{"handle":"T52"}`, "success", archivedPage},
+		{"stopped", "ask_user_question", `{"questions":[{"question":"Ship it?"}]}`, "failure", stopped},
+		{"unavailable", "ask_user_question", `{"questions":[]}`, "failure", "no terminal to ask in"},
 		{"failed", "read_file", `{"path":"missing"}`, "failure", encodedFailure},
 	} {
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(tc.output)))
@@ -159,6 +162,11 @@ func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 		var compact strings.Builder
 		raw := Terminal{Agent: &agent.Agent{Session: s}, Out: &compact, raw: true, Repo: repo}
 		raw.transcript()
+		for _, text := range []string{short.String(), compact.String(), full.String()} {
+			if strings.Count(text, "Couldn't ask you · gx stopped") != 1 || !strings.Contains(text, "no terminal to ask in") || strings.Contains(text, stopped) || strings.Contains(text, "Ship it?") {
+				t.Fatalf("stopped and failed questions not distinguished: %s", text)
+			}
+		}
 		if !strings.Contains(compact.String(), "Re-read 2 earlier results from before compaction") {
 			t.Fatalf("consecutive archive reads after import or fork:\n%s", compact.String())
 		}
@@ -179,8 +187,11 @@ func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 			t.Fatal("imported rows became an undo snapshot")
 		}
 		receipts := 0
-		originalFailure, originalPage := false, false
+		originalFailure, originalPage, originalStopped := false, false, false
 		for _, m := range s.ContextMessages() {
+			if m.ToolCallID == "stopped" {
+				originalStopped = m.ToolFailed && m.Content == stopped
+			}
 			if m.ToolCallID == "failed" {
 				originalFailure = m.Content == encodedFailure
 			}
@@ -194,7 +205,7 @@ func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 				t.Fatalf("presentation leaked into provider history: %q", m.Content)
 			}
 		}
-		if !originalFailure || !originalPage {
+		if !originalFailure || !originalPage || !originalStopped {
 			t.Fatal("provider history lost the original tool results")
 		}
 		if receipts != 2 {

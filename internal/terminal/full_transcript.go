@@ -323,6 +323,10 @@ func transcriptEntriesAt(messages []model.Message, operations []session.Operatio
 			continue
 		}
 		op := ops[m.ToolCallID]
+		if op.RecordedStoppedQuestion() {
+			questions[m.ToolCallID] = transcriptEntry{text: stoppedQuestionRow, slot: "tool_stderr"}
+			continue
+		}
 		if op.Call.Name != "ask_user_question" || op.Result != m.Content || op.DisplayError != "" {
 			continue
 		}

@@ -59,6 +59,14 @@ func legacyInlineHandle(id, name, body string) string {
 	return fmt.Sprintf("result-%s-%x-%x.txt", part, call[:8], digest[:8])
 }
 
+// RecordedStoppedQuestion recognizes a failure already committed by fx.
+// Unlike a pending operation it needs no new recovery decision on reopen.
+func (op Operation) RecordedStoppedQuestion() bool {
+	return op.Legacy != nil && op.Status == "error" && op.Call.Name == "ask_user_question" &&
+		op.DisplayError == "" && (op.Result == fxUnfinishedToolResult ||
+		!op.Legacy.HasBody && !op.Legacy.Truncated && op.Legacy.Output == fxUnfinishedToolResult)
+}
+
 func importLegacyResult(artifacts fxArtifacts, c InspectCall, r InspectResult, order int, replay string, body *string) (Operation, model.Message, error) {
 	op := Operation{Call: c.modelCall(), Status: "completed", Legacy: &legacyToolResult{InspectResult: r, Order: order, Replay: replay, ProviderResult: c.ProviderResult}}
 	msg := model.Message{Role: "tool", ToolCallID: c.ID, ToolFailed: r.Status == "failure", Content: r.Output}

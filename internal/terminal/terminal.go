@@ -926,7 +926,7 @@ func (t *Terminal) transcript() {
 			}
 		}
 		byID[op.Call.ID] = op
-		if op.Call.Name == "ask_user_question" && (op.Status == "completed" || op.Status == "cancelled") {
+		if op.Call.Name == "ask_user_question" && (op.Status == "completed" || op.Status == "cancelled" || op.RecordedStoppedQuestion()) {
 			questions[op.Call.ID] = op
 		}
 	}
@@ -954,11 +954,14 @@ func (t *Terminal) transcript() {
 				call := op.Call
 				if call.Name == "ask_user_question" {
 					t.flushGroup()
-					t.print("● Couldn't ask you · gx stopped\n")
+					t.print(stoppedQuestionRow + "\n")
 				} else {
 					t.observeTool(call, op.Target, "interrupted", op.Result, nil, false)
 				}
 			}
+		} else if m.Role == "tool" && op.RecordedStoppedQuestion() {
+			t.flushGroup()
+			t.print(stoppedQuestionRow + "\n")
 		} else if row := cancelledFXRow(op); m.InterruptedTool && m.Role == "tool" && row != "" {
 			if op.Legacy.CancelledCommand {
 				row += "\n" + cancelledCommandNotice

@@ -8,6 +8,8 @@ import (
 	"gx/internal/syntax"
 )
 
+const stoppedQuestionRow = "● Couldn't ask you · gx stopped"
+
 func (t *Terminal) showQuestionResult(status, result string) bool {
 	if status != "completed" && status != "cancelled" {
 		return false
