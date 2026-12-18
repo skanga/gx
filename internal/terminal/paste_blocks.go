@@ -40,6 +40,7 @@ func (c *composer) recall(d draftSnapshot) {
 		d = draftSnapshot{visible: string(fresh.text), blocks: fresh.blocks, bound: fresh.bound}
 	}
 	c.restoreDraft(d)
+	c.slash.recalled = d.visible
 }
 
 func (c *composer) snapshot() draftSnapshot {

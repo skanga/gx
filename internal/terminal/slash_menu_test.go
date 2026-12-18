@@ -647,3 +647,26 @@ func TestRouteSlashSubmission(t *testing.T) {
 		}
 	}
 }
+
+func TestRecalledSlashCommandLeavesArrowsForHistory(t *testing.T) {
+	var c composer
+	c.remember("/version")
+	c.set("draft")
+	c.edit(up)
+	c.edit(up)
+	c.slash.update(&c)
+	if string(c.text) != "/version" || len(c.slash.items) != 0 || c.slashKey(down) {
+		t.Fatalf("unexpected completion on recall: %q %v", c.text, c.slash.items)
+	}
+	c.edit(down)
+	if string(c.text) != "draft" {
+		t.Fatalf("lost draft: %q", c.text)
+	}
+	c.edit(up)
+	c.edit(up)
+	c.edit(127)
+	c.slash.update(&c)
+	if len(c.slash.items) == 0 || c.slash.items[0].name != "/version" {
+		t.Fatalf("missing completion after editing: %v", c.slash.items)
+	}
+}

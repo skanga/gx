@@ -5146,6 +5146,11 @@ requests.clear()
 steps = []
 t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="ask"), second_http=True)
 assert "main ↓".encode() in t.output
+# Recalling a slash command leaves Down available to restore the empty draft.
+os.write(t.fd, b"\x1b[A")
+t.expect(b"gx> /quit")
+os.write(t.fd, b"\x1b[B")
+t.expect("main ↓".encode())
 os.write(t.fd, b"\x1b[B")
 t.expect(b"Agents 2")
 os.write(t.fd, b"\x1b[A")

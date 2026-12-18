@@ -61,6 +61,7 @@ var slashCommands = func() []slashCommand {
 }()
 
 type slashMenu struct {
+	recalled                string
 	skillCatalog            []workspace.Skill
 	hasSkills               bool
 	items                   []slashCommand
@@ -131,6 +132,13 @@ func (c *composer) checkCopySnapshot() ([]string, bool) {
 }
 
 func (m *slashMenu) update(c *composer) {
+	// History owns the arrows until the recalled command is edited.
+	if m.recalled != "" {
+		if string(c.text) == m.recalled {
+			return
+		}
+		m.recalled = ""
+	}
 	m.items = nil
 	m.hasSkills = false
 	m.selected, m.first = 0, 0
