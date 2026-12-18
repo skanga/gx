@@ -5008,7 +5008,8 @@ try:
     t.expect(b"gx> ")
     t.send(b"/resume")
     t.expect(b"Resume [0/0]> ")
-    for direction, heading in [(b"\x1b[B",b"gx 2/2"),(b"\x1b[A",b"gx 1/2")]:
+    for direction, heading in [(b"\x1b[B",b"gx 2/2"),(b"\x1b[A",b"gx 1/2"),
+                               (b"\x0a",b"gx 2/2"),(b"\x1b[107;5u",b"gx 1/2")]:
         os.write(t.fd,b"\x18")
         t.expect(b"Enter switch")
         os.write(t.fd,direction+b"\r")
@@ -5152,7 +5153,12 @@ for allow in (False, True):
     requests.clear()
     contents = "approved" if allow else "".join(f"child-review-{i:03}\n" for i in range(100))
     steps = [("write_file", {"path": "direct-child-result", "content": contents})]
-    t.send(b"Write the child result.")
+    os.write(t.fd, b"Write the\x0achld\x1b[106;5uresult.")
+    t.expect(b"> result.")
+    os.write(t.fd, b"\x1b[<0;5;31Mi")
+    t.expect(b"> child")
+    assert not requests
+    t.send(b"")
     t.expect(b"Approval for reviewer")
     t.expect(b"direct-child-result")
     if not allow:
@@ -5172,6 +5178,7 @@ for allow in (False, True):
     os.write(t.fd, b"\x1b")
     t.expect(b"Approval for reviewer")
     assert not (repo / "direct-child-result").exists()
+    os.write(t.fd,b"\x0a\x1b[106;5u\x1b[27;5;106~")
     if allow:
         os.write(t.fd, b"\t")
         t.expect(b"Apply once, and tell gx what to do next")
@@ -5183,7 +5190,7 @@ for allow in (False, True):
         assert requests[1]["messages"][-1]["content"] == "Summarize the child edit."
     assert len(requests) == 2, requests
     child_input = requests[0]["messages"][-1]
-    assert child_input["role"] == "user" and child_input["content"].partition("\n\n<fx-context-update>")[0] == "Write the child result."
+    assert child_input["role"] == "user" and child_input["content"].partition("\n\n<fx-context-update>")[0] == "Write the\nchild\nresult."
     assert any(m.get("content") == "Inspect child fixture." for m in requests[0]["messages"])
     assert not any(m.get("content") == "Delegate the inspection." for m in requests[0]["messages"])
     assert (repo / "direct-child-result").exists() == allow

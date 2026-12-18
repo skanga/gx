@@ -600,6 +600,9 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		main = index == 0
 		title = row.Name
 		if list.showingApproval() {
+			if strings.HasSuffix(p.lastFrame, "\x1b[?25h") {
+				_ = t.writeControl("\x1b[?25l")
+			}
 			q := list.approval
 			if cmd := q.approval.command; cmd != nil {
 				if cmd.needsScreen(w, h) {
@@ -714,7 +717,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		}
 	}
 	var b strings.Builder
-	b.WriteString("\x1b[H\x1b[2J")
+	b.WriteString("\x1b[?25l\x1b[H\x1b[2J")
 	b.WriteString(wrapRows(title, w)[0])
 	for _, s := range p.viewport(k, body) {
 		if h > 1 {
@@ -732,6 +735,12 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		}
 		for i, line := range footer {
 			fmt.Fprintf(&b, "\x1b[%d;1H%s", h-len(footer)+1+i, line)
+		}
+		if list := p.agents; list != nil && !list.browsing {
+			draft := list.draft()
+			active := draftRowAt(draft.rows, draft.cursor)
+			col := 3 + blockWidth(draft.rowSegment(draft.rows[active], draft.cursor, syntax.Palette{}))
+			fmt.Fprintf(&b, "\x1b[%d;%dH\x1b[?25h", h-draft.visibleLast+active, min(col, w))
 		}
 	}
 	frame := b.String()

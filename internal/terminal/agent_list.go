@@ -14,6 +14,7 @@ import (
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
+	"gx/internal/syntax"
 )
 
 type agentListRow struct {
@@ -296,7 +297,7 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 		c.insertPaste(ev.line, false)
 	case ev.key == insertNewline:
 		c.edit(10)
-	case ev.key == '\r' || ev.key == '\n':
+	case ev.key == '\r':
 		if c.draftKey(ev.key) == continueLine {
 			c.edit(continueLine)
 			break
@@ -377,7 +378,7 @@ func (l *agentList) approvalInput(k key, t *Terminal) (string, bool) {
 		l.approvalOffset += 5
 	case pageUp:
 		l.approvalOffset = max(0, l.approvalOffset-5)
-	case '\r', '\n':
+	case '\r':
 		answer := m.answer("")
 		if m.review != nil && answer != "no" && !m.review.canConfirm(t) {
 			return "", false
@@ -489,7 +490,7 @@ func (l *agentList) input(ev inputEvent) bool {
 func (l *agentList) footer(height, width int, note agent.ActivityNote, working bool) []string {
 	if !l.browsing {
 		draft := l.draft()
-		prompt, _ := draft.viewport(max(1, width-4))
+		draft.layoutDraft(max(3, width), max(1, width-2))
 		action := "Esc main"
 		if working {
 			action = "Esc twice to interrupt"
@@ -498,12 +499,29 @@ func (l *agentList) footer(height, width int, note agent.ActivityNote, working b
 		if time.Now().Before(l.interruptDeadline) {
 			hint = "esc again to interrupt"
 		}
-		lines := []string{hint, "> " + clean(prompt)}
+		lines := []string{hint}
 		if wait := subagentWaitLabel(note, agentSwitchKey(draft, false)); wait != "" {
 			lines = append([]string{wait}, lines...)
 		}
 		if l.notice != "" {
 			lines = append([]string{l.notice}, lines...)
+		}
+		// Reserve space for the transcript and keep the active draft row visible.
+		limit := max(1, height-2)
+		if len(lines) >= limit {
+			lines = lines[:limit-1]
+		}
+		count := min(len(draft.rows), limit-len(lines), draftPageRows(height))
+		active := draftRowAt(draft.rows, draft.cursor)
+		first := max(0, min(active-count/2, len(draft.rows)-count))
+		draft.visibleFirst, draft.visibleLast = first, first+count-1
+		for i := first; i <= draft.visibleLast; i++ {
+			prefix := "  "
+			if i == active {
+				prefix = "> "
+			}
+			row := draft.rows[i]
+			lines = append(lines, prefix+clean(draft.rowSegment(row, row.end, syntax.Palette{})))
 		}
 		return lines
 	}

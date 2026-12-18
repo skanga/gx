@@ -792,6 +792,7 @@ func (h *instanceHost) previewRows(row instanceMenuRow, width, height int) []str
 }
 
 func (h *instanceHost) menuInput(ev inputEvent) string {
+	ev.key = ev.pickerKey()
 	h.selectCurrent = false
 	h.closeError = ""
 	idx := slices.IndexFunc(h.roster, func(r instanceMenuRow) bool { return r.agent.ID == h.selected })
@@ -844,7 +845,7 @@ func (h *instanceHost) menuInput(ev inputEvent) string {
 		return row.agent.ID
 	case ev.key == down && idx+1 < len(h.roster):
 		h.selected = h.roster[idx+1].agent.ID
-	case ev.submit || ev.key == '\r' || ev.key == '\n':
+	case ev.submit || ev.key == '\r':
 		if s := strings.TrimSpace(ev.line); s != "" {
 			n, err := strconv.Atoi(s)
 			if err != nil {

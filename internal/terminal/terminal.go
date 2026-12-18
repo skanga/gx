@@ -4598,11 +4598,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if ev.click != nil {
 				if pager != nil && pager.agents != nil {
 					list := pager.agents
-					if !list.browsing && !list.showingApproval() && (waiting == nil || !waiting.visibleIn(pager)) && pager.height > 2 && ev.click.row == pager.height {
+					if !list.browsing && !list.showingApproval() && (waiting == nil || !waiting.visibleIn(pager)) && pager.height > 2 {
 						draft := list.draft()
-						start, stop := draft.viewportBounds(draft.cursor, max(1, pager.width-4))
-						draft.clickRow(draftRow{start: start, last: stop}, ev.click.column, 2)
-						pager.render(t, 0)
+						i := draft.visibleLast - (pager.height - ev.click.row)
+						if i >= draft.visibleFirst && i <= draft.visibleLast && i < len(draft.rows) {
+							draft.clickRow(draft.rows[i], ev.click.column, 2)
+							pager.render(t, 0)
+						}
 					}
 					continue
 				}
