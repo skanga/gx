@@ -42,6 +42,68 @@ def replay(binary, workspace, profile, session_id):
     return updates
 
 
+def tool_cases():
+    for name in (
+        "shell edit_file write_file glob_files grep_files web_fetch web_search monitor "
+        "subagent ask_user_question vision install_skill skill toolbox read_tool_result "
+        "terminal run_command mcp_demo_echo"
+    ).split():
+        yield name, {}
+    for action in ("list", "message", "close", "wait", "spawn", "status", "report", "stop"):
+        yield "subagent", {"request": {"action": action, "agent": "foo"}}
+    yield "subagent", {"action": "message", "agent": "foo", "message": "check   tests"}
+    yield "subagent", {"action": "close", "agents": ["a", "b"]}
+    yield "shell", {"session_id": "abc"}
+    yield "shell", {"session_id": "abc", "chars": "y"}
+    yield "shell", {"action": "interact", "chars": " "}
+    yield "shell", {"action": "stop"}
+    yield "toolbox", {"run": "read_file", "arguments": {"path": "a"}}
+    yield "toolbox", {"open": "shell"}
+    yield "toolbox", {"search": "a"}
+    yield "toolbox", {"run": "shell", "arguments": None}
+    yield "toolbox", {"open": "skill", "resource": "guide.md", "offset": 3}
+    yield "toolbox", {"run": "mcp_demo_echo", "arguments": {"text": "hi"}}
+    yield "edit_file", {"path": "main.go", "old_string": "a", "new_string": "b"}
+    yield "write_file", {"path": "main.go", "content": "hello"}
+    yield "grep_files", {"pattern": "hello", "path": "src"}
+    yield "glob_files", {"pattern": "**/*.go"}
+    yield "ask_user_question", {"question": "secret?", "maskInput": True}
+    yield "read_tool_result", {"handle": "T001"}
+    yield "read_tool_result", {"request": {"search": "tests"}}
+
+
+def compare_tools(source, fx, gx):
+    # Change only the call and result names and call arguments in disposable copies.
+    # Keep the terminal output fixed to exercise fallback rendering across tools.
+    for count, (name, arguments) in enumerate(tool_cases(), 1):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            streams = []
+            for binary, profile in ((fx, workspace / ".fx"), (gx, workspace / ".gx")):
+                prepare(source, profile)
+                path = next(profile.rglob("session.json"))
+                meta = json.loads(path.read_bytes())
+                meta["workspace_root"] = tmp
+                path.write_text(json.dumps(meta))
+                events = path.with_name("events.jsonl")
+                rows = [json.loads(line) for line in events.read_bytes().splitlines()]
+                rows[1]["event"]["tool_call"].update(
+                    tool_name=name, arguments_json=json.dumps(arguments))
+                rows[2]["event"]["tool_result"]["tool_name"] = name
+                events.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                streams.append(replay(binary, workspace, profile, meta["id"]))
+            expected, actual = streams
+            displayed = name
+            if name == "toolbox" and isinstance(arguments.get("arguments"), dict):
+                displayed = arguments["run"]
+            if not any(u.get("sessionUpdate") == "tool_call" and u.get("name") == displayed
+                       and u.get("status") == "pending" for u in expected):
+                raise AssertionError(f"Missing fx tool call for {name} {arguments}")
+            if actual != expected:
+                raise AssertionError(f"Replay differs from fx for {name} {arguments}")
+    print(f"{count} tool cases matched")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fx", type=Path)
@@ -64,6 +126,8 @@ def main():
             if actual != expected:
                 raise AssertionError(f"{name} session/load updates differ from fx")
             print(f"{name} matched {len(actual)} updates")
+
+    compare_tools(fixtures / "terminal", fx / "zig-out/bin/fx", args.gx.resolve())
 
 
 if __name__ == "__main__":
