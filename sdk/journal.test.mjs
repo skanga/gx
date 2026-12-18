@@ -193,3 +193,32 @@ test('queued records split at the byte limit and retain ordered cursors and barr
   assert.deepEqual(writes.map(w => JSON.parse(w.data).events.map(e => e.seq)), [[1],[2,3]]);
   assert.ok(writes[0].idempotencyKey.endsWith(':1') && writes[1].idempotencyKey.endsWith(':2'));
 });
+
+test('closing a resumed turn returns only unplaced steers before its terminal mark', async () => {
+  for (const end of ['turn_committed', 'turn_progress_cleared']) {
+    const store = createMemoryPersistence();
+    const progress = {user:{text:'task'}, execution:{schema_version:10, tool_steps:[]}, tool_state:'none'};
+    const first = await openJournal(store);
+    await first.append('turn_progress', progress, {turnId:'original'});
+    for (const id of ['placed', 'removed', 'held', 'later']) {
+      await first.append('input_accepted', {id, text:id, kind:id === 'later' ? 'follow_up' : 'steer'});
+    }
+    await first.append('turn_progress', progress, {inputs:['placed']});
+    await first.append('input_withdrawn', {id:'removed'});
+    await first.append('turn_yielded');
+    const batches = [];
+    const resumed = await openJournal({...store, marks:true, append(input) {
+      batches.push(input);
+      return store.append(input);
+    }});
+    await resumed.append('turn_resumed', {crashes:0});
+    await resumed.append('input_accepted', {id:'new', text:'new', kind:'steer'});
+    await resumed.append(end, end === 'turn_committed' ? progress : undefined);
+    const last = batches.at(-1);
+    assert.deepEqual(last.marks, [{withdrawn:'held'}, {withdrawn:'new'}, {end:true}]);
+    const {events} = JSON.parse(Buffer.from(last.data));
+    assert.deepEqual(events.map(e => [e.seq, e.type, e.data?.id]), [
+      [11, 'input_withdrawn', 'held'], [12, 'input_withdrawn', 'new'], [13, end, undefined],
+    ]);
+  }
+});

@@ -704,8 +704,9 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         const reply = await request('libfx/withdraw', { sessionId, id });
         if (sentSteers.get(id) === receipt) sentSteers.delete(id);
         if (journal && reply.result === 'withdrawn') {
-          await receipt;
-          await appendJournal('input_withdrawn', { id });
+          // The acceptance is already queued. Queue the withdrawal before
+          // a terminal frame can overtake a slow persistence write.
+          await Promise.all([receipt, appendJournal('input_withdrawn', { id })]);
         }
         return reply.result;
       },

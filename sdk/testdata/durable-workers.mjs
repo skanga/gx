@@ -11,7 +11,7 @@ let handoffId;
 const resumedCrashes = [];
 options.onEvent = event => {
   if (event.type === 'acp.receive' && event.message.params?.type === 'turn_resumed') resumedCrashes.push(event.message.params.data.crashes);
-  if (event.type === 'acp.send' && event.message.method === 'libfx/handoff') handoffId = event.message.id;
+  if (event.type === 'acp.send' && event.message.method === (mode.startsWith('cancel-') ? 'libfx/steer' : 'libfx/handoff')) handoffId = event.message.id;
   if (event.type === 'acp.receive' && handoffId !== undefined && event.message.id === handoffId) ending.resolve(event.message);
   if (event.type === 'acp.send' && event.message.method === 'libfx/yield') yieldRequested.resolve();
 };
@@ -35,16 +35,24 @@ const sessionId = 'portable';
 const second = createGxAgent(options);
 try {
   const turn = first.session(sessionId).prompt('First durable prompt.', {messageId: 'first'});
-  if (mode.startsWith('image-')) {
-    if (mode === 'image-tool') await toolStarted.promise;
+  if (mode.startsWith('image-') || mode.startsWith('cancel-')) {
+    const cancel = mode.startsWith('cancel-');
+    const next = cancel ? 'after' : 'picture';
+    if (mode.endsWith('-tool')) await toolStarted.promise;
     else {
       for await (const event of turn) if (event.type === 'text_delta') break;
     }
     const session = first.session(sessionId);
-    const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
-    await session.steer([{type:'text', text:'Review this.'}, {type:'image', mimeType:'image/png', data}], {messageId:'picture'});
-    if (mode === 'image-tool') await session.steer('Keep it small.', {messageId:'extra'});
-    assert.equal((await ending.promise).result, null);
+    if (cancel) {
+      await session.steer('After cancellation.', {messageId: next});
+      assert.equal((await ending.promise).result.id, next);
+      await session.cancel();
+    } else {
+      const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+      await session.steer([{type:'text', text:'Review this.'}, {type:'image', mimeType:'image/png', data}], {messageId:'picture'});
+      if (mode === 'image-tool') await session.steer('Keep it small.', {messageId:'extra'});
+      assert.equal((await ending.promise).result, null);
+    }
     releaseTool.resolve();
     assert.equal((await turn.result).stopReason, 'cancelled');
     const starts = [];
@@ -54,10 +62,14 @@ try {
       pending = lines.pop();
       const entries = lines.map(line => JSON.parse(line));
       for (const e of entries) if (e.type === 'turn_start') starts.push(e.messageId);
-      if (entries.some(e => e.type === 'turn_end' && e.messageId === 'picture' && e.stopReason === 'end_turn')) break;
+      if (entries.some(e => e.type === 'turn_end' && e.messageId === next && e.stopReason === 'end_turn')) break;
     }
-    assert.deepEqual(starts, ['first','picture']);
-    assert.equal(toolCalls, mode === 'image-tool' ? 1 : 0);
+    assert.deepEqual(starts, ['first', next]);
+    assert.equal(toolCalls, mode.endsWith('-tool') ? 1 : 0);
+    if (cancel) {
+      await first.close();
+      assert.equal((await second.session(sessionId).prompt('After reopening.').result).stopReason, 'end_turn');
+    }
   } else {
     await toolStarted.promise;
     const handoff = first.handOff(mode === 'yield' ? {} : { within: 0 });

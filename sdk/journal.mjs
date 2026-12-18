@@ -172,9 +172,19 @@ export async function openJournal(store, onAppend, onCommit) {
   const view = header && new DataView(header.buffer, header.byteOffset, header.byteLength);
   let seq = view ? Number(view.getBigUint64(5, true)) : 0;
   let turn = view ? Number(view.getBigUint64(13, true)) : 1;
+  // A steer belongs to its accepting turn until placed or handed back.
+  // Follow-ups already own a future turn and survive the current one.
+  const unplaced = new Set();
+  function trackSteering(event) {
+    if (event.type === 'input_accepted' && event.data.kind !== 'follow_up') unplaced.add(event.data.id);
+    if (event.type === 'input_withdrawn') unplaced.delete(event.data.id);
+    for (const id of event.inputs ?? []) unplaced.delete(id);
+    if (event.type === 'turn_committed' || event.type === 'turn_progress_cleared') unplaced.clear();
+  }
   let eventCount = 0;
   for (const encoded of records) {
     for (const event of decodeRecord(fromBase64(encoded))) {
+      trackSteering(event);
       eventCount++;
       seq = event.seq;
       turn = event.turn + Number(event.type === 'turn_committed');
@@ -189,6 +199,14 @@ export async function openJournal(store, onAppend, onCommit) {
     // The old open turn and the new summary cover some of the same tool
     // calls. Replace both in one host write so every durable cursor is resumable.
     const events = [];
+    const marks = [];
+    // Store withdrawals and the terminal event together, in replay order.
+    if (type === 'turn_committed' || type === 'turn_progress_cleared') {
+      for (const id of unplaced) {
+        events.push({v: 1, seq: seq + events.length + 1, turn, type: 'input_withdrawn', data: {id}});
+        marks.push({withdrawn: id});
+      }
+    }
     if (type === 'compacted_progress') {
       events.push({ v: eventVersion('history_replaced', data.history), seq: seq + 1, turn, type: 'history_replaced', data: data.history });
       type = 'turn_progress';
@@ -210,7 +228,7 @@ export async function openJournal(store, onAppend, onCommit) {
       if (model) event.model = model;
     }
     events.push(event);
-    const marks = [];
+    trackSteering(event);
     if (event.turnId) marks.push({ start: event.turnId });
     for (const id of event.inputs ?? []) marks.push({ placed: id });
     if (type === 'turn_progress') marks.push({ step: data.execution.tool_steps.length + ':' + data.tool_state });

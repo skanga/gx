@@ -284,6 +284,9 @@ func sameRequestID(a, b json.RawMessage) bool {
 func (q *editorSteering) withdraw(id string) (any, *rpcError) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.closed {
+		return object{"result": "already_placed"}, nil
+	}
 	for i, msg := range q.pending {
 		if msg.inputID != id {
 			continue

@@ -1248,6 +1248,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 		}
 		if v.a.Journal != nil {
+			// The final append returns unused steering to the durable queue.
+			// Stop accepting changes before the host records that boundary.
+			steering.mu.Lock()
+			steering.closed = true
+			steering.mu.Unlock()
 			var journalErr error
 			_, pending, last := v.a.Session.ClientTurns()
 			if reason == "yielded" {

@@ -514,7 +514,7 @@ func TestInterruptedSDKProcess(t *testing.T) {
 
 // Exercise the public Node agent with independent Go workers and a deterministic model.
 func TestDurableNodeWorkers(t *testing.T) {
-	for _, mode := range []string{"yield", "cutoff", "rerun", "image-stream", "image-tool"} {
+	for _, mode := range []string{"yield", "cutoff", "rerun", "image-stream", "image-tool", "cancel-stream", "cancel-tool"} {
 		t.Run(mode, func(t *testing.T) { testDurableWorkerHandoff(t, mode) })
 	}
 }
@@ -576,10 +576,16 @@ func testDurableWorkerHandoff(t *testing.T, mode string) {
 				bodies = append(bodies, string(body))
 				index := len(bodies)
 				mu.Unlock()
-				if mode == "image-stream" && index == 1 {
+				if strings.HasPrefix(mode, "cancel-") && index > 1 {
+					return response(req, `{"choices":[{"delta":{"content":"Continued."},"finish_reason":"stop"}]}`), nil
+				}
+				if (mode == "image-stream" || mode == "cancel-stream") && index == 1 {
 					reader, writer := io.Pipe()
 					go func() {
 						defer writer.Close()
+						if mode == "cancel-stream" {
+							io.WriteString(writer, "data: "+`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"held","type":"function","function":{"name":"remember","arguments":"{"}}]}}]}`+"\n\n")
+						}
 						io.WriteString(writer, "data: "+`{"choices":[{"delta":{"content":"Streaming."}}]}`+"\n\n")
 						<-req.Context().Done()
 					}()
@@ -602,6 +608,12 @@ func testDurableWorkerHandoff(t *testing.T, mode string) {
 	}
 	if err != nil {
 		t.Fatalf("%v: %s", err, out.String())
+	}
+	if strings.HasPrefix(mode, "cancel-") {
+		if len(bodies) != 3 || strings.Count(bodies[1], "After cancellation.") != 1 || strings.Count(bodies[2], "After cancellation.") != 1 || !strings.Contains(bodies[2], "After reopening.") {
+			t.Fatalf("expected one recovered steer and successful reload, got %d requests", len(bodies))
+		}
+		return
 	}
 	if strings.HasPrefix(mode, "image-") {
 		if len(bodies) != 2 || !strings.Contains(bodies[1], "Review this.") || strings.Count(bodies[1], "data:image/png;base64,") != 1 {
