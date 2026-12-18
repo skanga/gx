@@ -1313,7 +1313,12 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			var detail []byte
 			hostDenied := c.HostCredentials && c.Connection != nil && resp.StatusCode == http.StatusForbidden
 			if hostDenied || c.Protocol == "gateway" || c.google() || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadRequest {
-				detail, _ = io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+				const maxDetail = 64 << 10
+				detail, _ = io.ReadAll(io.LimitReader(resp.Body, maxDetail+1))
+				if c.Protocol == "gateway" && resp.StatusCode == http.StatusBadRequest {
+					tooLarge = gatewayRejectedSize(detail)
+				}
+				detail = detail[:min(len(detail), maxDetail)]
 				if trace != nil {
 					trace.call.ResponseBytes = len(detail)
 				}
@@ -1326,7 +1331,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				updatesRefused = c.Protocol == "gateway" && refusesGatewayEffortUpdates(detail)
 				overflow = isContextOverflow(string(detail))
 				msg := strings.ToLower(string(detail))
-				tooLarge = strings.Contains(msg, "request_too_large") || strings.Contains(msg, "payload_too_large") || strings.Contains(msg, "request body too large")
+				tooLarge = tooLarge || strings.Contains(msg, "request_too_large") || strings.Contains(msg, "payload_too_large") || strings.Contains(msg, "request body too large")
 			}
 			cause := finishResponse(resp.Body)
 			resp.Body.Close()

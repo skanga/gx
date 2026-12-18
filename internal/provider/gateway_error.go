@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -347,4 +348,34 @@ func refusesGatewayEffortUpdates(detail []byte) bool {
 	return failure.str("type") == "AI_UnsupportedFunctionalityError" &&
 		(failure.str("message") == "Configuration updates are only supported by GPT-6 and later models" ||
 			failure.object("param").str("functionality") == "Message-level reasoningEffortUpdate")
+}
+
+// Gateway returns the last provider's status. An earlier size rejection
+// still calls for a smaller request even if the final response is a 400.
+func gatewayRejectedSize(body []byte) bool {
+	if len(body) > 64<<10 || !json.Valid(body) {
+		return false
+	}
+	var root object
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if dec.Decode(&root) != nil {
+		return false
+	}
+	routing := root
+	for _, key := range []string{"providerMetadata", "gateway", "routing"} {
+		routing, _ = routing[key].(object)
+	}
+	models, _ := routing["modelAttempts"].([]any)
+	for _, m := range models {
+		attempt, _ := m.(object)
+		providers, _ := attempt["providerAttempts"].([]any)
+		for _, p := range providers {
+			provider, _ := p.(object)
+			if provider["statusCode"] == json.Number("413") {
+				return true
+			}
+		}
+	}
+	return false
 }

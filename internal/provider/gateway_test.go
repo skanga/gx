@@ -474,3 +474,53 @@ func TestGatewaySavedSearchPreviewLastsUntilFinish(t *testing.T) {
 		t.Fatal(previews, err)
 	}
 }
+
+const fallbackSizeBody = `{"error":{"message":"Bad Request"},"providerMetadata":{"gateway":{"routing":{"modelAttempts":[{"providerAttempts":[{"statusCode":413},{"statusCode":400}]}]}}}}`
+
+func TestGatewayFallbackSizeRecovery(t *testing.T) {
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	c := Client{Protocol: "gateway", Model: "fixture"}
+	native := true
+	c.capabilityCatalog.Store(&capabilityCatalog{connection: c.ConnectionID(), credential: c.catalogCredential(), models: map[string]Capabilities{"fixture": {ImageInput: &native}}})
+	first, last := pngFrame(1, 1, 'A'), pngFrame(1, 1, 'B')
+	history := []model.Message{{Role: "user", Content: "Describe these", Images: []model.Image{{ID: 1, MediaType: "image/png", Base64: first}, {ID: 2, MediaType: "image/png", Base64: last}}}}
+	calls := 0
+	c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls++
+		if !strings.Contains(string(body), last) || strings.Contains(string(body), first) != (calls == 1) {
+			t.Errorf("unexpected image selection on request %d", calls)
+		}
+		if calls == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, fallbackSizeBody)
+			return
+		}
+		io.WriteString(w, events(`{"type":"text-delta","delta":"done"}`, `{"type":"finish","finishReason":{"unified":"stop"}}`))
+	}))
+	msg, err := c.Turn(context.Background(), history, nil, nil)
+	if err != nil || msg.Content != "done" || calls != 2 || len(history[0].Images) != 2 {
+		t.Fatalf("calls=%d text=%q err=%v", calls, msg.Content, err)
+	}
+}
+
+func TestGatewayFallbackSizeMetadata(t *testing.T) {
+	for _, body := range []string{
+		"Bad Request", fallbackSizeBody + "!", fallbackSizeBody + strings.Repeat(" ", 64<<10),
+		strings.Replace(fallbackSizeBody, "413", "400", 1),
+		strings.Replace(fallbackSizeBody, "413", `"413"`, 1),
+		strings.Replace(fallbackSizeBody, "413", "413.0", 1),
+		strings.Replace(fallbackSizeBody, "providerAttempts", "unrelated", 1),
+		`{"providerMetadata":[]}`,
+	} {
+		if gatewayRejectedSize([]byte(body)) {
+			t.Errorf("unexpected size rejection for %.160s", body)
+		}
+	}
+	mixed := strings.Replace(fallbackSizeBody, `"modelAttempts":[`, `"modelAttempts":[null,{"providerAttempts":[false,{}]},`, 1)
+	if !gatewayRejectedSize([]byte(mixed)) {
+		t.Fatal("missed later model attempt")
+	}
+}
