@@ -14,6 +14,7 @@ import (
 type LaunchDefaults struct {
 	Profile, Model, Effort, Connection string
 	ModelOverride                      bool
+	ModelFromProfile                   bool // An explicit provider selected its saved model.
 }
 
 func (t *Terminal) launchOptions() []slashCommand {

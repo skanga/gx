@@ -495,6 +495,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     {"id":"openai/z-covered-fast","fast_variant_of":"openai/z-covered"},
                 ]}).encode())
                 return
+            if self.headers.get("Authorization") == "Bearer partner-fixture":
+                self.mcp_reply(200, b'{"data":[{"id":"partner/fixture","owned_by":"openai","pricing":{"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}}]}')
+                return
             if self.headers.get("Authorization") == "Bearer ultra-fixture":
                 assert speed_catalog_release.wait(15)
                 self.mcp_reply(200, b'{"data":[{"id":"openai/fixture","owned_by":"openai","pricing":{"fast":{},"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}},{"id":"openai/plain"}]}')
@@ -1186,7 +1189,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     return
                 self.mcp_reply(200, "".join("data: "+json.dumps(frame)+"\n\n" for frame in reply).encode(), "text/event-stream")
                 return
-            if self.headers.get("Authorization") == "Bearer ultra-fixture":
+            if self.headers.get("Authorization") in ("Bearer ultra-fixture", "Bearer partner-fixture"):
                 ultrafast_requests.append(request)
                 speed_models.append(self.headers.get("ai-language-model-id"))
                 reply = [{"type":"text-delta","delta":"Fixture speed reply."},{"type":"finish","finishReason":{"unified":"stop"}}]
@@ -12970,6 +12973,53 @@ def check_interactive_speed_overrides():
             t.close()
 check_interactive_speed_overrides()
 
+def check_ultrafast_slash():
+    for source in ("saved", "environment", "partner"):
+        state = tmp / ("slash-speed-" + source)
+        state.mkdir()
+        settings = state / "settings.json"
+        initial = {"session_titles":False}
+        if source != "environment":
+            initial["models"] = {"gateway":"partner/fixture" if source == "partner" else "openai/fixture"}
+        settings.write_text(json.dumps(initial))
+        env = dict(ultra_env, GX_HOME=str(state), GX_MODEL="openai/fixture" if source == "environment" else None)
+        if source == "partner":
+            env["AI_GATEWAY_API_KEY"] = "partner-fixture"
+        t = Terminal(extra_env=env)
+        try:
+            if source == "partner":
+                before = settings.read_bytes()
+                for command in (b"/ultrafast on", b"/ultrafast status"):
+                    t.send(command)
+                    t.expect(b"This model does not come with an Ultrafast mode.")
+                    t.expect(b"gx> ")
+                assert settings.read_bytes() == before
+                assert b"requested on" not in t.output and b"requested: on" not in t.output
+            else:
+                t.send(b"/ultrafast")
+                t.expect(b"requested: off")
+                for value in ("on", "off"):
+                    t.send(f"/ultrafast {value}".encode())
+                    t.expect(f"requested {value}".encode())
+                    t.send(b"/ultrafast status")
+                    t.expect(f"requested: {value}".encode())
+                    saved = json.loads(settings.read_text())
+                    if source == "saved":
+                        assert saved["ultrafast_mode"] == (value == "on")
+                    else:
+                        assert "ultrafast_mode" not in saved and "models" not in saved
+                t.send(b"/fast on")
+                t.expect(b"Fast mode: on")
+                saved = json.loads(settings.read_text())
+                if source == "saved":
+                    assert saved["fast_mode"] is True, saved
+                else:
+                    assert "fast_mode" not in saved and "models" not in saved
+            assert not ultrafast_requests
+        finally:
+            t.close()
+check_ultrafast_slash()
+
 def check_named_child_speed():
     global speed_round
     state = tmp / "named-speed"
@@ -13070,9 +13120,13 @@ assert [(e["source"], e["key"], e["old_value"], e["new_value"]) for e in speed_e
 t.send(b"/model openai/fixture default ultrafast")
 t.expect(b"Model: openai/fixture")
 t.expect(b"gx> ")
+before = len(ultrafast_requests)
 t.send(b"Check downgrade.")
-t.expect(b"Gateway did not confirm it was served")
+t.expect(b"Ultrafast was requested, but Gateway did not confirm it was served; this response may have used a standard or lower tier.")
 t.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
+t.send(b"/ultrafast status")
+t.expect(b"requested: on")
+assert len(ultrafast_requests) == before + 1
 assert ultrafast_requests[-1]["providerOptions"] == ultra_options
 t.send(b"/model openai/plain")
 t.expect(b"Model: openai/plain")

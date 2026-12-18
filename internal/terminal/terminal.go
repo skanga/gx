@@ -490,7 +490,7 @@ func (t *Terminal) hasFastIndicator() bool {
 	enabled, binding := t.fastDefault, t.defaultBinding
 	if saved, model := t.Agent.Session.FastPreference(); saved != nil {
 		enabled, binding = *saved, model
-	} else if t.launchModel != "" {
+	} else if t.temporaryModel(t.Model) {
 		return false
 	}
 	return enabled && binding != "" && binding == t.fastBinding()
@@ -1339,13 +1339,17 @@ func (t *Terminal) setUltrafast(enabled, fromSettings bool) error {
 	})
 }
 
+func (t *Terminal) temporaryModel(id string) bool {
+	return id != "" && id == t.launchModel && !t.LaunchDefaults.ModelFromProfile
+}
+
 func (t *Terminal) saveUltrafastDefault(enabled, fromSettings bool) error {
 	defer t.publishSpeedDefaults()
 	t.UltrafastOverride = nil
 	if enabled {
 		t.FastOverride = nil
 	}
-	if fromSettings || t.Model != "" && t.Model != t.launchModel {
+	if fromSettings || t.Model != "" && !t.temporaryModel(t.Model) {
 		if err := profile.SetUltrafastDefault(t.Storage, t.launchDirectory(), enabled); err != nil {
 			return err
 		}
@@ -1381,7 +1385,7 @@ func (t *Terminal) setFast(enabled, fromSettings, tokenPass bool) error {
 func (t *Terminal) saveFastDefault(enabled, includeLaunch bool) {
 	defer t.publishSpeedDefaults()
 	t.FastOverride = nil
-	if t.Model != "" && (includeLaunch || t.Model != t.launchModel) {
+	if t.Model != "" && (includeLaunch || !t.temporaryModel(t.Model)) {
 		client, ok := t.Agent.Provider.(*provider.Client)
 		if !ok {
 			return

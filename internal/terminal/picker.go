@@ -817,7 +817,7 @@ func (t *Terminal) commitModel(client *provider.Client, id, effort string, fast 
 	}
 	t.refreshContextLabel()
 	savedFast := fast
-	if id == t.launchModel {
+	if t.temporaryModel(id) {
 		savedFast = nil
 	}
 	if err := profile.SaveModelSelection(t.Storage, client.ConnectionID(), id, effort, savedFast); err != nil {

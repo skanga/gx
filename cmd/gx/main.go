@@ -924,6 +924,7 @@ func run() error {
 			return err
 		}
 		// Native chat endpoints can take their model from the named agent profile.
+		launchDefaults.ModelFromProfile = !modelFlag && launchDefaults.Model != ""
 		launchDefaults.ModelOverride = client.Protocol != "chat" || modelFlag || launchDefaults.Model != ""
 		if missing := client.MissingModel(storage, launchDefaults.Model); missing != nil {
 			return missing
