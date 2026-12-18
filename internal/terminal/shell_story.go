@@ -113,6 +113,30 @@ func cancelledShellRun(run workspace.ShellRun, status, result, state string) boo
 	return status == "cancelled" && (result == context.Canceled.Error() || state == "stopped") && run.Action == "run" && run.Command != ""
 }
 
+// A command's result mark follows the latest completion. Counts follow
+// visible rows, so retries and background job updates replace old outcomes.
+type commandResults struct {
+	mark    string
+	lastRow int
+	failed  map[int]bool
+}
+
+func (r *commandResults) observe(row int, running, failed bool) {
+	r.lastRow = max(r.lastRow, row)
+	delete(r.failed, row)
+	if running {
+		return
+	}
+	r.mark = " ✓"
+	if failed {
+		r.mark = " ✗"
+		if r.failed == nil {
+			r.failed = make(map[int]bool)
+		}
+		r.failed[row] = true
+	}
+}
+
 func (g *toolGroup) addShell(call model.Call, status, result string) {
 	run := shellRunForDisplay(call.Arguments)
 	name := g.shellName(run)
@@ -153,14 +177,31 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 	if status == "invalid" && run.Action == "run" && run.Command != "" && g.recordRefusal(name, result) {
 		return
 	}
+	g.endingFailures = 0
+	if status == "denied" || status == "cancelled" {
+		g.refused = refusedCommands{}
+		g.command = commandAttempts{}
+		g.lastKey = ""
+		if cancelledShellRun(run, status, result, outcome.State) {
+			g.cancelledCalls++
+			row := "Cancelled " + name + cancelledOutputDetail(statusLine(outcome.Output, 150), outcome.FullOutput, outcome.ReplayError)
+			g.rows = append(g.rows, row)
+			if !g.shellInterruptShown {
+				g.cancellationNotices = append(g.cancellationNotices, cancelledCommandNotice)
+			}
+		} else {
+			g.rows = append(g.rows, g.failureLabel(status, name, result, ""))
+		}
+		return
+	}
 	corrected := false
 	if g.refused.calls > 0 {
 		if status == "completed" && parsed && run.Action == "run" && name == g.refused.key && outcome.Error == "" && (outcome.State == "running" || outcome.ExitCode != nil && *outcome.ExitCode == 0) {
 			// These immediately preceding requests never launched a process.
 			n := g.refused.calls
 			g.rows = g.rows[:len(g.rows)-n]
-			g.failedRows -= n
-			g.count("shell").n -= n
+			g.results.lastRow = len(g.rows) - 1
+			g.failedCalls -= n
 			corrected = true
 		}
 	}
@@ -170,11 +211,6 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 	failed := status != "completed" || outcome.Error != "" || !stopped && (outcome.Signal != 0 || outcome.ExitCode != nil && *outcome.ExitCode != 0)
 	var row, detail string
 	switch {
-	case cancelledShellRun(run, status, result, outcome.State):
-		row = "Cancelled " + name + cancelledOutputDetail(statusLine(outcome.Output, 150), outcome.FullOutput, outcome.ReplayError)
-		if !g.shellInterruptShown {
-			g.cancellationNotices = append(g.cancellationNotices, cancelledCommandNotice)
-		}
 	case status == "interrupted":
 		row = "Failed " + name + " · " + g.palette.Paint("tool_stderr", statusLine(result, 150))
 	case failed:
@@ -236,6 +272,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		if outcome.QuietNotice != "" {
 			row += "\n  " + statusLine(outcome.QuietNotice, 300)
 		}
+		g.results.observe(job.index, outcome.State == "running", failed)
 		g.rows[job.index] = row
 		g.jobs[id] = job
 		g.lastKey = ""
@@ -258,6 +295,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		if !failed && prev.hadFailure {
 			row += fmt.Sprintf(" · passed on the %s run", ordinalRun(prev.runs))
 		}
+		g.results.observe(len(g.rows)-1, false, failed)
 		g.rows[len(g.rows)-1] = row
 		g.lastKey = ""
 		return
@@ -280,6 +318,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		g.rows = append(g.rows, row)
 		g.repeats = 1
 	}
+	g.results.observe(len(g.rows)-1, outcome.State == "running", failed)
 	g.lastKey = key
 }
 
@@ -348,12 +387,9 @@ func (g *toolGroup) recordRefusal(name, result string) bool {
 		g.refused = refusedCommands{key: name}
 	}
 	g.refused.calls++
-	count := g.count("shell")
-	count.n++
-	if count.n == 1 {
-		count.first = name
-	}
-	g.failedRows++
+	g.results.lastRow = len(g.rows)
+	g.failedCalls++
+	g.endingFailures++
 	g.lastKey = ""
 	g.command = commandAttempts{}
 	fields := len(rejected.Error.Problems)

@@ -95,7 +95,7 @@ func TestRepeatedShellCommandOutcomes(t *testing.T) {
 	g.add(model.Call{Name: "shell", Arguments: `{"command":"other"}`}, "", "completed", bad, nil)
 	g.add(call, "", "completed", bad, nil)
 	g.add(call, "", "completed", good, nil)
-	if g.header(false) != "● Ran commands ✗\n" {
+	if g.header(false) != "● Ran commands ✓ · 1 failed\n" {
 		t.Fatal(g.text(false))
 	}
 	g = toolGroup{}
@@ -415,5 +415,61 @@ func TestCollapsedHeaderClipsLongFile(t *testing.T) {
 	wide, render := g.layout(true)
 	if got := render(18); got != "● Read src/long, …\n" || render(80) != wide {
 		t.Fatalf("narrow %q, wide %q", got, wide)
+	}
+}
+
+func TestCommandFailureCounts(t *testing.T) {
+	const bad = `{"exit_code":1}`
+	const good = `{"exit_code":0}`
+	for _, tc := range []struct{ name, status, result, want string }{
+		{"success", "completed", good, "● Ran commands ✓ · 1 failed"},
+		{"failure", "completed", bad, "● Ran commands ✗ · 2 failed"},
+		{"running", "completed", `{"state":"running","session_id":"next"}`, "● Ran commands ✗ · 1 failed"},
+		{"refused", "invalid", `{"error":{"code":"invalid_shell_request","executed":false,"problems":["invalid"]}}`, "● Ran sh a.sh ✗ · 1 failed"},
+		{"denied", "denied", "Permission denied by user", "● Ran sh a.sh ✗ · 1 denied"},
+		{"cancelled", "cancelled", "context canceled", "● Ran sh a.sh ✗ · 1 cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var g toolGroup
+			g.add(model.Call{Name: "shell", Arguments: `{"command":"sh a.sh"}`}, "", "completed", bad, nil)
+			g.add(model.Call{Name: "shell", Arguments: `{"command":"sh b.sh"}`}, "", tc.status, tc.result, nil)
+			if got := g.header(false); got != tc.want+"\n" {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+			if tc.name == "refused" && !strings.HasSuffix(g.header(true), " · 2 failed\n") {
+				t.Fatal(g.header(true))
+			}
+		})
+	}
+}
+
+func TestCommandFailureCountAfterRetry(t *testing.T) {
+	var g toolGroup
+	for _, command := range []string{"first", "second", "second"} {
+		g.add(model.Call{Name: "shell", Arguments: `{"command":"` + command + `"}`}, "", "completed", `{"exit_code":1}`, nil)
+	}
+	if got := g.header(false); got != "● Ran commands ✗ · 2 failed\n" {
+		t.Fatal(got)
+	}
+	g.add(model.Call{Name: "shell", Arguments: `{"command":"second"}`}, "", "completed", `{"exit_code":0}`, nil)
+	if got := g.header(false); got != "● Ran commands ✓ · 1 failed\n" {
+		t.Fatal(got)
+	}
+}
+
+func TestCorrectedShellRequestThenFailedRetry(t *testing.T) {
+	var g toolGroup
+	g.add(model.Call{Name: "read_file", Arguments: `{"path":"test.sh"}`}, "", "completed", "", nil)
+	call := model.Call{Name: "shell", Arguments: `{"command":"sh test.sh"}`}
+	for range 2 {
+		g.add(call, "", "invalid", `{"error":{"code":"invalid_shell_request","executed":false,"problems":["invalid"]}}`, nil)
+	}
+	g.add(call, "", "completed", `{"exit_code":0}`, nil)
+	if got := g.header(true); got != "● Ran a command, read a file ✓\n" {
+		t.Fatal(got)
+	}
+	g.add(call, "", "completed", `{"exit_code":1}`, nil)
+	if got := g.header(false); got != "● Ran commands, read a file ✗\n" {
+		t.Fatal(got)
 	}
 }

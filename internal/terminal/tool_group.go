@@ -46,6 +46,7 @@ type toolGroup struct {
 	cancelledCalls           int
 	endingFailures           int
 	ran                      bool
+	results                  commandResults
 	command                  commandAttempts
 	refused                  refusedCommands
 	rows                     []string
@@ -76,7 +77,6 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		return
 	}
 	if c.Name == "shell" {
-		g.endingFailures = 0
 		g.addShell(c, status, result)
 		return
 	}
@@ -460,22 +460,20 @@ func (g toolGroup) summary(collapsed bool) toolHeader {
 			break
 		}
 	}
-	if g.failedRows > g.fetchFailed || len(g.order) == 1 && g.fetchFailed > 0 {
-		h.mark = " ✗"
-	} else if g.ran && !g.hasRunningJob() {
-		h.mark = " ✓"
+	h.mark = g.results.mark
+	if h.mark == " ✓" && g.hasRunningJob() {
+		h.mark = ""
 	}
-	failures := 0
+	failures := len(g.results.failed)
 	if collapsed {
-		failures = g.endingFailures
+		failures += g.endingFailures
 	}
 	if failures > 0 {
-		h.states = fmt.Sprintf(" · %d failed", failures)
-	}
-	if h.command > 0 && h.mark == " ✗" {
-		h.hidden = fmt.Sprintf(" · %d failed", failures+1)
-	} else {
-		h.hidden = h.states
+		h.hidden = fmt.Sprintf(" · %d failed", failures)
+		// A lone failure on the last command row is already shown by ✗.
+		if failures > 1 || !g.results.failed[g.results.lastRow] || h.mark != " ✗" {
+			h.states = h.hidden
+		}
 	}
 	var tail string
 	if denied := g.deniedCalls + g.fetchDenied; denied > 0 {

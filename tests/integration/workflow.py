@@ -4049,6 +4049,25 @@ for protocol in ("chat", "codex"):
         assert b"Couldn't read gone.zig" in output and b"Path not found: gone.zig" in output, output[-1800:]
         assert b"Read a.zig, b.zig" not in output
     print(protocol, "live and resumed read outcomes passed")
+# A later success changes the command mark but keeps earlier failures visible.
+for protocol in ("chat", "codex"):
+    repo = tmp / ("command-outcomes-" + protocol) / "repo"
+    repo.mkdir(parents=True)
+    requests, reviews = [], []
+    steps = [("shell", {"command": command}) for command in ("false", "exit 2", "true")]
+    t = Terminal(flags=("-mode", "full-access"))
+    try:
+        t.send(b"Run three separate checks.")
+        t.expect("Ran commands ✗ · 2 failed".encode())
+        t.expect("Ran commands ✓ · 2 failed".encode())
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+    finally:
+        t.close()
+    resumed = Terminal(True)
+    resumed.close()
+    assert "Ran commands ✓ · 2 failed".encode() in resumed.output
+    print(protocol, "live and resumed command outcomes passed")
 steps = repair_steps
 requests, reviews = [], []
 
