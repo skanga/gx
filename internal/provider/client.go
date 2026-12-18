@@ -1155,6 +1155,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		}
 		cred.AccessToken, cred.AccountID = access.Token, access.Account
 	}
+	diagnostic, _ := ctx.Value(diagnosticCatalogKey{}).(bool)
 	subscription := codex && c.APIKey == ""
 	codexTurn := subscription && modelTurn
 	if subscription {
@@ -1162,8 +1163,11 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			return nil, errors.New("subscription credentials require the Codex endpoint")
 		}
 		var err error
-		if title {
+		if title || diagnostic {
 			cred, err = c.load()
+			if diagnostic && err == nil && !cred.ExpiresAt.After(time.Now()) {
+				return nil, ErrLoginRequired
+			}
 		} else {
 			cred, err = c.access(ctx, "")
 		}
@@ -1461,7 +1465,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				cred.AccountID, cred.AccessToken = next.Account, next.Token
 				continue
 			}
-			if resp.StatusCode == 401 && subscription && !title && attempt == 0 {
+			if resp.StatusCode == 401 && subscription && !title && !diagnostic && attempt == 0 {
 				next, err := c.access(WithSubscriptionAccount(ctx, cred.AccountID), cred.AccessToken)
 				if err != nil {
 					if ctx.Err() != nil {

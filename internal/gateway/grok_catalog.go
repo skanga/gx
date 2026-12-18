@@ -195,3 +195,12 @@ func grokVision(body []byte) map[string]bool {
 	}
 	return vision
 }
+
+// DiagnosticGrokCatalog never rotates a login during doctor.
+func DiagnosticGrokCatalog(ctx context.Context) ([]CatalogEntry, error) {
+	access, err := LocalGrokCredential()
+	if err != nil || !access.Expires.After(time.Now()) {
+		return nil, CatalogError("AuthenticationRejected")
+	}
+	return loadGrokCatalog(ctx, ctx, grokSession{Token: access.Token, Account: access.Account}, nil)
+}

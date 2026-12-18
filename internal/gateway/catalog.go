@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"gx/internal/model"
@@ -401,4 +402,19 @@ func modelRank(id string) (tier, provider, lineup int) {
 		}
 	}
 	return
+}
+
+// DiagnosticCatalog checks the stored credential without refreshing a login.
+// A public fallback can establish model availability, never authentication.
+func DiagnosticCatalog(ctx context.Context) (catalog Catalog, refused bool, err error) {
+	auth, err := resolveCredential(ctx, false)
+	if err != nil || auth.Key == "" || auth.expires > 0 && auth.expires <= time.Now().Unix() {
+		return Catalog{}, false, CatalogError("AuthenticationRejected")
+	}
+	if auth.Source == "Vercel login" && auth.Team == "" {
+		catalog, err = catalogFor(ctx, RequestAuth{}, true)
+		return catalog, false, err
+	}
+	catalog, err = catalogFor(ctx, auth, true)
+	return catalog, catalog.PublicNotice != "", err
 }

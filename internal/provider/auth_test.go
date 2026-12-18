@@ -332,3 +332,32 @@ func TestCodexLogoutRetriesRevocation(t *testing.T) {
 		t.Fatal("queue still present", err)
 	}
 }
+
+func TestDoctorCodexDoesNotRotateLogin(t *testing.T) {
+	for _, expires := range []time.Duration{-time.Minute, 30 * time.Second, time.Hour} {
+		var calls atomic.Int32
+		client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Method != "GET" || r.URL.Path != "/models" || r.Header.Get("Authorization") != "Bearer "+syntheticToken(1) {
+				t.Error("unexpected login refresh or model request")
+			}
+			w.WriteHeader(401)
+		}))
+		c := Client{Protocol: "codex", Model: "fixture", issuer: "http://issuer", BaseURL: "http://server", HTTP: client, AuthPath: filepath.Join(t.TempDir(), "auth.json")}
+		cred := credentials{AccessToken: syntheticToken(1), RefreshToken: "r1", AccountID: "fixture-account", ExpiresAt: time.Now().Add(expires)}
+		if err := c.save(cred); err != nil {
+			t.Fatal(err)
+		}
+		_, err := c.DiagnosticCodexModels(context.Background())
+		want := int32(1)
+		if expires < 0 {
+			want = 0
+		}
+		if err == nil || calls.Load() != want {
+			t.Fatalf("expiry=%s requests=%d err=%v", expires, calls.Load(), err)
+		}
+		if got, err := c.load(); err != nil || got.AccessToken != cred.AccessToken || got.RefreshToken != cred.RefreshToken {
+			t.Fatal("login changed")
+		}
+	}
+}

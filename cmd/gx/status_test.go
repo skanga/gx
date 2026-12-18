@@ -335,7 +335,7 @@ func TestSavedGatewayTeamDiagnostics(t *testing.T) {
 		for _, command := range []string{"status", "doctor"} {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", command, "--json")
 			cmd.Dir = repo
-			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_TEST_OAUTH_ISSUER_URL="+issuer, "GX_PROVIDER=gateway", "GX_MODEL=fixture", "AI_GATEWAY_API_KEY=", "VERCEL_OIDC_TOKEN=")
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_TEST_OAUTH_ISSUER_URL="+issuer, "GX_GATEWAY_BASE_URL="+issuer, "GX_PROVIDER=gateway", "GX_MODEL=fixture", "AI_GATEWAY_API_KEY=", "VERCEL_OIDC_TOKEN=")
 			out, err := cmd.Output()
 			if err != nil && command != "doctor" {
 				t.Fatal(err)

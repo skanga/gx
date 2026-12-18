@@ -199,6 +199,13 @@ func (c *Client) loadModels(ctx context.Context, browse bool) ([]CatalogModel, e
 	return rows, nil
 }
 
+type diagnosticCatalogKey struct{}
+
+// DiagnosticCodexModels uses the saved access token as-is, even on a 401.
+func (c *Client) DiagnosticCodexModels(ctx context.Context) ([]CatalogModel, error) {
+	return c.ListCodexModels(context.WithValue(ctx, diagnosticCatalogKey{}, true))
+}
+
 // ListCodexModels classifies subscription discovery failures for the standalone CLI.
 func (c *Client) ListCodexModels(ctx context.Context) ([]CatalogModel, error) {
 	rows, err := c.Models(ctx)

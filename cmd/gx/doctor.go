@@ -22,6 +22,8 @@ import (
 	"gx/internal/workspace"
 )
 
+const doctorTimeout = 5 * time.Second
+
 const doctorUsage = "gx doctor [--json] [--fix] [--deep]"
 
 type doctorCheck struct {
@@ -294,8 +296,9 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 		d.add("Config", "config", "warn", issue.String(), "check the setting name")
 	}
 	d.checkProvider(storage, c)
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, doctorTimeout)
 	defer cancel()
+	finishCatalog := d.startCatalog(ctx, c)
 	type mcpResult struct {
 		health mcp.Health
 		probes []mcp.Probe
@@ -327,6 +330,7 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	for _, check := range (<-toolsDone).Checks {
 		d.add(check.Group, check.Name, check.Status, check.Detail, check.Fix)
 	}
+	finishCatalog()
 	m := <-result
 	d.MCP = m.health
 	if m.health.InspectionError != nil {
