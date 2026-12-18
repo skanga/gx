@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
+
 	"strings"
 	"unicode"
 
@@ -214,7 +214,7 @@ func (s *Session) restoreLegacyChildren(dir string, state *snapshot, children []
 var errMissingIndexedChild = errors.New("indexed child source is missing")
 
 func (s *Session) importLegacyChild(source, dest, repo string, c legacyChild, family *legacyFamilyImport) error {
-	info, err := os.Lstat(source)
+	err := checkLegacyAccess(source, true)
 	if errors.Is(err, os.ErrNotExist) {
 		if c.indexed {
 			return errMissingIndexedChild
@@ -228,9 +228,7 @@ func (s *Session) importLegacyChild(source, dest, repo string, c legacyChild, fa
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
-		return ErrUnsafeRecoveryPath
-	}
+
 	meta, err := readLegacyHeader(source, c.ID)
 	if err != nil {
 		return err
@@ -273,7 +271,7 @@ func inspectLegacyAddress(base string, parts []string, tail int) (Detail, error)
 	id := parts[0]
 	for i, name := range parts[1:] {
 		dir := filepath.Join(base, id)
-		if err := checkStoreDirectory(dir); err != nil {
+		if err := checkLegacyAccess(dir, i > 0); err != nil {
 			return Detail{}, err
 		}
 		meta, err := readLegacyHeader(dir, id)

@@ -269,7 +269,7 @@ func diagnoseLegacyFamily(ctx context.Context, base, id string, meta legacyHeade
 		}
 		childDir := filepath.Join(base, child.ID)
 		var header legacyHeader
-		err := checkLegacyMemberDir(childDir)
+		err := checkLegacyAccess(childDir, true)
 		if err == nil {
 			header, err = readLegacyHeader(childDir, child.ID)
 		}
@@ -283,7 +283,12 @@ func diagnoseLegacyFamily(ctx context.Context, base, id string, meta legacyHeade
 			return problem, nil
 		}
 		if err != nil {
-			problem.Reason = "subagent " + child.ID + ": " + err.Error()
+			var unsafe *LegacyWriteError
+			if errors.As(err, &unsafe) {
+				problem.Reason = unsafe.Error()
+			} else {
+				problem.Reason = "subagent " + child.ID + ": " + err.Error()
+			}
 			break
 		}
 	}

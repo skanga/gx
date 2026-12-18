@@ -37,7 +37,7 @@ func recoverLegacy(root, id string) (RecoveryResult, error) {
 		return result, err
 	}
 	dir := filepath.Join(base, id)
-	if err := checkLegacyMemberDir(dir); err != nil {
+	if err := checkLegacyAccess(dir, false); err != nil {
 		return result, err
 	}
 	// A profile may contain unrelated directories. Require a session file
@@ -75,7 +75,7 @@ func recoverLegacy(root, id string) (RecoveryResult, error) {
 	}
 	for _, c := range children {
 		childDir := filepath.Join(base, c.ID)
-		if err := checkLegacyMemberDir(childDir); errors.Is(err, os.ErrNotExist) {
+		if err := checkLegacyAccess(childDir, true); errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
 			return result, err

@@ -43,9 +43,6 @@ func openLegacyConversation(root, repo, id string, rebind bool) (*Session, error
 
 func openV1Conversation(root, repo, id, source string, rebind bool, report *ConversionReport) (*Session, bool, error) {
 	fresh := false
-	if err := checkLegacyMemberDir(source); err != nil {
-		return nil, false, err
-	}
 	meta, err := legacyDiscoveryHeader(source, id)
 	if err != nil {
 		return nil, false, err

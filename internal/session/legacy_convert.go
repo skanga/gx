@@ -143,6 +143,12 @@ func convertLegacyRoot(root, base, id string, buckets []string, report *Conversi
 	if _, err := os.Lstat(source); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
+	if errors.Is(headerErr, ErrUnsafeRecoveryPath) {
+		if _, e := os.Lstat(filepath.Join(source, "session.json")); errors.Is(e, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, headerErr
+	}
 	err = headerErr
 	var missing *os.PathError
 	if errors.As(err, &missing) && errors.Is(err, os.ErrNotExist) && missing.Path == filepath.Join(source, "session.json") {
@@ -211,6 +217,9 @@ func legacyOwner(dir string) (string, bool, error) {
 }
 
 func legacyDiscoveryHeader(dir, id string) (legacyHeader, error) {
+	if err := checkLegacyAccess(dir, false); err != nil {
+		return legacyHeader{}, err
+	}
 	meta, err := readLegacyMemberHeader(dir, id, true)
 	if meta.Child || errors.Is(err, os.ErrNotExist) {
 		return meta, err

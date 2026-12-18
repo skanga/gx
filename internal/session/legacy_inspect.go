@@ -609,7 +609,7 @@ func inspectLegacy(root, id string, tail int) (Detail, error) {
 
 func inspectLegacyMember(dir, id string, tail int, child bool) (Detail, error) {
 	var result Detail
-	if err := checkStoreDirectory(dir); err != nil {
+	if err := checkLegacyAccess(dir, child); err != nil {
 		return result, err
 	}
 	meta, err := readLegacyHeader(dir, id)

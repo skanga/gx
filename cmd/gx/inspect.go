@@ -208,6 +208,10 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 	}
 	if err == nil && !summaryOnly {
 		detail, err = session.Inspect(storage, repo, id, target.tail)
+		var unsafe *session.LegacyWriteError
+		if errors.As(err, &unsafe) {
+			err = fmt.Errorf("session %s can't be read safely: %w", id, unsafe)
+		}
 	}
 	if err != nil {
 		return sessionLookupError(out, target.asJSON, "session", err)
@@ -406,6 +410,10 @@ func forkSession(storage, repo string, target sessionTarget, out io.Writer) erro
 
 func recoverSession(storage, repo string, target sessionTarget, out io.Writer) error {
 	result, err := session.Recover(storage, repo, target.id)
+	var unsafe *session.LegacyWriteError
+	if errors.As(err, &unsafe) {
+		err = fmt.Errorf("session %s can't be recovered safely: %w", target.id, unsafe)
+	}
 	if err != nil {
 		return sessionLookupError(out, target.asJSON, "session", err)
 	}

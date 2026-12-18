@@ -691,6 +691,14 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		s, err = session.OpenStoredID(storage, cwd, o.resume)
 	}
 	if err != nil {
+		var unsafe *session.LegacyWriteError
+		if errors.As(err, &unsafe) {
+			message := "the session can't be converted: " + unsafe.Error()
+			if o.json {
+				fmt.Fprintln(os.Stderr, "gx ask:", message)
+			}
+			return o.inputFailure(1, "InvalidSessionFormat", message)
+		}
 		if o.resume != "" {
 			switch {
 			case errors.Is(err, session.ErrInvalidSessionFormat):

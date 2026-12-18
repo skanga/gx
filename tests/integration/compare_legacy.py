@@ -132,6 +132,66 @@ def check_copy(fx, gx, key, source, action, id_field):
             raise AssertionError(f"{action} of {key} changed {field}")
 
 
+def check_writable_members(fx, gx, fixtures, groups):
+    if os.name != "posix":
+        return
+
+    def source_state(folder):
+        return {
+            item.relative_to(folder): (item.stat().st_mode, item.read_bytes() if item.is_file() else None)
+            for item in [folder, *folder.rglob("*")]
+        }
+
+    for group, index, entry in (("side", 0, ""), ("side", 0, "events.jsonl"), ("family", 1, "")):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            root_id = groups[group][0]
+            member = groups[group][index]
+            results = []
+            for binary, name in ((fx, "fx"), (gx, "gx")):
+                home = workspace / ("." + name)
+                prepare(fixtures / group, home)
+                source = home / "sessions" / member
+                (source / entry).chmod(0o646 if entry else 0o757)
+                before = source_state(source)
+                refused = []
+                commands = [("session", "recover", root_id), ("sessions", "convert"),
+                            ("ask", "--resume", root_id, "continue")]
+                if not index:
+                    commands.append(("session", root_id))
+                for args in commands:
+                    run = subprocess.run(
+                        [binary, *args, "--json"], cwd=workspace, timeout=10, capture_output=True,
+                        env={"PATH": os.environ["PATH"], "HOME": str(workspace), "GX_HOME": str(home),
+                             "GX_PROVIDER": "chat", "GX_MODEL": "fixture", "GX_API_KEY": "fixture",
+                             "GX_BASE_URL": "http://127.0.0.1:1", "FX_AUTO_UPGRADE": "0"},
+                    )
+                    if run.returncode != 1:
+                        raise AssertionError((name, args, run.returncode))
+                    report = json.loads(run.stdout)
+                    if args[0] == "sessions":
+                        if report["converted"] or report["unreadable"] != index + 1:
+                            raise AssertionError(report)
+                        message = next(row["reason"] for row in report["skipped"] if row["id"] == root_id)
+                    elif args[0] == "ask":
+                        if report["error"] != "InvalidSessionFormat":
+                            raise AssertionError(report)
+                        message = run.stderr.decode().strip()
+                    else:
+                        if report["code"] != "DurablePathUnsafe":
+                            raise AssertionError(report)
+                        message = report["error"]
+                    if "others can write" not in message or member not in message:
+                        raise AssertionError(message)
+                    refused.append(message.replace("~/.fx", '"$GX_HOME"').replace("fx ", "gx "))
+                    if source_state(source) != before:
+                        raise AssertionError((name, args, "modified writable session"))
+                results.append(refused)
+            if results[0] != results[1]:
+                raise AssertionError((group, entry, results))
+    print("writable legacy members passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fx_checkout", type=Path)
@@ -140,6 +200,7 @@ def main():
     fx = args.fx_checkout.resolve()
     fixtures = fx / "tests/fixtures/v1-sessions"
     groups = json.loads((fixtures / "manifest.json").read_bytes())["kinds"]
+    check_writable_members(fx / "zig-out/bin/fx", args.gx_binary.resolve(), fixtures, groups)
     for name, ids in groups.items():
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)
