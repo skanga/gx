@@ -140,6 +140,11 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	field("build_channel", buildChannel)
 	field("build_revision", build.Revision[:min(12, len(build.Revision))])
 	auth := connection.Auth
+	if auth.Source == "missing" {
+		if help := client.MissingCredentialHelp(storage); help != "" {
+			auth.Help = help
+		}
+	}
 	field("auth", auth.Source)
 	if connection.Name != "" {
 		field("connected_providers", connection.ConnectedLabel)

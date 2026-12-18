@@ -267,3 +267,46 @@ func TestNestedLaunchUsesDirectoryPreferences(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusMissingGatewayCredentials(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{"", "Run gx login to sign in"},
+		{"fx_login", "Run gx login to reconnect"},
+		{"stored_key", "open /provider"},
+		{"ai_gateway_api_key", "Set AI_GATEWAY_API_KEY before starting gx"},
+		{"vercel_oidc_token", "Set VERCEL_OIDC_TOKEN before starting gx"},
+	} {
+		home := t.TempDir()
+		if tc.source != "" {
+			if _, err := profile.SetGatewayCredentialSource(home, tc.source); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, format := range []string{"text", "json"} {
+			args := []string{"-test.run=^TestAskProcess$", "--", "status"}
+			if format == "json" {
+				args = append(args, "--json")
+			}
+			cmd := exec.Command(os.Args[0], args...)
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{"HOME=" + t.TempDir(), "GX_HOME=" + home, "GX_ASK_CHILD=1", "PATH=" + os.Getenv("PATH")}
+			raw, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v: %s", err, raw)
+			}
+			help := string(raw)
+			if format == "json" {
+				var result struct {
+					Help string `json:"auth_help"`
+				}
+				if err := json.Unmarshal(raw, &result); err != nil {
+					t.Fatal(err)
+				}
+				help = result.Help
+			}
+			if !strings.Contains(help, tc.want) {
+				t.Fatalf("%s %s: %s", tc.source, format, help)
+			}
+		}
+	}
+}
