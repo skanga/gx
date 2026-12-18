@@ -13380,6 +13380,52 @@ def check_command_summary():
 
 check_command_summary()
 
+def check_read_ranges():
+    state = tmp / "read-ranges"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               TERM_PROGRAM="fixture", NO_COLOR="1")
+    source = repo/"range.go"
+    source.write_text("first\nmiddle\nlast\n")
+    before = len(other_requests)
+    def read(n):
+        return {"type":"tool-call","toolCallId":"range_"+str(n),"toolName":"read_file",
+                "input":{"path":source.name,"start_line":n,"line_count":1}}
+    finish = {"type":"finish","finishReason":{"unified":"tool-calls"}}
+    stop = {"type":"finish","finishReason":{"unified":"stop"}}
+    other_replies.extend([[read(2),finish],[{"type":"text-delta","delta":"One range complete."},stop],
+                          [read(1),read(3),finish],[{"type":"text-delta","delta":"Both ranges complete."},stop]])
+    try:
+        for resume in (False,True):
+            t = Terminal(model="native-model",extra_env=env,resume=resume)
+            try:
+                if not resume:
+                    t.send(b"Read the middle line.")
+                    t.expect(b"One range complete.")
+                    t.expect(b"gx> ")
+                    t.send(b"Read the first and last lines.")
+                    t.expect(b"Both ranges complete.")
+                    t.expect(b"gx> ")
+                clean = plain_file_links(t.output)
+                assert b"Read range.go L2-2" in clean and "Read range.go · 2 parts".encode() in clean, clean[-2000:]
+                assert b"Read range.go L2-2" in clean.split(b"One range complete.")[0]
+                assert b"Read range.go L3-3" not in clean
+                fcntl.ioctl(t.fd,termios.TIOCSWINSZ,struct.pack("HHHH",80,120,0,0))
+                os.write(t.fd,b"\x0f")
+                t.expect(b"Full transcript")
+                details = t.expect(b"Ctrl+O or Esc close")
+                assert re.findall(rb"Read range.go L(\d+-\d+)",details)==[b"2-2",b"1-1",b"3-3"], details[-2400:]
+            finally:
+                t.close(terminate=True)
+        assert len(other_requests)==before+4
+        single = json.dumps(other_requests[before+1][-1])
+        assert "middle" in single and "first" not in single and "last" not in single, single
+    finally:
+        source.unlink()
+
+check_read_ranges()
+
 def check_missing_result():
     state = tmp / "missing-result"
     state.mkdir()

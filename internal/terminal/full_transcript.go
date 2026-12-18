@@ -414,6 +414,13 @@ func transcriptEntriesAt(messages []model.Message, operations []session.Operatio
 			if target := subagentMessageTarget(op.Call); target != "" && op.Status == "completed" {
 				add(subagentMessageRow(target, m.Content, op.SubagentStarted))
 			}
+			if op.Call.Name == "read_file" && op.Status == "completed" {
+				var read readDisplayArgs
+				if json.Unmarshal([]byte(op.Call.Arguments), &read) == nil && read.Path != "" {
+					path := model.WorkspacePathText(read.Path, root)
+					add("● Read " + model.SafeCallText(path, 4096) + readLineSuffix(read.Start, read.Count))
+				}
+			}
 			if detail := outputDetails[m.ToolCallID]; detail != "" {
 				add(detail)
 			}

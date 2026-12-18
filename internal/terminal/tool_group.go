@@ -83,14 +83,17 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	}
 	g.command = commandAttempts{}
 	g.refused = refusedCommands{}
-	var args struct{ Path, Pattern, Query string }
+	var args struct {
+		readDisplayArgs
+		Pattern, Query string
+	}
 	_ = json.Unmarshal([]byte(c.Arguments), &args)
 	if args.Path == "" && e != nil {
 		args.Path = e.Path
 	}
 	file := "a file"
 	if args.Path != "" {
-		file = statusLine(filepath.Base(args.Path), 100)
+		file = model.SafeCallText(filepath.Base(args.Path), 100)
 	}
 	if status != "completed" {
 		if subject := fileAction(c.Name, args.Path, args.Pattern, args.Query); subject != "" {
@@ -169,6 +172,11 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		}
 	} else if c.Name == "read_file" && identity != "" {
 		g.explore(c.Name, "Read", identity, file, "")
+		// The next read rebuilds the row from bare names. A range belongs
+		// only to a single call and stays outside the filename hyperlink.
+		if r := g.exploration[c.Name]; r.calls == 1 {
+			g.rows[r.index] += readLineSuffix(args.Start, args.Count)
+		}
 		return
 	} else if c.Name == "grep_files" || c.Name == "search" || c.Name == "glob_files" {
 		pattern := args.Pattern

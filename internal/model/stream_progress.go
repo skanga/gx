@@ -121,7 +121,7 @@ func previewFields(d *json.Decoder, target map[string]json.RawMessage, container
 			return false
 		}
 		switch key {
-		case "agent", "open", "search", "server", "resource", "url", "query", "path", "pattern", "run", "include_domains", "allowed_domains":
+		case "agent", "open", "search", "server", "resource", "url", "query", "path", "start_line", "line_count", "pattern", "run", "include_domains", "allowed_domains":
 			target[key] = value
 		}
 	}

@@ -2,6 +2,8 @@ package terminal
 
 import (
 	"encoding/json"
+	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,7 +43,10 @@ func streamingToolLabel(name, prefix string) string {
 		}
 	case "read_file":
 		if path := field("path"); path != "" {
-			return "Reading " + statusLine(filepath.Base(path), 100)
+			var start, count int64
+			_ = json.Unmarshal(fields["start_line"], &start)
+			_ = json.Unmarshal(fields["line_count"], &count)
+			return "Reading " + model.SafeCallText(filepath.Base(path), 100) + readLineSuffix(start, count)
 		}
 	case "grep_files", "glob_files":
 		if pattern := field("pattern"); pattern != "" {
@@ -98,4 +103,22 @@ func (t *Terminal) previewTool(name, prefix string) bool {
 	t.progress.preview = label
 	t.paintTurnProgressLocked()
 	return label != ""
+}
+
+type readDisplayArgs struct {
+	Path  string
+	Start int64 `json:"start_line"`
+	Count int64 `json:"line_count"`
+}
+
+func readLineSuffix(start, count int64) string {
+	if count <= 0 {
+		if start <= 1 {
+			return ""
+		}
+		return fmt.Sprintf(" L%d+", start)
+	}
+	start = max(1, start)
+	end := start + min(count-1, math.MaxInt64-start)
+	return fmt.Sprintf(" L%d-%d", start, end)
 }
