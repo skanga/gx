@@ -267,10 +267,11 @@ func (p *filePicker) rows(width, height int, palette syntax.Palette) []string {
 		if i >= headers {
 			index := start + i - headers
 			match := p.matches[index]
-			var open, close string
+			slot := "dim"
 			if index == p.selected {
-				open, close = palette.Style("selected_completion", "", "")
+				slot = pickerFill
 			}
+			open, close := palette.Style(slot, "", "")
 			markerBytes := len(line) - len(match.path)
 			if len(visible) > markerBytes {
 				visible = visible[:markerBytes] + highlightPath(visible[markerBytes:], match.spans, open)

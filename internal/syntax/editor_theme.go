@@ -81,6 +81,19 @@ func editorPaletteSlots(root map[string]any) (map[string]any, bool) {
 		}
 	}
 	workbench := map[string]any{}
+	selection := map[string]any{}
+	for _, key := range []string{"editor.foreground", "foreground"} {
+		if c, ok := editorColor(colors[key], bg); ok {
+			selection["fg"] = c.hex()
+			break
+		}
+	}
+	if c, ok := editorColor(colors["editor.lineHighlightBackground"], bg); ok {
+		selection["bg"] = c.hex()
+	}
+	if len(selection) > 0 {
+		workbench["approval_button_inactive"] = selection
+	}
 	for _, slot := range []struct {
 		name    string
 		sources []string

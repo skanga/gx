@@ -37,6 +37,7 @@ type sessionPicker struct {
 	catalogNotice                        string
 	skillLayout                          skillMenuLayout
 	forkQuestion                         int
+	fork                                 forkLayout
 	localRows, globalRows                []pickerItem
 	queryEditor                          *composer
 	resumeSource                         resumeSource
@@ -144,7 +145,7 @@ func (p *sessionPicker) loadResumePage() {
 }
 
 func (p *sessionPicker) showRows(t *Terminal) {
-	if (p.label == "Skills" || p.label == "Model" || p.label == "Resume") && t.raw {
+	if t.raw {
 		return
 	}
 	if p.label == "Resume" && p.resumeLoadError != nil {
@@ -269,6 +270,13 @@ func (p *sessionPicker) prefix() string {
 }
 func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 	var selected composer
+	if t.raw && p.label == "Fork" {
+		if p.forkQuestion > 0 {
+			prefix = "Fork [Y/n]> "
+		}
+		t.drawComposer(prefix, &selected, p)
+		return
+	}
 	if p.label == welcomeLabel {
 		t.drawComposer(prefix, &selected, p)
 		return
@@ -288,13 +296,6 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 			text = "↓ Loading more…"
 		} else if len(p.items) > 0 {
 			text = p.items[p.selected].text
-			if p.label == "Fork" {
-				width := t.display.width
-				if width < 1 {
-					width = 80
-				}
-				text, _, _ = strings.Cut(forkPromptPreview(text, width), "\n")
-			}
 		}
 		if p.query != "" {
 			text = p.query + " → " + text
@@ -314,7 +315,7 @@ func (t *Terminal) drawPicker(p *sessionPicker, prefix string) {
 			selected.selecting = editor.selecting
 		}
 	}
-	if t.raw && p.label == "Resume" {
+	if t.raw {
 		t.drawComposer(prefix, &selected, p)
 		return
 	}

@@ -349,15 +349,15 @@ func TestUnavailableWorkspaceIndexCanRetry(t *testing.T) {
 }
 
 func TestFileSelectionRestoresThemeAfterHighlightedMatch(t *testing.T) {
-	palette, ok := syntax.ParsePalette([]byte(`{"colors":{"selected_completion":"#abcdef"}}`), true)
+	palette, ok := syntax.ParsePalette([]byte(`{"colors":{"approval_button_inactive":{"fg":"#abcdef","bg":"#123456"},"dim":"#987654"}}`), true)
 	if !ok {
 		t.Fatal("invalid fixture theme")
 	}
 	picker := filePicker{matches: []fileMatch{{path: "older"}, {path: "new-file", spans: []highlightSpan{{0, 3}}}}, selected: 1}
-	const open = "\x1b[38;2;171;205;239m"
+	const open = "\x1b[38;2;171;205;239;48;2;18;52;86m"
 	rows := picker.rows(8, 2, palette)
-	want := open + "❯ \x1b[1mnew\x1b[0m" + open + "-fi\x1b[39m"
-	if !slices.Equal(rows, []string{"  older", want}) {
+	want := open + "❯ \x1b[1mnew\x1b[0m" + open + "-fi\x1b[39m\x1b[49m"
+	if !slices.Equal(rows, []string{"\x1b[38;2;152;118;84m  older\x1b[39m", want}) {
 		t.Fatalf("rows = %q", rows)
 	}
 }

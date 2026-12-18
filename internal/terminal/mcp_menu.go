@@ -10,6 +10,7 @@ import (
 
 	"gx/internal/gateway"
 	"gx/internal/mcp"
+	"gx/internal/syntax"
 )
 
 type mcpMenu struct {
@@ -218,7 +219,7 @@ func (m *mcpMenu) enter(t *Terminal, ctx context.Context, load func() []mcp.Serv
 	}
 }
 
-func (m *mcpMenu) render(width, height int) []string {
+func (m *mcpMenu) render(width, height int, palette syntax.Palette) []string {
 	var body []string
 	selected := -1
 	add := func(text string, picked bool) {
@@ -351,6 +352,7 @@ func (m *mcpMenu) render(width, height int) []string {
 		lines = append(lines, "> "+gateway.SafeLine(query))
 	}
 	clipPanelLines(lines, max(1, width-1))
+	paintPickerRows(lines[1:1+min(len(body)-first, window)], selected-first, pickerFill, palette)
 	return lines
 }
 
@@ -359,6 +361,6 @@ func (t *Terminal) drawMCPMenu(m *mcpMenu) {
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
 	}
-	lines := m.render(w, h)
+	lines := m.render(w, h, t.currentPalette(t.colorEnabled()))
 	t.drawPanelAt(lines, len(lines)-1, 0, w, h)
 }

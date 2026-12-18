@@ -286,6 +286,7 @@ func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
 	}
 	lines = append(lines, hint)
 	clipPanelLines(lines, w-1)
+	paintPickerRows(lines[1:1+count], p.selected-start, pickerFill, t.currentPalette(t.colorEnabled()))
 	cursor := 0
 	if !p.statusOnly {
 		q, back := p.query.viewport(max(0, w-3))

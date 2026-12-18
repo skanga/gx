@@ -541,7 +541,9 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 			prefix = fmt.Sprintf("gx %d/%d · %s", n, count, prefix)
 		}
 	}
-	if uniseg.StringWidth(prefix) >= width {
+	if picker != nil && picker.label == "Fork" && width < 42 {
+		prefix = ""
+	} else if uniseg.StringWidth(prefix) >= width {
 		prefix = ">"
 	}
 	available := max(0, width-uniseg.StringWidth(prefix)-1)
@@ -586,6 +588,9 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		draft, back = c.draftViewport(c.cursor, available, palette)
 	}
 	hint := ""
+	if picker != nil && picker.label == "Fork" {
+		hint = picker.forkHint(available)
+	}
 	if isDraft && c.inline != nil {
 		suffixWidth := available - blockWidth(draft)
 		if c.inline.pasted && c.cursor != c.skillQueryEnd(c.inline.start) {
@@ -635,12 +640,14 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		menuHeight := min(8, max(1, height-10-max(0, len(c.rows)-1)))
 		if picker != nil && picker.label == welcomeLabel {
 			rows = picker.welcomeRows(width-1, height-1, palette)
+		} else if picker != nil && picker.label == "Fork" {
+			rows = picker.forkRows(max(1, width-1), min(25, height-1), palette)
 		} else if picker != nil && picker.label == "Model" {
 			rows = picker.modelRows(width-1, min(24, height-1), palette)
 		} else if picker != nil && picker.label == "Resume" {
 			picker.resumePageSize = resumePageLimit(height)
 			rows = picker.resumeMenuRows(width, min(22, height-1), palette, time.Now())
-		} else if picker != nil {
+		} else if picker != nil && picker.label == "Skills" {
 			rows = picker.skillRows(width-1, menuHeight, palette)
 		} else {
 			rows = c.inline.rows(width-1, menuHeight, palette)
@@ -660,6 +667,12 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 	// Use the available rows around the active line. The frame ends with
 	// the cursor on that line so editing and streamed output can coexist.
 	var above []string
+	if picker != nil && picker.stageMenu() {
+		above = picker.stageRows(width-1, min(16, height-1), palette)
+		if len(above) > 0 {
+			frame = strings.Join(above, "\r\n") + "\r\n" + frame
+		}
+	}
 	if isDraft && t.Agent != nil {
 		t.drawnActivity = t.hiddenActivity("")
 	}
@@ -3099,7 +3112,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		hostList.selected = current
 		hostList.refresh(t)
-		return instanceSnapshot{t.instance, t.Agent.Session, hostList.matches, hostList.selected}
+		return instanceSnapshot{t.instance, t.Agent.Session, hostList.matches, hostList.selected, t.currentPalette(t.colorEnabled())}
 	}
 	// A confirmed roster close can land between a parent's request and its
 	// mailbox wait. Keep the original session address until the scheduler

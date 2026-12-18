@@ -18,6 +18,7 @@ import (
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/session"
+	"gx/internal/syntax"
 
 	"github.com/charmbracelet/x/term"
 )
@@ -91,6 +92,7 @@ type instanceSnapshot struct {
 	root    *session.Session
 	rows    []agentListRow
 	current string
+	palette syntax.Palette
 }
 
 type instanceCloseRequest struct {
@@ -274,7 +276,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 		}
 		i.root.Store(t.Agent.Session)
 		id := t.Agent.Session.ID()
-		i.snapshot = instanceSnapshot{i, t.Agent.Session, []agentListRow{{agent: session.LiveAgent{ID: id}, cells: [5]string{"", "new session", "idle", t.Model}}}, id}
+		i.snapshot = instanceSnapshot{i, t.Agent.Session, []agentListRow{{agent: session.LiveAgent{ID: id}, cells: [5]string{"", "new session", "idle", t.Model}}}, id, syntax.Palette{}}
 		h.mu.Lock()
 		h.rows = append(h.rows, i)
 		if focus {
@@ -736,6 +738,9 @@ func (h *instanceHost) drawMenu() {
 	cols := agentColumnWidths(rows, w)
 	for idx, row := range rows[start : start+limit] {
 		lines = append(lines, row.line(cols, idx+start == selected))
+	}
+	if h.raw && h.active != nil {
+		paintPickerRows(lines[len(lines)-limit:], selected-start, pickerFill, h.active.snapshot.palette)
 	}
 	hint := "↑/↓ preview · Enter switch · Esc back"
 	if selected >= 0 && h.roster[selected].closeKind(len(h.rows)) != "" {

@@ -723,8 +723,15 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		}
 	}
 	if h > 2 {
+		clipPanelLines(footer, w)
+		if list := p.agents; list != nil && list.browsing && len(footer) > 3 && p.color {
+			count := len(footer) - 3
+			selected := list.matchIndex()
+			start := max(0, min(selected-count/2, len(list.matches)-count))
+			paintPickerRows(footer[2:2+count], selected-start, pickerFill, p.palette)
+		}
 		for i, line := range footer {
-			fmt.Fprintf(&b, "\x1b[%d;1H%s", h-len(footer)+1+i, clipPanelText(line, w))
+			fmt.Fprintf(&b, "\x1b[%d;1H%s", h-len(footer)+1+i, line)
 		}
 	}
 	frame := b.String()

@@ -8,6 +8,7 @@ import (
 	"gx/internal/agent"
 	"gx/internal/model"
 	"gx/internal/session"
+	"gx/internal/syntax"
 	"gx/internal/workspace"
 )
 
@@ -150,5 +151,72 @@ func TestForkPickerRowsReflowAndAlign(t *testing.T) {
 	}
 	if got := forkPickerRows(items, 20); !strings.HasPrefix(got, "   1  ") || !strings.Contains(got, "  10  next\n") {
 		t.Fatalf("unaligned rows:\n%s", got)
+	}
+}
+
+// Adapted from fx/src/ui/footer/fork_menu_presentation.zig. See notices/fx-LICENSE.
+func TestForkViewportTracksSelectionAtEdges(t *testing.T) {
+	p := sessionPicker{label: "Fork", items: []pickerItem{{text: "first"}, {text: "second"}, {text: "third"}}}
+	palette := syntax.Builtin(false)
+	for _, step := range []struct {
+		selected    int
+		top, bottom string
+	}{
+		{2, "  2  second", "  3  third"}, {1, "  2  second", "  3  third"},
+		{0, "  1  first", "  2  second"}, {1, "  1  first", "  2  second"},
+	} {
+		p.selected = step.selected
+		rows := p.forkRows(40, 5, palette)
+		if len(rows) != 5 || rows[1] != "" || rows[3] != "" || !strings.Contains(rows[2], step.top) || !strings.Contains(rows[4], step.bottom) {
+			t.Fatalf("%d: %q", p.selected, rows)
+		}
+		if !strings.Contains(strings.Join(rows, ""), palette.Paint("selected_completion", []string{"  1  first", "  2  second", "  3  third"}[p.selected])) {
+			t.Fatalf("selection %d: %q", p.selected, rows)
+		}
+	}
+}
+
+func TestForkViewportResizesAndKeepsQuestion(t *testing.T) {
+	p := sessionPicker{label: "Fork", selected: 1, items: []pickerItem{{text: "a"}, {text: "界 first\nsecond\nthird\nfourth"}, {text: "end"}}}
+	for _, width := range []int{40, 12, 4, 1, 80} {
+		for h := 1; h <= 8; h++ {
+			rows := p.forkRows(width, h, syntax.Palette{})
+			if len(rows) > h || len(rows) == 0 {
+				t.Fatalf("height %d: %q", h, rows)
+			}
+			for _, row := range rows {
+				if blockWidth(row) > width || strings.Contains(row, "\x1b") {
+					t.Fatalf("width %d: %q", width, row)
+				}
+			}
+			if width >= 12 && !strings.Contains(strings.Join(rows, ""), "界") {
+				t.Fatalf("lost selection: %q", rows)
+			}
+		}
+	}
+	p.forkQuestion = 2
+	got := strings.Join(p.forkRows(48, 7, syntax.Palette{}), "\n")
+	if !strings.Contains(got, "界 first") || !strings.Contains(got, "Bring 2 subagents into the fork?") || strings.Contains(got, "fourth") {
+		t.Fatal(got)
+	}
+	if hint := p.forkHint(16); hint != "enter y  esc n" {
+		t.Fatal(hint)
+	}
+}
+
+func TestForkNarrowHintsAndPreview(t *testing.T) {
+	p := sessionPicker{label: "Fork", items: []pickerItem{{text: "start\nsecond\nthird"}}}
+	for width, want := range map[int]string{80: "↑↓ navigate     enter fork     esc close", 34: "↑↓ navigate  enter fork  esc close", 32: "↑↓ move  enter fork  esc", 21: "enter fork  esc close", 9: "enter esc"} {
+		if got := p.forkHint(width); got != want {
+			t.Errorf("width %d: %q", width, got)
+		}
+	}
+	if got := p.forkRows(20, 4, syntax.Palette{})[0]; got != "Fork 1" {
+		t.Fatalf("clipped subtitle: %q", got)
+	}
+	p.forkQuestion = 1
+	rows := p.forkRows(48, 3, syntax.Palette{})
+	if strings.Join(rows, "\n") != "Fork\nstart…\nBring 1 subagent into the fork?" {
+		t.Fatalf("question: %q", rows)
 	}
 }

@@ -603,8 +603,12 @@ func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata boo
 		row := composer{text: []rune(line)}
 		rows[i], _ = row.viewport(width)
 	}
-	selected := 1 + m.selected - m.first
-	rows[selected] = palette.Paint("selected_completion", rows[selected])
+	slot := pickerFill
+	switch m.command {
+	case "/model", "/provider", "/effort", "/copy":
+		slot = "selected_completion"
+	}
+	paintPickerRows(rows[1:1+count], m.selected-m.first, slot, palette)
 	return rows
 }
 
