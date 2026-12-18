@@ -18009,7 +18009,7 @@ welcome_settings = {
     "providers": {"local": {"protocol": "openai-chat-completions", "base_url": "https://unused.invalid",
                             "auth": {"type": "bearer", "env": "GX_WELCOME_KEY"}}},
 }
-welcome_env = dict(GX_HOME=str(welcome_state), GX_PROVIDER="local", GX_WELCOME_KEY="",
+welcome_env = dict(NO_COLOR="1", GX_HOME=str(welcome_state), GX_PROVIDER="local", GX_WELCOME_KEY="",
                    GX_TEST_SKIP_ONBOARDING="0", AI_GATEWAY_API_KEY="other-provider-key")
 for google in (False, True):
     welcome_settings["experimental"] = {"google": google}
@@ -18037,7 +18037,8 @@ for google in (False, True):
     for command in (b"/provider", b"/login"):
         t.send(command)
         for index, name in enumerate(expected, 1):
-            t.expect(f"  {index}  {name}".encode())
+            marker = "❯ " if name == "local" else "  "
+            t.expect(f"{marker}{index}  {name}".encode())
         os.write(t.fd, b"\x1b")
         t.expect(b"gx> ")
     t.close()
