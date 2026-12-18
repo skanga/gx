@@ -6223,6 +6223,67 @@ assert reports[0]["started_by"] == "user" and reports[0]["child_id"] == state["C
 requests.clear()
 steps = []
 
+# Undo belongs to the agent that made the edit. A worker can close between
+# turns, but restarting the whole conversation clears its undo history.
+undo_env = dict(env, GX_HOME=str(tmp / "undo-child"), GX_MODE="full-access")
+child_original = repo / "reviewer-original.txt"
+child_created = repo / "reviewer-new.txt"
+child_original.write_bytes(b"before")
+steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Make the edits."}})]
+t = Terminal(extra_env=undo_env)
+t.send(b"Delegate the edits.")
+t.expect(b"Session continued.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+def show_undo_child(t):
+    os.write(t.fd,b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd,b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+show_undo_child(t)
+requests.clear()
+steps = [('edit_file', {"path": child_original.name, "old_string": "before", "new_string": "after"}),
+         ("write_file", {"path": child_created.name, "content": "new"}), "Reviewer finished both edits."]
+t.send(b"Do both edits.")
+t.expect(b"Reviewer finished both edits.")
+t.expect(b"Child turn finished.")
+assert child_created.read_bytes() == b"new" and child_original.read_bytes() == b"after"
+requests.clear()
+steps = []
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+t.send(b"/undo")
+t.expect(b"Nothing to undo.")
+t.expect(b"gx> ")
+show_undo_child(t)
+t.send(b"/undo extra")
+t.expect(b"usage: /undo")
+assert child_created.exists()
+t.send(b"/undo")
+t.expect(b"(was newly created)")
+assert not child_created.exists()
+t.send(b"/undo")
+t.expect(b"Restored ")
+assert child_original.read_bytes() == b"before"
+t.send(b"/undo")
+t.expect(b"Nothing to undo.")
+assert not requests
+steps = [("write_file", {"path": child_created.name, "content": "retained"}), "Reviewer wrote a file."]
+t.send(b"Create a file for restart.")
+t.expect(b"Reviewer wrote a file.")
+t.expect(b"Child turn finished.")
+t.close()
+steps = []
+requests.clear()
+t = Terminal(True, extra_env=undo_env)
+show_undo_child(t)
+t.send(b"/undo")
+t.expect(b"Nothing to undo.")
+assert child_created.read_bytes() == b"retained"
+t.close()
+child_created.unlink()
+child_original.unlink()
+
 # The settled view recaps the repair, including the unsuccessful first command.
 recap_env = dict(env, GX_HOME=str(tmp / "turn-recaps"), GX_MODE="full-access", NO_COLOR="1")
 recap_file = repo / "recap-test"

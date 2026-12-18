@@ -287,3 +287,40 @@ func TestReplayChildIDFromLegacyReceipt(t *testing.T) {
 		t.Fatalf("recorded child = %q, want %q", got, child.ID())
 	}
 }
+
+func TestNestedUndoSurvivesWorkerReopenButNotArchive(t *testing.T) {
+	parent := newSession(t, t.TempDir(), t.TempDir())
+	lead, err := parent.OpenChild("lead")
+	requireOK(t, err)
+	writer, err := lead.OpenChild("writer")
+	requireOK(t, err)
+	for _, id := range []string{"first", "second"} {
+		call := model.Call{ID: id, Name: "write_file", Arguments: `{"path":"example"}`}
+		requireOK(t, writer.Append(model.Message{Role: "user", Content: id}))
+		requireOK(t, writer.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}))
+		requireOK(t, writer.StartAt(call, "allowed", "/example", ""))
+		requireOK(t, writer.Finish(id, "completed", "done", &model.Edit{Path: "example", Before: id, After: "edited"}))
+		requireOK(t, writer.Append(model.Message{Role: "assistant", Content: "done"}))
+	}
+	requireOK(t, writer.Close())
+	requireOK(t, lead.Close())
+	lead, err = parent.OpenChild("lead")
+	requireOK(t, err)
+	defer lead.Close()
+	if _, _, ok := lead.PopUndo(); ok {
+		t.Fatal("lead took a descendant's undo entry")
+	}
+	writer, err = lead.OpenChild("writer")
+	requireOK(t, err)
+	if target, edit, ok := writer.PopUndo(); !ok || target != "/example" || edit.Before != "second" {
+		t.Fatalf("unexpected undo entry %q %+v %v", target, edit, ok)
+	}
+	requireOK(t, writer.Close())
+	requireOK(t, lead.ArchiveChild("writer"))
+	replacement, err := lead.OpenChild("writer")
+	requireOK(t, err)
+	defer replacement.Close()
+	if _, _, ok := replacement.PopUndo(); ok {
+		t.Fatal("replacement inherited archived edits")
+	}
+}

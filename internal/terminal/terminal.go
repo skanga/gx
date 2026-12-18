@@ -1563,6 +1563,20 @@ func (t *Terminal) imageCommand(line string, images *[]model.Image) string {
 	return strings.Join(lines, "\n")
 }
 
+func undoNotice(ctx context.Context, a *agent.Agent) string {
+	target, edit, ok := a.Session.PopUndo()
+	if !ok {
+		return "Nothing to undo."
+	}
+	if err := a.Workspace.UndoEdit(ctx, target, edit); err != nil {
+		return clean(fmt.Sprintf("Could not undo %s: %v", target, err))
+	}
+	if edit.Created {
+		return "Deleted " + clean(target) + " (was newly created)"
+	}
+	return "Restored " + clean(target)
+}
+
 func renameNotice(s *session.Session, line string) string {
 	title, unchanged, err := s.Rename(strings.TrimPrefix(strings.TrimSpace(line), "/rename"))
 	if err != nil {
@@ -2329,7 +2343,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var feedbackExpiry <-chan time.Time
 	var creditsReply <-chan string
 	var manualCompaction, hookRunning bool
-	var compactChildID string
+	var childOperationID, childOperationNotice string
+	var undoResult string
 	var workingTurn bool
 	var progressTick <-chan time.Time
 	var progressTimer *time.Ticker
@@ -4532,8 +4547,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					message = "Compaction failed. Try /compact again."
 				}
 			}
-			if id := compactChildID; id != "" {
-				compactChildID = ""
+			if id := childOperationID; id != "" {
+				childOperationID, childOperationNotice = "", ""
+				if undoResult != "" {
+					message, undoResult = undoResult, ""
+				}
 				if pager != nil && pager.agents != nil && pager.agents.selected == id {
 					switch {
 					case message != "":
@@ -4860,7 +4878,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if !ev.eof && pager != nil && pager.agents != nil {
 				list := pager.agents
-				if compactChildID != "" && !ev.pasted && (ev.key == 3 || ev.key == 27) {
+				if childOperationID != "" && !ev.pasted && (ev.key == 3 || ev.key == 27) {
 					cancel()
 					continue
 				}
@@ -4988,8 +5006,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							pager.render(t, 0)
 							continue
 						}
-						if compactChildID != "" {
-							list.notice = "Compacting…"
+						if childOperationID != "" {
+							list.notice = childOperationNotice
 							pager.render(t, 0)
 							continue
 						}
@@ -5070,11 +5088,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							}
 							pager.render(t, 0)
 							continue
-						case "/compact":
+						case "/compact", "/undo":
+							undo := firstCommand(prompt) == "/undo"
 							rememberInput(list.draft(), prompt)
 							switch {
 							case len(strings.Fields(prompt)) != 1:
-								list.notice = "usage: /compact"
+								list.notice = "usage: " + firstCommand(prompt)
 							case done != nil || modelCommandDone != nil:
 								list.notice = "Wait for the current operation to finish."
 							default:
@@ -5082,12 +5101,20 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								ctx, stop := context.WithCancel(turns)
 								cancel = stop
 								done = make(chan error, 1)
-								manualCompaction = true
+								manualCompaction = !undo
 								compacted = false
-								compactChildID = row.ID
-								list.notice = "Compacting…"
+								childOperationID = row.ID
+								childOperationNotice = "Compacting…"
+								if undo {
+									childOperationNotice = "Undoing…"
+								}
+								list.notice = childOperationNotice
 								go func(result chan error) {
 									result <- t.Agent.WithIdleChild(row, false, func(child *agent.Agent) error {
+										if undo {
+											undoResult = undoNotice(ctx, child)
+											return nil
+										}
 										var err error
 										compacted, err = child.Compact(ctx, "")
 										return err
@@ -6363,25 +6390,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.draw(prefix, &input)
 					continue
 				}
-				target, edit, ok := t.Agent.Session.PopUndo()
-				if !ok {
-					t.print("Nothing to undo.\n")
-					t.draw(prefix, &input)
-					continue
-				}
 				ctx, stop := context.WithCancel(turns)
 				cancel = stop
 				done = make(chan error, 1)
 				go func(result chan error) {
-					err := t.Agent.Workspace.UndoEdit(ctx, target, edit)
-					switch {
-					case err != nil:
-						t.print(fmt.Sprintf("Could not undo %s: %v\n", target, err))
-					case edit.Created:
-						t.print("Deleted " + target + " (was newly created)\n")
-					default:
-						t.print("Restored " + target + "\n")
-					}
+					t.print(undoNotice(ctx, t.Agent) + "\n")
 					result <- nil
 				}(done)
 				continue

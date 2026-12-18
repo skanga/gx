@@ -82,18 +82,51 @@ func (s *Session) Diff() string {
 	return out.String()
 }
 
+// A child writer is opened for each turn. Keep its history under the
+// open parent, keyed by session ID so reusing a name starts a fresh stack.
+// Only the active writer accesses a history, under its session mutex.
+type undoHistory struct {
+	edits    []undoEntry
+	children map[string]*undoHistory
+}
+
+type undoEntry struct {
+	target string
+	edit   model.Edit
+}
+
+func (s *Session) undoHistory() *undoHistory {
+	if s.undo == nil {
+		s.undo = &undoHistory{}
+	}
+	return s.undo
+}
+
+func (s *Session) linkChildUndo(child *Session) {
+	h := s.undoHistory()
+	if h.children == nil {
+		h.children = make(map[string]*undoHistory)
+	}
+	if previous := h.children[child.id]; previous != nil {
+		child.undo = previous
+	} else {
+		h.children[child.id] = child.undoHistory()
+	}
+}
+
 // PopUndo consumes one entry even if the filesystem can no longer restore it.
 // The recorded operation remains part of the session's historical diff.
 func (s *Session) PopUndo() (string, model.Edit, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	last := len(s.undo) - 1
-	if last < 0 {
+	if s.closing || s.undo == nil || len(s.undo.edits) == 0 {
 		return "", model.Edit{}, false
 	}
-	op := s.state.Operations[s.undo[last]]
-	s.undo = s.undo[:last]
-	return op.Target, *op.Edit, true
+	last := len(s.undo.edits) - 1
+	entry := s.undo.edits[last]
+	s.undo.edits[last] = undoEntry{}
+	s.undo.edits = s.undo.edits[:last]
+	return entry.target, entry.edit, true
 }
 
 // CopyReplies selects completed, nonempty assistant replies newest first.

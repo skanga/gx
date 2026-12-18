@@ -177,6 +177,9 @@ func (s *Session) endListedWork(name string, work *ChildWork, cause, evidence st
 	if err := s.saveMetadata(next); err != nil {
 		return "", err
 	}
+	if s.undo != nil {
+		delete(s.undo.children, id)
+	}
 	return report, nil
 }
 
@@ -220,6 +223,7 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 		delete(s.state.ClosedChildren, name)
 		s.state.UserClosedChildren = slices.DeleteFunc(s.state.UserClosedChildren, func(n string) bool { return n == name })
 		child.childDepth = s.childDepth + 1
+		s.linkChildUndo(child)
 		return child, nil
 	}
 	if s.lock == nil {
@@ -238,6 +242,7 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 		child, err := OpenID(dir, repo, id)
 		if err == nil {
 			child.childDepth = s.childDepth + 1
+			s.linkChildUndo(child)
 		}
 		return child, err
 	}
@@ -265,6 +270,7 @@ func (s *Session) OpenChild(name string) (*Session, error) {
 		return nil, err
 	}
 	child.childDepth = s.childDepth + 1
+	s.linkChildUndo(child)
 	return child, nil
 }
 

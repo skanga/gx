@@ -194,7 +194,7 @@ type Session struct {
 	transcriptRevision uint64
 	launchEffort       string // Applies to this open conversation only.
 	firstSave          chan struct{}
-	undo               []int // Indices of edits completed during this open session.
+	undo               *undoHistory
 	steeringQueued     chan struct{}
 	childTurnStarted   chan struct{}
 	cancelRequest      context.CancelCauseFunc
@@ -2050,10 +2050,11 @@ func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
 			return err
 		}
 		if status == "completed" && edit != nil {
-			if len(s.undo) == 100 {
-				s.undo = slices.Delete(s.undo, 0, 1)
+			h := s.undoHistory()
+			if len(h.edits) == 100 {
+				h.edits = slices.Delete(h.edits, 0, 1)
 			}
-			s.undo = append(s.undo, i)
+			h.edits = append(h.edits, undoEntry{op.Target, *op.Edit})
 		}
 		delete(s.pending, id)
 		return nil
