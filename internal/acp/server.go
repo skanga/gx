@@ -125,6 +125,7 @@ type server struct {
 	permissionMode      string
 	sessionHooks        agent.SessionHooks
 	opts                Options
+	input               *catalogInput
 	embeddedClient      bool
 	imageBatches        bool
 	hostToolDescriptors json.RawMessage
@@ -182,17 +183,18 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		s.endSession("exit", context.Canceled)
 		s.sessionHooks.Close()
 	}()
-	lines := bufio.NewReader(in)
+	file, _ := in.(*os.File)
+	s.input = &catalogInput{reader: bufio.NewReader(in), file: file}
 	for {
 		var images [][]byte
 		if s.imageBatches {
 			var err error
-			images, err = readImageBatch(lines)
+			images, err = readImageBatch(s.input.reader)
 			if err != nil {
 				return err
 			}
 		}
-		frame, overflow, err := readFrame(lines)
+		frame, overflow, err := readFrame(s.input.reader)
 		if err != nil && err != io.EOF {
 			return err
 		}
@@ -749,12 +751,19 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32602, err.Error()}
 			}
 			run.EmbeddedClient = s.embeddedClient
+			v = &active{a: run}
+			if client, ok := run.Provider.(*provider.Client); ok && p.Method == "session/new" && !s.embeddedClient && s.opts.NewProvider != nil && client.Connection == nil && client.Protocol != "chat" {
+				s.stopPrompt(new(agent.SessionSwitch))
+				if s.input.watch(ctx, p, func(wait context.Context) { s.refreshCatalog(wait, v, client) }) {
+					run.Session.Close()
+					return nil, &rpcError{-32800, "Request cancelled"}
+				}
+			}
 			if err := s.releaseSession(); err != nil {
 				run.Session.Close()
 				return nil, &rpcError{-32603, err.Error()}
 			}
 			id = run.Session.ID()
-			v = &active{a: run}
 			run.ObserveChild = s.childObserver(v)
 			s.active = v
 			s.workspaceRoot = run.Workspace.Root
