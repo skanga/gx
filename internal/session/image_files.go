@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -192,13 +193,64 @@ func (s *Session) NumberAttachments(images []model.Image) []model.Image {
 	return s.numberAttachments(images)
 }
 
+// Include queued prompts and steering so the composer can display the
+// same number the next submitted attachment will receive.
+func (s *Session) NextAttachmentID() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	used, highest := s.attachmentIDs()
+	return nextImageID(used, highest)
+}
+
+func (s *Session) attachmentIDs() (map[int]bool, int) {
+	used := map[int]bool{}
+	highest := 0
+	for _, messages := range [][]model.Message{s.state.Messages, s.state.PendingSteering, s.state.PendingPrompts} {
+		for _, im := range AttachmentCatalogFor(messages) {
+			used[im.ID] = true
+			highest = max(highest, im.ID)
+		}
+	}
+	return used, highest
+}
+
+func nextImageID(used map[int]bool, highest int) int {
+	// A legacy ID can already be the largest representable integer.
+	for {
+		if highest == math.MaxInt {
+			highest = 0
+		}
+		highest++
+		if !used[highest] {
+			return highest
+		}
+	}
+}
+
 // Called with the session locked so queued updates reserve distinct IDs.
 func (s *Session) numberAttachments(images []model.Image) []model.Image {
 	if len(images) == 0 {
 		return nil
 	}
-	messages := append(slices.Clip(s.state.Messages), s.state.PendingSteering...)
-	messages = append(messages, s.state.PendingPrompts...)
-	all := AttachmentCatalogFor(append(messages, model.Message{Role: "user", Images: images}))
-	return all[len(all)-len(images):]
+	used, highest := s.attachmentIDs()
+	// Reserve explicit IDs first so an unnumbered file cannot take an
+	// inline placeholder belonging to a later image in the same prompt.
+	numbered := slices.Clone(images)
+	for i, im := range numbered {
+		if im.ID <= 0 || used[im.ID] {
+			numbered[i].ID = 0
+			continue
+		}
+		used[im.ID] = true
+		highest = max(highest, im.ID)
+	}
+	for i, im := range numbered {
+		if im.ID != 0 {
+			continue
+		}
+		highest = nextImageID(used, highest)
+		numbered[i].ID = highest
+		used[highest] = true
+	}
+	return numbered
 }

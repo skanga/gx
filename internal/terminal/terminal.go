@@ -3565,6 +3565,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if done == nil && picker == nil && checkedSession != t.Agent.Session {
 			checkedSession = t.Agent.Session
+			input.lastImageID = max(input.lastImageID, checkedSession.NextAttachmentID()-1)
 			if t.Agent.ChildProvider != nil {
 				if err := t.Agent.Session.RestoreNestedTasks(); err != nil {
 					return err
@@ -4405,6 +4406,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			redraw()
 		case err := <-done:
 			prompt := submittedPrompt
+			if len(prompt.Images) > 0 {
+				input.lastImageID = max(input.lastImageID, t.Agent.Session.NextAttachmentID()-1)
+			}
 			submittedPrompt = model.Message{}
 			if prompt.Content != "" && !errors.Is(err, context.Canceled) && agent.RestoreFailedPrompt(err) {
 				// The main draft can be hidden behind a menu or another agent.

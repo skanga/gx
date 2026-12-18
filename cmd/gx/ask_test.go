@@ -216,6 +216,9 @@ func TestAskProcess(t *testing.T) {
 	if os.Getenv("GX_MODELS_FIXTURE") == "1" {
 		http.DefaultTransport = catalogFixture{}
 	}
+	if os.Getenv("GX_IMAGE_SWITCH") != "" {
+		http.DefaultTransport = &imageSwitchGateway{}
+	}
 	if os.Getenv("GX_DAMAGED_IMAGE_GATEWAY") != "" {
 		http.DefaultTransport = &damagedImageGateway{}
 	}

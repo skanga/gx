@@ -923,10 +923,12 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if name, fallback := p.VisionRoute(ctx); name != "" && fallback {
 			turnWorkspace.InspectImages = p.InspectImages
 			turnWorkspace.AttachmentCatalog = a.Session.AttachmentCatalog
-			if len(images) > 0 && (a.children == nil || a.children.nextPrompt == nil) {
-				images = a.Session.NumberAttachments(images)
-			}
 		}
+	}
+	// Number native images too. A later turn may switch to a text-only
+	// model and request an earlier image by its session ID.
+	if !resume && len(images) > 0 && (a.children == nil || a.children.nextPrompt == nil) {
+		images = a.Session.NumberAttachments(images)
 	}
 	ap := a.Session.AgentProfile()
 	turnWorkspace.AgentTools = ap.Tools
