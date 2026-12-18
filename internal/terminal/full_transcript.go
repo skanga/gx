@@ -728,7 +728,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 			count := len(footer) - 3
 			selected := list.matchIndex()
 			start := max(0, min(selected-count/2, len(list.matches)-count))
-			paintPickerRows(footer[2:2+count], selected-start, pickerFill, p.palette)
+			paintPickerRows(footer[2:2+count], selected-start, p.palette)
 		}
 		for i, line := range footer {
 			fmt.Fprintf(&b, "\x1b[%d;1H%s", h-len(footer)+1+i, line)

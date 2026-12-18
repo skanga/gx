@@ -352,7 +352,7 @@ func (m *mcpMenu) render(width, height int, palette syntax.Palette) []string {
 		lines = append(lines, "> "+gateway.SafeLine(query))
 	}
 	clipPanelLines(lines, max(1, width-1))
-	paintPickerRows(lines[1:1+min(len(body)-first, window)], selected-first, pickerFill, palette)
+	paintPickerRows(lines[1:1+min(len(body)-first, window)], selected-first, palette)
 	return lines
 }
 

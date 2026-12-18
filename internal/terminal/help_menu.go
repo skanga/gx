@@ -163,7 +163,7 @@ func (t *Terminal) drawHelp(p *commandHelp) {
 	}
 	lines = append(lines, "↑↓ navigate   tab category   enter open   esc close")
 	clipPanelLines(lines[1:], w-1)
-	paintPickerRows(lines[1:1+count], p.selected-p.first, pickerFill, t.currentPalette(t.colorEnabled()))
+	paintPickerRows(lines[1:1+count], p.selected-p.first, t.currentPalette(t.colorEnabled()))
 	q, back := p.query.viewport(max(0, w-3))
 	lines = append(lines, "> "+q)
 	t.drawPanelAt(lines, len(lines)-1, min(w-1, 2+uniseg.StringWidth(q)-back), w, h)

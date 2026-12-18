@@ -6,15 +6,15 @@ import (
 	"gx/internal/syntax"
 )
 
-// fx names the background used by browsing pickers after the approval button.
+// fx names the background used by file matches after the approval button.
 const pickerFill = "approval_button_inactive"
 
 // Apply styles after clipping, so escape sequences never consume label space.
-func paintPickerRows(rows []string, selected int, selection string, palette syntax.Palette) {
+func paintPickerRows(rows []string, selected int, palette syntax.Palette) {
 	for i, line := range rows {
 		slot := "dim"
 		if i == selected {
-			slot = selection
+			slot = "selected_completion"
 		}
 		rows[i] = palette.Paint(slot, line)
 	}
@@ -40,11 +40,7 @@ func (p *sessionPicker) stageRows(width, height int, palette syntax.Palette) []s
 	count := min(len(p.items), height)
 	start := max(0, min(p.selected-count/2, len(p.items)-count))
 	rows := make([]string, count)
-	slot := "selected_completion"
-	if p.label == "Google credential" || p.label == "Team" {
-		slot = pickerFill
-	}
-	open, _ := palette.Style(slot, "", "")
+	open, _ := palette.Style("selected_completion", "", "")
 	for i, item := range p.items[start : start+count] {
 		marker := "  "
 		if open == "" && start+i == p.selected {
@@ -56,6 +52,6 @@ func (p *sessionPicker) stageRows(width, height int, palette syntax.Palette) []s
 		}
 		rows[i] = clipPanelText(text, width)
 	}
-	paintPickerRows(rows, p.selected-start, slot, palette)
+	paintPickerRows(rows, p.selected-start, palette)
 	return rows
 }

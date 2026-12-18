@@ -603,12 +603,21 @@ func (m *slashMenu) rows(width, height int, palette syntax.Palette, metadata boo
 		row := composer{text: []rune(line)}
 		rows[i], _ = row.viewport(width)
 	}
-	slot := pickerFill
-	switch m.command {
-	case "/model", "/provider", "/effort", "/copy":
-		slot = "selected_completion"
+	selected := m.selected - m.first
+	// Argument descriptions stay dim except for launch profiles, where
+	// the model and effort are part of the selected choice.
+	for i, line := range rows[1 : 1+count] {
+		if i != selected {
+			rows[i+1] = palette.Paint("dim", line)
+			continue
+		}
+		if m.command != "" && m.command != "/launch" {
+			label := clipPanelText(line, 2+nameWidth)
+			rows[i+1] = palette.Paint("selected_completion", label) + palette.Paint("dim", line[len(label):])
+		} else {
+			rows[i+1] = palette.Paint("selected_completion", line)
+		}
 	}
-	paintPickerRows(rows[1:1+count], m.selected-m.first, slot, palette)
 	return rows
 }
 

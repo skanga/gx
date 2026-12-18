@@ -109,7 +109,7 @@ func (p *sessionPicker) resumeRows(width, height int, palette syntax.Palette, no
 	}
 	focus := p.selected
 	if p.onLoadingRow() {
-		style = pickerFill
+		style = "selected_completion"
 		focus--
 		if available == 1 {
 			return append(rows, indent+palette.Paint(style, resumeCell(more, width-len(indent))))
@@ -175,7 +175,7 @@ func (p *sessionPicker) resumeRows(width, height int, palette syntax.Palette, no
 		}
 		style := "dim"
 		if i == p.selected {
-			style = pickerFill
+			style = "selected_completion"
 		}
 		rows = append(rows, indent+palette.Paint(style, row))
 	}

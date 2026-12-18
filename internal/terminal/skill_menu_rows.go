@@ -113,7 +113,7 @@ func (m *skillMenuLayout) rows(width, height int, palette syntax.Palette, source
 		}
 		slot := "dim"
 		if i+m.first == selected {
-			slot = pickerFill
+			slot = "selected_completion"
 			// Color-free terminals still need an indication of the selected row.
 			if style, _ := palette.Style(slot, "", ""); style == "" && indent != "" {
 				line = "❯ " + line[len(indent):]

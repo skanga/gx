@@ -740,7 +740,7 @@ func (h *instanceHost) drawMenu() {
 		lines = append(lines, row.line(cols, idx+start == selected))
 	}
 	if h.raw && h.active != nil {
-		paintPickerRows(lines[len(lines)-limit:], selected-start, pickerFill, h.active.snapshot.palette)
+		paintPickerRows(lines[len(lines)-limit:], selected-start, h.active.snapshot.palette)
 	}
 	hint := "↑/↓ preview · Enter switch · Esc back"
 	if selected >= 0 && h.roster[selected].closeKind(len(h.rows)) != "" {

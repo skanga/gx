@@ -15,11 +15,7 @@ func TestSlashPickerStyles(t *testing.T) {
 	m := slashMenu{items: []slashCommand{{name: "first"}, {name: "other"}}}
 	for _, cmd := range []string{"", "/theme", "/login", "/mcp", "/model", "/provider", "/effort", "/copy"} {
 		m.command = cmd
-		want := "\x1b[48;2;18;52;86m"
-		switch cmd {
-		case "/model", "/provider", "/effort", "/copy":
-			want = "\x1b[38;2;171;205;239m"
-		}
+		want := "\x1b[38;2;171;205;239m"
 		rows := m.rows(16, 8, palette, true)
 		if !strings.HasPrefix(rows[1], want+"❯ first") || !strings.HasPrefix(rows[2], "\x1b[38;2;17;34;51m  other") {
 			t.Fatalf("%q: %q", cmd, rows)
@@ -67,7 +63,7 @@ func TestStagePickerWindowAndFiltering(t *testing.T) {
 		t.Fatalf("filtered %q", rows)
 	}
 	p.label = "Google credential"
-	if got := p.stageRows(20, 3, palette)[0]; got != palette.Paint(pickerFill, "  1  codex") {
+	if got := p.stageRows(20, 3, palette)[0]; got != palette.Paint("selected_completion", "  1  codex") {
 		t.Fatal(got)
 	}
 	if got := p.stageRows(20, 3, syntax.Palette{})[0]; got != "❯ 1  codex" {
