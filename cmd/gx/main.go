@@ -594,19 +594,6 @@ func run() error {
 		if errors.Is(err, errTerminalHangup) || subcommand == "add" && errors.Is(err, syscall.EIO) && loginTerminalGone() {
 			return errTerminalHangup
 		}
-		if (subcommand == "logout" || subcommand == "login") && err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			var problem mcp.UsageError
-			if errors.As(err, &problem) {
-				if subcommand == "login" {
-					fmt.Fprintln(os.Stderr, mcp.LoginUsage)
-				} else {
-					fmt.Fprintln(os.Stderr, "usage: gx mcp logout NAME")
-				}
-				return errors.Join(errReported, &usageError{problem.Error()})
-			}
-			return errReported
-		}
 		if errors.Is(err, mcp.ErrReported) {
 			return errReported
 		}
@@ -619,9 +606,10 @@ func run() error {
 				} else {
 					msg += "."
 				}
-				return &usageError{msg}
+				problem.Message = msg
 			}
-			if subcommand == "list" || subcommand == "show" {
+			hint := problem.Hint(subcommand, false)
+			if hint != "" && (subcommand == "list" || subcommand == "show") {
 				options := command[2:]
 				if end := slices.Index(options, "--"); end >= 0 {
 					options = options[:end]
@@ -633,9 +621,17 @@ func run() error {
 					return errors.Join(errReported, &usageError{problem.Error()})
 				}
 			}
-			return &usageError{problem.Error()}
+			fmt.Fprintln(os.Stderr, problem)
+			if hint != "" {
+				fmt.Fprintln(os.Stderr, hint)
+			}
+			return errors.Join(errReported, &usageError{problem.Error()})
 		}
-		return err
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return errReported
+		}
+		return nil
 	}
 	if verb == "mod" || verb == "mods" {
 		return modCommand(storage, command[1:], os.Stdout)

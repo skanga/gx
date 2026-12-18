@@ -59,7 +59,12 @@ func TestMCPCommandDiagnostics(t *testing.T) {
 		args, message string
 		code          int
 	}{
-		{"lsit", "did you mean list?", 2},
+		{"lsit", "did you mean list?\nusage: gx mcp COMMAND", 2},
+		{"list --jsno --json", `"error":"unknown flag --jsno (did you mean --json?)"`, 2},
+		{"add --projec=secret", "unknown flag --projec (did you mean --project?)\nusage: gx mcp add", 2},
+		{"show", "gx mcp show needs one server NAME.\nusage: gx mcp show NAME [--json]", 2},
+		{"remove --gloabl", "did you mean --global?", 2},
+		{"login --no-browse", "did you mean --no-browser?", 2},
 		{"auth x", "gx mcp auth is now gx mcp login NAME.", 2},
 		{"show --token=secret --json", `"error":"unknown flag --token"`, 2},
 		{"list --connect", "gx mcp list --connect is now gx mcp show NAME.", 2},

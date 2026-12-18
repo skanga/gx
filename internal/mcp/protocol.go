@@ -228,45 +228,55 @@ func (c *rpcClient) discover() (version string, tools bool, err error) {
 		return modernVersion, true, nil
 	}
 	var rpc *responseError
+	// Once a modern server has answered, only fall back to versions
+	// it explicitly offered, even if a subsequent probe is inconclusive.
+	var previous []string
 	if c.http != nil && errors.As(err, &rpc) && rpc.Code == -32022 && slices.Contains(rpc.supportedVersions(), modernVersion) {
+		previous = rpc.supportedVersions()
 		desc, err = c.call("server/discover", map[string]any{})
 		if errors.Is(err, errModernWithoutDiscovery) {
 			return modernVersion, true, nil
 		}
 	}
-
 	var offered []string
 	legacy := false
-	if errors.As(err, &rpc) {
+	switch {
+	case errors.As(err, &rpc):
 		switch rpc.Code {
-		case -32601, -32602:
-			legacy = true
+		case -32020, -32021: // Header mismatch or missing client capability.
+			return "", false, err
 		case -32022:
 			offered = rpc.supportedVersions()
+		default:
+			legacy = true
 		}
-	} else if err == nil {
-		if string(desc["resultType"]) != `"complete"` || json.Unmarshal(desc["supportedVersions"], &offered) != nil {
-			return "", false, errors.New("invalid MCP discovery response")
-		}
-		if slices.Contains(offered, modernVersion) {
-			version = modernVersion
+	case err != nil:
+		return "", false, err
+	default:
+		// Older servers sometimes answer unknown methods with an empty
+		// result. Only a complete discovery result establishes a version list.
+		var resultType string
+		if json.Unmarshal(desc["resultType"], &resultType) != nil || resultType != "complete" || json.Unmarshal(desc["supportedVersions"], &offered) != nil || offered == nil {
+			legacy = true
 			offered = nil
+		} else if slices.Contains(offered, modernVersion) {
+			version = modernVersion
 		}
 	}
-	requested := legacyVersions[0]
-	for _, v := range legacyVersions {
-		if slices.Contains(offered, v) {
-			legacy = true
-			requested = v
-			break
+	if legacy && previous != nil {
+		offered = previous
+		legacy = false
+	}
+	if version == "" && !legacy {
+		legacy = slices.ContainsFunc(legacyVersions, func(v string) bool { return slices.Contains(offered, v) })
+		if !legacy {
+			return "", false, errors.New("unsupported MCP discovery response")
 		}
 	}
 	if legacy {
 		c.modern = false
-		desc, err = c.initializeLegacy(requested)
+		desc, err = c.initializeLegacy(legacyVersions[0])
 		version = c.version
-	} else if err == nil && version == "" {
-		return "", false, errors.New("unsupported MCP discovery response")
 	}
 	if err != nil {
 		return "", false, err

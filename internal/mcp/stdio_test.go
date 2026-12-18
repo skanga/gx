@@ -314,3 +314,63 @@ func TestRefusedStdioResponseID(t *testing.T) {
 		}
 	}
 }
+
+func TestStdioDiscoveryFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		legacy       bool
+	}{
+		{"empty", `"result":{}`, true},
+		{"unknown method", `"error":{"code":-32600,"message":"unsupported request"}`, true},
+		{"invalid list", `"result":{"resultType":"complete","supportedVersions":null}`, true},
+		{"legacy version", `"result":{"resultType":"complete","supportedVersions":["2025-03-26"]}`, true},
+		{"explicit rejection", `"error":{"code":-32021,"message":"missing capability"}`, false},
+		{"no shared version", `"result":{"resultType":"complete","supportedVersions":[]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			server.SetDeadline(time.Now().Add(3 * time.Second))
+			c := newStdioClient(client)
+			go c.readStdio(bufio.NewScanner(client))
+			done := make(chan error, 1)
+			go func() {
+				v, tools, err := c.discover()
+				if err == nil && (v != "2025-03-26" || !tools) {
+					err = fmt.Errorf("version %q tools %v", v, tools)
+				}
+				done <- err
+			}()
+			decoder := json.NewDecoder(server)
+			read := func(method string) int {
+				t.Helper()
+				var req struct {
+					Method string
+					ID     int
+					Params struct{ ProtocolVersion string }
+				}
+				if err := decoder.Decode(&req); err != nil || req.Method != method {
+					t.Fatalf("expected %s, got %+v (%v)", method, req, err)
+				}
+				if method == "initialize" && req.Params.ProtocolVersion != "2025-11-25" {
+					t.Errorf("initial version %q", req.Params.ProtocolVersion)
+				}
+				return req.ID
+			}
+			fmt.Fprintf(server, "{\"jsonrpc\":\"2.0\",\"id\":%d,%s}\n", read("server/discover"), tc.answer)
+			if tc.legacy {
+				fmt.Fprintf(server, "{\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}}}}\n", read("initialize"))
+				read("notifications/initialized")
+			}
+			select {
+			case err := <-done:
+				if (err == nil) != tc.legacy {
+					t.Fatalf("discovery error %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("discovery stalled")
+			}
+		})
+	}
+}

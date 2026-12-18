@@ -18,7 +18,12 @@ import (
 	"gx/internal/filelock"
 )
 
-const addUsage = "gx mcp add [--global | --project] [--env K=V]... NAME -- COMMAND [ARGS...]\n       gx mcp add [--global | --project] [--no-login] [--header K=V]... NAME URL\n       gx mcp add [--global | --project] [--no-login] slack"
+const addUsage = `gx mcp add [--global | --project] [--no-login] [--header K=V]... NAME URL
+       gx mcp add [--global | --project] [--env K=V]... NAME -- COMMAND [ARGS...]
+       gx mcp add [--global | --project] [--no-login] slack
+  --global    write ~/.gx/mcp.json, the default
+  --project   write ./.mcp.json
+  --no-login  don't sign in to an HTTP server that needs a login`
 const removeUsage = "gx mcp remove [--global | --project] NAME"
 
 var headerToken = regexp.MustCompile("^[!#$%&'*+.^_`|~A-Za-z0-9-]+$")
@@ -96,7 +101,7 @@ func parseEdit(op string, args []string) (editRequest, error) {
 			}
 			headers[key] = value
 		case arg != "-" && strings.HasPrefix(arg, "-"):
-			return r, UsageError{"gx mcp " + op + ": unknown flag " + safeText(arg)}
+			return r, UsageError{"gx mcp " + op + ": " + flagDiagnostic(op, arg, false)}
 		default:
 			words = append(words, arg)
 		}

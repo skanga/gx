@@ -21,6 +21,7 @@ import (
 	"text/tabwriter"
 	"unicode"
 
+	"gx/internal/cliarg"
 	"gx/internal/profile"
 )
 
@@ -581,7 +582,45 @@ func writeList(out io.Writer, servers []Server, asJSON bool, prog string) error 
 	return w.Flush()
 }
 
-const Usage = "gx mcp list [--json] | show NAME [--json] | login [--no-browser] NAME | logout NAME | approve NAME | approve --all | reject NAME | add ... | remove [--global | --project] NAME | call list SERVER | call search QUERY... | call help TOOL | call TOOL [JSON|-]"
+const Usage = `usage: gx mcp COMMAND
+
+  list [--json]               configured servers; never connects
+  show NAME [--json]          connect to NAME: status, version, tools
+  add NAME URL                add an HTTP server
+  add NAME -- CMD [ARGS...]   add a stdio server
+  add slack                   add Slack's server
+  remove NAME                 remove a server and its login
+  login NAME                  sign in to an HTTP server
+  logout NAME                 sign out and delete the login
+  approve NAME | --all        approve project servers from .mcp.json
+  reject NAME                 reject a project server
+  call TOOL [JSON | -]        run an MCP tool from a command gx runs
+  call list | search | help   find MCP tools and their arguments
+
+Run 'gx mcp COMMAND -h' for a command's flags.`
+
+func flagDiagnostic(op, arg string, shell bool) string {
+	var flags []string
+	switch op {
+	case "list", "show":
+		if !shell {
+			flags = []string{"--json"}
+		}
+	case "login":
+		flags = []string{"--no-browser"}
+	case "approve":
+		flags = []string{"--all"}
+	case "add":
+		flags = []string{"--global", "--project", "--no-login", "--header", "--env"}
+	case "remove":
+		flags = []string{"--global", "--project"}
+	}
+	msg := "unknown flag " + safeText(arg)
+	if near := cliarg.NearestName(arg, flags, 2); near != "" {
+		msg += " (did you mean " + near + "?)"
+	}
+	return msg
+}
 
 // Keep attached option values out of diagnostics. Positional arguments
 // such as URLs can also contain equals signs and must stay intact.
@@ -618,7 +657,14 @@ func (r *Runtime) Command(ctx context.Context, storage, cwd string, args []strin
 // ShellCommand handles the interactive /mcp surface. JSON output and the
 // command bridge are only available to the standalone executable.
 func (r *Runtime) ShellCommand(ctx context.Context, storage, cwd string, args []string, out, notesOut io.Writer) error {
-	return r.command(ctx, storage, cwd, args, out, notesOut, true)
+	err := r.command(ctx, storage, cwd, args, out, notesOut, true)
+	var problem UsageError
+	if len(args) > 0 && errors.As(err, &problem) {
+		if hint := problem.Hint(args[0], true); hint != "" {
+			return UsageError{problem.Message + "\n" + hint}
+		}
+	}
+	return err
 }
 
 // WantsHelp stops at the stdio command boundary so a server's own help
@@ -631,37 +677,62 @@ func WantsHelp(args []string) bool {
 	return len(args) == 0 || args[0] == "help" || slices.Contains(options, "--help") || slices.Contains(options, "-h")
 }
 
+// Hint omits syntax help for retired commands that already explain the replacement.
+func (e UsageError) Hint(op string, shell bool) string {
+	switch op {
+	case "auth", "trust", "path", "reload", "resource", "prompt", "call":
+		return ""
+	case "list":
+		if e.Message == connectNotice("gx mcp") || e.Message == connectNotice("/mcp") {
+			return ""
+		}
+	}
+	return commandUsage(op, shell)
+}
+
+func connectNotice(prog string) string {
+	return prog + " list --connect is now " + prog + " show NAME."
+}
+
+func commandUsage(op string, shell bool) string {
+	usage := Usage
+
+	switch op {
+	case "add":
+		usage = "usage: " + addUsage
+	case "remove":
+		usage = "usage: " + removeUsage
+	case "login":
+		usage = LoginUsage
+	case "logout", "reject":
+		usage = "usage: gx mcp " + op + " NAME"
+	case "approve":
+		usage = "usage: gx mcp approve NAME | --all"
+	case "list":
+		usage = "usage: gx mcp list [--json]"
+	case "show":
+		usage = "usage: gx mcp show NAME [--json]"
+	case "call":
+		usage = "usage: gx mcp call TOOL [JSON | -] | list SERVER | search QUERY... | help TOOL"
+	}
+	if shell {
+		usage = strings.ReplaceAll(usage, "gx mcp", "/mcp")
+		usage = strings.ReplaceAll(usage, " [--json]", "")
+	}
+	return usage
+}
+
 func (r *Runtime) command(ctx context.Context, storage, cwd string, args []string, out, notesOut io.Writer, shell bool) error {
 	prog := "gx mcp"
 	if shell {
 		prog = "/mcp"
 	}
 	if WantsHelp(args) {
-		usage := Usage
+		op := ""
 		if len(args) > 0 {
-			switch args[0] {
-			case "add":
-				usage = "usage: " + addUsage
-			case "remove":
-				usage = "usage: " + removeUsage
-			case "login":
-				usage = LoginUsage
-			case "logout", "reject":
-				usage = "usage: gx mcp " + args[0] + " NAME"
-			case "approve":
-				usage = "usage: gx mcp approve NAME | --all"
-			case "list":
-				usage = "usage: gx mcp list [--json]"
-			case "show":
-				usage = "usage: gx mcp show NAME [--json]"
-			case "call":
-				usage = "usage: gx mcp call TOOL [JSON | -] | list SERVER | search QUERY... | help TOOL"
-			}
+			op = args[0]
 		}
-		if shell {
-			usage = strings.ReplaceAll(usage, "gx mcp", prog)
-			usage = strings.ReplaceAll(usage, " [--json]", "")
-		}
+		usage := commandUsage(op, shell)
 		_, err := fmt.Fprintln(out, usage)
 		return err
 	}
@@ -719,9 +790,9 @@ func (r *Runtime) command(ctx context.Context, storage, cwd string, args []strin
 				all = true
 			case !shell && arg == "--json" && (op == "list" || op == "show"):
 			case raw == "--connect" && op == "list":
-				return UsageError{prog + " list --connect is now " + prog + " show NAME."}
+				return UsageError{connectNotice(prog)}
 			case raw != "-" && strings.HasPrefix(raw, "-"):
-				return UsageError{prog + " " + op + ": unknown flag " + safeText(arg)}
+				return UsageError{prog + " " + op + ": " + flagDiagnostic(op, arg, shell)}
 			default:
 				names = append(names, raw)
 				continue
