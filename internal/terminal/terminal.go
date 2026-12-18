@@ -2440,6 +2440,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	defer stopModelCommand()
+	startChildModelCommand := func(list *agentList, row session.LiveAgent, command, query string) {
+		ctx, stop := context.WithCancel(turns)
+		modelCommandChild, cancelModelCommand = &row, stop
+		modelCommandDone = make(chan childModelResult, 1)
+		list.notice = "Loading models…"
+		go func(result chan childModelResult) {
+			result <- t.selectListedChildModel(ctx, row, command, query, modelAccess)
+		}(modelCommandDone)
+	}
 	var initialMainTurns int
 	var childFinished <-chan error
 	var directErr error
@@ -5018,13 +5027,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								} else if ev.key != 16 {
 									rememberInput(list.draft(), prompt)
 								}
-								ctx, stop := context.WithCancel(turns)
-								modelCommandChild, cancelModelCommand = &row, stop
-								modelCommandDone = make(chan childModelResult, 1)
-								list.notice = "Loading models…"
-								go func(result chan childModelResult) {
-									result <- t.selectListedChildModel(ctx, row, command, query, modelAccess)
-								}(modelCommandDone)
+								startChildModelCommand(list, row, command, query)
 							}
 							pager.render(t, 0)
 							continue
@@ -5280,6 +5283,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if waiting != nil && waiting.modelPicker != nil {
 				p := waiting.modelPicker
+				if ev.key == 16 && !ev.pasted && p.label == "Effort" && modelCommandChild != nil && waiting.childID == modelCommandChild.ID {
+					// Discard the effort search before opening the child's model
+					// catalog. The saved drafts for both screens stay untouched.
+					row := *modelCommandChild
+					waiting.response <- ""
+					dismissQuestion()
+					stopModelCommand()
+					if focusAgent(row.ID) {
+						startChildModelCommand(pager.agents, row, "/model", "")
+						pager.render(t, 0)
+					} else {
+						redraw()
+					}
+					continue
+				}
 				if ev.key == 20 && !ev.pasted && p.label == "Effort" {
 					p.items = p.all
 					p.selected = p.nextEffortIndex()
