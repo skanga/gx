@@ -555,14 +555,26 @@ func catalogBuckets(base string) ([]string, error) {
 	return dirs, nil
 }
 
-func (s Summary) MarshalJSON() ([]byte, error) {
+// JSONFields uses the same nullable workspace fields for sessions --json
+// and session last --json. Only standalone summaries need a kind.
+func (s Summary) JSONFields(kind string) any {
 	type fields Summary
-	if s.Workspace != "" {
-		return json.Marshal(fields(s))
+	if s.Workspace != "" && s.Origin != "" {
+		return struct {
+			Kind string `json:"kind,omitempty"`
+			fields
+		}{kind, fields(s)}
 	}
-	return json.Marshal(struct {
+	var workspace *string
+	if s.Workspace != "" {
+		workspace = &s.Workspace
+	}
+	return struct {
+		Kind string `json:"kind,omitempty"`
 		fields
 		Workspace *string `json:"workspace_root"`
 		Origin    *string `json:"origin_workspace_root"`
-	}{fields: fields(s)})
+	}{Kind: kind, fields: fields(s), Workspace: workspace}
 }
+
+func (s Summary) MarshalJSON() ([]byte, error) { return json.Marshal(s.JSONFields("")) }

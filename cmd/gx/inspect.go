@@ -214,11 +214,7 @@ func inspectSession(storage, repo string, target sessionTarget, out io.Writer) e
 	}
 	if target.asJSON {
 		if summaryOnly {
-			type summaryFields session.Summary
-			return json.NewEncoder(out).Encode(struct {
-				Kind string `json:"kind"`
-				summaryFields
-			}{"session_summary", summaryFields(summary)})
+			return json.NewEncoder(out).Encode(summary.JSONFields("session_summary"))
 		}
 		return json.NewEncoder(out).Encode(detail)
 	}

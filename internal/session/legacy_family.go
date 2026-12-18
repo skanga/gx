@@ -238,7 +238,7 @@ func (s *Session) importLegacyChild(source, dest, repo string, c legacyChild, fa
 	if !meta.Child || !filepath.IsAbs(meta.Origin) || !filepath.IsAbs(meta.Workspace) {
 		return ErrInvalidSessionFormat
 	}
-	target, err := sessionDir(dest, meta.Origin)
+	target, err := sessionDir(dest, meta.Workspace)
 	if err != nil {
 		return err
 	}

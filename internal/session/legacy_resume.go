@@ -56,7 +56,7 @@ func openV1Conversation(root, repo, id, source string, rebind bool, report *Conv
 	if !filepath.IsAbs(meta.Origin) || !filepath.IsAbs(meta.Workspace) {
 		return nil, false, ErrInvalidSessionFormat
 	}
-	dir, err := sessionDir(root, meta.Origin)
+	dir, err := sessionDir(root, meta.Workspace)
 	if err != nil {
 		return nil, false, err
 	}
@@ -133,11 +133,14 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	if m.Child != (child != nil) || (!rebind && !sameWorkspace(repo, m.Workspace)) {
 		return os.ErrNotExist
 	}
-	if filepath.Base(filepath.Dir(s.path)) != repositoryKey(m.Origin) {
+	if filepath.Base(filepath.Dir(s.path)) != repositoryKey(m.Workspace) {
 		return ErrInvalidSessionFormat
 	}
 
 	state := m.initialSnapshot(repo)
+	// Converted journals start in the saved workspace. A subsequent rebind
+	// changes the active workspace without moving the session storage.
+	state.Repository = m.Workspace
 	if m.Version == 4 {
 		state.LegacyCleanupFingerprint = inspectLegacyCleanupSource(dir).fingerprint
 	}
@@ -207,9 +210,13 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 			journal = f
 		}
 	}
+	// fx writes the language preference after the imported turns. A fork
+	// at a committed turn only sees preferences already present at that point.
+	state.Language = "und"
 	if err := s.replayLegacySource(&state, m, dir, journal, nil, false); err != nil {
 		return err
 	}
+	state.Language = m.Language
 	if err := (fxArtifacts{dir: dir}).restoreMovedRecords(&state); err != nil {
 		return err
 	}
@@ -246,7 +253,7 @@ func (s *Session) importLegacy(dir, repo, id string, rebind bool, child *legacyC
 	// One nanosecond represents epoch zero without marking the session unsaved.
 	activity := max(time.UnixMilli(m.Created).UnixNano(), state.ActiveAt, 1)
 	title := m.Title
-	if m.Version == 3 {
+	if m.Version < 4 {
 		title = summarize(state, m.Created).Title
 	}
 	if title == "" {

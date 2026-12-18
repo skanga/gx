@@ -592,3 +592,104 @@ func TestEmptyLegacyConversionCatalogAndTranscript(t *testing.T) {
 		t.Fatalf("unexpected transcript: %+v", detail)
 	}
 }
+
+// A converted fx journal records one workspace. Its original directory is
+// the one saved at conversion, even when a later resume rebinds the session.
+func TestConvertedWorkspaceAfterMove(t *testing.T) {
+	for _, mode := range []string{"bulk", "resume", "rebind"} {
+		t.Run(mode, func(t *testing.T) {
+			home, original, saved := t.TempDir(), t.TempDir(), t.TempDir()
+			const id = "IerT7Kltrcr8"
+			requireOK(t, os.CopyFS(home, os.DirFS("../../testdata/legacy-session")))
+			path := filepath.Join(home, "sessions", id, "session.json")
+			raw, err := os.ReadFile(path)
+			requireOK(t, err)
+			var fields map[string]any
+			requireOK(t, json.Unmarshal(raw, &fields))
+			fields["origin_workspace_root"], fields["workspace_root"] = original, saved
+			raw, err = json.Marshal(fields)
+			requireOK(t, err)
+			requireOK(t, os.WriteFile(path, raw, 0600))
+			check := func(workspace, origin string) {
+				t.Helper()
+				page, err := SavedPage(home, workspace, false, 10, "")
+				requireOK(t, err)
+				if len(page.Sessions) != 1 || page.Sessions[0].ID != id || page.Sessions[0].Origin != origin || page.Sessions[0].Workspace != workspace || page.Sessions[0].Turns != 2 {
+					t.Fatalf("unexpected catalog %+v", page)
+				}
+			}
+			check(saved, original)
+			repo := saved
+			if mode == "bulk" {
+				report, err := ConvertLegacySessions(home)
+				requireOK(t, err)
+				if report.Converted != 1 {
+					t.Fatal(report)
+				}
+				check(saved, saved)
+			} else if mode == "rebind" {
+				repo = t.TempDir()
+			}
+			s, err := OpenID(home, repo, id)
+			requireOK(t, err)
+			if !s.InOriginalWorkspace(saved) || s.InOriginalWorkspace(original) || filepath.Base(filepath.Dir(s.TranscriptPath())) != repositoryKey(saved) {
+				t.Errorf("converted session stored at %s", s.TranscriptPath())
+			}
+			requireOK(t, s.Close())
+			check(repo, saved)
+			s, err = OpenWorkspaceID(home, repo, id)
+			requireOK(t, err)
+			requireOK(t, s.Close())
+			detail, err := Inspect(home, repo, id, 0)
+			requireOK(t, err)
+			if len(detail.History) != 2 {
+				t.Fatalf("lost turns: %+v", detail)
+			}
+		})
+	}
+}
+
+func TestInlineCatalogAndForkMetadata(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	const id = "InlineMoved1"
+	dir := filepath.Join(root, "sessions", id)
+	requireOK(t, os.MkdirAll(dir, 0700))
+	data := `{"schema_version":2,"id":"InlineMoved1","created_at_ms":1,"updated_at_ms":2,"workspace_root":` + strconv.Quote(repo) + `,"conversation_language":"ja","history_len":1,"title":"ignored","context_history_start":0,"history":[{"kind":"assistant","user":{"text":"hi","images":[]},"assistant":"hello"}]}`
+	requireOK(t, os.WriteFile(filepath.Join(dir, "session.json"), []byte(data), 0600))
+	page, err := SavedPage(root, repo, false, 10, "")
+	requireOK(t, err)
+	raw, err := json.Marshal(page)
+	requireOK(t, err)
+	if !bytes.Contains(raw, []byte(`"origin_workspace_root":null`)) || !bytes.Contains(raw, []byte(`"title":"Untitled session"`)) {
+		t.Error(string(raw))
+	}
+	if len(page.Sessions) != 1 {
+		t.Fatal(page)
+	}
+	raw, err = json.Marshal(page.Sessions[0].JSONFields("session_summary"))
+	requireOK(t, err)
+	if !bytes.Contains(raw, []byte(`"origin_workspace_root":null`)) || !bytes.Contains(raw, []byte(`"kind":"session_summary"`)) {
+		t.Fatal(string(raw))
+	}
+	report, err := ConvertLegacySessions(root)
+	requireOK(t, err)
+	if report.Converted != 1 {
+		t.Fatal(report)
+	}
+	fork, err := ForkID(root, repo, id)
+	requireOK(t, err)
+	page, err = SavedPage(root, repo, false, 10, "")
+	requireOK(t, err)
+	if len(page.Sessions) != 2 {
+		t.Fatal(page)
+	}
+	for _, row := range page.Sessions {
+		title, language := "hi", "ja"
+		if row.ID == fork.ForkID {
+			title, language = "hi (fork)", "und"
+		}
+		if row.Title != title || row.Language != language || row.Origin != repo {
+			t.Errorf("unexpected summary %+v", row)
+		}
+	}
+}

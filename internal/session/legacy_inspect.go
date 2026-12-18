@@ -268,9 +268,9 @@ func readLegacyMemberHeader(dir, id string, rootsOnly bool) (legacyHeader, error
 	if meta.History == nil || meta.HistoryLen == nil || *meta.HistoryLen != len(meta.History) {
 		return meta, ErrInvalidSessionFormat
 	}
-	if meta.Origin == "" {
-		meta.Origin = meta.Workspace
-	}
+	// Inline sessions predate display titles and origin tracking.
+	meta.Title = ""
+	meta.Origin = meta.Workspace
 	return meta, nil
 }
 
@@ -866,6 +866,9 @@ func legacyCatalogSummary(dir, id string) (Summary, error) {
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, ErrInvalidSessionFormat) {
 			return s, err
 		}
+	}
+	if m.Version < 3 {
+		s.Origin = ""
 	}
 	if m.Version < 4 {
 		s.Turns = len(m.History)
