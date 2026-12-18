@@ -9,6 +9,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"gx/internal/mcp"
+	"gx/internal/model"
 	"gx/internal/provider"
 	"gx/internal/syntax"
 	"gx/internal/workspace"
@@ -76,6 +77,7 @@ type killedText struct {
 }
 
 type composer struct {
+	childImages       []model.Image
 	keyProvider       string
 	approval          *approvalMenu
 	mods              bool
@@ -126,7 +128,7 @@ type composer struct {
 
 // A draft can be stashed while the composer displays a history entry.
 func (c *composer) hasUnsentDraft() bool {
-	return len(c.text) != 0 || c.index < len(c.history) && c.draft.visible != ""
+	return len(c.childImages) != 0 || len(c.text) != 0 || c.index < len(c.history) && c.draft.visible != ""
 }
 
 func (c *composer) set(text string) {

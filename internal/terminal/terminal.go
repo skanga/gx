@@ -1532,6 +1532,37 @@ func (t *Terminal) runMods(ctx context.Context, line string) error {
 	return t.ModCommand(ctx, t.Storage, args[1:], modOutput{t})
 }
 
+func (t *Terminal) imageCommand(line string, images *[]model.Image) string {
+	line = strings.TrimSpace(line)
+	fields := strings.Fields(line)
+	if fields[0] != "/images" {
+		path := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
+		if path == "" {
+			return "usage: /image <path>"
+		}
+		img, err := attachment.LoadImage(t.launchDirectory(), path)
+		if err != nil {
+			return "Could not attach image: " + clean(err.Error())
+		}
+		*images = append(*images, img)
+		return "attached image: " + clean(img.Name)
+	}
+	switch {
+	case len(fields) == 2 && fields[1] == "clear":
+		*images = nil
+		return "cleared pending images"
+	case len(fields) != 1:
+		return "usage: /images [clear]"
+	case len(*images) == 0:
+		return "no pending images"
+	}
+	lines := []string{fmt.Sprintf("%d pending", len(*images))}
+	for _, img := range *images {
+		lines = append(lines, " - "+clean(img.Name)+" ("+img.MediaType+")")
+	}
+	return strings.Join(lines, "\n")
+}
+
 func renameNotice(s *session.Session, line string) string {
 	title, unchanged, err := s.Rename(strings.TrimPrefix(strings.TrimSpace(line), "/rename"))
 	if err != nil {
@@ -1624,34 +1655,8 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 		t.print(output.String())
 	case "/skills":
 		t.skillCommand(context.Background(), strings.TrimSpace(strings.TrimPrefix(line, "/skills")))
-	case "/image", "/img":
-		path := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
-		if path == "" {
-			t.print("usage: /image <path>\n")
-			break
-		}
-		img, err := attachment.LoadImage(t.launchDirectory(), path)
-		if err != nil {
-			t.print("Could not attach image: " + err.Error() + "\n")
-			break
-		}
-		t.images = append(t.images, img)
-		t.print("attached image: " + img.Name + "\n")
-	case "/images":
-		switch {
-		case len(fields) == 2 && fields[1] == "clear":
-			t.images = nil
-			t.print("cleared pending images\n")
-		case len(fields) != 1:
-			t.print("usage: /images [clear]\n")
-		case len(t.images) == 0:
-			t.print("no pending images\n")
-		default:
-			t.print(fmt.Sprintf("%d pending\n", len(t.images)))
-			for _, img := range t.images {
-				t.print(" - " + img.Name + " (" + img.MediaType + ")\n")
-			}
-		}
+	case "/image", "/img", "/images":
+		t.print(t.imageCommand(line, &t.images) + "\n")
 	case "/copy":
 		t.copyReply(strings.TrimSpace(strings.TrimPrefix(line, "/copy")), t.Agent.Session.CopyReplies())
 	case "/diff":
@@ -4911,8 +4916,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					pager.render(t, 0)
 					continue
 				}
-				if prompt, handled := list.editChild(ev); handled {
-					if prompt != "" {
+				if submission, handled := list.editChild(ev); handled {
+					if submission != nil {
+						prompt := submission.Content
 						if slashNameEndsAtNewline(prompt) {
 							list.draft().clear()
 							list.notice = "Unknown command. Try /help."
@@ -4934,6 +4940,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								closeTurns(agent.ErrUserQuit)
 								return nil
 							}
+							pager.render(t, 0)
+							continue
+						case "/image", "/images":
+							rememberInput(list.draft(), prompt)
+							list.notice = t.imageCommand(prompt, &list.draft().childImages)
 							pager.render(t, 0)
 							continue
 						case "/copy":
@@ -5074,16 +5085,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: toolApprovalMenu(p), text: "Request from " + row.Name + "\n" + p.Text, status: permissionStatus(p), response: make(chan string, 1)})
 						}
 						if done != nil {
-							if err := t.Agent.SubmitChildPrompt(turnCtx, row, prompt, confirm, list.draft().skillSpans(prompt)...); err != nil {
+							if err := t.Agent.SubmitChildPrompt(turnCtx, row, *submission, confirm); err != nil {
 								list.notice = clean(err.Error())
 							} else {
 								rememberInput(list.draft(), prompt)
+								list.draft().childImages = nil
 								list.notice = "Sent to " + row.Name
 							}
 							pager.render(t, 0)
 							continue
 						}
-						spans := list.draft().skillSpans(prompt)
+						list.draft().childImages = nil
 						rememberInput(list.draft(), prompt)
 						ctx := startTurnContext()
 						done = make(chan error, 1)
@@ -5100,7 +5112,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							pagerTick = pagerTimer.C
 						}
 						go func(result chan error) {
-							result <- t.Agent.RunInteractiveChild(ctx, ctx, row, prompt, confirm, func(err error) { completion <- err }, spans...)
+							result <- t.Agent.RunInteractiveChild(ctx, ctx, row, *submission, confirm, func(err error) { completion <- err })
 						}(done)
 					}
 					pager.render(t, 0)

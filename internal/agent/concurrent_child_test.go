@@ -72,7 +72,7 @@ func TestMainCanWorkDuringDirectChildPrompt(t *testing.T) {
 			var runErr error
 			go func() {
 				defer close(done)
-				runErr = a.RunInteractiveChild(ctx, ctx, row, "Direct child request.", a.Confirm, func(err error) { finished <- err })
+				runErr = a.RunInteractiveChild(ctx, ctx, row, model.Message{Content: "Direct child request."}, a.Confirm, func(err error) { finished <- err })
 			}()
 			defer func() { cancel(); <-done }()
 			select {
@@ -210,7 +210,7 @@ func testConcurrentChildPrompt(t *testing.T, source string) {
 		} else if source == "main" {
 			runErr = a.Run(ctx, "Hold.")
 		} else {
-			runErr = a.RunInteractiveChild(ctx, ctx, rows[0], "Hold.", a.Confirm, func(error) {})
+			runErr = a.RunInteractiveChild(ctx, ctx, rows[0], model.Message{Content: "Hold."}, a.Confirm, func(error) {})
 		}
 	}()
 	defer func() { releaseRoot(); cancel(); <-done }()
@@ -230,7 +230,7 @@ func testConcurrentChildPrompt(t *testing.T, source string) {
 	if nested {
 		target = rows[0].Agents[0]
 	}
-	if err := a.SubmitChildPrompt(ctx, target, "Answer now.", a.Confirm); err != nil {
+	if err := a.SubmitChildPrompt(ctx, target, model.Message{Content: "Answer now."}, a.Confirm); err != nil {
 		t.Fatal(err)
 	}
 	select {

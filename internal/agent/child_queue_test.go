@@ -102,7 +102,7 @@ func TestParentMessagesQueueBehindDirectChildTurn(t *testing.T) {
 	var runErr error
 	go func() {
 		defer close(done)
-		runErr = a.RunInteractiveChild(ctx, ctx, row, "Direct request.", a.Confirm, func(error) {})
+		runErr = a.RunInteractiveChild(ctx, ctx, row, model.Message{Content: "Direct request."}, a.Confirm, func(error) {})
 	}()
 	defer func() { cancel(); <-done }()
 	select {

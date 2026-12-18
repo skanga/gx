@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"gx/internal/agent"
+	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
@@ -321,16 +322,16 @@ func (l *agentList) draft() *composer {
 	return c
 }
 
-func (l *agentList) editChild(ev inputEvent) (string, bool) {
+func (l *agentList) editChild(ev inputEvent) (*model.Message, bool) {
 	if l.browsing || l.index(l.selected) <= 0 {
-		return "", false
+		return nil, false
 	}
 	c := l.draft()
 	switch {
 	case !ev.pasted && ev.key == 16:
-		return "/model", true
+		return &model.Message{Content: "/model"}, true
 	case !ev.pasted && ev.key == 20:
-		return "/effort", true
+		return &model.Message{Content: "/effort"}, true
 	case ev.pasted:
 		start, end := c.selectedRange()
 		c.insertPaste(ev.line, false)
@@ -345,15 +346,15 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 			break
 		}
 		prompt := c.expandedDraft()
-		if strings.TrimSpace(prompt) == "" {
-			return "", true
+		if strings.TrimSpace(prompt) == "" && len(c.childImages) == 0 {
+			return nil, true
 		}
-		return prompt, true
+		return &model.Message{Content: prompt, Images: c.childImages, SkillSpans: c.skillSpans(prompt)}, true
 	case ev.key == down && len(c.text) == 0 && c.index == len(c.history):
 		l.browsing = true
 		l.origin = l.selected
 	case ev.key == 24 || ev.key == 27 || ev.key == 3 || ev.key == 15 || ev.key == pageUp || ev.key == pageDown || ev.key == wheelUp || ev.key == wheelDown:
-		return "", false
+		return nil, false
 	default:
 		c.edit(ev.key)
 	}
@@ -367,7 +368,7 @@ func (l *agentList) editChild(ev inputEvent) (string, bool) {
 		c.slash = slashMenu{}
 	}
 	l.notice = ""
-	return "", true
+	return nil, true
 }
 
 // editHelp returns true when a selection should run through normal child input.
@@ -614,6 +615,12 @@ func (l *agentList) footer(height, width int, note agent.ActivityNote, working b
 		count := min(len(draft.rows), limit-len(lines), draftPageRows(height))
 		if status := l.childModelStatus(); status != "" && len(lines)+count < limit {
 			lines = append(lines, clipPanelText(status, width))
+		}
+		for i, img := range draft.childImages {
+			if len(lines)+count >= limit {
+				break
+			}
+			lines = append(lines, fmt.Sprintf("[Image %d] %s", i+1, clean(img.Name)))
 		}
 		active := draftRowAt(draft.rows, draft.cursor)
 		first := max(0, min(active-count/2, len(draft.rows)-count))

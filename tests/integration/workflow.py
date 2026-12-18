@@ -5819,6 +5819,8 @@ requests.clear()
 # Switching agents redraws inline and keeps images with their original draft.
 switch_image = repo / "switch-draft.png"
 switch_image.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="))
+child_image = repo / "reviewer.png"
+child_image.write_bytes(switch_image.read_bytes())
 task = "Review. \x1b]2;pwned\x07 \x1b[31mred\x1b[0m \u009b2J tail"
 steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": task}})]
 t = Terminal(extra_env=dict(env, GX_HOME=str(tmp / "switch-drafts")))
@@ -5842,10 +5844,24 @@ for first_visit in (True, False):
     t.expect(rb"Review. \x1b]2;pwned\x07 \x1b[31mred\x1b[0m \u{009b}2J tail")
     t.expect(b"Ctrl+X agents")
     if first_visit:
+        t.send(b"/images")
+        t.expect(b"no pending images")
+        t.send(b"/img reviewer.png")
+        t.expect(b"attached image: reviewer.png")
+        t.send(b"/images clear")
+        t.expect(b"cleared pending images")
+        t.send(b"/image reviewer.png")
+        t.expect(b"attached image: reviewer.png")
+        t.send(b"/images")
+        t.expect(b"1 pending")
+        child_image.unlink()
+    t.expect(b"[Image 1] reviewer.png")
+    if first_visit:
         os.write(t.fd, b"child-draft")
     t.expect(b"> child-draft")
     child_frame = t.output.rsplit(b"\x1b[H\x1b[2J", 1)[-1]
-    assert b"main-draft" not in child_frame and b"[Image 1]" not in child_frame
+    assert b"main-draft" not in child_frame and b"switch-draft.png" not in child_frame
+    assert b"[Image 1] reviewer.png" in child_frame
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 2")
     os.write(t.fd, b"\x1b[A\r")
@@ -5860,10 +5876,32 @@ t.send(b"")
 t.expect(b"Session continued.")
 parts = requests[-1]["messages"][-1]["content"]
 assert "main-draft" in str(parts) and "child-draft" not in str(parts)
-assert any(part["type"] == "image_url" for part in parts)
+assert sum(part["type"] == "image_url" for part in parts) == 1
+requests.clear()
+t.expect(b"gx> ")
+os.write(t.fd,b"\x18")
+t.expect(b"Agents 2")
+os.write(t.fd,b"\x1b[B\r")
+t.expect(b"[Image 1] reviewer.png")
+t.expect(b"> child-draft")
+steps = ["Child saw the image."]
+t.send(b"")
+t.expect(b"Child saw the image.")
+parts = requests[0]["messages"][-1]["content"]
+assert "child-draft" in str(parts) and "main-draft" not in str(parts)
+assert sum(part["type"] == "image_url" for part in parts) == 1, parts
+t.send(b"/images")
+t.expect(b"no pending images")
+t.send(b"/img switch-draft.png")
+t.expect(b"attached image: switch-draft.png")
+steps.append("Image alone accepted.")
+t.send(b"")
+t.expect(b"Image alone accepted.")
+parts = requests[-1]["messages"][-1]["content"]
+assert sum(part["type"] == "image_url" for part in parts) == 1, parts
+steps = []
 requests.clear()
 t.close()
-switch_image.unlink()
 
 # An explicit quit leaves the parent a cancellation report for the next launch.
 for quit_from_child in (False, True):
@@ -5920,6 +5958,9 @@ try:
     t.expect(b"Agents 2")
     os.write(t.fd, b"\x1b[B\r")
     t.expect(b"Ctrl+X agents")
+    t.send(b"/image switch-draft.png")
+    t.expect(b"attached image: switch-draft.png")
+    switch_image.unlink()
     os.write(t.fd, b"$handoff-che")
     t.expect(b"handoff-check")
     t.expect(b"enter use")
@@ -5930,6 +5971,7 @@ try:
     release.set()
     t.expect(b"HANDOFF_USER_DONE")
     body = next(json.dumps(r["messages"]) for r in requests if "HANDOFF_USER_REQUEST" in str(r["messages"]))
+    assert '"type": "image_url"' in body, body[-900:]
     assert "HANDOFF_SKILL_BODY" in body and "HANDOFF_PARENT_DONE" in body, body[-900:]
     review = next(json.dumps(r) for r in reviews if "HANDOFF_PROBE" in json.dumps(r))
     assert "HANDOFF_USER_REQUEST" in review and "HANDOFF_PARENT_TASK" not in review and "HANDOFF_MAIN_REQUEST" not in review, review[-900:]

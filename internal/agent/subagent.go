@@ -1542,9 +1542,9 @@ func (a *Agent) configureChild(name, profileName string, p profile.AgentProfile,
 
 // RunInteractiveChild keeps the parent available for prompts and tool calls
 // while the selected descendant runs. childContext cancels only that prompt.
-func (a *Agent) RunInteractiveChild(ctx, childContext context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error), finished func(error), spans ...model.SkillSpan) error {
+func (a *Agent) RunInteractiveChild(ctx, childContext context.Context, row session.LiveAgent, input model.Message, confirm func(context.Context, ApprovalPrompt) (string, error), finished func(error)) error {
 	return a.withChildren(ctx, func(context.Context) error {
-		return a.startInteractiveChild(childContext, row, prompt, confirm, finished, spans...)
+		return a.startInteractiveChild(childContext, row, input, confirm, finished)
 	})
 }
 
@@ -1556,9 +1556,9 @@ func (h *askChildren) setAcceptDirect(active bool) {
 
 // SubmitChildPrompt steers a running turn or starts a direct turn on the
 // foreground host while it waits for the model, a tool, or child mail.
-func (a *Agent) SubmitChildPrompt(ctx context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error), spans ...model.SkillSpan) error {
-	if writer, ok := a.runningChildren.Load(row.ID); ok && len(spans) == 0 {
-		return writer.(*Agent).Session.QueueSteering(prompt, nil, "")
+func (a *Agent) SubmitChildPrompt(ctx context.Context, row session.LiveAgent, input model.Message, confirm func(context.Context, ApprovalPrompt) (string, error)) error {
+	if writer, ok := a.runningChildren.Load(row.ID); ok && len(input.SkillSpans) == 0 {
+		return writer.(*Agent).Session.QueueSteering(input.Content, input.Images, "")
 	}
 	// A running parent owns its own helpers. Address its host directly even
 	// while the root is between model requests and cannot accept new work.
@@ -1568,15 +1568,15 @@ func (a *Agent) SubmitChildPrompt(ctx context.Context, row session.LiveAgent, pr
 			if host, ok := a.childHosts.Load(a.Session.ChildID(parent)); ok {
 				owner := host.(*Agent)
 				row.Address = owner.Session.ID() + "/" + leaf
-				return owner.submitDirectPrompt(ctx, row, prompt, confirm, func(error) {}, spans...)
+				return owner.submitDirectPrompt(ctx, row, input, confirm, func(error) {})
 			}
 		}
 	}
-	return a.submitDirectPrompt(ctx, row, prompt, confirm, func(error) {}, spans...)
+	return a.submitDirectPrompt(ctx, row, input, confirm, func(error) {})
 }
 
-func (a *Agent) submitDirectPrompt(ctx context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error), finished func(error), spans ...model.SkillSpan) error {
-	return a.onInteractiveHost(func() error { return a.startInteractiveChild(ctx, row, prompt, confirm, finished, spans...) })
+func (a *Agent) submitDirectPrompt(ctx context.Context, row session.LiveAgent, input model.Message, confirm func(context.Context, ApprovalPrompt) (string, error), finished func(error)) error {
+	return a.onInteractiveHost(func() error { return a.startInteractiveChild(ctx, row, input, confirm, finished) })
 }
 
 var ErrParentBusy = errors.New("Parent is busy. Try again.")
@@ -1649,7 +1649,7 @@ func (a *Agent) closeListedPath(parent *session.Session, path, id string, host *
 	return errors.Join(a.closeListedPath(child, rest, id, nil), child.Close())
 }
 
-func (a *Agent) startInteractiveChild(childContext context.Context, row session.LiveAgent, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error), finished func(error), spans ...model.SkillSpan) error {
+func (a *Agent) startInteractiveChild(childContext context.Context, row session.LiveAgent, input model.Message, confirm func(context.Context, ApprovalPrompt) (string, error), finished func(error)) error {
 	path, ok := strings.CutPrefix(row.Address, a.Session.ID()+"/")
 	if !ok || a.ChildProvider == nil {
 		return errors.New("this child belongs to another session")
@@ -1669,7 +1669,7 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 		h.named[name] = child
 	} else {
 		h.mu.Lock()
-		if child.outstanding > 0 && !nested && len(spans) > 0 && child.agent.Session.ID() == row.ID {
+		if child.outstanding > 0 && !nested && len(input.SkillSpans) > 0 && child.agent.Session.ID() == row.ID {
 			defer h.mu.Unlock()
 			if len(child.waiting) >= session.MaxWaitingAgentMessages {
 				return session.ErrFeedbackCapacity
@@ -1678,7 +1678,7 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 			if err != nil {
 				return err
 			}
-			task.Followup, task.SkillSpans = prompt, spans
+			task.Followup, task.SkillSpans, task.Images = input.Content, input.SkillSpans, input.Images
 			if err := a.Session.BeginChildPrompt(task); err != nil {
 				return err
 			}
@@ -1692,7 +1692,7 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 		if busy {
 			if nested {
 				row.Address = child.agent.Session.ID() + "/" + leaf
-				return child.agent.submitDirectPrompt(childContext, row, prompt, confirm, finished, spans...)
+				return child.agent.submitDirectPrompt(childContext, row, input, confirm, finished)
 			}
 			return errors.New("this child is already working")
 		}
@@ -1712,14 +1712,14 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 		var turnErr error
 		if nested {
 			row.Address = c.Session.ID() + "/" + leaf
-			turnErr = c.RunInteractiveChild(worker, childContext, row, prompt, confirm, finished, spans...)
+			turnErr = c.RunInteractiveChild(worker, childContext, row, input, confirm, finished)
 		} else {
 			local, cancel := context.WithCancelCause(worker)
 			stop := context.AfterFunc(childContext, func() { cancel(context.Cause(childContext)) })
 			if childContext.Err() != nil {
 				cancel(context.Cause(childContext))
 			}
-			turnErr = a.runTypedTurn(c, confirm, func() error { return c.runChildInput(local, prompt, spans) })
+			turnErr = a.runTypedTurn(c, confirm, func() error { return c.runChildInput(local, input) })
 			stop()
 			cancel(nil)
 			finished(turnErr)
@@ -1727,7 +1727,7 @@ func (a *Agent) startInteractiveChild(childContext context.Context, row session.
 		if errors.Is(context.Cause(worker), ErrSessionClosing) {
 			return session.ChildReport{}
 		}
-		workPrompt := prompt
+		workPrompt := input.Content
 		if nested {
 			workPrompt = ""
 		}
@@ -2072,14 +2072,15 @@ func childContinuationError(err error, fromUpdate bool) error {
 	return fmt.Errorf("gx could not continue the turn that the upgrade restart stopped: %w. Send the subagent a message to go on.", err)
 }
 
-func (a *Agent) runChildInput(ctx context.Context, prompt string, spans []model.SkillSpan) error {
+func (a *Agent) runChildInput(ctx context.Context, input model.Message) error {
+	prompt, spans := input.Content, input.SkillSpans
 	var selected []workspace.Skill
 	for _, span := range spans {
 		if span.Matches(prompt) {
 			selected = append(selected, workspace.Skill{Name: span.Name, Path: span.Path})
 		}
 	}
-	return a.RunWithSkills(ctx, prompt, nil, selected, spans...)
+	return a.RunWithSkills(ctx, prompt, input.Images, selected, spans...)
 }
 
 func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTask, prompt string, confirm func(context.Context, ApprovalPrompt) (string, error)) session.ChildReport {
@@ -2119,7 +2120,7 @@ func (a *Agent) runChild(ctx context.Context, child *Agent, task session.ChildTa
 			// A recovered delegation drains helper mail without repeating its task.
 			return child.withChildren(ctx, nil)
 		}
-		return child.runChildInput(ctx, prompt, task.SkillSpans)
+		return child.runChildInput(ctx, model.Message{Content: prompt, Images: task.Images, SkillSpans: task.SkillSpans})
 	}
 	if task.UserStarted && (continuing || prompt != "") {
 		if confirm == nil {
