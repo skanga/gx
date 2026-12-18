@@ -3188,9 +3188,18 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			picker, prefix, launchPrompt = nil, "gx> ", ""
 		}
 	}
+	dismissForAgents := func() {
+		dismissResume()
+		if shortcutModel {
+			interrupt()
+		} else if picker != nil && (picker.label == "Model" || picker.previous != nil || picker.label == "Effort") {
+			t.hide()
+			picker, prefix = nil, "gx> "
+		}
+	}
 	checkInstanceMenu := func() {
-		if t.instance != nil && t.instance.dismissResume.Swap(false) {
-			dismissResume()
+		if t.instance != nil && t.instance.dismissPicker.Swap(false) {
+			dismissForAgents()
 		}
 	}
 	var refreshPicker pickerRefresh
@@ -4307,11 +4316,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					startSwitch("google", true, profile.GeminiAPIKey)
 					continue
 				}
-				shortcutModel = true
-				if catalog == nil || time.Since(catalogLoaded) >= 5*time.Second {
-					loadCatalog("Ctrl-P")
-				} else {
-					applyCatalog("Ctrl-P")
+				openModelCatalog()
+				if change.Query != "" && picker != nil {
+					picker.filter(change.Query)
+					prefix = picker.prefix()
+					t.drawPicker(picker, prefix)
 				}
 				continue
 			}
@@ -4875,8 +4884,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				continue
 			}
-			if t.raw && ev.key == 24 && !ev.pasted && picker != nil && picker.label == "Resume" && len(t.Agent.Session.OpenChildNames()) > 0 {
-				dismissResume()
+			if t.raw && ev.key == 24 && !ev.pasted && (shortcutModel || picker != nil) && len(t.Agent.Session.OpenChildNames()) > 0 {
+				dismissForAgents()
 			}
 			agentShortcut := ev.key == 24 || ev.key == down && len(input.text) == 0 && input.index == len(input.history) && len(t.images) == 0
 			if t.raw && t.instance != nil && agentShortcut && !ev.pasted && picker == nil && workspacePicker == nil && statusOffset < 0 && waiting == nil && input.files == nil && !usage.open {

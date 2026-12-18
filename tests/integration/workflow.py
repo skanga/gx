@@ -3419,6 +3419,22 @@ def check_inline_model():
     finally:
         release_model_completion.set()
         t.close(terminate=True)
+    # The instance host consumes Ctrl+X. Returning to the same root must
+    # restore the original prompt even from the nested effort selector.
+    t = Terminal(model="fixture", extra_env=env, flags=("--instances=2",), first_output=b"gx 1/2")
+    try:
+        t.expect(b"gx> ")
+        os.write(t.fd, b"keep this draft\x10")
+        t.expect(b"Choose a model.")
+        t.send(b"fixture")
+        t.expect(b"Reasoning [")
+        os.write(t.fd, b"\x18")
+        t.expect(b"Enter switch")
+        os.write(t.fd, b"\x1b")
+        t.expect(b"gx 1/2")
+        t.expect(b"gx> keep this draft")
+    finally:
+        t.close(terminate=True)
     t = Terminal(model="local", extra_env=dict(env, GX_PROVIDER="chat", GX_API_KEY="spaced-model-fixture"))
     try:
         os.write(t.fd, b"/model local  th")
