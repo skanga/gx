@@ -151,6 +151,10 @@ func speedOption(speed string, current bool) object {
 }
 
 func editorFastMode(v *active, c *provider.Client) bool {
+	return !v.a.EditorUltrafastMode() && configuredFastMode(v, c)
+}
+
+func configuredFastMode(v *active, c *provider.Client) bool {
 	if c.FastMode != nil {
 		return c.FastMode()
 	}
@@ -381,14 +385,12 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 	}
 	caps := routeCapabilities(catalog, target, selected)
 	var fast *bool
-	if editorFastMode(v, client) {
+	if configuredFastMode(v, client) {
 		fast = &caps.Fast
 	}
-	ultra := v.a.Session.UltrafastMode(nil)
+	// A process override can mask a saved speed until the next resume.
+	ultra := caps.Ultrafast && v.a.Session.UltrafastMode(nil)
 	dropUltra := v.a.EditorUltrafastMode() && !caps.Ultrafast
-	if dropUltra {
-		ultra = false
-	}
 	if err := v.a.Session.SetModelSpeed(target.SessionConnectionID(), selected, "", fast, &ultra, profile.FastBinding(target.ConnectionID(), selected)); err != nil {
 		return &rpcError{-32603, "Failed to persist session model"}
 	}

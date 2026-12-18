@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gx/internal/agent"
+	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/session"
@@ -18,7 +19,8 @@ import (
 
 func TestEditorSpeedSettingsFollowModelCapabilities(t *testing.T) {
 	t.Setenv("AI_GATEWAY_API_KEY", "test-only")
-	saved, err := session.Open(t.TempDir(), t.TempDir(), false)
+	storage, repo := t.TempDir(), t.TempDir()
+	saved, err := session.Open(storage, repo, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,6 +28,7 @@ func TestEditorSpeedSettingsFollowModelCapabilities(t *testing.T) {
 	c := &provider.Client{Model: "openai/first", Protocol: "gateway"}
 	v := &active{a: &agent.Agent{Session: saved, Provider: c}, catalogChecked: time.Now(), catalog: []provider.CatalogModel{
 		{ID: "openai/first", Capabilities: &provider.Capabilities{Fast: true, Ultrafast: true}},
+		{ID: "fast-only", Capabilities: &provider.Capabilities{Fast: true}},
 		{ID: "second", Capabilities: &provider.Capabilities{}},
 	}}
 	s := server{opts: Options{ProviderNames: []string{"gateway"}, NewProvider: func(string) *provider.Client { return c }}}
@@ -71,6 +74,57 @@ func TestEditorSpeedSettingsFollowModelCapabilities(t *testing.T) {
 	}
 	if _, err := s.selectConfig(ctx, v, "fast", "true"); err == nil {
 		t.Fatal("enabled unsupported speed")
+	}
+
+	reopen := func() {
+		t.Helper()
+		id := saved.ID()
+		if err := saved.Close(); err != nil {
+			t.Fatal(err)
+		}
+		resumed, err := session.OpenID(storage, repo, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resumed.Close() })
+		saved = resumed
+		v.a.Session = resumed
+		v.a.EditorUltrafastOverride.Store(nil)
+	}
+	if err := saved.Append(model.Message{Role: "user", Content: "Save speed preferences."}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A launch override can hide a saved choice until the next resume.
+	set("model", "openai/first")
+	set("ultrafast", "true")
+	disabled := false
+	v.a.EditorUltrafastOverride.Store(&disabled)
+	set("model", "fast-only")
+	reopen()
+	if v.a.EditorUltrafastMode() {
+		t.Fatal("unsupported Ultrafast survived the model switch under --no-ultrafast")
+	}
+	set("fast", "true")
+	reopen()
+	if !editorFastMode(v, c) {
+		t.Fatal("Fast lost on resume")
+	}
+	set("model", "openai/first")
+	if !editorFastMode(v, c) {
+		t.Fatal("Fast lost on a compatible model")
+	}
+	v.a.EditorUltrafastOverride.Store(&enabled)
+	_, choices = s.configOptions(ctx, v)
+	for _, option := range choices {
+		if option["id"] == "fast" && option["currentValue"] != "false" {
+			t.Fatal("editor shows Fast and Ultrafast together", choices)
+		}
+	}
+	set("model", "second")
+	set("model", "openai/first")
+	if editorFastMode(v, c) || v.a.EditorUltrafastMode() {
+		t.Fatal("switching back restored an unsupported speed")
 	}
 }
 
