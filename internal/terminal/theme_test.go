@@ -71,3 +71,52 @@ func TestThemeMenuBrokenSelectionAndRepair(t *testing.T) {
 		t.Fatal("late scan replaced another menu")
 	}
 }
+
+// Ported from fx/tests/e2e/tui-slash-menu.test.ts.
+func TestThemeCurrentMarkerFollowsTerminalMode(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("GX_THEME", "pair-dark")
+	for _, variant := range []string{"missing", "broken", "valid"} {
+		t.Run(variant, func(t *testing.T) {
+			term := Terminal{Storage: t.TempDir(), raw: true, themeName: "pair-dark"}
+			dir := filepath.Join(term.Storage, "themes")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(name, data string) {
+				if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("pair-dark", `{"type":"dark","colors":{"hint":"#00FF00"}}`)
+			switch variant {
+			case "broken":
+				write("pair-light", "{")
+			case "valid":
+				write("pair-light", `{"type":"light","colors":{"hint":"#0000FF"}}`)
+			}
+			term.assistantStream = term.newReplyStream()
+			for _, light := range []bool{true, false, true} {
+				if !term.setBackgroundLocked(nil, &light) {
+					t.Fatal("ignored background change")
+				}
+				if term.themePalette.Light != light {
+					t.Errorf("wrong palette after switching to light=%v", light)
+				}
+				found := false
+				for _, item := range term.themeOptions() {
+					if item.name == "pair-dark" {
+						found = true
+						if strings.Contains(item.description, "· current") != (!light || variant == "valid") {
+							t.Errorf("light=%v, got %s", light, item.description)
+						}
+					}
+				}
+				if !found || term.currentTheme() != "pair-dark" {
+					t.Fatal("lost configured theme")
+				}
+			}
+		})
+	}
+}

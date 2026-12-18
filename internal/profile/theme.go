@@ -94,22 +94,27 @@ func NamedPalette(storage, name string, color bool, background *bool) syntax.Pal
 // StartupPalette returns a notice only when a configured theme is missing or
 // broken. A theme for the opposite background deliberately uses built-in colors.
 func StartupPalette(storage, name, source string, color bool, background *bool) (syntax.Palette, string) {
-	return ReadThemePalette(storage, name, source, color, background, nil, "")
+	p, _, notice := ReadThemePalette(storage, name, source, color, background, nil, "")
+	return p, notice
 }
 
-// ReadThemePalette optionally records the files used for live reload. kept is
+// ReadThemePalette returns the palette, the name it displays (empty for a
+// fallback), and a diagnostic. It records files for live reload. kept is
 // the displayed theme when a replacement fails, or empty at startup.
-func ReadThemePalette(storage, name, source string, color bool, background *bool, files *ThemeFiles, kept string) (syntax.Palette, string) {
+func ReadThemePalette(storage, name, source string, color bool, background *bool, files *ThemeFiles, kept string) (syntax.Palette, string, string) {
 	p, err := resolvePalette(storage, name, color, background, files)
-	if err == nil || errors.Is(err, errThemeOtherMode) {
-		return p, ""
+	if err == nil {
+		return p, name, ""
+	}
+	if errors.Is(err, errThemeOtherMode) {
+		return p, "", ""
 	}
 	if kept != "" && kept == name {
 		reason := err.Error()
 		if errors.Is(err, fs.ErrNotExist) {
 			reason = name + "'s file is gone"
 		}
-		return p, fmt.Sprintf("theme: %s, so gx keeps %s's colors · fix the file, or pick another with /theme", reason, kept)
+		return p, "", fmt.Sprintf("theme: %s, so gx keeps %s's colors · fix the file, or pick another with /theme", reason, kept)
 	}
 	detail := "but " + err.Error()
 	fix := "fix the file, or pick another with /theme"
@@ -131,7 +136,7 @@ func ReadThemePalette(storage, name, source string, color bool, background *bool
 	if kept != "" {
 		outcome = "gx keeps " + kept
 	}
-	return p, fmt.Sprintf("theme: %s names %s, %s, so %s · %s", source, name, detail, outcome, fix)
+	return p, "", fmt.Sprintf("theme: %s names %s, %s, so %s · %s", source, name, detail, outcome, fix)
 }
 
 var errThemeOtherMode = errors.New("theme is for the other terminal background")

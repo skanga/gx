@@ -34,8 +34,15 @@ func (t *Terminal) displayPalette(original syntax.Palette) syntax.Palette {
 	return original
 }
 
+func (t *Terminal) menuTheme() string {
+	if t.themePalette == nil {
+		return t.currentTheme()
+	}
+	return t.themeShown
+}
+
 func (t *Terminal) themeOptions() []slashCommand {
-	return themeMenuRows(profile.ThemeCatalog(t.Storage), t.currentTheme())
+	return themeMenuRows(profile.ThemeCatalog(t.Storage), t.menuTheme())
 }
 
 func (c *composer) refreshThemeMenu(options []profile.ThemeOption, current string) bool {
@@ -104,7 +111,11 @@ func (t *Terminal) themeCommand(args []string) {
 		palette = syntax.Palette{}
 	}
 	t.themeFiles = selected.Files
-	t.applyTheme(name, palette)
+	shown := name
+	if selected.OtherMode {
+		shown = ""
+	}
+	t.applyTheme(name, shown, palette)
 	if _, err := selected.Save(t.Storage); err != nil {
 		t.print("theme: " + gateway.SafeLine(err.Error()) + "\n")
 	}
@@ -136,12 +147,12 @@ func (t *Terminal) refreshTheme() bool {
 			name := profile.ConfiguredTheme(t.Storage)
 			if name != t.themeName {
 				var files profile.ThemeFiles
-				p, notice := profile.ReadThemePalette(t.Storage, name, source, t.colorEnabled(), t.backgroundLight, &files, t.themeShown)
+				p, shown, notice := profile.ReadThemePalette(t.Storage, name, source, t.colorEnabled(), t.backgroundLight, &files, t.themeShown)
 				if notice != "" {
 					t.print(gateway.SafeLine(notice) + "\n")
 				} else {
 					t.themeFiles = files
-					t.applyTheme(name, p)
+					t.applyTheme(name, shown, p)
 					t.print("theme: " + gateway.SafeLine(name) + " · from settings.json\n")
 					return true
 				}
@@ -152,19 +163,19 @@ func (t *Terminal) refreshTheme() bool {
 		return false
 	}
 	var files profile.ThemeFiles
-	p, notice := profile.ReadThemePalette(t.Storage, t.themeName, source, t.colorEnabled(), t.backgroundLight, &files, t.themeShown)
+	p, shown, notice := profile.ReadThemePalette(t.Storage, t.themeName, source, t.colorEnabled(), t.backgroundLight, &files, t.themeShown)
 	t.themeFiles = files
 	if notice != "" {
 		t.print(gateway.SafeLine(notice) + "\n")
 		return false
 	}
-	t.applyTheme(t.themeName, p)
+	t.applyTheme(t.themeName, shown, p)
 	return true
 }
 
-func (t *Terminal) applyTheme(name string, palette syntax.Palette) {
+func (t *Terminal) applyTheme(name, shown string, palette syntax.Palette) {
 	t.mu.Lock()
-	t.themeShown = name
+	t.themeShown = shown
 	t.themeName, t.themePalette = name, &palette
 	if t.assistantStream != nil {
 		t.assistantStream.renderer.palette = palette

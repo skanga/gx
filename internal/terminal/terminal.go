@@ -2092,11 +2092,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		themeTick = timer.C
 		name, source := profile.RequestTheme(t.Storage, "")
 		t.themeName = name
-		palette, notice := profile.ReadThemePalette(t.Storage, name, source, t.colorEnabled(), t.backgroundLight, &t.themeFiles, "")
+		palette, shown, notice := profile.ReadThemePalette(t.Storage, name, source, t.colorEnabled(), t.backgroundLight, &t.themeFiles, "")
 		themeNotice = notice
-		if notice == "" {
-			t.themeShown = name
-		}
+		t.themeShown = shown
 		t.themePalette = &palette
 		t.markdownOutput = outputFile
 		stream := t.newReplyStream()
@@ -4055,7 +4053,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			monitor.settle()
 		case options := <-themeScan:
 			themeScan = nil
-			if input.refreshThemeMenu(options, t.currentTheme()) {
+			if input.refreshThemeMenu(options, t.menuTheme()) {
 				redraw()
 			}
 		case <-themeTick:

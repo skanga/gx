@@ -11114,6 +11114,26 @@ t.expect(b"not a light theme, so gx shows its own colors in this light terminal"
 t.expect(b"gx> ")
 assert json.loads((fallback_home / "settings.json").read_text())["theme"] == "pair-dark"
 t.close()
+# A missing or broken companion palette must not claim the active theme.
+(fallback_home / "themes" / "pair-light.json").write_text("{")
+t = Terminal(first_output=probe, extra_env=dict(ask_theme_env, GX_HOME=str(fallback_home), GX_THEME=""))
+try:
+    os.write(t.fd, light_reply + fence_reply)
+    t.expect(b"gx> ")
+    os.write(t.fd, b"/theme pair")
+    t.expect(b"/theme pair")
+    t.expect(b"your file, dark")
+    assert "· current".encode() not in t.expect(b"enter use")
+    os.write(t.fd, b"\x1b[?997;1n")
+    t.expect(b"\x1b[c")
+    t.expect("your file, dark · current".encode())
+    os.write(t.fd, b"\x1b[?997;2n")
+    t.expect(b"\x1b[c")
+    t.wait_for(lambda: b"your file, dark\x1b" in t.buf, "light fallback clears current theme")
+    os.write(t.fd, b"\x15")
+    t.expect(b"gx> ")
+finally:
+    t.close()
 # The probe can share a read with typeahead; complete the approval only after its prompt.
 notification_home = tmp / "notification-profile"
 notification_home.mkdir()

@@ -97,13 +97,10 @@ func (t *Terminal) setBackgroundLocked(bg *terminalBackground, light *bool) bool
 	t.terminalBG, t.backgroundLight = bg, light
 	_, source := profile.RequestTheme(t.Storage, "")
 	var files profile.ThemeFiles
-	palette, notice := profile.ReadThemePalette(t.Storage, t.themeName, source, true, t.backgroundLight, &files, t.themeShown)
-	if notice != "" && t.themeShown != "" {
-		return true
-	}
-	if notice == "" {
-		t.themeShown = t.themeName
-	}
+	// The old palette belongs to the previous background. If a sibling
+	// fails to load, use the new mode's fallback and watch for repairs.
+	palette, shown, _ := profile.ReadThemePalette(t.Storage, t.themeName, source, true, t.backgroundLight, &files, "")
+	t.themeShown = shown
 	t.themePalette, t.themeFiles = &palette, files
 	t.assistantStream.renderer.palette = palette
 	return true
