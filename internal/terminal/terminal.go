@@ -232,6 +232,7 @@ type Terminal struct {
 	backgroundLight     *bool
 	themeName           string
 	themePalette        *syntax.Palette
+	themes              liveThemeCatalog
 	themeSettings       profile.ThemeFiles
 	themeFiles          profile.ThemeFiles
 	themeShown          string
@@ -2084,8 +2085,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	var themeNotice string
 	var themeTick <-chan time.Time
-	var themeScan <-chan []profile.ThemeOption
 	if interactiveTTY {
+		t.themes = liveThemeCatalog{options: profile.BuiltinThemes()}
+		t.themes.request(t.Storage)
 		t.themeSettings.Watch(filepath.Join(t.Storage, profile.SettingsFile))
 		timer := time.NewTicker(2 * time.Second)
 		defer timer.Stop()
@@ -3759,7 +3761,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			resetDue = !finished
 		}
+		if interactiveTTY {
+			t.themes.observe(t.Storage, input.text)
+		}
 		if monitor.ready && picker == nil && monitor.apply(t) {
+			input.refreshThemeMenu(t.themes.options, t.menuTheme())
 			if pager != nil {
 				pager.cache = nil
 			}
@@ -4051,20 +4057,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		case <-monitor.timeout:
 			monitor.sample = nil
 			monitor.settle()
-		case options := <-themeScan:
-			themeScan = nil
+		case options := <-t.themes.result:
+			t.themes.receive(t.Storage, options)
 			if input.refreshThemeMenu(options, t.menuTheme()) {
 				redraw()
 			}
 		case <-themeTick:
-			if themeScan == nil && input.slash.command == "/theme" {
-				// Keep filesystem scans off the event loop. A buffered result
-				// lets the worker exit even if the terminal closes mid-scan.
-				done := make(chan []profile.ThemeOption, 1)
-				themeScan = done
-				go func(storage string) { done <- profile.ThemeCatalog(storage) }(t.Storage)
+			if t.themes.result == nil && input.slash.command == "/theme" {
+				t.themes.request(t.Storage)
 			}
 			if picker == nil && t.refreshTheme() {
+				input.refreshThemeMenu(t.themes.options, t.menuTheme())
 				redraw()
 			}
 		case <-progressTick:

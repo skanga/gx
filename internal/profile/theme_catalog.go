@@ -31,6 +31,9 @@ var standardThemes = []ThemeOption{
 	{Name: "beige", Description: "cream, brown, and olive, like a beige PC"},
 }
 
+// BuiltinThemes supplies completion rows before the first profile scan finishes.
+func BuiltinThemes() []ThemeOption { return slices.Clone(standardThemes) }
+
 // BuiltinThemeNames lists choices that do not require reading a profile.
 func BuiltinThemeNames() []string {
 	names := make([]string, 0, len(standardThemes))

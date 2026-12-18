@@ -11134,6 +11134,30 @@ try:
     t.expect(b"gx> ")
 finally:
     t.close()
+# Ported from fx's 200-file /theme completion test.
+many_home = tmp / "many-themes"
+many_dir = many_home / "themes"
+many_dir.mkdir(parents=True)
+token_colors = [{"scope":[f"source.example.scope-{i}", f"meta.example.part-{i}"],
+                 "settings":{"foreground":"#A0B0C0","fontStyle":"bold" if i % 2 else ""}}
+                for i in range(300)]
+for index in range(200):
+    name = f"theme-{index:03d}"
+    (many_dir / (name + ".json")).write_text(json.dumps({
+        "name":name, "type":"dark", "colors":{"editor.foreground":"#C0C0C0"},
+        "tokenColors":token_colors}))
+t = Terminal(extra_env=dict(ask_theme_env, GX_HOME=str(many_home), GX_THEME="dark"))
+try:
+    for name in (b"theme-199", b"theme-000"):
+        draft = b"/theme " + name
+        os.write(t.fd, draft)
+        t.wait_for(lambda: draft in t.buf, "typing during theme scan", timeout=2)
+        t.expect(draft)
+        t.expect(b"your file, dark")
+        os.write(t.fd, b"\x15")
+        t.expect(b"gx> ")
+finally:
+    t.close()
 # The probe can share a read with typeahead; complete the approval only after its prompt.
 notification_home = tmp / "notification-profile"
 notification_home.mkdir()

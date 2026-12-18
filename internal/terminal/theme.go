@@ -41,8 +41,53 @@ func (t *Terminal) menuTheme() string {
 	return t.themeShown
 }
 
+// Only the input loop owns the snapshot. A command typed during a scan
+// requests one follow-up pass to pick up files added since it began.
+type liveThemeCatalog struct {
+	options         []profile.ThemeOption
+	result          <-chan []profile.ThemeOption
+	onTheme, rescan bool
+}
+
+func (l *liveThemeCatalog) request(storage string) {
+	if l.result != nil {
+		l.rescan = true
+		return
+	}
+	done := make(chan []profile.ThemeOption, 1)
+	l.result = done
+	go func() { done <- profile.ThemeCatalog(storage) }()
+}
+
+func (l *liveThemeCatalog) observe(storage string, text []rune) {
+	for len(text) > 0 && (text[0] == ' ' || text[0] == '\t') {
+		text = text[1:]
+	}
+	const command = "/theme"
+	on := len(text) >= len(command) && string(text[:len(command)]) == command && (len(text) == len(command) || text[len(command)] == ' ')
+	if on && !l.onTheme {
+		l.request(storage)
+	}
+	l.onTheme = on
+}
+
+func (l *liveThemeCatalog) receive(storage string, options []profile.ThemeOption) {
+	l.options, l.result = options, nil
+	if l.rescan {
+		l.rescan = false
+		l.request(storage)
+	}
+}
+
+func (t *Terminal) availableThemes() []profile.ThemeOption {
+	if t.themes.options != nil {
+		return t.themes.options
+	}
+	return profile.ThemeCatalog(t.Storage)
+}
+
 func (t *Terminal) themeOptions() []slashCommand {
-	return themeMenuRows(profile.ThemeCatalog(t.Storage), t.menuTheme())
+	return themeMenuRows(t.availableThemes(), t.menuTheme())
 }
 
 func (c *composer) refreshThemeMenu(options []profile.ThemeOption, current string) bool {
@@ -79,7 +124,7 @@ func (t *Terminal) themeCommand(args []string) {
 		} else if current == "fx" {
 			current += " (follows the terminal)"
 		}
-		message := "theme: " + current + " · choose " + profile.ThemeChoices(profile.ThemeCatalog(t.Storage))
+		message := "theme: " + current + " · choose " + profile.ThemeChoices(t.availableThemes())
 		if os.Getenv("NO_COLOR") != "" {
 			message += " · NO_COLOR is set, so gx shows no colors"
 		}
@@ -94,7 +139,7 @@ func (t *Terminal) themeCommand(args []string) {
 	if err != nil {
 		message := ""
 		if errors.Is(err, fs.ErrNotExist) {
-			message = "no theme named " + args[0] + "; choose " + profile.ThemeChoices(profile.ThemeCatalog(t.Storage))
+			message = "no theme named " + args[0] + "; choose " + profile.ThemeChoices(t.availableThemes())
 		} else {
 			outcome := "gx uses its own colors"
 			if t.themeShown != "" {

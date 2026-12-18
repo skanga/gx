@@ -120,3 +120,57 @@ func TestThemeCurrentMarkerFollowsTerminalMode(t *testing.T) {
 		})
 	}
 }
+
+// Mirrors fx's live theme catalog test. Hold the first delivery until
+// typing is complete so the test does not depend on disk speed.
+func TestLiveThemeCatalogScansAndCoalesces(t *testing.T) {
+	term := Terminal{Storage: t.TempDir(), themeName: "fx"}
+	dir := filepath.Join(term.Storage, "themes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	add := func(name string) {
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(`{"type":"dark","colors":{"hint":"#123456"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("mine")
+	l := &term.themes
+	l.options = profile.BuiltinThemes()
+	l.request(term.Storage)
+	initial := <-l.result
+	add("later")
+	c := composer{themeOptions: term.themeOptions}
+	c.set("  /the")
+	l.observe(term.Storage, c.text)
+	if l.rescan {
+		t.Fatal("partial command triggered scan")
+	}
+	for _, char := range "me later" {
+		c.edit(key(char))
+		c.slash.update(&c)
+		l.observe(term.Storage, c.text)
+	}
+	if !l.rescan || len(c.slash.items) != 0 || string(c.text) != "  /theme later" {
+		t.Fatal("typing blocked or read the directory synchronously")
+	}
+	l.receive(term.Storage, initial)
+	if l.result == nil || l.rescan {
+		t.Fatal("missing queued scan")
+	}
+	l.observe(term.Storage, c.text)
+	l.receive(term.Storage, <-l.result)
+	if l.result != nil || !c.refreshThemeMenu(l.options, term.menuTheme()) || len(c.slash.items) != 1 || c.slash.items[0].name != "later" {
+		t.Fatal("scan did not resolve latest query", c.slash.items)
+	}
+	l.observe(term.Storage, nil)
+	l.observe(term.Storage, []rune("/theme-other"))
+	if l.result != nil {
+		t.Fatal("unrelated command triggered scan")
+	}
+	l.observe(term.Storage, []rune("/theme"))
+	if l.result == nil {
+		t.Fatal("reopening must refresh")
+	}
+	l.receive(term.Storage, <-l.result)
+}
