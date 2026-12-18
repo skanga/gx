@@ -109,3 +109,23 @@ func TestHelpSelectExactWithTrailingWhitespace(t *testing.T) {
 		t.Errorf("selected %q stage=%v", name, stage)
 	}
 }
+
+func TestHelpFindsCommandArguments(t *testing.T) {
+	for _, tc := range []struct{ query, want string }{
+		{"mcp reject", "/mcp"},
+		{"hooks untrust", "/hook"},
+		{"skills create", "/skills"},
+		{"mods disable", "/mods"},
+		{"permissions revoke", "/permissions"},
+		{"permissions reset", "/permissions"},
+		{"allowlist effective", "/allowlist"},
+		{"logout disconnect", "/logout"},
+	} {
+		p := openCommandHelp(true, false)
+		p.query.set(tc.query)
+		p.filter()
+		if name, stage := p.selection(); name != tc.want || !stage {
+			t.Errorf("%q selected %q stage=%v", tc.query, name, stage)
+		}
+	}
+}

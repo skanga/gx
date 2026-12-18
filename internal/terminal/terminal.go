@@ -45,7 +45,7 @@ type ExitSignal syscall.Signal
 
 func (s ExitSignal) Error() string { return syscall.Signal(s).String() }
 
-const modHelp = "/mods                 List, inspect, install, update, enable, disable, or remove mods\n"
+const modHelp = "/mods [list|show|add|update|enable|disable|remove]  Manage installed mods\n"
 
 // Command order also breaks ties in slash completion, as in the fx registry.
 const help = `/help                 Show commands and keys
@@ -59,7 +59,7 @@ const help = `/help                 Show commands and keys
 /rename <title>       Name the current session
 /fork                 Fork before a prompt and edit it
 /login [provider]     Choose a provider or switch Vercel teams
-/logout [provider]    Sign out locally, or revoke Google access with --disconnect
+/logout [codex|vercel|grok|google] [--disconnect]  Sign out locally or revoke Google access
 /provider [name]      Choose a model connection (/login also opens the picker)
 /stats                Show terminal rendering counters
 /usage                Browse account usage by period and model
@@ -68,13 +68,12 @@ const help = `/help                 Show commands and keys
 /images [clear]       List or clear pending images
 /model [id [effort [speed]]]  Pick a model or switch directly
 /effort [level]       Choose a reasoning level for the current model
-/permissions [mode]   Inspect rules or change permission mode
-/permissions remember|revoke   Manage a saved-session rule
-/allowlist             Inspect or change configured allow rules
+/permissions [ask|auto|full-access|reset|remember|revoke]  Change permission mode or manage saved rules
+/allowlist [view [effective|workspace|global]|[workspace|global] add|remove|reset ...]  Manage trusted commands, tools, and URLs
 /undo                 Undo the latest tracked file operation
-/mcp list             List MCP servers and project approval status
-/hook <verb>          Inspect hooks and manage their workspace state
-` + modHelp + `/skills               Pick a skill, or install with /skills add <source> [--skill <name>]
+/mcp [list|show|add|remove|login|logout|approve|reject]  Manage MCP servers, logins, and project approvals
+/hook [list|show|trust|untrust|enable|disable|test|log]  Inspect, trust, and test hooks
+` + modHelp + `/skills [list|add|install|show|create|remove|path] [name|url|path]  Browse and manage skills. Use $ to search
 /copy [all|target]    Copy the latest reply or a named excerpt
 /feedback             Open the gx feedback form
 /trace                Save a diagnostic report and copy the file on macOS
