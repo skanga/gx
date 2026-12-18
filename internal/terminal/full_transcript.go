@@ -650,6 +650,9 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 			return
 		}
 		working, _ := t.Agent.ChildScreenState(row.ID)
+		if !main && !list.browsing {
+			title = list.childTitle(row, working)
+		}
 		footer = list.footer(h, w, t.hiddenActivity(row.ID), working)
 		if list.sourceID != row.ID {
 			list.sourceID = row.ID

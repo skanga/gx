@@ -119,14 +119,7 @@ func (l *agentList) refresh(t *Terminal) {
 		if row.agent.ID == root.ID {
 			state = cmp.Or(t.Agent.RosterActivity(root.ID, now), state)
 		}
-		if state == "idle" {
-			switch labels.Outcome {
-			case "failed", "lost":
-				state = "failed"
-			case "cancelled", "interrupted":
-				state = "stopped"
-			}
-		}
+		state = agentDisplayState(state, labels.Outcome)
 		row.cells = [5]string{row.branch + row.agent.Name, cmp.Or(labels.Title, labels.Purpose, "new session"), state, agentModelLabel(model, effort), labels.Profile}
 		for i, value := range row.cells {
 			row.cells[i] = strings.Join(strings.Fields(clean(value)), " ")
@@ -142,6 +135,33 @@ func (l *agentList) refresh(t *Terminal) {
 	} else if ended != l.mainSeen && len(l.matches) > 0 && l.matches[0].agent.ID == root.ID && l.matches[0].cells[2] == "idle" {
 		l.matches[0].cells[2] = "finished"
 	}
+}
+
+func agentDisplayState(state, outcome string) string {
+	if state == "idle" {
+		switch outcome {
+		case "failed", "lost":
+			return "failed"
+		case "cancelled", "interrupted":
+			return "stopped"
+		}
+	}
+	return state
+}
+
+func (l *agentList) childTitle(row session.LiveAgent, working bool) string {
+	labels := l.labels[row.ID]
+	state := agentDisplayState(row.State, labels.Outcome)
+	if working && state != "waiting" {
+		state = "working"
+	} else if state == "idle" && (labels.Outcome == "completed" || labels.LastReplyMS > 0) {
+		state = "done"
+	}
+	title := row.Name + " · " + state
+	if key := agentSwitchKey(l.draft(), false); key != "↓" {
+		return title + " · " + key
+	}
+	return title + " ↓"
 }
 
 func agentModelLabel(model, effort string) string {
