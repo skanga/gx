@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"gx/internal/filelock"
 	"gx/internal/model"
 	"gx/internal/session"
 	"gx/internal/syntax"
@@ -136,5 +137,54 @@ func TestResumeOpeningKeepsTitleOnNarrowTerminals(t *testing.T) {
 		if len(rows) != 2 || rows[1] != tc.want {
 			t.Errorf("width %d got %q, want %q", tc.width, rows, tc.want)
 		}
+	}
+}
+
+// Ported from fx app_session_runtime.zig. The picker remains interactive
+// while a session opens, so the highlighted row can change before failure.
+func TestResumeOpenFailureFollowsRequestedSession(t *testing.T) {
+	for _, action := range []string{"stay", "move", "filter", "remove", "reorder"} {
+		t.Run(action, func(t *testing.T) {
+			p := sessionPicker{label: "Resume"}
+			rows := []session.Summary{{ID: "busy"}, {ID: "other"}}
+			rows[0].Title = "\x1b]999;owned\x07\x1b[31mInjectedTitle 👩‍💻"
+			rows[1].Title = "Second"
+			p.replaceResumeRows(rows)
+			var op resumeOpen
+			defer op.stop()
+			op.start(&p, "busy", func() (*session.Session, error) { return nil, filelock.ErrBusy })
+			switch action {
+			case "move":
+				p.input(inputEvent{key: down})
+			case "filter":
+				p.input(inputEvent{pasted: true, line: "Second"})
+			case "remove":
+				p.replaceResumeRows(rows[1:])
+			case "reorder":
+				p.replaceResumeRows([]session.Summary{rows[1], rows[0]})
+			}
+			result := <-op.result
+			if !op.accept(&p, result) {
+				t.Fatal("lost picker")
+			}
+			notice := p.reportResumeFailure(result.id, result.err)
+			if action == "stay" || action == "reorder" {
+				if notice != "" || p.resumeFailure != resumeFailureText(filelock.ErrBusy) {
+					t.Fatal(notice, p.resumeFailure)
+				}
+				p.replaceResumeRows(rows[1:])
+				if p.resumeFailure != "" {
+					t.Fatal("removed session left retry on a different row")
+				}
+				return
+			}
+			want := "InjectedTitle 👩‍💻"
+			if action == "remove" {
+				want = "busy"
+			}
+			if p.resumeFailure != "" || strings.ContainsAny(notice, "\x1b\x07") || !strings.HasSuffix(notice, want+": "+resumeFailureText(filelock.ErrBusy)) || p.items[p.selected].id != "other" {
+				t.Fatalf("notice %q, row %q", notice, p.resumeFailure)
+			}
+		})
 	}
 }

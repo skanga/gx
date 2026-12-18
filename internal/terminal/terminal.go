@@ -3833,7 +3833,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				err = t.switchSession(opened.next)
 			}
 			if err != nil {
-				picker.resumeFailure = resumeFailureText(err)
+				if notice := picker.reportResumeFailure(opened.id, err); notice != "" {
+					t.print(notice + "\n")
+				}
 				redraw()
 				continue
 			}

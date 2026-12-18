@@ -132,6 +132,7 @@ func (p *sessionPicker) replaceResumeRows(rows []session.Summary) {
 	if index >= 0 {
 		p.selected = index
 	} else {
+		p.resumeFailure = ""
 		p.selected = max(0, min(p.selected, len(p.items)-1))
 	}
 }

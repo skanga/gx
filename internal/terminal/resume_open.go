@@ -7,6 +7,7 @@ import (
 )
 
 type resumeResult struct {
+	id   string
 	next *session.Session
 	err  error
 }
@@ -35,7 +36,7 @@ func (o *resumeOpen) start(p *sessionPicker, id string, open func() (*session.Se
 	go func() {
 		next, err := open()
 		select {
-		case result <- resumeResult{next, err}:
+		case result <- resumeResult{id: id, next: next, err: err}:
 		case <-cancel:
 			if next != nil {
 				next.Close()
@@ -63,4 +64,22 @@ func (o *resumeOpen) accept(p *sessionPicker, result resumeResult) bool {
 		result.next.Close()
 	}
 	return active
+}
+
+// Keep retry feedback on the failed session. If navigation or a refresh
+// moved the selection, return a separate notice for the transcript.
+func (p *sessionPicker) reportResumeFailure(id string, err error) string {
+	failure := resumeFailureText(err)
+	if p.selected >= 0 && p.selected < len(p.items) && p.items[p.selected].id == id {
+		p.resumeFailure = failure
+		return ""
+	}
+	title := id
+	for _, item := range p.globalRows {
+		if item.id == id && item.savedSession.Title != "" {
+			title = item.savedSession.Title
+			break
+		}
+	}
+	return resumeLabel(title) + ": " + failure
 }

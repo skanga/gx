@@ -42,7 +42,7 @@ func resumeAge(elapsed time.Duration) string {
 
 func resumeLabel(text string) string {
 	words := strings.FieldsFunc(text, func(r rune) bool { return r == ' ' || r >= '\t' && r <= '\r' })
-	return model.SafeCallText(strings.Join(words, " "), 4096)
+	return model.SafeTitleText(strings.Join(words, " "), 4096)
 }
 
 func resumeCell(text string, width int) string {

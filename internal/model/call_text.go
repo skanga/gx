@@ -8,11 +8,22 @@ import (
 
 // SafeCallText bounds names at complete escape and UTF-8 boundaries before saving or displaying them.
 func SafeCallText(s string, limit int) string {
+	return safeText(s, limit, false)
+}
+
+// SafeTitleText preserves the joiner in emoji while escaping terminal controls.
+func SafeTitleText(s string, limit int) string {
+	return safeText(s, limit, true)
+}
+
+func safeText(s string, limit int, keepJoiner bool) string {
 	var out strings.Builder
 	boundary := 0
 	for _, r := range s {
 		token := string(r)
 		switch {
+		case keepJoiner && r == 0x200d:
+		// Keep the original rune.
 		case r < 0x20 || r == 0x7f:
 			token = fmt.Sprintf("\\x%02x", r)
 		case r >= 0x80 && r <= 0x9f || r >= 0x200b && r <= 0x200f || r >= 0x2028 && r <= 0x202e || r >= 0x2060 && r <= 0x206f || r == 0xfeff:
