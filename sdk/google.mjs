@@ -28,7 +28,7 @@ export function googleApiKeySpec(sessionId) {
   return {
     provider: "google",
     matches: isGoogleRequest,
-    sessionId: () => sessionId(),
+    sessionId: headers => sessionId() || headers?.get("x-gx-session-id"),
     normalize(value) {
       if (!value || typeof value !== "object" || Array.isArray(value)) {
         throw new TypeError('credentials() must return { apiKey } for provider "google"');
@@ -39,6 +39,7 @@ export function googleApiKeySpec(sessionId) {
       return { accessToken: tokenString(value.apiKey, "apiKey", true, "Google") };
     },
     authorize(headers, _endpoint, credentials) {
+      headers.delete("x-gx-session-id");
       headers.set("x-goog-api-key", credentials.accessToken);
     },
   };

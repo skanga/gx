@@ -308,3 +308,25 @@ func TestMemorySessionCheckpointResume(t *testing.T) {
 		t.Fatalf("expected two model requests, got %d", requests)
 	}
 }
+
+func TestHostProvidersRequireExplicitTransport(t *testing.T) {
+	for _, name := range []string{"google", "grok"} {
+		t.Run(name, func(t *testing.T) {
+			opts := sdk.Options{Provider: name, Model: "fixture", Workspace: t.TempDir(), StateDir: t.TempDir()}
+			for _, client := range []*http.Client{nil, {}, {Transport: http.DefaultTransport}} {
+				opts.HTTPClient = client
+				if client != nil && client.Transport != nil {
+					opts.APIKey = "ambiguous"
+				}
+				engine, err := sdk.Open(opts)
+				if err == nil {
+					engine.Close()
+					t.Fatal("unexpected provider startup")
+				}
+				if !strings.Contains(err.Error(), "host-authorized HTTP transport") {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}

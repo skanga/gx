@@ -32,6 +32,7 @@ import (
 )
 
 type Client struct {
+	HostCredentials                            bool // Embedded transport supplies Google or Grok authorization.
 	selectedModel                              atomic.Pointer[string]
 	runningModel                               atomic.Pointer[string]
 	GoogleCredentialSource                     string // Explicit choice for this conversation; empty uses the profile.
@@ -1099,7 +1100,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 	cred := credentials{AccessToken: c.APIKey}
 	var planAccess googleauth.Access
 	googlePlan := false
-	if c.google() {
+	if c.google() && !c.HostCredentials {
 		usePlan, err := googleauth.UsePlan(c.GoogleCredentialSource)
 		if err != nil {
 			return nil, err
@@ -1129,10 +1130,10 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 	}
 	account, _ := ctx.Value(subscriptionAccountKey{}).(string)
 	modelTurn := !title && suffix == "/responses" && method == http.MethodPost
-	if c.grok() {
-		if !validModelID(name) || strings.Contains(name, " ") {
-			return nil, errors.New("invalid Grok model ID")
-		}
+	if c.grok() && (!validModelID(name) || strings.Contains(name, " ")) {
+		return nil, errors.New("invalid Grok model ID")
+	}
+	if c.grok() && !c.HostCredentials {
 		var access gateway.GrokAccess
 		var err error
 		if title {
@@ -1210,7 +1211,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			req.Header.Set("Content-Type", "application/json")
 		}
 		req.Header.Set("Accept", accept)
-		if c.google() && !googlePlan {
+		if c.google() && c.HostCredentials {
+			req.Header.Set("x-gx-session-id", model.ConversationID(ctx))
+		} else if c.google() && !googlePlan {
 			req.Header.Set("x-goog-api-key", cred.AccessToken)
 		} else if cred.AccessToken != "" {
 			req.Header.Set("Authorization", "Bearer "+cred.AccessToken)
@@ -1247,7 +1250,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			req.Header.Set("x-grok-client-version", "1.0.92")
 			req.Header.Set("x-grok-client-identifier", "gx")
 			req.Header.Set("x-grok-model-override", name)
-			req.Header.Set("x-grok-user-id", cred.AccountID)
+			if !c.HostCredentials {
+				req.Header.Set("x-grok-user-id", cred.AccountID)
+			}
 			if id := model.ConversationID(ctx); id != "" {
 				req.Header.Set("x-grok-conv-id", id)
 			}
@@ -1385,7 +1390,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 						requestTeam.credential = next.Fingerprint()
 						continue
 					}
-				case c.grok():
+				case c.grok() && !c.HostCredentials:
 					if next, e := gateway.LocalGrokCredential(); e == nil && next.Account == cred.AccountID && next.Token != cred.AccessToken {
 						cred.AccountID, cred.AccessToken = next.Account, next.Token
 						continue
@@ -1400,7 +1405,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 					continue
 				}
 			}
-			if resp.StatusCode == 401 && c.grok() && modelTurn && attempt == 0 {
+			if resp.StatusCode == 401 && c.grok() && !c.HostCredentials && modelTurn && attempt == 0 {
 				next, err := gateway.GrokCredential(ctx, cred.AccessToken, cred.AccountID)
 				if err != nil {
 					if ctx.Err() != nil {
@@ -1433,7 +1438,7 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				if c.Protocol == "gateway" {
 					return nil, httpFailure{status: 401, detail: "gateway rejected its credential; check AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN"}
 				}
-				if c.grok() && modelTurn {
+				if c.grok() && !c.HostCredentials && modelTurn {
 					return nil, subscriptionSignInExpired("grok", cred, errors.New("Grok rejected the login; run gx login grok"))
 				}
 				if c.grok() {

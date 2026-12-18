@@ -31,6 +31,9 @@ func ServeACP(ctx context.Context, in io.Reader, out io.Writer, opts Options) er
 		Storage:             opts.StateDir,
 		ReadCheckpointImage: opts.ReadCheckpointImage,
 		Authenticate: func(ctx context.Context) error {
+			if host, err := opts.hostProvider(); host || err != nil {
+				return err
+			}
 			protocol := opts.Provider
 			if protocol == "" {
 				protocol = "chat"

@@ -1206,6 +1206,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			case fromProvider && refused && failure.Kept:
 				reason = "end_turn"
 			case fromProvider && refused:
+				if client, ok := v.a.Provider.(*provider.Client); ok && client.HostCredentials && !filtered {
+					s.update(v.a.Session.ID(), object{"sessionUpdate": "agent_message_chunk", "messageId": newMessageID(), "content": object{"type": "text", "text": plainEditorText(failure.Error())}})
+				}
 				reason = "refusal"
 			default:
 				issue = &rpcError{-32603, err.Error()}

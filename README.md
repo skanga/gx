@@ -384,7 +384,13 @@ the account claim. Omit `apiKey` and `baseURL` when using the callback.
 Use `onCredentials(next, request)` to persist rotated credentials and
 `refreshLock(request, refresh)` to await refresh under a shared account lock.
 The SDK authorizes only Codex model and response requests with these tokens.
-Embedded engines do not generate conversation titles automatically.
+For `provider: 'grok'`, use the same callback options with Grok subscription
+credentials. The SDK checks the account after a refresh and rejects a token
+for a different account. For `provider: 'google'`, return `{ apiKey }` from
+`credentials`. The key goes only to the Gemini Interactions endpoint. Google
+plan credentials and refresh callbacks are unsupported in embedded sessions.
+Both providers require an explicit model and use host credentials independently
+of CLI logins. Embedded engines do not generate conversation titles automatically.
 
 For a JavaScript conversation, import `createGxEngine` from the same module.
 The engine accepts one prompt at a time. Iterate the turn to consume text,

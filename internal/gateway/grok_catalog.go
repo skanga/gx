@@ -31,7 +31,18 @@ func FetchGrokCatalog(parent context.Context) ([]CatalogEntry, error) {
 	if err != nil {
 		return nil, CatalogError("AuthenticationRejected")
 	}
-	inventory, err := grokCatalogBody(ctx, grokModelsURL, session)
+	return loadGrokCatalog(parent, ctx, session, nil)
+}
+
+// FetchHostGrokCatalog leaves authentication to the SDK host.
+func FetchHostGrokCatalog(parent context.Context, client *http.Client) ([]CatalogEntry, error) {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	return loadGrokCatalog(parent, ctx, grokSession{}, client)
+}
+
+func loadGrokCatalog(parent, ctx context.Context, session grokSession, client *http.Client) ([]CatalogEntry, error) {
+	inventory, err := grokCatalogBody(ctx, grokModelsURL, session, client)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +50,7 @@ func FetchGrokCatalog(parent context.Context) ([]CatalogEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	metadata, _ := grokCatalogBody(ctx, grokModalitiesURL, session)
+	metadata, _ := grokCatalogBody(ctx, grokModalitiesURL, session, client)
 	if parent.Err() != nil {
 		return nil, grokCatalogContextError(parent)
 	}
@@ -57,20 +68,26 @@ func grokCatalogContextError(ctx context.Context) CatalogError {
 	return CatalogError("Cancelled")
 }
 
-func grokCatalogBody(ctx context.Context, endpoint string, session grokSession) ([]byte, error) {
+func grokCatalogBody(ctx context.Context, endpoint string, session grokSession, client *http.Client) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+session.Token)
+	if client == nil {
+		req.Header.Set("Authorization", "Bearer "+session.Token)
+	}
 	if endpoint == grokModelsURL {
-		req.Header.Set("x-userid", session.Account)
+		if client == nil {
+			req.Header.Set("x-userid", session.Account)
+		}
 		req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
 		req.Header.Set("x-grok-client-version", "1.0.92")
 		req.Header.Set("x-grok-client-identifier", "gx")
 	}
-	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if client == nil {
+		client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {

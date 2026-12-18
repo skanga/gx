@@ -30,7 +30,7 @@ type Options struct {
 	Workspace, StateDir    string
 	SessionID              string          // Empty starts a new session.
 	InMemory               bool            // Keep session history in memory. Export Checkpoint to reopen it.
-	Provider               string          // chat (default), codex, or a custom provider name.
+	Provider               string          // chat (default), codex, host-authorized google or grok, or a custom provider name.
 	CustomProvider         json.RawMessage // Settings-style definition for a custom chat provider.
 	Model, BaseURL, APIKey string
 	Effort                 string
@@ -79,6 +79,18 @@ func Open(opts Options) (*Engine, error) {
 	return e, nil
 }
 
+// Google and Grok in the SDK use a host-authorized transport, independent
+// of CLI sign-ins. Reject a missing transport before consulting local state.
+func (opts Options) hostProvider() (bool, error) {
+	if opts.CustomProvider != nil || (opts.Provider != "google" && opts.Provider != "grok") {
+		return false, nil
+	}
+	if opts.HTTPClient == nil || opts.HTTPClient.Transport == nil || opts.BaseURL != "" || opts.APIKey != "" {
+		return false, errors.New("google and grok require a host-authorized HTTP transport")
+	}
+	return true, nil
+}
+
 func openAgent(ctx context.Context, opts Options) (*agent.Agent, error) {
 	if opts.Workspace == "" || opts.StateDir == "" {
 		return nil, errors.New("workspace and state directory are required")
@@ -92,6 +104,10 @@ func openAgent(ctx context.Context, opts Options) (*agent.Agent, error) {
 			return nil, err
 		}
 		opts.Effort = effort
+	}
+	host, err := opts.hostProvider()
+	if err != nil {
+		return nil, err
 	}
 	var connection *profile.ModProvider
 	if opts.CustomProvider != nil {
@@ -108,7 +124,7 @@ func openAgent(ctx context.Context, opts Options) (*agent.Agent, error) {
 		switch opts.Provider {
 		case "":
 			opts.Provider = "chat"
-		case "chat", "codex":
+		case "chat", "codex", "google", "grok":
 		default:
 			return nil, errors.New("unsupported gx SDK provider: " + opts.Provider)
 		}
@@ -127,7 +143,7 @@ func openAgent(ctx context.Context, opts Options) (*agent.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := &provider.Client{Connection: connection, Protocol: opts.Provider, Model: opts.Model, BaseURL: opts.BaseURL, APIKey: opts.APIKey, HTTP: opts.HTTPClient, AuthPath: filepath.Join(state, "codex-auth.json")}
+	client := &provider.Client{HostCredentials: host, Connection: connection, Protocol: opts.Provider, Model: opts.Model, BaseURL: opts.BaseURL, APIKey: opts.APIKey, HTTP: opts.HTTPClient, AuthPath: filepath.Join(state, "codex-auth.json")}
 	w, err := workspace.OpenConfigured(root, client.AuthPath, state, root, profile.DirectoryLaunch{})
 	if err != nil {
 		return nil, err

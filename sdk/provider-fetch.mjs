@@ -1,33 +1,44 @@
 import { codexSubscription } from './chatgpt.mjs';
+import { googleApiKeySpec } from './google.mjs';
+import { grokSubscription } from './grok.mjs';
 import { createSubscriptionAuthorizer, credentialMemory } from './subscription.mjs';
 import { durableSessionId } from './shared-engine.mjs';
 
-// Resolve credentials at the fetch boundary. The Go core receives a marker
-// instead of the host's secrets and never opens a local subscription login.
+// Credentials stay at the fetch boundary, outside the Go configuration.
 export function providerFetch(options) {
   const { credentials, onCredentials, refreshLock, ...core } = options;
-  if (credentials === undefined && onCredentials === undefined && refreshLock === undefined) return core;
-  if (core.provider !== 'codex') throw new TypeError('subscription credentials need provider "codex"');
-  if (core.apiKey !== undefined || core.baseURL !== undefined) {
-    throw new TypeError('Codex credentials cannot be combined with apiKey or baseURL');
+  const { provider } = core;
+  const google = provider === 'google';
+  const subscription = provider === 'codex' || provider === 'grok';
+  if (!subscription) {
+    if (onCredentials !== undefined) throw new TypeError('onCredentials needs provider "codex" or "grok"');
+    if (refreshLock !== undefined) throw new TypeError('refreshLock needs provider "codex" or "grok"');
   }
-  if (!core.model && !core.sessionId) throw new TypeError('provider "codex" needs a model');
+  const hasCallbacks = credentials !== undefined || onCredentials !== undefined || refreshLock !== undefined;
+  if (!google && provider !== 'grok' && !hasCallbacks) return core;
+  if (!google && !subscription) throw new TypeError('credentials needs provider "google", "codex" or "grok"');
+  if (typeof credentials !== 'function') throw new TypeError('provider "' + provider + '" needs a credentials() function');
+  if (core.apiKey !== undefined || core.baseURL !== undefined) {
+    throw new TypeError('Host credentials cannot be combined with apiKey or baseURL');
+  }
+  if (!core.model && !core.sessionId) throw new TypeError('provider "' + provider + '" needs a model');
   const fetch = core.fetch ?? globalThis.fetch;
   if (typeof fetch !== 'function') throw new TypeError('fetch must be a function');
-  const auth = createSubscriptionAuthorizer([codexSubscription], {
+  const durableId = core[durableSessionId];
+  const spec = google ? googleApiKeySpec(() => durableId) : provider === 'grok' ? grokSubscription : codexSubscription;
+  const auth = createSubscriptionAuthorizer([spec], {
     credentials, onCredentials, refreshLock, fetch, memory: core[credentialMemory],
   });
-  const durableId = core[durableSessionId];
   return {
     ...core,
-    apiKey: 'gx-host-credentials',
+    ...(provider === 'codex' && {apiKey: 'gx-host-credentials'}),
     fetch(url, init) {
-      const spec = auth.specFor(url);
-      if (!spec) throw new TypeError('unexpected Codex request destination');
-      if (durableId) {
+      if (!auth.specFor(url)) throw new TypeError('unexpected ' + provider + ' request destination');
+      if (durableId && provider === 'codex') {
         init.headers.set('session-id', durableId);
         init.headers.set('x-client-request-id', durableId);
       }
+      if (durableId && provider === 'grok' && init.method === 'POST') init.headers.set('x-grok-conv-id', durableId);
       return auth.fetch(spec, url, fetch, url, init);
     },
   };

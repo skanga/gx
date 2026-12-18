@@ -47,7 +47,7 @@ func (c *Client) catalogCredential() [sha256.Size]byte {
 	if c.Protocol == "gateway" {
 		return gateway.LocalRequestAuth().Fingerprint()
 	}
-	if c.grok() {
+	if c.grok() && !c.HostCredentials {
 		return c.UsageIdentity()
 	}
 	return [sha256.Size]byte{}
@@ -227,7 +227,13 @@ func (c *Client) ListCodexModels(ctx context.Context) ([]CatalogModel, error) {
 
 func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
 	if c.Protocol == "grok" {
-		entries, err := gateway.FetchGrokCatalog(ctx)
+		var entries []gateway.CatalogEntry
+		var err error
+		if c.HostCredentials {
+			entries, err = gateway.FetchHostGrokCatalog(ctx, c.httpClient())
+		} else {
+			entries, err = gateway.FetchGrokCatalog(ctx)
+		}
 		if err != nil {
 			return nil, err
 		}

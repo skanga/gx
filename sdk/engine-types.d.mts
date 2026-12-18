@@ -10,7 +10,7 @@ type ModelOptions =
 
 import type { CredentialRequest, ProviderCredentials } from './subscription.mjs';
 export interface GxCredentialOptions {
-  credentials?(request: CredentialRequest): ProviderCredentials | Promise<ProviderCredentials>;
+  credentials?(request: CredentialRequest): ProviderCredentials | { apiKey: string } | Promise<ProviderCredentials | { apiKey: string }>;
   onCredentials?(credentials: ProviderCredentials, request: CredentialRequest): void | Promise<void>;
   refreshLock?(request: CredentialRequest, refresh: () => Promise<void>): void | Promise<void>;
 }
@@ -18,7 +18,7 @@ export interface GxCredentialOptions {
 export type GxCoreOptions = ModelOptions & GxCredentialOptions & {
   workspace: string;
   stateDir: string;
-  provider?: 'chat' | 'codex' | Parameters<typeof import('./custom-provider.mjs').customProviderDefinition>[0];
+  provider?: 'chat' | 'codex' | 'google' | 'grok' | Parameters<typeof import('./custom-provider.mjs').customProviderDefinition>[0];
   nativeAddon?: string | URL | object;
   fetch?: import('./wasm.mjs').GxWasmOptions['fetch'];
   readCheckpointImage?(sha256: string): ArrayBuffer | ArrayBufferView | null | undefined |

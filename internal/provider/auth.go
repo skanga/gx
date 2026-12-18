@@ -101,6 +101,9 @@ func (c *Client) lock(ctx context.Context) (func(), error) {
 
 // CheckSelectionAuth resolves credentials before a provider becomes active.
 func (c *Client) CheckSelectionAuth(ctx context.Context) error {
+	if c.HostCredentials {
+		return nil
+	}
 	if c.Connection != nil {
 		for _, h := range c.Connection.Sends {
 			if os.Getenv(h.Env) == "" {
@@ -143,6 +146,9 @@ type AuthStatus struct {
 
 // LocalAuth reports the configured credential source without refreshing it.
 func (c *Client) LocalAuth() AuthStatus {
+	if c.HostCredentials {
+		return AuthStatus{Source: "host"}
+	}
 	if c.Connection != nil {
 		if len(c.Connection.Command) > 0 {
 			return AuthStatus{Source: "command"}

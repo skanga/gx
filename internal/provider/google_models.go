@@ -74,6 +74,9 @@ func googleCatalogRow(id string, listed listedGoogleModel) CatalogModel {
 
 // ListGoogleModels also reports whether the request used the public catalog.
 func (c *Client) ListGoogleModels(ctx context.Context) ([]CatalogModel, bool, error) {
+	if c.HostCredentials {
+		return builtinGoogleModels(), false, nil
+	}
 	plan, err := googleauth.UsePlan(c.GoogleCredentialSource)
 	if err != nil {
 		return nil, false, err
@@ -95,11 +98,15 @@ func (c *Client) ListGoogleModels(ctx context.Context) ([]CatalogModel, bool, er
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
+	return builtinGoogleModels(), !plan && key == "", nil
+}
+
+func builtinGoogleModels() []CatalogModel {
 	var rows []CatalogModel
 	for _, id := range geminiLineup {
 		rows = append(rows, googleCatalogRow(id, listedGoogleModel{}))
 	}
-	return rows, !plan && key == "", nil
+	return rows
 }
 
 func (c *Client) googleLiveModels(ctx context.Context, key string) []CatalogModel {

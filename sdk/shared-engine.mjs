@@ -151,7 +151,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
   }
   function request(method, params, beforeWrite, onWritten, images) {
     return new Promise((resolve, reject) => {
-      if (ended || stream.writableEnded) throw new Error('gx engine closed');
+      if (ended || stream.writableEnded) throw coreFailure ?? new Error('gx engine closed');
       const id = ++seq;
       requests.set(id, { resolve, reject });
       try {
