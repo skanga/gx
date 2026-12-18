@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"gx/internal/model"
 )
 
 type explorationName struct {
@@ -28,6 +30,11 @@ func (g *toolGroup) explore(kind, verb, key, label, folder string) {
 		g.exploration[kind] = r
 		g.rows = append(g.rows, "")
 	}
+	r.add(kind, key, label, folder)
+	g.rows[r.index] = r.text(0)
+}
+
+func (r *explorationRow) add(kind, key, label, folder string) {
 	r.calls++
 	// Move a repeated name to its latest position, keeping the file's original label and link.
 	item := explorationName{key, label}
@@ -48,7 +55,7 @@ func (g *toolGroup) explore(kind, verb, key, label, folder string) {
 	} else {
 		r.folders = nil
 	}
-	g.rows[r.index] = r.text(0)
+
 }
 
 func (r *explorationRow) text(width int) string {
@@ -61,7 +68,7 @@ func (r *explorationRow) text(width int) string {
 		if r.calls == 1 {
 			return row
 		}
-		if r.verb == "Read" {
+		if r.verb == "Read" || r.verb == "Reading" {
 			return fmt.Sprintf("%s · %d parts", row, r.calls)
 		}
 		return fmt.Sprintf("%s ×%d", row, r.calls)
@@ -160,4 +167,33 @@ func (g toolGroup) explorationLayout(shown string) func(int) string {
 		b.WriteString(shown[offset:])
 		return b.String()
 	}
+}
+
+// Preview against independent slices because a repeated name moves to the end.
+// Width-dependent rendering also reads the row from the exploration map.
+func (t *Terminal) previewExploration(kind, target, path, pattern string) {
+	prior := t.group.exploration[kind]
+	row := *prior
+	row.names = slices.Clone(prior.names)
+	row.folders = slices.Clone(prior.folders)
+	key, label := pattern, pattern
+	switch kind {
+	case "read_file":
+		row.verb = "Reading"
+		key = target
+		if key == "" && path != "" {
+			key = filepath.Clean(path)
+		}
+		label = filepath.Base(key)
+	case "glob_files":
+		row.verb = "Matching"
+	default:
+		row.verb = "Searching"
+	}
+	if key != "" {
+		row.add(kind, key, model.SafeCallText(label, 100), path)
+	}
+	t.group.exploration[kind] = &row
+	t.previewRow(row.index, row.text(0))
+	t.group.exploration[kind] = prior
 }

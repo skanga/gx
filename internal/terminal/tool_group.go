@@ -839,7 +839,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 	}
 	if status == "started" {
 		if live && t.raw && !t.collapseTools {
-			var args struct{ Path string }
+			var args struct{ Path, Pattern, Query string }
 			_ = json.Unmarshal([]byte(c.Arguments), &args)
 			if id := reopenedID(c); id != "" {
 				t.progress.phase = ReopenedRow(id, status, nil)
@@ -850,6 +850,11 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 				t.progress.phase = "Searching web results for " + query
 			} else if saved.subject != "" {
 				t.progress.phase = saved.label(true)
+			} else if t.group.exploration[c.Name] != nil && !t.viewerOpen {
+				if args.Pattern == "" {
+					args.Pattern = args.Query
+				}
+				t.previewExploration(c.Name, target, args.Path, args.Pattern)
 			} else if c.Name == "edit_file" || c.Name == "write_file" {
 				key := target
 				if key == "" {

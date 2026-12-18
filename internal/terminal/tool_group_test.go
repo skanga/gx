@@ -614,3 +614,47 @@ func TestRunningFileChangePreview(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestRunningExplorationPreview(t *testing.T) {
+	for _, tc := range []struct{ tool, first, next, want string }{
+		{"read_file", `{"path":"src/a.go"}`, `{"path":"src/b.go"}`, "Reading a.go, b.go"},
+		{"read_file", `{"path":"src/a.go"}`, `{"path":"src/a.go","start_line":21}`, "Reading a.go · 2 parts"},
+		{"grep_files", `{"pattern":"retry"}`, `{"pat`, "Searching retry"},
+		{"grep_files", `{"pattern":"retry"}`, `{"pattern":"wait"}`, "Searching retry, wait"},
+		{"glob_files", `{"pattern":"*.go"}`, `{"pattern":"*.zig"}`, "Matching *.go, *.zig"},
+	} {
+		var out strings.Builder
+		term := Terminal{raw: true, Out: &out}
+		term.group.add(model.Call{Name: tc.tool, Arguments: tc.first}, "", "completed", "", nil)
+		before := term.group.text(false)
+		call := model.Call{Name: tc.tool, Arguments: tc.next}
+		term.observeTool(call, "", "started", "", nil, true)
+		if !term.group.previewingRow || !strings.Contains(out.String(), tc.want) {
+			t.Errorf("want %q in %q", tc.want, out.String())
+		}
+		term.observeTool(call, "", "deferred", "", nil, true)
+		if term.group.text(false) != before || term.group.exploration[tc.tool].calls != 1 {
+			t.Error("preview changed completed exploration", tc)
+		}
+	}
+}
+
+func TestCancelledReadRestoresCompletedNames(t *testing.T) {
+	var out strings.Builder
+	term := Terminal{raw: true, Out: &out}
+	for _, name := range []string{"a.go", "b.go"} {
+		term.group.add(model.Call{Name: "read_file", Arguments: `{"path":"` + name + `"}`}, "", "completed", "", nil)
+	}
+	call := model.Call{Name: "read_file", Arguments: `{"path":"a.go"}`}
+	term.observeTool(call, "", "started", "", nil, true)
+	if !strings.Contains(out.String(), "Reading b.go, a.go") {
+		t.Fatal(out.String())
+	}
+	term.observeTool(call, "", "cancelled", "", nil, true)
+	if got := term.group.text(false); !strings.Contains(got, "Read a.go, b.go\n└ Cancelled read a.go") {
+		t.Fatal(got)
+	}
+	if got := term.group.exploration["read_file"].text(80); got != "Read a.go, b.go" {
+		t.Fatal(got)
+	}
+}
