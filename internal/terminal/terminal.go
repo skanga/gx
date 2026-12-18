@@ -6026,7 +6026,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
-			if workingTurn && waiting == nil && localCommand && len(fieldsForSwitch) == 1 && (fieldsForSwitch[0] == "/quit" || fieldsForSwitch[0] == "/exit") {
+			if workingTurn && waiting == nil && localCommand && len(fieldsForSwitch) == 1 &&
+				(fieldsForSwitch[0] == "/quit" || fieldsForSwitch[0] == "/exit") && t.Agent.Session.HasPendingChildTasks() {
 				if !shortcutCommand {
 					rememberInput(&input, line)
 				}
