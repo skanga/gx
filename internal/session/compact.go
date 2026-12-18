@@ -325,6 +325,7 @@ const fxResumedRequestPrompt = "<session_resumed>\nfx stopped before the previou
 func (state *snapshot) appendTurnContext(history []model.Message, start, end int) []model.Message {
 	messages := state.Messages[start:end]
 	copied := false
+	var operations map[string]Operation
 	first := 0
 	for _, seal := range state.TurnSeals {
 		if seal.End > end {
@@ -344,25 +345,41 @@ func (state *snapshot) appendTurnContext(history []model.Message, start, end int
 			messages = slices.Clone(messages)
 			copied = true
 		}
-		info := new(model.InterruptionDetails)
-		var calls []model.Call
-		for _, msg := range state.Messages[begin:seal.End] {
-			if msg.Role == "assistant" {
-				calls = msg.Calls
-			}
-			if msg.Role == "tool" && !msg.InterruptedTool {
-				for _, call := range calls {
-					if call.ID == msg.ToolCallID {
-						info.CompletedTools = append(info.CompletedTools, call.Name)
-						break
-					}
-				}
-			}
+		if operations == nil && seal.End > begin+1 {
+			operations = state.operationIndex()
 		}
+		info := projectCancelledTools(messages[begin-start:seal.End-start], operations)
 		messages[begin-start].ImportedInterruption = true
 		messages[begin-start].InterruptionDetails = info
 	}
 	return appendContext(history, messages, state.Checkpoints)
+}
+
+// A cancelled tool has a receipt too. Count settled calls in request order,
+// and put the summary on the last request when its result was interrupted.
+func projectCancelledTools(turn []model.Message, operations map[string]Operation) *model.InterruptionDetails {
+	info := new(model.InterruptionDetails)
+	last := &turn[len(turn)-1]
+	for i := range turn {
+		request := &turn[i]
+		for _, call := range request.Calls {
+			op := operations[call.ID]
+			switch op.Status {
+			case "completed", "success", "error":
+				info.CompletedTools = append(info.CompletedTools, call.Name)
+			case "cancelled":
+				if last.Role != "tool" || last.ToolCallID != call.ID || op.Result == "Interrupted before execution." {
+					continue
+				}
+				request.InterruptedTool = true
+				last.InterruptedTool = true
+				last.ToolFailed = true
+				record := ToolResultRecord{Text: op.Result, CommandResult: op.CommandResult}
+				last.Content = record.cancelledOutput("aborted by user")
+			}
+		}
+	}
+	return info
 }
 
 // The saved turn keeps its interruption boundary. The provider also needs the

@@ -3674,6 +3674,10 @@ for protocol, crash, ask in [
         resumed = requests[-2].get("messages") or requests[-2]["input"]
         assert resume_note in json.dumps(resumed[-1])
         assert "may have partly run" in results[-1] and "Check its effects" in results[-1], results
+    else:
+        assert results[-1].startswith("aborted by user"), results[-1]
+        assert json.dumps(history).count("<turn_aborted>") == 1
+        assert "Interrupted by user after completing 4 tool calls: shell, read_file, edit_file, shell." in json.dumps(history)
     assert "want 5" in results[0] and "ok" in results[3], results
     assert (repo / "count").read_text() == "invoked\n" and note.read_bytes() == original
     assert edited.stat().st_mtime_ns == edit_time, "resume rewrote the edited file"

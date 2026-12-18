@@ -845,3 +845,48 @@ func TestCancelledTurnContextAfterReopen(t *testing.T) {
 		t.Fatalf("projection altered saved messages: %+v", saved)
 	}
 }
+
+func TestCancelledToolContext(t *testing.T) {
+	for _, status := range []string{"cancelled", "completed", "error"} {
+		t.Run(status, func(t *testing.T) {
+			s := NewEphemeral(t.TempDir())
+			requireOK(t, s.BeginTurn(model.Message{Role: "user", Content: "check"}, "", false))
+			for i, call := range []model.Call{{ID: "one", Name: "read_file", Arguments: "{}"}, {ID: "two", Name: "shell", Arguments: "{}"}} {
+				requireOK(t, s.Append(model.Message{Role: "assistant", Calls: []model.Call{call}}))
+				requireOK(t, s.Start(call, "approved"))
+				if i == 0 {
+					requireOK(t, s.Finish(call.ID, "completed", "file", nil))
+				} else {
+					requireOK(t, s.Finish(call.ID, status, "command result", nil))
+				}
+			}
+			requireOK(t, s.InterruptTurn("", &model.TurnSummary{}))
+			h := s.ContextMessages()
+			if len(h) < 6 || h[len(h)-1].Content != fxAbortedTurnContext {
+				t.Fatalf("missing boundary: %+v", h)
+			}
+			if status == "cancelled" {
+				if len(h) != 6 || h[3].Content != "Interrupted by user after completing 1 tool call: read_file." || h[4].Content != "aborted by user" || !h[4].ToolFailed {
+					t.Fatalf("cancelled command counted as completed: %+v", h[3:])
+				}
+			} else if len(h) != 7 || h[4].Content != "command result" || h[5].Content != "Interrupted by user after completing 2 tool calls: read_file, shell." {
+				t.Fatalf("lost settled command: %+v", h[3:])
+			}
+			if s.Messages()[4].Content != "command result" {
+				t.Fatal("lost original result")
+			}
+		})
+	}
+}
+
+func TestCancelledToolOutputHandle(t *testing.T) {
+	handle := replayPrefix + strings.Repeat("a", 32) + ".bin"
+	record := ToolResultRecord{Text: fmt.Sprintf(`{"full_output_handle":%q}`, handle), CommandResult: &model.CommandResult{OutputFile: &handle}}
+	if got := record.cancelledOutput("aborted by user"); got != cancelledCommandReceipt(handle) {
+		t.Fatalf("lost replay receipt: %q", got)
+	}
+	record.Text = `{"full_output_handle":"different"}`
+	if got := record.cancelledOutput("aborted by user"); got != "aborted by user" {
+		t.Fatalf("used mismatched handle: %q", got)
+	}
+}

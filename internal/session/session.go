@@ -1967,12 +1967,19 @@ type ToolResultRecord struct {
 
 // ModelOutput carries the replay handle into the conversation after Ctrl-C.
 func (r ToolResultRecord) ModelOutput(status string) string {
-	if status == "cancelled" && r.CommandResult != nil && r.CommandResult.OutputFile != nil {
+	if status == "cancelled" {
+		return r.cancelledOutput(r.Text)
+	}
+	return r.Text
+}
+
+func (r ToolResultRecord) cancelledOutput(fallback string) string {
+	if r.CommandResult != nil && r.CommandResult.OutputFile != nil {
 		if handle := *r.CommandResult.OutputFile; IsShellReplay(handle) && shellResultReplay(r.Text) == handle {
 			return cancelledCommandReceipt(handle)
 		}
 	}
-	return r.Text
+	return fallback
 }
 
 func (s *Session) FinishTool(id, status string, r ToolResultRecord) error {
