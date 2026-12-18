@@ -1045,3 +1045,68 @@ func TestConfigListSourceOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigEnvironmentOverrides(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"ultrafast_mode":true,"sound":{"turn_end":false,"max":false,"attention_required":false}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(value string, args ...string) []configEntry {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--", "config", "--json"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, "GX_") })
+		cmd.Env = append(cmd.Env, "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_PROVIDER=codex", "GX_MODEL= gpt-test ", "GX_ULTRAFAST="+value, "GX_REVIEW_MODEL=review", "GX_PROVIDER_ORDER=a,b", "GX_PROVIDER_STRICT=true", "GX_PERMISSION_MODE=ask", "GX_MAX_AGENT_STEPS=12", "GX_AUTO_COMPACT_PERCENT=50", "GX_THEME=light", "GX_SOUND=max", "GX_AUTO_UPGRADE=false")
+		raw, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v: %v %s", args, err, raw)
+		}
+		var result struct{ Entries []configEntry }
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Entries
+	}
+	for _, scope := range []string{"", "--global"} {
+		args := []string{"get", "sound"}
+		if scope != "" {
+			args = append(args, scope)
+		}
+		rows := run("on", args...)
+		want := []string{"sound.turn_end", "sound.max", "sound.attention_required"}
+		if len(rows) != len(want) {
+			t.Fatal(rows)
+		}
+		for i, e := range rows {
+			if e.Key != want[i] || e.Value != (scope == "") {
+				t.Errorf("sound %q: %+v", scope, rows)
+			}
+		}
+	}
+	var got []string
+	for _, e := range run("off", "list") {
+		if e.Origin == "env" {
+			got = append(got, e.Key)
+		}
+	}
+	want := strings.Fields("provider models.codex ultrafast_mode review_model provider_order provider_strict permission_mode max_agent_steps auto_compact_percent theme sound.turn_end sound.attention_required sound.max auto_upgrade")
+	if !slices.Equal(got, want) {
+		t.Errorf("environment entries %v, want %v", got, want)
+	}
+	for _, tc := range []struct {
+		raw, origin string
+		value       bool
+		scope       string
+	}{
+		{"off", "env", false, ""}, {" YES ", "env", true, ""}, {"bad", "global", true, ""}, {"0", "global", true, "--global"},
+	} {
+		args := []string{"get", "ultrafast_mode"}
+		if tc.scope != "" {
+			args = append(args, tc.scope)
+		}
+		rows := run(tc.raw, args...)
+		if len(rows) != 1 || rows[0].Origin != tc.origin || rows[0].Value != tc.value || tc.origin == "env" && rows[0].Variable != "GX_ULTRAFAST" {
+			t.Errorf("%+v got %+v", tc, rows)
+		}
+	}
+}

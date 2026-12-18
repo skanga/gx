@@ -253,6 +253,11 @@ type configField struct{ origin, name string }
 type configOrder map[configField]int
 
 func (order configOrder) sort(entries []configEntry) {
+	// Environment overrides follow fx's fixed order regardless of the
+	// order in which the process inherited the variables.
+	for i, name := range []string{"provider", "models", "ultrafast_mode", "review_model", "provider_order", "provider_strict", "permission_mode", "max_agent_steps", "auto_compact_percent", "theme", "sound", "auto_upgrade"} {
+		order[configField{"env", name}] = i
+	}
 	layers := map[string]int{"project": 1, "global": 2, "workspace": 3, "env": 4}
 	rank := func(e configEntry) int {
 		name, _, _ := strings.Cut(e.Key, ".")
@@ -890,7 +895,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					entry.Key, entry.Value = "context_limits", layer.LimitValue
 					entries = append(entries, entry)
 				}
-				for _, k := range slices.Sorted(maps.Keys(layer.Sound)) {
+				for _, k := range layer.SoundKeys {
 					full := "sound." + k
 					if key == "" || key == "sound" || key == full {
 						soundEntry := entry
@@ -939,6 +944,12 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 			}
 		}
+		if !global && !workspace && (key == "" || key == profile.UltrafastSetting) {
+			// A malformed override is ignored during configuration inspection.
+			if enabled, err := launchUltrafast(nil); err == nil && enabled != nil {
+				entries = append(entries, configEntry{Key: profile.UltrafastSetting, Value: *enabled, Origin: "env", Variable: "GX_ULTRAFAST"})
+			}
+		}
 		if !global && !workspace && (key == "" || key == profile.ReviewModelSetting) {
 			if id := profile.ReviewModelID(os.Getenv("GX_REVIEW_MODEL")); id != "" {
 				entries = append(entries, configEntry{Key: profile.ReviewModelSetting, Value: id, Origin: "env", Variable: "GX_REVIEW_MODEL"})
@@ -947,7 +958,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		if !global && !workspace && (key == "" || soundKey) {
 			if flags, ok := profile.SoundEnvironment(); ok {
 				values := flags.Fields()
-				for _, k := range slices.Sorted(maps.Keys(values)) {
+				for _, k := range []string{"turn_end", "attention_required", "max"} {
 					full := "sound." + k
 					if key == "" || key == "sound" || key == full {
 						entries = append(entries, configEntry{Key: full, Value: values[k], Origin: "env", Variable: "GX_SOUND"})
@@ -1018,7 +1029,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				entries = append(entries, configEntry{key, v, "default", "", "", ""})
 			}
-			if inspected && head != "providers" || agentSetting || launchPreference || key == "provider" || modelKey {
+			if soundKey || inspected && head != "providers" || agentSetting || launchPreference || key == "provider" || modelKey {
 				positions := make(map[string]int)
 				unique := entries[:0]
 				for _, e := range entries {
@@ -1030,7 +1041,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 					}
 				}
 				entries = unique
-			} else if head == "providers" || shortcutKey || key == "prompt_history" || experimentalKey || key == "shortcuts" || key == "sound" || key == "status_line" || key == "context_limits" || placementKey {
+			} else if head == "providers" || shortcutKey || key == "prompt_history" || experimentalKey || key == "shortcuts" || key == "status_line" || key == "context_limits" || placementKey {
 				last := map[string]int{}
 				for i, e := range entries {
 					last[e.Key] = i

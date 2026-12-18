@@ -203,6 +203,7 @@ type SettingsLayer struct {
 	Routing                 GatewayRouting
 	Ultrafast               json.RawMessage
 	Sound                   map[string]json.RawMessage
+	SoundKeys               []string
 	SoundValue              json.RawMessage
 	LimitValue              json.RawMessage
 	Diagnostic              string
@@ -369,13 +370,13 @@ func StoredSettingsLayers(storage, root string) ([]SettingsLayer, error) {
 			if layer.Sound[0] != '{' {
 				entry.SoundValue = layer.Sound
 			} else {
-				var fields map[string]json.RawMessage
-				if err := json.Unmarshal(layer.Sound, &fields); err != nil {
-					return nil, err
-				}
 				entry.Sound = make(map[string]json.RawMessage)
-				for _, k := range []string{"attention_required", "max", "turn_end"} {
-					if v, ok := fields[k]; ok {
+				for k, v := range jsonwire.ObjectFields(layer.Sound) {
+					switch k {
+					case "attention_required", "max", "turn_end":
+						if _, seen := entry.Sound[k]; !seen {
+							entry.SoundKeys = append(entry.SoundKeys, k)
+						}
 						entry.Sound[k] = v
 						if string(v) != "true" && string(v) != "false" {
 							entry.Diagnostic = "config user: malformed_settings"
