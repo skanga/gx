@@ -14,41 +14,8 @@ import (
 	"gx/internal/profile"
 )
 
-func sampleHookCommand(ctx context.Context, storage string, args []string, jsonMode bool, out io.Writer, usage func(string, string) error) error {
-	var event, match string
-	input := "{}"
-	hasMatch := false
-	for i := 0; i < len(args); i++ {
-		word := args[i]
-		flag, value, inline := strings.Cut(word, "=")
-		switch flag {
-		case "--input", "--match":
-			if !inline {
-				i++
-				if i == len(args) {
-					return usage("InvalidHookFlag", flag+" needs a value")
-				}
-				value = args[i]
-			}
-			if flag == "--input" {
-				input = value
-			} else {
-				match = value
-				hasMatch = true
-			}
-		default:
-			if strings.HasPrefix(word, "-") {
-				return usage("InvalidHookFlag", "unknown flag "+word)
-			}
-			if event != "" {
-				return usage("TooManyHookArgs", "got too many arguments")
-			}
-			event = word
-		}
-	}
-	if event == "" {
-		return usage("HookTestNeedsEvent", "test needs an event name, such as PreToolUse")
-	}
+func sampleHookCommand(ctx context.Context, storage, event string, opts hookOptions, out io.Writer, usage func(string, string) error) error {
+	input, match, hasMatch, jsonMode := opts.input, opts.match, opts.hasMatch, opts.jsonMode
 	events := profile.HookEvents()
 	if !slices.Contains(events, event) {
 		return usage("UnknownHookEvent", fmt.Sprintf("gx hook test: unknown event %q. The events are: %s", event, strings.Join(events, ", ")))

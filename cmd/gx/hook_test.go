@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -170,5 +171,51 @@ func TestHookTrustCoversProjectMCP(t *testing.T) {
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, saved); err != nil || !bytes.Equal(raw, compact.Bytes()) {
 		t.Fatal(string(raw), string(saved), err)
+	}
+}
+
+func TestHookFlagPlacementAndDiagnostics(t *testing.T) {
+	// Sample events can execute workspace hooks even before trust is granted.
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(cwd); err != nil {
+			t.Error(err)
+		}
+	})
+	storage := t.TempDir()
+	for _, tc := range []struct {
+		args, want string
+		fail       bool
+	}{
+		{"--match foo test PreToolUse", "No hook matched PreToolUse for \"foo\".", false},
+		{"test PreToolUse --match --json", "No hook matched PreToolUse for \"--json\".", false},
+		{"--input={} test --match=first --match final PreToolUse", "No hook matched PreToolUse for \"final\".", false},
+		{"lst", "gx hook: unknown command lst (did you mean list?)\nusage: gx hook <command> ...", true},
+		{"list --match foo", "usage: gx hook <command> ...", true},
+		{"list --jsno --json", "unknown flag --jsno (did you mean --json?)", true},
+		{"log --limit --json", "InvalidHookLimit", true},
+		{"-- list --json", "TooManyHookArgs", true},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			var out bytes.Buffer
+			err := hookCommand(context.Background(), storage, strings.Fields(tc.args), &out)
+			var usage *usageError
+			if (err != nil) != tc.fail || tc.fail && !errors.As(err, &usage) {
+				t.Fatalf("unexpected error %v", err)
+			}
+			got := out.String()
+			if err != nil && !errors.Is(err, errReported) {
+				got = err.Error()
+			}
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

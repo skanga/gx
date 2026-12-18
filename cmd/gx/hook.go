@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -16,73 +17,182 @@ import (
 	"gx/internal/profile"
 )
 
-const hookHelp = "gx hook log [--limit N] [--json]\ngx hook test EVENT [--match VALUE] [--input JSON] [--json]\ngx hook list [--json]\ngx hook show ID [--json]\ngx hook trust [--json]\ngx hook untrust [--json]\ngx hook disable ID [--json]\ngx hook enable ID [--json]"
+const hookHelp = `gx hook
 
-func hookCommand(ctx context.Context, storage string, args []string, out io.Writer) error {
-	jsonMode := slices.Contains(args, "--json")
-	args = slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s == "--json" })
-	// The log limit can precede the verb, as in "hook --limit 1 log".
-	for i := 0; i < len(args); i++ {
-		if args[i] == "--limit" {
-			i++
+Usage
+  gx hook <command> ... [--json]
+
+Commands
+  list        List workspace hooks and whether each can run
+  show ID     Inspect the event, matcher, command, source and trust status
+  trust       Approve current hook definitions and project servers in .mcp.json
+  untrust     Revoke folder approval for hooks and project servers
+  enable ID   Restore a disabled hook in this workspace
+  disable ID  Stop a hook from running in this workspace
+  test EVENT  Run matching hooks with optional --match VALUE and --input JSON
+  log         Show recent runs and decisions (default 20, override with --limit N)
+
+A manual test can run untrusted commands. Inspect them with gx hook list first.`
+
+func hookKind(word string) string {
+	switch word {
+	case "ls", "list":
+		return "hook_list"
+	case "enable", "disable":
+		return "hook_state"
+	case "show", "test", "trust", "untrust", "log":
+		return "hook_" + word
+	}
+	return "hook"
+}
+
+func hookSuggestion(word string) string {
+	q := strings.ToLower(word)
+	if q == "" {
+		return ""
+	}
+	for _, name := range strings.Fields("list show trust untrust enable disable test log") {
+		if strings.Contains(name, q) {
+			return name
+		}
+		if name[0] != q[0] {
 			continue
 		}
-		if strings.HasPrefix(args[i], "--limit=") {
-			continue
+		i := 0
+		for j := 0; j < len(name); j++ {
+			if name[j] == q[i] {
+				i++
+				if i == len(q) {
+					return name
+				}
+			}
 		}
-		if args[i] == "log" && i > 0 {
-			args = append([]string{"log"}, append(args[:i], args[i+1:]...)...)
+	}
+	return ""
+}
+
+type hookOptions struct {
+	jsonMode, hasMatch bool
+	match, input       string
+}
+
+func hookCommand(ctx context.Context, storage string, raw []string, out io.Writer) error {
+	// Before dispatch, fx infers the error format from the original argv.
+	jsonMode := slices.Contains(raw, "--json")
+	word := ""
+	for _, arg := range raw {
+		if !strings.HasPrefix(arg, "-") {
+			word = arg
+			break
 		}
-		break
 	}
-	verb := ""
-	if len(args) > 0 {
-		verb = args[0]
-	}
-	if verb == "ls" {
-		verb = "list"
-	}
-	stateCommand := verb == "enable" || verb == "disable"
-	takesID := stateCommand || verb == "show"
-	kind := "hook_" + verb
-	if stateCommand {
-		kind = "hook_state"
-	} else if verb == "" || !slices.Contains([]string{"show", "trust", "untrust", "list", "test", "log"}, verb) {
-		kind = "hook"
-	}
+	kind := hookKind(word)
 	usage := func(code, msg string) error {
-		e := &usageError{msg}
 		if !jsonMode {
-			return e
+			const hint = "usage: gx hook <command> ..."
+			if msg == "unknown flag" {
+				return &usageError{hint}
+			}
+			if strings.HasPrefix(msg, "gx hook test: ") {
+				return &usageError{msg}
+			}
+			return &usageError{"gx hook: " + msg + "\n" + hint}
 		}
 		if err := json.NewEncoder(out).Encode(map[string]string{"kind": kind, "code": code, "error": msg}); err != nil {
 			return err
 		}
-		return errors.Join(errReported, e)
+		return errors.Join(errReported, &usageError{msg})
 	}
-	if verb == "log" {
-		return hookLogCommand(storage, args[1:], jsonMode, out, usage)
+	opts := hookOptions{input: "{}"}
+	var args []string
+	var hasInput, hasLimit, literal bool
+	limitText := "20"
+	invalid := func(msg string) error {
+		if len(args) > 2 && jsonMode {
+			return usage("TooManyHookArgs", msg)
+		}
+		return usage("InvalidHookFlag", msg)
 	}
-	if verb == "test" {
-		return sampleHookCommand(ctx, storage, args[1:], jsonMode, out, usage)
-	}
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") {
-			return usage("InvalidHookFlag", "unknown flag "+arg)
+	for i := 0; i < len(raw); i++ {
+		arg := raw[i]
+		if literal || arg == "-" || !strings.HasPrefix(arg, "-") {
+			args = append(args, arg)
+			if len(args) > 2 && !jsonMode {
+				return usage("TooManyHookArgs", "got too many arguments")
+			}
+			continue
+		}
+		if arg == "--" {
+			literal = true
+			continue
+		}
+		flag, value, inline := strings.Cut(arg, "=")
+		switch flag {
+		case "--json":
+			if inline {
+				return invalid("--json doesn't take a value")
+			}
+			opts.jsonMode = true
+		case "--match", "--input", "--limit":
+			if !inline {
+				i++
+				if i == len(raw) {
+					return invalid(flag + " needs a value")
+				}
+				value = raw[i]
+			}
+			switch flag {
+			case "--match":
+				opts.match, opts.hasMatch = value, true
+			case "--input":
+				opts.input, hasInput = value, true
+			case "--limit":
+				limitText, hasLimit = value, true
+			}
+		default:
+			return invalid(unknownFlag(arg, []string{"--json", "--match", "--input", "--limit"}).Error())
 		}
 	}
-	switch {
-	case verb == "":
+	if len(args) == 0 {
 		return usage("HookNeedsCommand", "needs a command: list, show, trust, untrust, enable, disable, test, or log")
-	case kind == "hook":
-		return usage("UnknownHookCommand", "unknown command "+verb)
+	}
+	verb := args[0]
+	if verb == "ls" {
+		verb = "list"
+	}
+	takesID := verb == "enable" || verb == "disable" || verb == "show"
+	switch {
+	case len(args) > 2:
+		return usage("TooManyHookArgs", "got too many arguments")
+	case (opts.hasMatch || hasInput) && verb != "test" || hasLimit && verb != "log":
+		return invalid("unknown flag")
+	case hookKind(verb) == "hook":
+		return usage("UnknownHookCommand", unknownName("command", word, hookSuggestion(word)).Error())
 	case takesID && len(args) == 1:
 		return usage("HookNeedsId", verb+" needs the hook ID")
 	case verb == "trust" && len(args) > 1:
 		return usage("HookTrustTakesNoId", "trust takes no hook ID: it trusts every hook in this folder")
-	case takesID && len(args) > 2 || !takesID && len(args) > 1:
+	case verb == "test":
+		if len(args) == 1 {
+			return usage("HookTestNeedsEvent", "test needs an event name, such as PreToolUse")
+		}
+		kind, jsonMode = "hook_test", opts.jsonMode
+		return sampleHookCommand(ctx, storage, args[1], opts, out, usage)
+	case !takesID && len(args) > 1:
 		return usage("TooManyHookArgs", "got too many arguments")
+	case verb == "log":
+		digits := strings.TrimPrefix(limitText, "+")
+		limit, err := strconv.ParseUint(strings.ReplaceAll(digits, "_", ""), 10, 64)
+		if err != nil || limit == 0 || strings.HasPrefix(digits, "_") || strings.HasSuffix(digits, "_") {
+			return usage("InvalidHookLimit", "--limit must be a positive whole number")
+		}
+		return hookLogCommand(storage, limit, opts.jsonMode, out)
 	}
+	return workspaceHookCommand(ctx, storage, verb, args, opts.jsonMode, out)
+}
+
+func workspaceHookCommand(ctx context.Context, storage, verb string, args []string, jsonMode bool, out io.Writer) error {
+	kind := hookKind(verb)
 	root, err := os.Getwd()
 	if err != nil {
 		return err
@@ -135,7 +245,7 @@ func hookCommand(ctx context.Context, storage string, args []string, out io.Writ
 		}
 		return err
 	}
-	if stateCommand {
+	if kind == "hook_state" {
 		file := filepath.Join(storage, profile.HooksTrustFile)
 		if jsonMode {
 			return json.NewEncoder(out).Encode(map[string]any{"kind": "hook_state", "id": args[1], "disabled": verb == "disable", "file": file})

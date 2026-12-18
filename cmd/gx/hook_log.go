@@ -13,29 +13,7 @@ import (
 	"gx/internal/localtime"
 )
 
-func hookLogCommand(storage string, args []string, jsonMode bool, out io.Writer, usage func(string, string) error) error {
-	raw := "20"
-	for i := 0; i < len(args); i++ {
-		name, value, inline := strings.Cut(args[i], "=")
-		if name != "--limit" {
-			if strings.HasPrefix(name, "-") {
-				return usage("InvalidHookFlag", "unknown flag "+name)
-			}
-			return usage("TooManyHookArgs", "got too many arguments")
-		}
-		if !inline {
-			i++
-			if i >= len(args) {
-				return usage("InvalidHookFlag", "--limit needs a value")
-			}
-			value = args[i]
-		}
-		raw = value
-	}
-	limit, err := strconv.ParseUint(strings.ReplaceAll(strings.TrimPrefix(raw, "+"), "_", ""), 10, 64)
-	if err != nil || limit == 0 || strings.HasPrefix(raw, "_") || strings.HasSuffix(raw, "_") {
-		return usage("InvalidHookLimit", "--limit must be a positive whole number")
-	}
+func hookLogCommand(storage string, limit uint64, jsonMode bool, out io.Writer) error {
 	report, err := hooks.ReadLog(storage, limit)
 	if err != nil {
 		if !jsonMode {

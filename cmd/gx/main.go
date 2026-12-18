@@ -654,7 +654,12 @@ func run() error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), signals...)
 		defer stop()
-		return hookCommand(ctx, storage, command[1:], os.Stdout)
+		err := hookCommand(ctx, storage, command[1:], os.Stdout)
+		if err != nil && !errors.Is(err, errReported) {
+			fmt.Fprintln(os.Stderr, err)
+			return errors.Join(errReported, err)
+		}
+		return err
 	}
 	if verb == "config" {
 		return configCommand(storage, command[1:], os.Stdout)
