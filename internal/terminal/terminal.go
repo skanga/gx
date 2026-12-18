@@ -4936,7 +4936,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						continue
 					}
 					draft.loadSkills = t.Agent.Workspace.SkillCatalog
-					if !ev.pasted && draft.slash.command == "/copy" && draft.slashKey(ev.pickerKey()) {
+					if !ev.pasted && draft.slashKey(ev.pickerKey()) {
 						pager.render(t, 0)
 						continue
 					}
@@ -5062,7 +5062,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							}
 							pager.render(t, 0)
 							continue
-						case "/help", "/version", "/status":
+						case "/help", "/version", "/status", "/stats":
 							rememberInput(list.draft(), prompt)
 							switch name := firstCommand(prompt); {
 							case len(strings.Fields(prompt)) > 1:
@@ -5071,6 +5071,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								list.help = openCommandHelp(t.ModCommand != nil, false)
 							case name == "/version":
 								list.notice = "gx " + cmp.Or(t.Version, terminalBuild())
+							case name == "/stats":
+								list.notice = t.renderStatsLine()
 							default:
 								row := list.rows[list.index(list.selected)].agent
 								list.notice = clean(fmt.Sprintf("Status · %s · %s · %s · %s · %s", row.Name, row.State, cmp.Or(list.childModelStatus(), "default model"), list.mode, row.ID))

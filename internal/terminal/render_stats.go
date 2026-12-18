@@ -34,9 +34,13 @@ func (w renderWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (t *Terminal) showRenderStats() {
+func (t *Terminal) renderStatsLine() string {
 	s := t.counters.snapshot()
-	line := fmt.Sprintf("* stats: ansi_bytes=%d, redraws=%d, debounced_resizes=%d, footer_updates=%d, stream_chunks=%d", s.ANSIBytes, s.FullRedraws, s.DebouncedResizes, s.FooterUpdates, s.StreamChunks)
+	return fmt.Sprintf("* stats: ansi_bytes=%d, redraws=%d, debounced_resizes=%d, footer_updates=%d, stream_chunks=%d", s.ANSIBytes, s.FullRedraws, s.DebouncedResizes, s.FooterUpdates, s.StreamChunks)
+}
+
+func (t *Terminal) showRenderStats() {
+	line := t.renderStatsLine()
 	layout := func(width int) string {
 		if width <= 0 {
 			return line + "\n"

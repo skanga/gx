@@ -371,12 +371,8 @@ func (l *agentList) editChild(ev inputEvent, root string) (*model.Message, bool)
 	if !ev.pasted && c.loadSkills != nil {
 		c.updateInline()
 	}
-	if strings.HasPrefix(strings.TrimLeft(string(c.text), " \t"), "/copy ") {
-		c.copyReplies = l.rows[l.index(l.selected)].agent.CopyReplies
-		c.slash.update(c)
-	} else if c.slash.command == "/copy" {
-		c.slash = slashMenu{}
-	}
+	c.copyReplies = l.rows[l.index(l.selected)].agent.CopyReplies
+	c.slash.update(c)
 	l.notice = notice
 	return nil, true
 }
@@ -606,8 +602,8 @@ func (l *agentList) footer(height, width int, note agent.ActivityNote, working b
 			hint = "esc again to interrupt"
 		}
 		lines := []string{hint}
-		if draft.slash.command == "/copy" {
-			lines = append(draft.slash.rows(width-1, min(8, height-4), syntax.Palette{}, false), lines...)
+		if menu := draft.slash.rows(width-1, min(8, height-4), syntax.Palette{}, true); len(menu) > 0 {
+			lines = append(menu, lines...)
 		} else if menu := draft.inline.rows(width-1, min(8, max(0, height-6)), syntax.Palette{}); len(menu) > 0 {
 			lines = append(menu, "↑↓ navigate · enter use · esc close")
 		}
