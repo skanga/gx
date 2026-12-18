@@ -2088,6 +2088,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	if interactiveTTY {
 		t.themes = liveThemeCatalog{options: profile.BuiltinThemes()}
 		t.themes.request(t.Storage)
+		defer t.themes.close()
 		t.themeSettings.Watch(filepath.Join(t.Storage, profile.SettingsFile))
 		timer := time.NewTicker(2 * time.Second)
 		defer timer.Stop()

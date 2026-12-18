@@ -174,3 +174,21 @@ func TestLiveThemeCatalogScansAndCoalesces(t *testing.T) {
 	}
 	l.receive(term.Storage, <-l.result)
 }
+
+func TestThemeReservedFileCannotDisplaceBuiltin(t *testing.T) {
+	term := Terminal{Storage: t.TempDir(), themeName: "off"}
+	dir := filepath.Join(term.Storage, "themes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "off.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := composer{themeOptions: term.themeOptions}
+	c.set("/theme off")
+	c.slash.update(&c)
+	rows := c.slash.items
+	if len(rows) != 2 || c.slash.selected != 0 || !strings.Contains(rows[0].description, "· current") || !strings.Contains(rows[1].description, "keeps for its own values") {
+		t.Fatal(rows)
+	}
+}

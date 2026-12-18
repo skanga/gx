@@ -344,12 +344,14 @@ func (m *slashMenu) update(c *composer) {
 			if m.themeRows == nil {
 				m.themeRows = c.themeOptions()
 			}
+			exact := false
 			for _, item := range m.themeRows {
 				if filter == "" && (item.name == "dark" || item.name == "light") {
 					continue
 				}
 				if strings.HasPrefix(strings.ToLower(item.name), filter) {
-					if strings.EqualFold(item.name, filter) {
+					if !exact && strings.EqualFold(item.name, filter) {
+						exact = true
 						m.selected = len(m.items)
 					}
 					m.items = append(m.items, item)

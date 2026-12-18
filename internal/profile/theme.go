@@ -156,6 +156,10 @@ func (f *ThemeFiles) Watch(path string) {
 	(*f)[path], _ = os.Stat(path)
 }
 
+func sameThemeFile(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && a.Mode() == b.Mode() && shortcutChangeTime(a) == shortcutChangeTime(b)
+}
+
 func (f ThemeFiles) Changed() bool {
 	for path, old := range f {
 		now, _ := os.Stat(path)
@@ -163,7 +167,7 @@ func (f ThemeFiles) Changed() bool {
 			if old != now {
 				return true
 			}
-		} else if !os.SameFile(old, now) || old.Size() != now.Size() || !old.ModTime().Equal(now.ModTime()) || old.Mode() != now.Mode() {
+		} else if !sameThemeFile(old, now) {
 			return true
 		}
 	}

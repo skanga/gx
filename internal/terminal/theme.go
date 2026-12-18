@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -44,6 +45,8 @@ func (t *Terminal) menuTheme() string {
 // Only the input loop owns the snapshot. A command typed during a scan
 // requests one follow-up pass to pick up files added since it began.
 type liveThemeCatalog struct {
+	scanner         profile.ThemeScanner
+	cancel          context.CancelFunc
 	options         []profile.ThemeOption
 	result          <-chan []profile.ThemeOption
 	onTheme, rescan bool
@@ -55,8 +58,17 @@ func (l *liveThemeCatalog) request(storage string) {
 		return
 	}
 	done := make(chan []profile.ThemeOption, 1)
-	l.result = done
-	go func() { done <- profile.ThemeCatalog(storage) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	l.cancel, l.result = cancel, done
+	go func() { done <- l.scanner.Scan(ctx, storage) }()
+}
+
+func (l *liveThemeCatalog) close() {
+	if l.result != nil {
+		l.cancel()
+		<-l.result
+		l.result = nil
+	}
 }
 
 func (l *liveThemeCatalog) observe(storage string, text []rune) {
@@ -72,7 +84,8 @@ func (l *liveThemeCatalog) observe(storage string, text []rune) {
 }
 
 func (l *liveThemeCatalog) receive(storage string, options []profile.ThemeOption) {
-	l.options, l.result = options, nil
+	l.cancel()
+	l.options, l.result, l.cancel = options, nil, nil
 	if l.rescan {
 		l.rescan = false
 		l.request(storage)
