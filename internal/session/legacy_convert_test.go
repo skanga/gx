@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -500,7 +501,7 @@ func TestConvertReportsRetainedFXChild(t *testing.T) {
 				marker = "control.json"
 			}
 			requireOK(t, os.WriteFile(filepath.Join(dir, "subagent", marker), []byte(`{"parent_id":"LegacyParent"}`), 0600))
-			rows, err := readLegacyCatalog(filepath.Dir(dir), nil)
+			rows, err := readLegacyCatalog(context.Background(), filepath.Dir(dir), nil)
 			requireOK(t, err)
 			if len(rows) != 0 {
 				t.Fatalf("managed child visible in root catalog: %+v", rows)

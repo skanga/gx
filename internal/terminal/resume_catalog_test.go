@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"testing"
@@ -143,5 +144,86 @@ func TestResumeLoadingAtPageBoundary(t *testing.T) {
 	l.receive(&p, resumeCatalogPage{rows: append(rows, session.Summary{ID: "next"})})
 	if p.items[p.selected].id != "next" {
 		t.Fatal(p.selected)
+	}
+}
+
+// fx app_session_runtime.zig discards a held request after cancel and reopen,
+// even when the workspace and active session are unchanged.
+func TestResumeCatalogReopenRejectsPreviousRequest(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		l := resumeCatalogLoader{async: true}
+		src := resumeSource{storage: t.TempDir(), repo: testutil.Workspace(t)}
+		old := sessionPicker{label: "Resume", resumeSource: src, resumeLoader: &l}
+		old.filter("")
+		held := l.result
+		l.cancelUnlessCurrent(nil)
+		page := <-held
+		if page.partial || page.err != nil && !errors.Is(page.err, context.Canceled) {
+			t.Fatal(page)
+		}
+		s, err := session.Open(src.storage, src.repo, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Append(model.Message{Role: "user", Content: "fresh session"}); err != nil {
+			t.Fatal(err)
+		}
+		id := s.ID()
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		reopened := sessionPicker{label: "Resume", resumeSource: src, resumeLoader: &l}
+		reopened.filter("fresh")
+		if l.result != held {
+			t.Fatal("started concurrent scan")
+		}
+		if l.receive(&reopened, resumeCatalogPage{source: src, partial: true, rows: []session.Summary{{ID: "stale"}}}) || len(reopened.globalRows) != 0 {
+			t.Fatal("published abandoned partial page")
+		}
+		if fail {
+			page.err = errors.New("abandoned scan")
+		} else {
+			page.err = nil
+		}
+		if l.receive(&reopened, page) || reopened.resumeLoadError != nil || !l.loaded.IsZero() {
+			t.Fatal("used abandoned scan")
+		}
+		if l.result == nil || l.result == held {
+			t.Fatal("missing replacement scan")
+		}
+		for l.result != nil {
+			select {
+			case next := <-l.result:
+				l.receive(&reopened, next)
+			case <-time.After(5 * time.Second):
+				t.Fatal("replacement scan stalled")
+			}
+		}
+		if len(reopened.items) != 1 || reopened.items[0].id != id || reopened.query != "fresh" {
+			t.Fatal("lost query or new session")
+		}
+	}
+}
+
+func TestResumeRefreshPreservesLoadedPagesAndSelection(t *testing.T) {
+	p := sessionPicker{label: "Resume", resumePageSize: 10}
+	rows := make([]session.Summary, 23)
+	for i := range rows {
+		rows[i].ID = strconv.Itoa(i)
+	}
+	p.replaceResumeRows(rows)
+	p.loadResumePage()
+	p.selected = 19
+	p.replaceResumeRows(append([]session.Summary{{ID: "new"}}, rows...))
+	if len(p.items) != 21 || p.selected != 20 || p.items[p.selected].id != "19" || !p.hasMoreSessions() {
+		t.Fatalf("after insert: %d sessions, index %d", len(p.items), p.selected)
+	}
+	p.loadResumePage()
+	if p.hasMoreSessions() || len(p.items) != 24 || p.items[21].id != "20" || p.items[p.selected].id != "19" {
+		t.Fatal("lost continuation or changed selection")
+	}
+	p.replaceResumeRows(rows[:4])
+	if p.selected != 3 || p.items[p.selected].id != "3" {
+		t.Fatal("selection did not clamp after removal")
 	}
 }

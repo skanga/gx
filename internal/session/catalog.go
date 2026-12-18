@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -320,7 +321,7 @@ func savedPage(root, repo string, all bool, limit int, after int64, afterID stri
 	if err != nil {
 		return p, err
 	}
-	p, err = readStoredCatalog(dir, repo, all, after, afterID, legacy, nil)
+	p, err = readStoredCatalog(context.Background(), dir, repo, all, after, afterID, legacy, nil)
 	if err != nil {
 		return p, err
 	}
@@ -336,17 +337,20 @@ func savedPage(root, repo string, all bool, limit int, after int64, afterID stri
 
 // AllSummaries returns searchable picker rows from every workspace in activity order.
 func AllSummaries(root, repo string) ([]Summary, error) {
-	return PickerSummaries(root, repo, nil)
+	return PickerSummaries(context.Background(), root, repo, nil)
 }
 
 // PickerSummaries can publish modern sessions while the legacy journals are read.
-func PickerSummaries(root, repo string, initial func([]Summary)) ([]Summary, error) {
+func PickerSummaries(ctx context.Context, root, repo string, initial func([]Summary)) ([]Summary, error) {
 	dir, repo, err := location(root, repo)
 	if err != nil {
 		return nil, err
 	}
-	p, err := readStoredCatalog(dir, repo, true, 0, "", nil, initial)
-	return pickerRows(p.Sessions), err
+	p, err := readStoredCatalog(ctx, dir, repo, true, 0, "", nil, initial)
+	if err != nil {
+		return nil, err
+	}
+	return pickerRows(p.Sessions), nil
 }
 
 func pickerRows(rows []Summary) []Summary {
@@ -359,11 +363,15 @@ func readCatalog(root, repo string, all bool, after int64, afterID string) (Page
 	if err != nil {
 		return p, err
 	}
-	return readStoredCatalog(dir, repo, all, after, afterID, nil, nil)
+	return readStoredCatalog(context.Background(), dir, repo, all, after, afterID, nil, nil)
 }
 
-func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, legacy *[]legacyCatalogRow, initial func([]Summary)) (Page, error) {
+func readStoredCatalog(ctx context.Context, dir, repo string, all bool, after int64, afterID string, legacy *[]legacyCatalogRow, initial func([]Summary)) (Page, error) {
 	p := Page{Kind: "sessions", Sessions: []Summary{}}
+
+	if err := ctx.Err(); err != nil {
+		return p, err
+	}
 	dirs, err := catalogDirs(dir)
 	if err != nil {
 		return p, err
@@ -379,6 +387,10 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, 
 		p.Sessions = append(p.Sessions, s)
 	}
 	for _, bucket := range dirs {
+		if err := ctx.Err(); err != nil {
+			return p, err
+		}
+
 		entries, err := os.ReadDir(bucket)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -387,6 +399,10 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, 
 			return p, err
 		}
 		for _, e := range entries {
+			if err := ctx.Err(); err != nil {
+				return p, err
+			}
+
 			id, ok := strings.CutSuffix(e.Name(), ".json")
 			if !ok || !validID(id) || !e.Type().IsRegular() {
 				continue
@@ -410,6 +426,10 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, 
 		return p, err
 	}
 	for id, entry := range index {
+		if err := ctx.Err(); err != nil {
+			return p, err
+		}
+
 		if native[id] {
 			continue
 		}
@@ -422,6 +442,10 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, 
 		rows := pickerRows(slices.Clone(p.Sessions))
 		sortSummaries(rows)
 		initial(rows)
+		if err := ctx.Err(); err != nil {
+			return p, err
+		}
+
 	}
 	var rows []legacyCatalogRow
 	if legacy != nil {
@@ -432,7 +456,7 @@ func readStoredCatalog(dir, repo string, all bool, after int64, afterID string, 
 		if legacy != nil {
 			skip = nil // A native snapshot can disappear before the client requests the next page.
 		}
-		rows, err = readLegacyCatalog(filepath.Dir(dir), skip)
+		rows, err = readLegacyCatalog(ctx, filepath.Dir(dir), skip)
 		if err != nil {
 			return p, err
 		}
@@ -465,13 +489,16 @@ func sortSummaries(rows []Summary) {
 
 }
 
-func readLegacyCatalog(base string, skip map[string]bool) ([]legacyCatalogRow, error) {
+func readLegacyCatalog(ctx context.Context, base string, skip map[string]bool) ([]legacyCatalogRow, error) {
 	rows := []legacyCatalogRow{}
 	entries, err := os.ReadDir(base)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		id := entry.Name()
 		if !entry.IsDir() || skip[id] || isWorkspaceBucket(id) || !sessionIDPattern.MatchString(id) || strings.HasPrefix(id, ".") || strings.EqualFold(id, "v2") {
 			continue

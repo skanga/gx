@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"time"
@@ -20,6 +21,8 @@ type resumeCatalogPage struct {
 // when the picker has already closed. Only the UI loop touches picker state.
 type resumeCatalogLoader struct {
 	async  bool
+	owner  *sessionPicker
+	cancel context.CancelFunc
 	result <-chan resumeCatalogPage
 	cached resumeCatalogPage
 	loaded time.Time
@@ -41,28 +44,36 @@ func (l *resumeCatalogLoader) request(p *sessionPicker) {
 		return
 	}
 	result := make(chan resumeCatalogPage, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	l.owner, l.cancel = p, cancel
 	l.result = result
 	go func() {
-		rows, err := session.PickerSummaries(src.storage, src.repo, func(first []session.Summary) {
+		rows, err := session.PickerSummaries(ctx, src.storage, src.repo, func(first []session.Summary) {
 			result <- resumeCatalogPage{source: src, rows: first, partial: true}
 		})
 		result <- resumeCatalogPage{source: src, rows: rows, err: err}
 	}()
 }
 
+// Keep the channel until the worker finishes so reopening never starts
+// a second scan. A new picker has a distinct identity even in the same repo.
+func (l *resumeCatalogLoader) cancelUnlessCurrent(p *sessionPicker) {
+	if l.cancel != nil && l.owner != p {
+		l.cancel()
+	}
+}
+
 func (l *resumeCatalogLoader) receive(p *sessionPicker, page resumeCatalogPage) bool {
+	active := p != nil && p.label == "Resume"
+	current := active && (l.owner == nil || l.owner == p) && page.source == p.resumeSource
 	if !page.partial {
-		l.result = nil
-		if page.err == nil {
-			l.cached = page
-			l.loaded = time.Now()
+		if l.cancel != nil {
+			l.cancel()
 		}
+		l.owner, l.cancel, l.result = nil, nil, nil
 	}
-	if p == nil || p.label != "Resume" {
-		return false
-	}
-	if page.source != p.resumeSource {
-		if !page.partial {
+	if !current {
+		if active && !page.partial {
 			l.request(p)
 		}
 		return false
@@ -76,6 +87,8 @@ func (l *resumeCatalogLoader) receive(p *sessionPicker, page resumeCatalogPage) 
 		return false
 	}
 	if !page.partial {
+		l.cached = page
+		l.loaded = time.Now()
 		p.resumeLoaded = l.loaded
 	}
 	p.replaceResumeRows(page.rows)

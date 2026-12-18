@@ -2252,6 +2252,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var workspacePicker *workspaceMenu
 	var picker *sessionPicker
 	resumeCatalog := resumeCatalogLoader{async: t.raw}
+	defer resumeCatalog.cancelUnlessCurrent(nil)
 	var opening resumeOpen
 	defer opening.stop()
 	client, _ := t.Agent.Provider.(*provider.Client)
@@ -3814,6 +3815,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			redraw()
 			continue
 		}
+		resumeCatalog.cancelUnlessCurrent(picker)
 		if opening.owner != nil && opening.owner != picker {
 			opening.stop()
 		}
