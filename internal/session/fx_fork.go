@@ -66,6 +66,9 @@ func copyFXForkMember(root, dir, id, parent, workspace string, child *fxChild, c
 	}
 	verified := make(map[string]bool)
 	latest, _, err := scan(info.Size(), &offset, func(r fxRecord) error {
+		if child == nil {
+			view.conversion.observe(r)
+		}
 		if r.Kind == "session_created" {
 			if (r.Role == "root") != (child == nil) || child != nil && r.Parent != parent {
 				return os.ErrNotExist

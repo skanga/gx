@@ -202,8 +202,11 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 			case "language":
 				// Each turn seal captures the language available to a fork at that turn.
 				observeLanguage(r.Value)
-			case "workspace", "title", "moved_files", "v1_source":
-				// v1_source records which original files fx may remove after conversion.
+			case "v1_source":
+				if n := len(state.TurnSeals); n > 0 && betweenTurns && isConversionMarker(r.Value) {
+					state.TurnSeals[n-1].ForkLanguage = state.Language
+				}
+			case "workspace", "title", "moved_files":
 			default:
 				return fmt.Errorf("gx cannot import fx setting %s yet", r.Key)
 			}
@@ -281,6 +284,10 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 	})
 	if err != nil {
 		return err
+	}
+	if language := view.conversion.confirmed; language != "" && len(state.TurnSeals) > 0 {
+		state.Language = language
+		state.TurnSeals[len(state.TurnSeals)-1].ForkLanguage = language
 	}
 	if prefsValue != nil {
 		if instructions, err = restoreFXPreferences(&state, prefsValue, child != nil); err != nil {

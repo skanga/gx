@@ -286,3 +286,53 @@ func TestFXForkLanguageAtTurnBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestConvertedLanguageAtCopyBoundary(t *testing.T) {
+	for _, action := range []string{"fork", "reopen", "recover"} {
+		t.Run(action, func(t *testing.T) {
+			home, repo := t.TempDir(), t.TempDir()
+			const id = "fxConverted1"
+			write := fxFamilyFixture(t, home, repo)
+			write(id, "root", "",
+				`"kind":"turn_started","turn":1`,
+				`"kind":"item","turn":1,"type":"user","data":{"text":"hello","images":[]}`,
+				`"kind":"item","turn":1,"type":"assistant","data":{"text":"reply"}`,
+				`"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`,
+				`"kind":"turn_committed","turn":1`,
+				`"kind":"set","key":"language","value":"und-Latn"`,
+				`"kind":"set","key":"v1_source","value":{"fingerprint":"fixture"}`,
+				`"kind":"set","key":"language","value":"ko"`)
+			var copyID string
+			if action == "recover" {
+				path := filepath.Join(home, "sessions", "v2", id, "log.jsonl")
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+				requireOK(t, err)
+				_, err = f.WriteString("torn record\n")
+				requireOK(t, err)
+				requireOK(t, f.Close())
+				recovered, err := Recover(home, repo, id)
+				requireOK(t, err)
+				copyID = recovered.RecoveredID
+			} else {
+				if action == "reopen" {
+					s, err := OpenWorkspaceID(home, repo, id)
+					requireOK(t, err)
+					requireOK(t, s.Close())
+				}
+				fork, err := ForkID(home, repo, id)
+				requireOK(t, err)
+				copyID = fork.ForkID
+				original, err := Inspect(home, repo, id, 0)
+				requireOK(t, err)
+				if original.Language != "ko" {
+					t.Errorf("source language %q", original.Language)
+				}
+			}
+			copy, err := Inspect(home, repo, copyID, 0)
+			requireOK(t, err)
+			if copy.Language != "und-Latn" {
+				t.Errorf("copy language %q", copy.Language)
+			}
+		})
+	}
+}

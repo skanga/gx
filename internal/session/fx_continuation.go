@@ -26,8 +26,40 @@ type fxLogTurn struct {
 	crashes    uint8
 }
 
+// The v1 converter writes transcript-wide metadata after its last turn.
+// Only carry the language confirmed by the conversion marker across a
+// copy boundary. A later preference change belongs to the next turn.
+type fxConversionLanguage struct {
+	pending, confirmed string
+}
+
+func (l *fxConversionLanguage) observe(r fxRecord) {
+	switch r.Kind {
+	case "turn_started":
+		// A damaged or unfinished next turn does not advance the copy boundary.
+		l.pending = ""
+	case "turn_committed", "turn_interrupted":
+		*l = fxConversionLanguage{}
+	case "set":
+		switch r.Key {
+		case "language":
+			l.pending, _ = fxLanguage(r.Value)
+		case "v1_source":
+			if isConversionMarker(r.Value) {
+				l.confirmed = l.pending
+			}
+		}
+	}
+}
+
+func isConversionMarker(value json.RawMessage) bool {
+	var source fxConversionSource
+	return json.Unmarshal(value, &source) == nil && source.Fingerprint != ""
+}
+
 type fxJournalView struct {
-	dir string
+	conversion fxConversionLanguage
+	dir        string
 	// A pinned descriptor keeps every pass on the same journal prefix.
 	// Forks and recovery finish open turns at the chosen boundary.
 	file        *os.File

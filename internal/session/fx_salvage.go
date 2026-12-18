@@ -30,9 +30,11 @@ func recoverFXJournal(root, dir, id string) (RecoveryResult, error) {
 	}
 	var offset, end int64
 	var forkSeq uint64
+	var conversion fxConversionLanguage
 	var workspace string
 	verified := make(map[string]bool)
 	_, _, err = scanFXJournal(io.NewSectionReader(f, 0, st.Size()), st.Size(), id, &offset, func(r fxRecord) error {
+		conversion.observe(r)
 		switch r.Kind {
 		case "session_created":
 			if r.Role != "root" {
@@ -77,7 +79,7 @@ func recoverFXJournal(root, dir, id string) (RecoveryResult, error) {
 		return result, err
 	}
 	defer dst.Close()
-	view := fxJournalView{dir: dir, bounded: true, file: f, length: end}
+	view := fxJournalView{conversion: conversion, dir: dir, bounded: true, file: f, length: end}
 	if err := dst.importFXJournal(summary.Workspace, view, summary, fxFamily{forkSeq: forkSeq}, nil, moved); err != nil {
 		return result, err
 	}
