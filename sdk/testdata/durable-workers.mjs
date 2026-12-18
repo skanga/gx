@@ -6,9 +6,13 @@ const options = { workspace, stateDir: workspace, nativeAddon, durability: memor
 const toolStarted = Promise.withResolvers();
 const releaseTool = Promise.withResolvers();
 const yieldRequested = Promise.withResolvers();
+const ending = Promise.withResolvers();
+let handoffId;
 const resumedCrashes = [];
 options.onEvent = event => {
   if (event.type === 'acp.receive' && event.message.params?.type === 'turn_resumed') resumedCrashes.push(event.message.params.data.crashes);
+  if (event.type === 'acp.send' && event.message.method === 'libfx/handoff') handoffId = event.message.id;
+  if (event.type === 'acp.receive' && handoffId !== undefined && event.message.id === handoffId) ending.resolve(event.message);
   if (event.type === 'acp.send' && event.message.method === 'libfx/yield') yieldRequested.resolve();
 };
 let toolCalls = 0;
@@ -19,7 +23,7 @@ options.tools = { remember: {
     toolCalls++;
     toolStarted.resolve();
     if (toolCalls === 1) {
-      if (mode === 'yield') await releaseTool.promise;
+      if (mode === 'yield' || mode === 'image-tool') await releaseTool.promise;
       else await new Promise(resolve => context.signal.addEventListener('abort', resolve, { once: true }));
     }
     return 'Stored marker.';
@@ -31,20 +35,45 @@ const sessionId = 'portable';
 const second = createGxAgent(options);
 try {
   const turn = first.session(sessionId).prompt('First durable prompt.', {messageId: 'first'});
-  await toolStarted.promise;
-  const handoff = first.handOff(mode === 'yield' ? {} : { within: 0 });
-  if (mode === 'yield') await yieldRequested.promise;
-  releaseTool.resolve();
-  await handoff;
-  const session = second.session(sessionId);
-  assert.equal((await session.resume().result).stopReason, 'end_turn');
-  let text = '';
-  for await (const event of turn) if (event.type === 'text_delta') text += event.delta;
-  assert.equal(text, 'Working. Recorded.');
-  assert.equal(toolCalls, mode === 'rerun' ? 2 : 1);
-  assert.equal((await turn.result).stopReason, 'end_turn');
-  assert.deepEqual(resumedCrashes, [0]);
-  assert.equal((await session.prompt('First durable prompt.', {messageId: 'first'}).result).repeated, true);
-  assert.equal((await session.prompt('Remember my earlier turn.', {messageId: 'second'}).result).stopReason, 'end_turn');
-  assert.equal(Buffer.from(await session.checkpoint()).subarray(0, 4).toString(), 'FXCP');
+  if (mode.startsWith('image-')) {
+    if (mode === 'image-tool') await toolStarted.promise;
+    else {
+      for await (const event of turn) if (event.type === 'text_delta') break;
+    }
+    const session = first.session(sessionId);
+    const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    await session.steer([{type:'text', text:'Review this.'}, {type:'image', mimeType:'image/png', data}], {messageId:'picture'});
+    if (mode === 'image-tool') await session.steer('Keep it small.', {messageId:'extra'});
+    assert.equal((await ending.promise).result, null);
+    releaseTool.resolve();
+    assert.equal((await turn.result).stopReason, 'cancelled');
+    const starts = [];
+    let pending = '';
+    for await (const chunk of session.stream(0).pipeThrough(new TextDecoderStream())) {
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop();
+      const entries = lines.map(line => JSON.parse(line));
+      for (const e of entries) if (e.type === 'turn_start') starts.push(e.messageId);
+      if (entries.some(e => e.type === 'turn_end' && e.messageId === 'picture' && e.stopReason === 'end_turn')) break;
+    }
+    assert.deepEqual(starts, ['first','picture']);
+    assert.equal(toolCalls, mode === 'image-tool' ? 1 : 0);
+  } else {
+    await toolStarted.promise;
+    const handoff = first.handOff(mode === 'yield' ? {} : { within: 0 });
+    if (mode === 'yield') await yieldRequested.promise;
+    releaseTool.resolve();
+    await handoff;
+    const session = second.session(sessionId);
+    assert.equal((await session.resume().result).stopReason, 'end_turn');
+    let text = '';
+    for await (const event of turn) if (event.type === 'text_delta') text += event.delta;
+    assert.equal(text, 'Working. Recorded.');
+    assert.equal(toolCalls, mode === 'rerun' ? 2 : 1);
+    assert.equal((await turn.result).stopReason, 'end_turn');
+    assert.deepEqual(resumedCrashes, [0]);
+    assert.equal((await session.prompt('First durable prompt.', {messageId: 'first'}).result).repeated, true);
+    assert.equal((await session.prompt('Remember my earlier turn.', {messageId: 'second'}).result).stopReason, 'end_turn');
+    assert.equal(Buffer.from(await session.checkpoint()).subarray(0, 4).toString(), 'FXCP');
+  }
 } finally { releaseTool.resolve(); await Promise.all([first.close(), second.close()]); }

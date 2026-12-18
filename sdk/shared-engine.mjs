@@ -641,6 +641,14 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     }
     return {
       id: turnId, cancel, result,
+      [durableEngine]: {
+        async endForSteer() {
+          if (promptReady) await promptReady;
+          if (active === turn && submitted && !controller.signal.aborted) {
+            await request('libfx/handoff', { sessionId });
+          }
+        },
+      },
       yield() {
         if (active !== turn || controller.signal.aborted) return Promise.resolve();
         const ask = () => active === turn && !controller.signal.aborted && submitted

@@ -31,6 +31,7 @@ function durableTurn(turn, state) {
   result.catch(() => {});
   return {
     ...turn, result,
+    endForSteer: () => turn[durableEngine].endForSteer(),
     async *[Symbol.asyncIterator]() {
       try { yield* turn; } catch (error) { throw engineError(error, state); }
     },

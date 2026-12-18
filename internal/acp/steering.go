@@ -30,6 +30,7 @@ type editorSteering struct {
 	bytes     int
 	closed    bool
 	interrupt context.CancelCauseFunc
+	handoff   context.CancelCauseFunc
 }
 
 var steeringClosed = &rpcError{-32600, "Steering input closed"}
@@ -38,13 +39,28 @@ func undeliveredSteer() *rpcError {
 	return &rpcError{-32600, "Steering prompt was not delivered because the turn ended first; send it as a new prompt"}
 }
 
+// A non-text steer needs its own turn. Interrupt a streaming reply now,
+// but let a tool finish and save its result before ending the turn.
+func (q *editorSteering) requestHandoff(cancel context.CancelCauseFunc) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.closed {
+		q.handoff = cancel
+		if q.interrupt != nil {
+			cancel(agent.ErrEditorPromptCancelled)
+		}
+	}
+}
+
 // beginReply limits interruption to this model request. A tool announcement
 // disarms it for the rest of the request, even if text resumes afterwards.
 func (q *editorSteering) beginReply(parent context.Context) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(parent)
 	q.mu.Lock()
 	q.interrupt = cancel
-	if len(q.pending) > 0 {
+	if q.handoff != nil {
+		q.handoff(agent.ErrEditorPromptCancelled)
+	} else if len(q.pending) > 0 {
 		cancel(session.ErrSteered)
 	}
 	q.mu.Unlock()
@@ -145,6 +161,11 @@ func (s *server) reportUndelivered(saved *session.Session) error {
 
 func (q *editorSteering) place(s *server, v *active, partial string) (bool, error) {
 	q.mu.Lock()
+	if q.handoff != nil {
+		q.handoff(agent.ErrEditorPromptCancelled)
+		q.mu.Unlock()
+		return false, context.Canceled
+	}
 	batch := q.pending
 	if len(batch) == 0 {
 		q.mu.Unlock()

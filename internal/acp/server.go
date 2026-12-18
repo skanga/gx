@@ -643,6 +643,22 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32602, "Missing params"}
 			}
 			_ = json.Unmarshal(fields["sessionId"], &a.SessionID)
+		case "libfx/handoff":
+			if !s.embeddedClient {
+				return nil, &rpcError{-32601, "Method not found"}
+			}
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(p.Params, &fields) != nil || fields == nil {
+				return nil, &rpcError{-32602, "Invalid libfx handoff params"}
+			}
+			v := s.active
+			if json.Unmarshal(fields["sessionId"], &a.SessionID) != nil || v == nil || a.SessionID != v.a.Session.ID() {
+				return nil, &rpcError{-32602, "Unknown libfx session"}
+			}
+			if v.busy() && !v.compacting && v.steering != nil {
+				v.steering.requestHandoff(v.cancel)
+			}
+			return json.RawMessage("null"), nil
 		case "libfx/checkpoint", "libfx/snapshot", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up":
 			if !s.embeddedClient {
 				return nil, &rpcError{-32601, "Method not found"}

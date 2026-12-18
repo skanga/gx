@@ -514,7 +514,7 @@ func TestInterruptedSDKProcess(t *testing.T) {
 
 // Exercise the public Node agent with independent Go workers and a deterministic model.
 func TestDurableNodeWorkers(t *testing.T) {
-	for _, mode := range []string{"yield", "cutoff", "rerun"} {
+	for _, mode := range []string{"yield", "cutoff", "rerun", "image-stream", "image-tool"} {
 		t.Run(mode, func(t *testing.T) { testDurableWorkerHandoff(t, mode) })
 	}
 }
@@ -570,11 +570,24 @@ func testDurableWorkerHandoff(t *testing.T, mode string) {
 					return nil, err
 				}
 				if req.Method == http.MethodGet {
-					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture"}]}`))}, nil
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"fixture","input_modalities":["text","image"]}]}`))}, nil
 				}
 				mu.Lock()
 				bodies = append(bodies, string(body))
+				index := len(bodies)
 				mu.Unlock()
+				if mode == "image-stream" && index == 1 {
+					reader, writer := io.Pipe()
+					go func() {
+						defer writer.Close()
+						io.WriteString(writer, "data: "+`{"choices":[{"delta":{"content":"Streaming."}}]}`+"\n\n")
+						<-req.Context().Done()
+					}()
+					return &http.Response{Request: req, StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil
+				}
+				if strings.HasPrefix(mode, "image-") && index > 1 {
+					return response(req, `{"choices":[{"delta":{"content":"Seen."},"finish_reason":"stop"}]}`), nil
+				}
 				if !bytes.Contains(body, []byte("Stored marker.")) && !bytes.Contains(body, []byte("may have partly run")) {
 					return response(req, `{"choices":[{"delta":{"content":"Working. ","tool_calls":[{"index":0,"id":"marker","type":"function","function":{"name":"remember","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`), nil
 				}
@@ -589,6 +602,18 @@ func testDurableWorkerHandoff(t *testing.T, mode string) {
 	}
 	if err != nil {
 		t.Fatalf("%v: %s", err, out.String())
+	}
+	if strings.HasPrefix(mode, "image-") {
+		if len(bodies) != 2 || !strings.Contains(bodies[1], "Review this.") || strings.Count(bodies[1], "data:image/png;base64,") != 1 {
+			t.Fatalf("expected image in its own turn, got %d requests", len(bodies))
+		}
+		if mode == "image-tool" && strings.Count(bodies[1], "Keep it small.") != 1 {
+			t.Error("steer after image missing or duplicated")
+		}
+		if mode == "image-tool" && !strings.Contains(bodies[1], "Stored marker.") {
+			t.Error("handoff lost completed tool result")
+		}
+		return
 	}
 	if len(bodies) == 3 && mode == "cutoff" && !strings.Contains(bodies[1], "may have partly run") {
 		t.Fatal("resumed model request lacks an uncertain tool result")
