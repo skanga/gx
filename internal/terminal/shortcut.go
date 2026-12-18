@@ -96,7 +96,8 @@ func shortcutReport(seq string) (string, key) {
 		fallback = deleteWordLeft
 	case bits&6 != 0 && name == "delete":
 		fallback = deleteWordRight
-
+	case bits == 0 && name == "delete":
+		fallback = del
 	}
 	var chord strings.Builder
 	for _, m := range []struct {
