@@ -126,7 +126,6 @@ func readObject(data []byte, deep bool) ([]entry, error) {
 
 var plainArg = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
 var validName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-var variable = regexp.MustCompile(`\$\{([a-zA-Z_][a-zA-Z0-9_]*)(:-([^}]*))?\}`)
 
 // Configured names are existing JSON keys. Only add and tool aliases use
 // the restricted identifier grammar. Keep terminal output on one line.
@@ -244,22 +243,41 @@ func readEntries(path, label string, notes *[]string) ([]entry, error) {
 }
 
 func validateEndpoint(raw string) error {
+	invalid := errors.New(`its "url" isn't valid`)
+	if strings.IndexFunc(raw, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }) >= 0 {
+		return errors.New(`its "url" has a space or control character in it; remove it, or write a space as %20`)
+	}
+	if strings.Contains(raw, "#") {
+		return errors.New(`its "url" has a #fragment; remove it`)
+	}
 	endpoint, parseErr := url.Parse(raw)
-	if parseErr != nil || strings.Contains(raw, "#") || strings.IndexFunc(raw, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }) >= 0 || endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil {
-		return errors.New("it needs an HTTP or HTTPS URL without embedded credentials")
+	if parseErr != nil || raw == "" {
+		return invalid
+	}
+	if endpoint.Scheme != "http" && endpoint.Scheme != "https" {
+		return errors.New(`its "url" must start with https:// (or http:// for localhost)`)
+	}
+	if endpoint.User != nil {
+		return errors.New(`its "url" has a user name or password in it; remove it`)
+	}
+	if endpoint.Hostname() == "" {
+		if endpoint.Host != "" || endpoint.Path == "" {
+			return invalid
+		}
+		return errors.New(`its "url" has no host name`)
 	}
 	if strings.HasPrefix(endpoint.Host, "[") {
 		addr, err := netip.ParseAddr(endpoint.Hostname())
 		if err != nil || !addr.Is6() {
-			return errors.New("invalid HTTP endpoint address")
+			return invalid
 		}
 	}
 	if strings.HasSuffix(endpoint.Host, ":") {
-		return errors.New("invalid HTTP endpoint port")
+		return invalid
 	}
 	if port := endpoint.Port(); port != "" {
 		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
-			return errors.New("invalid HTTP endpoint port")
+			return invalid
 		}
 	}
 	if endpoint.Scheme == "http" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, strings.ToLower(endpoint.Hostname())) {
@@ -268,21 +286,7 @@ func validateEndpoint(raw string) error {
 	return nil
 }
 
-func expandConfigValue(text string) string {
-	return variable.ReplaceAllStringFunc(text, func(token string) string {
-		parts := variable.FindStringSubmatch(token)
-		value, ok := os.LookupEnv(parts[1])
-		if (!ok || value == "") && parts[2] != "" {
-			return parts[3]
-		}
-		if !ok {
-			return token
-		}
-		return value
-	})
-}
-
-func loadServer(s *Server, data []byte, approved, rejected bool) error {
+func loadServer(s *Server, data []byte, approved, rejected bool, budget *int) error {
 	var cfg struct {
 		Required                  bool  `json:"required"`
 		OperationTimeout          int64 `json:"operation_timeout_ms"`
@@ -349,20 +353,15 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 		}
 		s.target = strings.Join(display, " ")
 	case "http", "sse", "streamable-http":
-		if cfg.URL == "" {
-			return errors.New("it needs a URL")
-		}
-		// Validate the static URL without interpolating credentials into diagnostics.
-		if err := validateEndpoint(variable.ReplaceAllString(cfg.URL, "placeholder")); err != nil {
+		if err := validateEndpoint(cfg.URL); err != nil {
 			return err
 		}
-
 		seenHeaders := map[string]bool{}
 		for _, group := range []map[string]string{cfg.Headers, cfg.HeaderEnv} {
 			for h, v := range group {
 				k := strings.ToLower(h)
 				if seenHeaders[k] || !validHTTPHeader(h, v) {
-					return errors.New("invalid HTTP header")
+					return invalidHeaders
 				}
 				seenHeaders[k] = true
 				if s.Source != "project" && strings.EqualFold(h, "Authorization") {
@@ -398,47 +397,41 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 	default:
 		s.Status = "not_started"
 	}
-	if s.Status == "not_started" {
-		check := func(text, field string) error {
-			for _, match := range variable.FindAllStringSubmatch(text, -1) {
-				if _, ok := os.LookupEnv(match[1]); !ok && match[2] == "" {
-					return fmt.Errorf("field %s requires environment variable '%s'; set it or use ${%s:-default}", field, match[1], match[1])
-				}
-			}
-			return nil
-		}
+	// Defer workspace expansion until the user admits the server. A nil
+	// budget denotes an edit, where only template syntax is checked.
+	if budget == nil || s.Source != "project" || (approved && !rejected) {
 		for i, arg := range args {
 			field := "argument"
 			if i == 0 {
 				field = "command"
 			}
-			if err := check(arg, field); err != nil {
-				return err
+			value, err := expandTemplate(arg, field, budget)
+			if err != nil {
+				return templateError{err}
 			}
-		}
-		if err := check(cfg.URL, "url"); err != nil {
-			return err
+			args[i] = value
 		}
 		for _, group := range []struct {
 			field  string
 			values map[string]string
-		}{{"environment", cfg.Environment}, {"environment", cfg.Env}, {"header", cfg.Headers}} {
-			for _, v := range group.values {
-				if err := check(v, group.field); err != nil {
-					return err
+		}{{"environment", cfg.Environment}, {"environment", cfg.Env}, {"http_header", cfg.Headers}} {
+			for k, v := range group.values {
+				value, err := expandTemplate(v, group.field, budget)
+				if err != nil {
+					return templateError{err}
 				}
+				group.values[k] = value
 			}
 		}
+	}
+	if s.Status == "not_started" {
 		s.timeout = cfg.Timeout
 		s.operationTimeout = cfg.OperationTimeout
 		if s.Transport == "http" {
-			s.endpoint = expandConfigValue(cfg.URL)
-			if err := validateEndpoint(s.endpoint); err != nil {
-				return err
-			}
-			s.headers = map[string]string{}
-			for k, v := range cfg.Headers {
-				s.headers[k] = expandConfigValue(v)
+			s.endpoint = cfg.URL
+			s.headers = cfg.Headers
+			if s.headers == nil {
+				s.headers = map[string]string{}
 			}
 			setEnvHeader := func(header, variable, prefix string) bool {
 				value, ok := os.LookupEnv(variable)
@@ -472,28 +465,21 @@ func loadServer(s *Server, data []byte, approved, rejected bool) error {
 			}
 			for k, v := range s.headers {
 				if !validHTTPHeader(k, v) {
-					return errors.New("invalid expanded HTTP header")
+					return templateError{invalidTemplate}
 				}
 			}
 		}
 		if s.Transport == "stdio" {
-			s.argv = make([]string, len(args))
-			for i, arg := range args {
-				s.argv[i] = expandConfigValue(arg)
-			}
+			s.argv = args
 			s.env = map[string]string{}
 			maps.Copy(s.env, cfg.Environment)
 			maps.Copy(s.env, cfg.Env)
-			for k, v := range s.env {
+			for k := range s.env {
 				if k == "" || strings.ContainsAny(k, "=\x00") {
 					return errors.New("invalid environment variable name")
 				}
-				s.env[k] = expandConfigValue(v)
 			}
-			if err := check(cfg.Cwd, "cwd"); err != nil {
-				return err
-			}
-			s.cwd = expandConfigValue(cfg.Cwd)
+			s.cwd = cfg.Cwd
 			if s.Mod != "" {
 				s.cwd = s.modDir
 			}
@@ -558,16 +544,20 @@ func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceO
 		}
 	}
 	servers := []Server{}
-	var notes []string
+	// Report static configuration issues first, followed by approved
+	// workspace expansions and then profile expansions, in file order.
+	var notes, projectTemplates, profileTemplates []string
 	seen := map[string]bool{}
+	remaining := expansionLimit
 	for _, src := range []struct{ origin, path, label string }{{"profile", filepath.Join(storage, "mcp.json"), "$GX_HOME/mcp.json"}, {"project", filepath.Join(cwd, ".mcp.json"), ".mcp.json"}} {
 		if workspaceOnly && src.origin == "profile" {
 			continue
 		}
 		if src.origin == "project" && !workspaceOnly {
-			added, issues := modInventory(storage, mods, seen, clash)
+			added, issues := modInventory(storage, mods, seen, clash, &remaining)
 			servers = append(servers, added...)
 			notes = append(notes, issues...)
+			remaining = expansionLimit
 		}
 		items, err := readEntries(src.path, src.label, &notes)
 		if err != nil {
@@ -584,13 +574,20 @@ func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceO
 			s := Server{Name: e.name, Source: src.origin, File: src.path, label: src.label}
 			project := src.origin == "project"
 			s.folderTrusted = project && trust.AllMCP
-			err := loadServer(&s, e.raw, project && (trust.AllMCP || slices.Contains(trust.EnabledMCP, e.name)), project && slices.Contains(trust.DisabledMCP, e.name))
+			err := loadServer(&s, e.raw, project && (trust.AllMCP || slices.Contains(trust.EnabledMCP, e.name)), project && slices.Contains(trust.DisabledMCP, e.name), &remaining)
 			if err != nil {
 				why := err.Error()
 				if !strings.HasPrefix(why, "field ") {
 					why = "was skipped: " + why
 				}
-				notes = append(notes, fmt.Sprintf("%s server '%s' %s.", src.label, diagnosticName(e.name), why))
+				note := fmt.Sprintf("%s server '%s' %s.", src.label, diagnosticName(e.name), why)
+				if _, ok := err.(templateError); !ok {
+					notes = append(notes, note)
+				} else if project {
+					projectTemplates = append(projectTemplates, note)
+				} else {
+					profileTemplates = append(profileTemplates, note)
+				}
 				continue
 			}
 			if err := s.setIdentity(e.raw); err != nil {
@@ -600,10 +597,10 @@ func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceO
 			servers = append(servers, s)
 		}
 	}
-	return servers, notes, nil
+	return servers, slices.Concat(notes, projectTemplates, profileTemplates), nil
 }
 
-func modInventory(storage string, mods []profile.PinnedMod, seen map[string]bool, clash func(string)) ([]Server, []string) {
+func modInventory(storage string, mods []profile.PinnedMod, seen map[string]bool, clash func(string), budget *int) ([]Server, []string) {
 	type candidate struct {
 		server Server
 		raw    json.RawMessage
@@ -644,7 +641,7 @@ func modInventory(storage string, mods []profile.PinnedMod, seen map[string]bool
 			continue
 		}
 		seen[s.Name] = true
-		if err := loadServer(&s, c.raw, false, false); err != nil {
+		if err := loadServer(&s, c.raw, false, false, budget); err != nil {
 			notes = append(notes, fmt.Sprintf("mods/%s/mod.json server '%s' %s.", s.Mod, s.Name, err))
 			continue
 		}

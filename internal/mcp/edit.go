@@ -12,7 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
+
 	"unicode/utf8"
 
 	"gx/internal/filelock"
@@ -43,7 +43,7 @@ type editRequest struct {
 
 func parseEdit(op string, args []string) (editRequest, error) {
 	var r editRequest
-	var noLogin bool
+	var noLogin, duplicateHeader bool
 	var words, command []string
 	if end := slices.Index(args, "--"); end >= 0 {
 		if op != "add" {
@@ -84,20 +84,14 @@ func parseEdit(op string, args []string) (editRequest, error) {
 			if !ok || key == "" {
 				return r, UsageError{arg + " needs KEY=VALUE."}
 			}
-			if strings.Contains(variable.ReplaceAllString(value, ""), "${") {
-				return r, errors.New("invalid environment variable reference")
-			}
 			if arg == "--env" {
 				env[key] = value
 				continue
 			}
 			for existing := range headers {
 				if strings.EqualFold(existing, key) {
-					return r, errors.New("duplicate HTTP header")
+					duplicateHeader = true
 				}
-			}
-			if !validHTTPHeader(key, value) {
-				return r, errors.New("invalid HTTP header")
 			}
 			headers[key] = value
 		case arg != "-" && strings.HasPrefix(arg, "-"):
@@ -130,11 +124,6 @@ func parseEdit(op string, args []string) (editRequest, error) {
 		if len(headers) > 0 {
 			return r, UsageError{"--header is for HTTP servers; use --env for a command."}
 		}
-		for _, arg := range command {
-			if strings.Contains(variable.ReplaceAllString(arg, ""), "${") {
-				return r, errors.New("invalid environment variable reference")
-			}
-		}
 		cfg["command"] = command[0]
 		if len(command) > 1 {
 			cfg["args"] = command[1:]
@@ -156,12 +145,6 @@ func parseEdit(op string, args []string) (editRequest, error) {
 		if len(env) > 0 {
 			return r, UsageError{"--env is for stdio servers; use --header for HTTP."}
 		}
-		if strings.Contains(variable.ReplaceAllString(endpoint, ""), "${") {
-			return r, errors.New("invalid environment variable reference")
-		}
-		if strings.Contains(endpoint, "#") || strings.IndexFunc(endpoint, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-			return r, errors.New("invalid space, control character or fragment in MCP URL")
-		}
 		r.checkLogin = !noLogin && r.scope != "--project"
 		cfg["type"] = "http"
 		cfg["url"] = endpoint
@@ -175,10 +158,23 @@ func parseEdit(op string, args []string) (editRequest, error) {
 	if r.scope == "--project" {
 		source = "project"
 	}
-	return r, loadServer(&Server{Source: source}, r.definition, false, true)
+	err := loadServer(&Server{Source: source}, r.definition, false, true, nil)
+	if duplicateHeader {
+		err = invalidHeaders
+	}
+	if err != nil {
+		label := "$GX_HOME/mcp.json"
+		if source == "project" {
+			label = ".mcp.json"
+		}
+		return r, fmt.Errorf("Couldn't add %s to %s: %w.", r.name, label, err)
+	}
+	return r, nil
 }
 
 const maxConfigEditBytes = 1 << 20
+
+var errBothKeys = errors.New(`the file has both "mcp" and "mcpServers"; merge them into one`)
 
 type configDocument struct {
 	path, label     string
@@ -282,7 +278,7 @@ func (d *configDocument) read() error {
 			continue
 		}
 		if d.key >= 0 {
-			return fmt.Errorf("%s has both mcp and mcpServers; merge them into one", d.label)
+			return errBothKeys
 		}
 		d.key = i
 		d.servers, err = members(e.raw)
@@ -504,6 +500,12 @@ func editConfig(ctx context.Context, storage, cwd, op string, r editRequest, out
 		}
 		defer lock.Close()
 		if err = d.read(); err != nil {
+			if errors.Is(err, errBothKeys) {
+				if op == "remove" {
+					continue
+				}
+				return fmt.Errorf("Couldn't add %s to %s: %w.", r.name, d.label, err)
+			}
 			return err
 		}
 		pos := slices.IndexFunc(d.servers, func(e entry) bool { return e.name == r.name })
@@ -553,7 +555,7 @@ func editConfig(ctx context.Context, storage, cwd, op string, r editRequest, out
 	}
 	suffix := ""
 	if removed.URL != "" {
-		s := Server{Name: r.name, Source: "profile", endpoint: expandConfigValue(removed.URL)}
+		s := Server{Name: r.name, Source: "profile", endpoint: removed.URL}
 		if target.path == filepath.Join(cwd, ".mcp.json") {
 			s.Source = "project"
 		}

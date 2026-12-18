@@ -16,7 +16,7 @@ type oauthConfig struct {
 }
 
 var invalidOAuth = errors.New(`its "oauth" isn't valid`)
-var oauthEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func parseOAuthConfig(raw json.RawMessage) (oauthConfig, error) {
 	var config oauthConfig
@@ -63,7 +63,7 @@ func parseOAuthConfig(raw json.RawMessage) (oauthConfig, error) {
 			}
 		}
 	}
-	if config.ClientSecretEnv != "" && (config.ClientID == "" || !oauthEnvName.MatchString(config.ClientSecretEnv)) {
+	if config.ClientSecretEnv != "" && (config.ClientID == "" || !envName.MatchString(config.ClientSecretEnv)) {
 		return config, invalidOAuth
 	}
 	for _, rawURL := range []string{config.Resource, config.ClientMetadataURL} {

@@ -38,6 +38,62 @@ def check(binary, name, root):
         profile.write_text(json.dumps({key: {key: {"command": "unused"}} for key in keys}))
         snapshots.append(inventory())
 
+    endpoint = "https://x.example/mcp"
+    urls = [
+        "http://example.com/mcp", "http://localhost.:8080/mcp", "http://127.0.0.2/mcp",
+        "https://[::1]evil.test/mcp", "https://[]/mcp", "https://[::1]:foo]/mcp",
+        "https://[::1]::1]/mcp", "https://user:secret@x.example/mcp", endpoint + "#part",
+        "https:///mcp", endpoint + " space", endpoint + "\r\nX-Bad:1",
+    ]
+    cases = [["web", url] for url in urls]
+    cases.extend([
+        ["web", endpoint, "--header", "Host=a"],
+        ["web", endpoint, "--header", "X-A=1", "--header", "x-a=2"],
+        ["web", endpoint, "--header", "Bad Header=1"],
+        ["web", endpoint, "--header", "X-K=${"],
+        ["web", endpoint, "--header", "X-K=${1X}"],
+    ])
+    for flag, path in (("--global", profile), ("--project", project)):
+        original = b'{"mcpServers":{"old":{"command":"true"}}}'
+        path.write_bytes(original)
+        commands = [["--no-login", *args] for args in cases]
+        if flag == "--global":
+            commands.append(["--no-login", "web", endpoint, "--header", "Authorization=Bearer secret"])
+        commands.append(["--env", "K=${", "web", "--", "node", "server.js"])
+        for args in commands:
+            result = run("add", flag, *args)
+            if (result.returncode != 1 or result.stdout or "secret" in result.stderr
+                    or not result.stderr or path.read_bytes() != original):
+                raise AssertionError((name, flag, args, result))
+            snapshots.append(result.stderr.replace("~/.fx", "$GX_HOME").replace("fx ", "gx "))
+
+    project.write_text("{}")
+    bad = {str(i): {"type": "http", "url": url} for i, url in enumerate([*urls, "ftp://x.example"])}
+    bad.update({
+        "reserved": {"type": "http", "url": endpoint, "headers": {"Host": "bad"}},
+        "later": {"type": "http", "url": endpoint, "headers": {"X-Key": "${GX_TEST_UNSET}"}},
+        "literal": {"command": "unused", "args": ["$${GX_TEST_UNSET}"]},
+        "fallback": {"command": "unused", "args": ["${GX_TEST_UNSET:-}"]},
+        "malformed": {"command": "unused", "env": {"X": "${"}},
+    })
+    profile.write_text(json.dumps({"mcpServers": bad}))
+    snapshots.append(inventory())
+
+    # Profile entries expand even when disabled. A project entry waits
+    # for admission before resolving any references.
+    entry = {"command": "unused", "args": ["${GX_TEST_UNSET}"]}
+    profile.write_text(json.dumps({"mcp": {"off": dict(entry, enabled=False)}}))
+    project.write_text(json.dumps({"mcpServers": {"pending": entry}}))
+    snapshots.append(inventory())
+    run("approve", "pending").check_returncode()
+    snapshots.append(inventory())
+
+    profile.write_text('{"mcp":{},"mcpServers":{}}')
+    result = run("add", "web", "--", "true")
+    if result.returncode != 1 or profile.read_text() != '{"mcp":{},"mcpServers":{}}':
+        raise AssertionError(result)
+    snapshots.append(result.stderr.replace("~/.fx", "$GX_HOME"))
+
     for levels in (63, 64, 256, 300, 400_000):
         for flag, path, server in (("--global", profile, "old"), ("--project", project, "proj")):
             nested = "[" * levels + "]" * levels
