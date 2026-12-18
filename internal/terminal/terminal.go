@@ -2311,6 +2311,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var feedbackExpiry <-chan time.Time
 	var creditsReply <-chan string
 	var manualCompaction, hookRunning bool
+	var compactChildID string
 	var workingTurn bool
 	var progressTick <-chan time.Time
 	var progressTimer *time.Ticker
@@ -4456,6 +4457,21 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					message = "Compaction failed. Try /compact again."
 				}
 			}
+			if id := compactChildID; id != "" {
+				compactChildID = ""
+				if pager != nil && pager.agents != nil && pager.agents.selected == id {
+					switch {
+					case message != "":
+						pager.agents.notice = message
+					case err != nil:
+						pager.agents.notice = clean(err.Error())
+					default:
+						pager.agents.notice = "Context compacted."
+					}
+					pager.render(t, 0)
+					continue
+				}
+			}
 			if message != "" {
 				if t.raw {
 					t.compactionFeedback = message
@@ -4761,6 +4777,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if !ev.eof && pager != nil && pager.agents != nil {
 				list := pager.agents
+				if compactChildID != "" && !ev.pasted && (ev.key == 3 || ev.key == 27) {
+					cancel()
+					continue
+				}
 				if !list.browsing && waiting.childRecoveryCard() && waiting.childID == list.selected && !ev.pasted {
 					if ev.key == 27 || ev.key == 3 || ev.key == 13 && list.draft().expandedDraft() == "" {
 						if ev.key == 13 {
@@ -4846,6 +4866,49 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						if slashNameEndsAtNewline(prompt) {
 							list.draft().clear()
 							list.notice = "Unknown command. Try /help."
+							pager.render(t, 0)
+							continue
+						}
+						if compactChildID != "" {
+							list.notice = "Compacting…"
+							pager.render(t, 0)
+							continue
+						}
+						switch firstCommand(prompt) {
+						case "/quit", "/exit":
+							if len(strings.Fields(prompt)) != 1 {
+								list.notice = "usage: " + firstCommand(prompt)
+							} else if done != nil || modelCommandDone != nil {
+								list.notice = "Wait for the current operation to finish."
+							} else {
+								return nil
+							}
+							pager.render(t, 0)
+							continue
+						case "/compact":
+							rememberInput(list.draft(), prompt)
+							switch {
+							case len(strings.Fields(prompt)) != 1:
+								list.notice = "usage: /compact"
+							case done != nil || modelCommandDone != nil:
+								list.notice = "Wait for the current operation to finish."
+							default:
+								row := list.rows[list.index(list.selected)].agent
+								ctx, stop := context.WithCancel(turns)
+								cancel = stop
+								done = make(chan error, 1)
+								manualCompaction = true
+								compacted = false
+								compactChildID = row.ID
+								list.notice = "Compacting…"
+								go func(result chan error) {
+									result <- t.Agent.WithIdleChild(row, false, func(child *agent.Agent) error {
+										var err error
+										compacted, err = child.Compact(ctx, "")
+										return err
+									})
+								}(done)
+							}
 							pager.render(t, 0)
 							continue
 						}

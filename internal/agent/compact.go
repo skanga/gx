@@ -66,6 +66,11 @@ func (a *Agent) compact(ctx context.Context, keep int, notice, trigger string, s
 	p, ok := a.Provider.(interface{ BindsReasoning() bool })
 	foldAll := ok && p.BindsReasoning() || a.Session.NeedsReasoningRefold()
 	start, end, older := a.Session.CompactionWindow(keep, foldAll)
+	// A delegated task often finishes in one turn, with no earlier
+	// turn to archive. Include that exchange once the child is idle.
+	if len(older) == 0 && trigger == "manual" && a.parentAgent != nil && !a.Session.HasPendingTurn() {
+		start, end, older = a.Session.CompactionWindow(keep, true)
+	}
 	if len(older) == 0 {
 		if keep == 0 {
 			return false, model.ErrContextOverflow

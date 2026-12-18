@@ -5574,6 +5574,47 @@ release_file.unlink()
 requests.clear()
 steps = []
 
+# /compact archives a completed delegation in the child's own session.
+compact_env = dict(env, GX_HOME=str(tmp / "child-compact"), GX_MODE="full-access")
+(repo / "child-notes.txt").write_text("Child notes")
+steps = [("subagent", {"request": {"action": "message", "agent": "reader", "message": "Inspect child notes."}}),
+         ("read_file", {"path": "child-notes.txt"}), "Child history sample line. " * 2600]
+summary_replies.append("Facts:\nF1: CHILD_ONLY_SUMMARY read child-notes.txt.")
+for resumed in (False, True):
+    t = Terminal(resumed, extra_env=compact_env)
+    if not resumed:
+        t.send(b"Delegate to reader.")
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    if not resumed:
+        t.send(b"/compact")
+        t.expect(b"Context compacted.")
+        steps = []
+    requests.clear()
+    t.send(b"Follow up after restart." if resumed else b"Follow up now.")
+    t.expect(b"Child turn finished.")
+    body = json.dumps(requests[0]["messages"])
+    assert "<compacted_conversation>" in body and "CHILD_ONLY_SUMMARY" in body
+    assert all(m["role"] != "tool" for m in requests[0]["messages"])
+    if resumed:
+        os.write(t.fd, b"\x1b")
+        t.expect(b"gx> ")
+        requests.clear()
+        steps = ["Main checked."]
+        t.send(b"Check main.")
+        t.expect(b"Main checked.")
+        steps = []
+        assert "CHILD_ONLY_SUMMARY" not in json.dumps(requests[0]["messages"])
+        t.close()
+    else:
+        t.send(b"/quit")
+        t.close(finished=True)
+requests.clear()
+
 # A ConfigChange hook for a child can refuse a change. An approval that
 # arrives after the user leaves the child screen must not change main.
 screen_home = Path(sibling_env["GX_HOME"])
