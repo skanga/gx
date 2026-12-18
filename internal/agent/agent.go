@@ -727,6 +727,23 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	}
 	turnID := hookTurnNumber.Add(1)
 	ctx = netdiag.WithPosition(ctx, turnID, 0, a.parentAgent != nil)
+	turnTrace := debugtrace.OpenContext(ctx, a.Profile)
+	defer turnTrace.Close()
+	crashLoop := false
+	if turnTrace.Enabled("agent") {
+		name := "default"
+		if client, ok := a.Provider.(*provider.Client); ok {
+			_, name = client.CallIdentity()
+		}
+		turnTrace.Line("agent", "event=prompt_start turn_id=%d prompt_bytes=%d model=%s", turnID, len(prompt), name)
+		defer func() {
+			outcome := promptTraceOutcome(runErr)
+			if crashLoop {
+				outcome = "crash_loop"
+			}
+			turnTrace.Line("agent", "event=prompt_finish turn_id=%d outcome_kind=%s", turnID, outcome)
+		}()
+	}
 	progress := &turnProgress{start: time.Now(), input: model.TextTokens(prompt)}
 	identity := defaultSystemPrompt
 	if a.EmbeddedClient {
@@ -749,6 +766,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 		}
 		if stopped {
+			crashLoop = true
 			if a.HookSurface == "acp" || a.EmbeddedClient || a.parentAgent != nil {
 				return ErrTurnCrashLoop
 			}
@@ -1636,6 +1654,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			noStepLeft := a.Workspace.MaxAgentSteps != 0 && step+1 >= a.Workspace.MaxAgentSteps
 			// A provider tool already ran. Retrying the cut reply could repeat its effects.
 			if reply.OutputCut.ProviderExecuted || recovery.Consecutive >= 2 || len(reply.Calls) == 0 && noStepLeft {
+				turnTrace.Line("agent", "event=provider_completion_blocked turn_id=%d step_id=%d finish_reason=length tool_calls=%d", turnID, step+1, len(reply.Calls))
 				reason := reply.OutputLimitStop(recovery.Consecutive + 1)
 				reply.Calls = nil
 				reply.OutputCut = nil

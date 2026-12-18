@@ -279,24 +279,55 @@ func (e ToolReviewRequired) Error() string {
 type GatewayStreamFailure struct {
 	// ErrorFinish distinguishes an explicit error finish from a stream
 	// that stopped after a diagnostic with no final disposition.
-	ErrorFinish                     bool
-	cause                           error
-	selected, route, finish, detail string
-	fast, sawContent, sawTool       bool
-	Confirmed                       *model.GatewayReplay
-	ToolRecovery                    model.ToolRecovery
+	ErrorFinish                          bool
+	cause                                error
+	selected, route, finish, detail      string
+	fast, sawContent, sawTool, sawHosted bool
+	Confirmed                            *model.GatewayReplay
+	ToolRecovery                         model.ToolRecovery
 }
 
 func (f *GatewayStreamFailure) Error() string { return f.cause.Error() }
 func (f *GatewayStreamFailure) Unwrap() error { return f.cause }
 
 func (f *GatewayStreamFailure) Trace(ctx context.Context, profile string, attempt int, retry bool) {
-	if f == nil || f.finish == "" {
+	if f == nil {
 		return
 	}
 	trace := debugtrace.OpenContext(ctx, profile)
 	defer trace.Close()
 	row := netdiag.NewCall(ctx, time.Now(), "gateway", false)
+	if f.finish == "" {
+		strategy := "stop"
+		var failure *model.RetryFailure
+		code := "StreamError"
+		if errors.As(f, &failure) {
+			switch f.ToolRecovery {
+			case model.RegenerateLocalTool:
+				strategy = "regenerate_tool"
+			case model.ContinueConfirmedTool:
+				strategy = "continue_after_confirmed_tool"
+			case model.RepeatProviderSearch:
+				strategy = "repeat_read_only_tool"
+			case model.ReconcileProviderTool:
+				strategy = "reconcile_tool"
+			default:
+				strategy = "retry_request"
+			}
+			switch failure.Cause {
+			case "unreadable":
+				code = "MalformedGatewaySseEvent"
+			case "dropped":
+				code = "ConnectionLost"
+			}
+		}
+		var transport TransportError
+		if errors.As(f, &transport) {
+			code = transport.Code
+		}
+		trace.Line("gateway", "event=stream_error turn_id=%d step_id=%d err=%s cancel_requested=%t attempt=%d saw_content=%t saw_tool_start=%t saw_provider_tool_start=%t recovery=%s replay_safe=%t retry=%t", row.TurnID, row.StepID, code, ctx.Err() != nil, attempt, f.sawContent, f.sawTool, f.sawHosted, strategy, !f.sawContent && !f.sawTool, retry)
+		return
+	}
 	trace.Line("agent", "event=route_failure turn_id=%d step_id=%d selected_model=%s route=%s fast_mode=%t attempt=%d http_status=200 finish_reason=%s saw_content=%t saw_tool_start=%t retry=%t detail=%s",
 		row.TurnID, row.StepID, f.selected, f.route, f.fast, attempt, f.finish, f.sawContent, f.sawTool, retry, safeCallText(f.detail, 240))
 	if retry && f.finish == "content-filter" {

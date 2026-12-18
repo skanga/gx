@@ -367,3 +367,51 @@ func TestGatewayCutDoesNotWriteLastFile(t *testing.T) {
 		t.Fatalf("truncated write was not withheld: %v", err)
 	}
 }
+
+func TestGatewayMalformedStreamRequiresReconciliation(t *testing.T) {
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8765")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	a, storage := newTestAgent(t, "full-access")
+	path := filepath.Join(storage, "trace.log")
+	t.Setenv("GX_TRACE_LOG", path)
+	t.Setenv("GX_TRACE_SCOPES", "agent,gateway")
+	off := false
+	a.SessionTitles = &off
+	a.CacheWarming = &off
+	attempts := 0
+	a.Provider = &provider.Client{Protocol: "gateway", Model: "fixture", HTTP: &http.Client{Transport: searchGatewayTransport(func(r *http.Request) (*http.Response, error) {
+		var body struct {
+			ToolChoice struct{ Type string }
+			Prompt     json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		attempts++
+		frames := []string{`{"type":"tool-input-start","toolName":"remote_action","providerExecuted":true,"id":"c1"}`, `{"type":`}
+		if attempts > 1 {
+			if body.ToolChoice.Type != "none" || !strings.Contains(string(body.Prompt), model.ReconcileProviderTool.Prompt()) {
+				t.Errorf("missing reconciliation on attempt %d", attempts)
+			}
+			frames = []string{`{"type":"text-delta","delta":"Recovered."}`, `{"type":"finish","finishReason":{"unified":"stop"}}`}
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"))}, nil
+	})}}
+	if err := a.Run(context.Background(), "private test prompt"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace := string(data)
+	if attempts != 2 || strings.Contains(trace, "private test prompt") {
+		t.Fatal(attempts, trace)
+	}
+	for _, want := range []string{"event=prompt_start ", "event=prompt_finish ", "outcome_kind=assistant", "recovery=reconcile_tool replay_safe=false retry=true"} {
+		if strings.Count(trace, want) != 1 {
+			t.Fatal(want, trace)
+		}
+	}
+}

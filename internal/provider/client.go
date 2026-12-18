@@ -1290,7 +1290,11 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, connectionFailure(err)
+			failure := connectionFailure(err)
+			if c.Protocol == "gateway" && suffix == "/v4/ai/language-model" {
+				return nil, &GatewayStreamFailure{cause: failure}
+			}
+			return nil, failure
 		}
 		if resp.Request == nil {
 			// Custom transports can omit the request from the response.

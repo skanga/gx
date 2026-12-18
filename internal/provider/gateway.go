@@ -281,7 +281,9 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 	var startCount int
 	var failure gatewayFailure
 	var recovery model.ToolRecovery
+	var sawHosted bool
 	observeTool := func(toolName string, hosted bool) {
+		sawHosted = sawHosted || hosted
 		switch {
 		case model.IsProviderSearchAlias(toolName) || (hosted && toolName == "web_search"):
 			if recovery != model.ReconcileProviderTool {
@@ -301,7 +303,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		if errors.As(err, &retry) && retry.Cause == "content_filter" {
 			reason = "content-filter"
 		}
-		failed := &GatewayStreamFailure{cause: err, route: safeCallText(name, 64), finish: reason, detail: failure.detail, sawContent: text.Len() > 0, sawTool: recovery != "", ToolRecovery: recovery}
+		failed := &GatewayStreamFailure{cause: err, route: safeCallText(name, 64), finish: reason, detail: failure.detail, sawContent: text.Len() > 0, sawTool: recovery != "", sawHosted: sawHosted, ToolRecovery: recovery}
 		if len(novel)+len(repeated) > 0 && !duplicateID && len(inputs) == 0 && len(pendingHosted) == 0 && reason != "" {
 			if len(calls) == 0 {
 				failed.ToolRecovery = model.ContinueConfirmedTool
@@ -372,7 +374,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				return zero, StreamDecodeError("InvalidGatewaySseEvent")
 			}
 			trace.Line("sse", "event type=invalid bytes=%d preview=<invalid-json>", len(data))
-			return zero, err
+			return zero, routeFailure("", err)
 		}
 		if trace.Enabled("sse") {
 			kind, preview := gatewayEventPreview(data)

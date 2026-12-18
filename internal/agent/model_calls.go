@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gx/internal/model"
+	"gx/internal/provider"
 )
 
 type requestAttempt struct {
@@ -279,3 +280,34 @@ type ProviderTurnError struct {
 
 func (e *ProviderTurnError) Error() string { return e.Err.Error() }
 func (e *ProviderTurnError) Unwrap() error { return e.Err }
+
+// Classify the final result after session cleanup, once per prompt regardless
+// of how many tool steps or request retries it took.
+func promptTraceOutcome(err error) string {
+	var stream *provider.GatewayStreamFailure
+	var retry *model.RetryFailure
+	var review provider.ToolReviewRequired
+	var httpFailure interface{ HTTPStatus() int }
+	switch {
+	case err == nil:
+		return "assistant"
+	case errors.Is(err, ErrTurnYielded):
+		return "yielded"
+	case errors.Is(err, model.ErrOutputLimit):
+		return "provider_length"
+	case errors.Is(err, ErrUserInterrupt), errors.Is(err, ErrEditorPromptCancelled), errors.Is(err, ErrCompactionCancelled):
+		return "interrupted"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.As(err, &review):
+		return "uncertain_tool_review"
+	case errors.As(err, &retry) && retry.Cause == "content_filter":
+		return "content_filter"
+	case errors.As(err, &httpFailure):
+		return "http_error"
+	case errors.As(err, &stream) && !stream.ErrorFinish:
+		return "stream_interrupted"
+	default:
+		return "provider_error"
+	}
+}

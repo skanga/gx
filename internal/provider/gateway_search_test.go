@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
+	"gx/internal/debugtrace"
 	"gx/internal/model"
 )
 
@@ -411,5 +413,32 @@ func TestGatewayCutRequiresLaterStart(t *testing.T) {
 				t.Fatal(string(wire))
 			}
 		})
+	}
+}
+
+func TestMalformedGatewayFrameKeepsToolEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		start, strategy string
+		recovery        model.ToolRecovery
+		hosted          bool
+	}{
+		{`{"type":"tool-input-start","id":"w","toolName":"write_file"}`, "regenerate_tool", model.RegenerateLocalTool, false},
+		{`{"type":"tool-input-start","id":"s","toolName":"exa_search","providerExecuted":true}`, "repeat_read_only_tool", model.RepeatProviderSearch, true},
+		{`{"type":"tool-input-start","id":"p","toolName":"remote_action","providerExecuted":true}`, "reconcile_tool", model.ReconcileProviderTool, true},
+	} {
+		var out strings.Builder
+		ctx := debugtrace.WithContext(context.Background(), debugtrace.Trace{Out: &out})
+		wire := events(tc.start, `{"type":"private-payload"`)
+		msg, err := readGatewaySearchReply(ctx, strings.NewReader(wire), nil, "fixture", "", "")
+		var failure *GatewayStreamFailure
+		var retry *model.RetryFailure
+		if !errors.As(err, &failure) || failure.ToolRecovery != tc.recovery || !errors.As(err, &retry) || retry.Cause != "unreadable" || len(msg.Calls) != 0 {
+			t.Fatalf("%s: %v, %+v", tc.strategy, err, failure)
+		}
+		failure.Trace(ctx, "", 1, true)
+		want := fmt.Sprintf("attempt=1 saw_content=false saw_tool_start=true saw_provider_tool_start=%t recovery=%s replay_safe=false retry=true", tc.hosted, tc.strategy)
+		if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "private-payload") {
+			t.Fatal(out.String())
+		}
 	}
 }
