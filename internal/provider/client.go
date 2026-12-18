@@ -1312,9 +1312,13 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			var updatesRefused bool
 			var detail []byte
 			hostDenied := c.HostCredentials && c.Connection != nil && resp.StatusCode == http.StatusForbidden
-			if hostDenied || c.Protocol == "gateway" || c.google() || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadRequest {
+			if trace != nil || hostDenied || c.Protocol == "gateway" || c.google() || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusBadRequest {
 				const maxDetail = 64 << 10
-				detail, _ = io.ReadAll(io.LimitReader(resp.Body, maxDetail+1))
+				var readErr error
+				detail, readErr = io.ReadAll(io.LimitReader(resp.Body, maxDetail+1))
+				if trace != nil && readErr == nil && len(detail) <= maxDetail {
+					trace.call.GatewayError = c.traceHTTPError(req, resp.StatusCode, detail, cred.AccessToken, lease)
+				}
 				if c.Protocol == "gateway" && resp.StatusCode == http.StatusBadRequest {
 					tooLarge = gatewayRejectedSize(detail)
 				}

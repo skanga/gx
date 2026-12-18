@@ -39,3 +39,22 @@ func TestHTTPDiagnosticPassAndBounds(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestTraceDiagnosticMasksBeforeClipping(t *testing.T) {
+	const key = "fixture-secret-key"
+	for _, tc := range []struct{ body, want string }{
+		{`{"error":{"message":"key fixture\u002dsecret\u002dkey is not valid"}}`, "HTTP 401 · key [redacted] is not valid"},
+		{`{"error":{"type":"invalid_key","message":"Try https://example.invalid/?token=private next."}}`, "HTTP 401 · invalid_key: Try [url] next."},
+		{`{"error":{"message":"fixture-secret-key-long and fixture-secret-key"}}`, "HTTP 401 · [redacted] and [redacted]"},
+		{"", ""},
+	} {
+		if got := TraceDiagnostic(401, []byte(tc.body), key, key+"-long"); got != tc.want {
+			t.Errorf("got %q want %q", got, tc.want)
+		}
+	}
+	raw := strings.Repeat("雪", 60) + key + strings.Repeat("z", 40)
+	got := TraceDiagnostic(401, []byte(raw), key)
+	if strings.Contains(got, "fixture") || len(got) > 200 || !utf8.ValidString(got) || !strings.HasSuffix(got, "...") {
+		t.Fatal(got)
+	}
+}

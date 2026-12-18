@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 
 	"gx/internal/model"
@@ -13,10 +15,36 @@ import (
 // HTTPDiagnostic formats account and model errors for both the CLI and
 // saved recovery notices. Only an explicit 403 can invalidate a team's pass.
 func HTTPDiagnostic(status int, raw []byte, credential string) (detail string, noPass bool) {
-	const limit = 1024
+	return httpDiagnostic(status, raw, []string{credential}, false)
+}
+
+var traceURL = regexp.MustCompile(`(?i)https?://[^\s<>"']+`)
+
+// TraceDiagnostic keeps the provider's reason separate from the failure class.
+// Decode before masking and clip last, even when the key contains JSON escapes.
+func TraceDiagnostic(status int, raw []byte, secrets ...string) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	secrets = slices.Clone(secrets)
+	slices.SortFunc(secrets, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	detail, _ := httpDiagnostic(status, raw, secrets, true)
+	return detail
+}
+
+func httpDiagnostic(status int, raw []byte, secrets []string, trace bool) (detail string, noPass bool) {
+	limit := 1024
+	if trace {
+		limit = 200
+	}
 	mask := func(s string) string {
-		if credential != "" {
-			s = strings.ReplaceAll(s, credential, "[redacted]")
+		for _, secret := range secrets {
+			if secret != "" {
+				s = strings.ReplaceAll(s, secret, "[redacted]")
+			}
+		}
+		if trace {
+			s = traceURL.ReplaceAllString(s, "[url]")
 		}
 		return model.RedactDiagnostic(s)
 	}
@@ -53,7 +81,10 @@ func HTTPDiagnostic(status int, raw []byte, credential string) (detail string, n
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		title = "API access denied"
 	}
-	detail = fmt.Sprintf("%s · HTTP %d", title, status)
+	detail = fmt.Sprintf("HTTP %d", status)
+	if !trace {
+		detail = title + " · " + detail
+	}
 	if provider != "" {
 		detail += " · Provider: " + mask(provider)
 	}
@@ -68,7 +99,7 @@ func HTTPDiagnostic(status int, raw []byte, credential string) (detail string, n
 		}
 		detail += msg
 	}
-	if status == http.StatusForbidden {
+	if !trace && status == http.StatusForbidden {
 		lower := strings.ToLower(msg)
 		switch {
 		case strings.Contains(lower, "token pass credits are used up"):

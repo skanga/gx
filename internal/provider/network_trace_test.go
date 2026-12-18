@@ -5,11 +5,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"testing"
+	"time"
 
 	"gx/internal/model"
 	"gx/internal/netdiag"
-	"slices"
+	"gx/internal/profile"
 )
 
 func TestModelNetworkTrace(t *testing.T) {
@@ -118,5 +120,40 @@ func TestModelAdmissionRequiresValidRequest(t *testing.T) {
 	c := Client{Protocol: "chat", BaseURL: "://invalid", Model: "fixture", APIKey: "fixture"}
 	if _, err := c.Turn(ctx, nil, nil, nil); err == nil {
 		t.Fatal("expected invalid URL")
+	}
+}
+
+func TestHTTPErrorTracePerAttempt(t *testing.T) {
+	const raw = `{"error":{"code":"busy","message":"Try again. key fixture\u002dsecret refused."}}`
+	client := Client{Model: "fixture", Protocol: "chat", BaseURL: "http://fixture", APIKey: "fixture-secret"}
+	client.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(503)
+		io.WriteString(w, raw)
+	}))
+	_, err := client.Turn(context.Background(), nil, nil, nil)
+	var retry *model.RetryFailure
+	if !errors.As(err, &retry) || retry.Cause != "server" || retry.After != 7*time.Second {
+		t.Fatal(err)
+	}
+	snap := netdiag.Process.Snapshot()
+	for _, rows := range [][]netdiag.NetworkCall{snap.Recent, snap.Failed} {
+		row := rows[len(rows)-1]
+		if row.GatewayError != "HTTP 503 · busy: Try again. key [redacted] refused." || row.Status != 503 || row.Error != "unavailable" || row.ResponseBytes != len(raw) {
+			t.Fatalf("%+v", row)
+		}
+	}
+}
+
+func TestTraceConfiguredCredentials(t *testing.T) {
+	c := Client{Connection: &profile.ModProvider{Sends: []profile.ModSend{{Header: "Authorization"}, {Header: "X-Project"}}}}
+	req, _ := http.NewRequest("POST", "http://fixture", nil)
+	req.Header.Set("Authorization", "Bearer bearer-value")
+	req.Header.Set("X-Project", "project-value")
+	lease := &helperCredential{Token: "helper-value", Headers: map[string]string{"X-Extra": "extra-value"}}
+	raw := []byte(`{"error":{"message":"rejected bearer-value project-value helper-value extra-value"}}`)
+	got := c.traceHTTPError(req, 403, raw, "", lease)
+	if got != "HTTP 403 · rejected [redacted] [redacted] [redacted] [redacted]" {
+		t.Fatal(got)
 	}
 }

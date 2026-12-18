@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// NetworkCall records transport metadata only. The URL, arguments and response
-// are deliberately absent, including for requests involving signed URLs.
+// NetworkCall stores transport metadata and a bounded, redacted model error.
+// Request URLs, arguments and raw responses stay out of the history.
 type NetworkCall struct {
 	TurnID             uint64 `json:"turn_id,omitempty"`
 	StepID             uint64 `json:"step_id,omitempty"`
@@ -34,6 +34,7 @@ type NetworkCall struct {
 	Status        int       `json:"status,omitempty"`
 	ResponseBytes int       `json:"response_bytes"`
 	Error         string    `json:"error,omitempty"`
+	GatewayError  string    `json:"gateway_error,omitempty"`
 }
 
 func (c NetworkCall) Failed() bool { return c.Error != "" || c.Status >= 400 }

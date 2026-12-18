@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"strings"
 	"time"
 
+	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/netdiag"
 )
@@ -140,4 +143,22 @@ func traceOutput(body io.Reader) func() {
 		return b.trace.output
 	}
 	return nil
+}
+
+// A configured connection can replace the standard authorization header or
+// send additional credentials. Use the values from this particular attempt.
+func (c *Client) traceHTTPError(req *http.Request, status int, body []byte, token string, lease *helperCredential) string {
+	secrets := []string{token}
+	if lease != nil {
+		secrets = append(secrets, lease.Token)
+		for _, v := range lease.Headers {
+			secrets = append(secrets, v)
+		}
+	}
+	if c.Connection != nil {
+		for _, send := range c.Connection.Sends {
+			secrets = append(secrets, strings.TrimPrefix(req.Header.Get(send.Header), "Bearer "))
+		}
+	}
+	return gateway.TraceDiagnostic(status, body, secrets...)
 }

@@ -41,6 +41,8 @@ Set `GX_RECORD=/path/to/session.fxtape` to capture the interactive terminal, or 
 
 When a resize settles, gx clears the previous screen and scrollback, then redraws the current session history and draft at the new width. Shell output from before gx started disappears from scrollback at that point. If the transcript viewer is open, gx restores the main screen when you close it. In tmux, gx asks the server to clear history only while the pane is in its normal mode, so a resize can leave copy mode or the tree chooser open.
 
+Run `/trace` to save a diagnostic report. For failed model requests, look for `gateway_error` on the `network_call` and `failed_network_call` rows. It includes up to 200 bytes of the provider’s explanation when available. gx masks request credentials and HTTP URLs in this field. Provider messages can still include private information, so review the report before sharing it.
+
 To investigate a prompt redraw, set `GX_TRACE_LOG=/path/to/trace.log` and `GX_TRACE_SCOPES=resize,frame_plan,frame_layout,frame_diff,frame_commit`. These scopes report viewport dimensions, footer layout, whether the prompt changed, and how many bytes the output writer accepted. Prompt and transcript text stay out of these records.
 
 Set `GX_DEBUG_REVIEW_RECORD=1` to save permission reviewer requests and answers under `$GX_HOME/review-records/`. Each JSONL entry includes the exact request body and may contain private workspace content. Recording is off by default. To diagnose missing records, set `GX_TRACE_STDERR=1` and `GX_TRACE_SCOPES=review_record`. If a record cannot be saved, gx reports the call ID, attempt, and filesystem error and continues the review.
