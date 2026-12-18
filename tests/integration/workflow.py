@@ -5942,7 +5942,14 @@ steps = []
 
 # A direct turn on an idle child reports its author under every_turn.
 steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Initial review.", "report": "every_turn"}})]
-t = Terminal(extra_env=dict(env, GX_HOME=str(handoff_home / "direct"), TMPDIR=str(handoff_home)))
+direct_env = dict(env, GX_HOME=str(handoff_home / "direct"), TMPDIR=str(handoff_home))
+child_clipboard = handoff_home / "clipboard"
+if sys.platform.startswith("linux") or sys.platform == "darwin":
+    helper = handoff_home / ("pbcopy" if sys.platform == "darwin" else "xclip")
+    helper.write_text('#!/bin/sh\ncat > "$GX_COPY_CAPTURE"\n')
+    helper.chmod(0o755)
+    direct_env.update(PATH=str(handoff_home) + os.pathsep + os.environ["PATH"], GX_COPY_CAPTURE=str(child_clipboard))
+t = Terminal(extra_env=direct_env)
 t.send(b"Delegate a review.")
 t.expect(b"Session continued.")
 t.expect(b"Session continued.")
@@ -5970,7 +5977,14 @@ t.expect(b"redact")
 report_path, = handoff_home.glob("gx-trace-*.jsonl")
 assert json.loads(report_path.read_text().splitlines()[0])["type"] == "gx_trace"
 assert not requests, requests
-steps = ["Direct review finished.", "Main received the review."]
+t.send(b"/rename Parser review")
+t.expect(b'renamed to "Parser review"')
+t.send(b"/rename Parser review")
+t.expect(b'already named "Parser review"')
+root_file, = Path(direct_env["GX_HOME"]).glob("sessions/*/*.json")
+assert json.loads(root_file.read_text()).get("Title") != "Parser review"
+assert not requests
+steps = ["Direct review finished.\n" + copy_fixture, "Main received the review."]
 t.send(b"Check my follow-up.")
 t.expect(b"Direct review finished.")
 os.write(t.fd, b"\x18")
@@ -5978,7 +5992,21 @@ t.expect(b"Agents 2")
 os.write(t.fd, b"main\r")
 t.expect(b"Main received the review.")
 report = json.loads(requests[1]["messages"][-1]["content"].splitlines()[1])
-assert report["started_by"] == "user" and report["output"] == "Direct review finished.", report
+assert report["started_by"] == "user" and report["output"] == "Direct review finished.\n" + copy_fixture, report
+if "GX_COPY_CAPTURE" in direct_env:
+    os.write(t.fd,b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd,b"Parser review\r")
+    t.expect(b"Ctrl+X agents")
+    t.send(b"/copy")
+    t.expect(b"Copied to clipboard.")
+    assert child_clipboard.read_bytes() == report["output"].encode()
+    os.write(t.fd,b"/copy code_")
+    t.expect(b"code_fmt_println_x")
+    os.write(t.fd,b"\t\r")
+    t.expect(b"Copied to clipboard.")
+    assert child_clipboard.read_bytes() == b'fmt.Println("$x")\r\n'
+    assert len(requests) == 2
 t.close()
 steps = []
 requests.clear()

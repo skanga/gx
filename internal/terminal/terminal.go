@@ -1532,6 +1532,17 @@ func (t *Terminal) runMods(ctx context.Context, line string) error {
 	return t.ModCommand(ctx, t.Storage, args[1:], modOutput{t})
 }
 
+func renameNotice(s *session.Session, line string) string {
+	title, unchanged, err := s.Rename(strings.TrimPrefix(strings.TrimSpace(line), "/rename"))
+	if err != nil {
+		return clean(err.Error())
+	}
+	if unchanged {
+		return fmt.Sprintf("already named %q", title)
+	}
+	return fmt.Sprintf("renamed to %q", title)
+}
+
 func (t *Terminal) command(line string) (quit, handled bool) {
 	fields := strings.Fields(line)
 	switch line {
@@ -1646,14 +1657,7 @@ func (t *Terminal) command(line string) (quit, handled bool) {
 	case "/diff":
 		t.printRendered(paintPatch(t.Agent.Session.Diff(), t.currentPalette(t.colorEnabled())) + "\n")
 	case "/rename":
-		title, unchanged, err := t.Agent.Session.Rename(strings.TrimPrefix(line, "/rename"))
-		if err != nil {
-			t.print(err.Error() + "\n")
-		} else if unchanged {
-			t.print(fmt.Sprintf("already named %q\n", title))
-		} else {
-			t.print(fmt.Sprintf("renamed to %q\n", title))
-		}
+		t.print(renameNotice(t.Agent.Session, line) + "\n")
 	case "/new", "/clear", "/reset":
 		if len(fields) != 1 {
 			t.print("usage: " + fields[0] + "\n")
@@ -4846,6 +4850,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						ev = inputEvent{key: '\r'}
 					}
 					draft.loadSkills = t.Agent.Workspace.SkillCatalog
+					if !ev.pasted && draft.slash.command == "/copy" && draft.slashKey(ev.pickerKey()) {
+						pager.render(t, 0)
+						continue
+					}
 					if !ev.pasted && draft.inlineKey(ev.pickerKey()) {
 						pager.render(t, 0)
 						continue
@@ -4925,6 +4933,31 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							} else {
 								closeTurns(agent.ErrUserQuit)
 								return nil
+							}
+							pager.render(t, 0)
+							continue
+						case "/copy":
+							row := list.rows[list.index(list.selected)].agent
+							replies, valid := list.draft().checkCopySnapshot()
+							if valid {
+								if replies == nil {
+									_, replies = row.CopyReplies()
+								}
+								rememberInput(list.draft(), prompt)
+								target := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(prompt), "/copy"))
+								list.notice = copyReplyNotice(target, replies)
+							}
+							pager.render(t, 0)
+							continue
+						case "/rename":
+							row := list.rows[list.index(list.selected)].agent
+							rememberInput(list.draft(), prompt)
+							err := t.Agent.WithChildSettings(row, done != nil, true, func(child *agent.Agent) error {
+								list.notice = renameNotice(child.Session, prompt)
+								return nil
+							})
+							if err != nil {
+								list.notice = clean(err.Error())
 							}
 							pager.render(t, 0)
 							continue

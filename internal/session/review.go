@@ -100,11 +100,24 @@ func (s *Session) PopUndo() (string, model.Edit, bool) {
 func (s *Session) CopyReplies() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return copyReplies(s.state.Messages)
+}
+
+// CopyReplies reads a saved child conversation without taking its writer lock.
+func (a LiveAgent) CopyReplies() (string, []string) {
+	_, messages, _, err := a.Transcript(nil)
+	if err != nil {
+		return "", nil
+	}
+	return a.ID, copyReplies(messages)
+}
+
+func copyReplies(messages []model.Message) []string {
 	var replies []string
-	for i := len(s.state.Messages) - 1; i >= 0 && len(replies) < 3; i-- {
-		m := s.state.Messages[i]
+	for i := len(messages) - 1; i >= 0 && len(replies) < 3; i-- {
+		m := messages[i]
 		if m.EndsTurn() && m.Content != "" {
-			replies = append(replies, model.JoinedReply(s.state.Messages, i))
+			replies = append(replies, model.JoinedReply(messages, i))
 		}
 	}
 	return replies

@@ -217,9 +217,12 @@ func copyClipboardFile(ctx context.Context, path string) bool {
 }
 
 func (t *Terminal) copyReply(target string, replies []string) {
+	t.print(copyReplyNotice(target, replies) + "\n")
+}
+
+func copyReplyNotice(target string, replies []string) string {
 	if len(replies) == 0 {
-		t.print("No assistant reply to copy.\n")
-		return
+		return "No assistant reply to copy."
 	}
 	text := replies[0]
 	if target != "" && target != "all" {
@@ -232,13 +235,11 @@ func (t *Terminal) copyReply(target string, replies []string) {
 			}
 		}
 		if !found {
-			t.print("Copy target not found. Type /copy followed by a space to see targets.\n")
-			return
+			return "Copy target not found. Type /copy followed by a space to see targets."
 		}
 	}
 	if !writeClipboard(text) {
-		t.print("Failed to copy to clipboard.\n")
-		return
+		return "Failed to copy to clipboard."
 	}
-	t.print("Copied to clipboard.\n")
+	return "Copied to clipboard."
 }
