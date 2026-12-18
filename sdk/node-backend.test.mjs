@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createGxEngine, createGxTerminal, getBackendInfo } from './node.mjs';
+
+test('backend probing respects requested surface and never opens a session', async () => {
+  const nativeAddon = { openCore() { throw new Error('session failed'); } };
+  const info = await getBackendInfo({ nativeAddon });
+  assert.deepEqual(info, { surface: 'agent', backend: 'native', attempts: [{backend:'native', available:true, reason:null}] });
+  const terminal = await getBackendInfo({ surface:'terminal', nativeAddon, backend:'native' });
+  assert.equal(terminal.backend, 'unavailable');
+  assert.equal(terminal.attempts[0].reason.code, 'LIBFX_NATIVE_SURFACE_MISSING');
+  await assert.rejects(createGxEngine({ nativeAddon, workspace:'.', stateDir:'.', model:'fixture' }), /session failed/);
+  await assert.rejects(getBackendInfo({ model: 'ignored' }), /does not accept model/);
+  await assert.rejects(getBackendInfo({ backend:'invalid' }), TypeError);
+  const failed = await getBackendInfo({ nativeAddon:false, wasm:new Uint8Array(1) });
+  assert.deepEqual(failed.attempts.map(a => a.reason.code), ['LIBFX_NATIVE_DISABLED','LIBFX_WASM_LOAD_FAILED']);
+});
+
+const assets = process.env.GX_TEST_WASM_DIR;
+test('Go WebAssembly fallback runs a prompt and a terminal', { skip: !assets, timeout: 30000 }, async t => {
+  globalThis.fs = fs;
+  await import(join(assets, 'wasm_exec.js'));
+  const workspace = fs.mkdtempSync(join(tmpdir(), 'gx-wasm-'));
+  t.after(() => fs.rmSync(workspace, { recursive:true, force:true }));
+  const wasm = join(assets, 'gx-acp.wasm');
+  const term = join(assets, 'gx-term.wasm');
+  const options = { nativeAddon:false, workspace, stateDir:join(workspace, 'state'), model:'fixture',
+    provider:'chat', apiKey:'fixture', baseURL:'https://fixture.invalid/v1' };
+  assert.equal((await getBackendInfo({ wasm, surface:'terminal' })).backend, 'unavailable');
+  assert.equal((await getBackendInfo({ wasm:term, backend:'wasm' })).backend, 'unavailable');
+  const engine = await createGxEngine({ ...options, wasm, fetch: async () => new Response(
+    'data: {"choices":[{"delta":{"content":"ready"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    {headers:{'content-type':'text/event-stream'}}) });
+  try {
+    const result = await Array.fromAsync(engine.prompt('hello'));
+    assert.match(JSON.stringify(result), /ready/);
+  } finally { await engine.close(); }
+  const terminal = await createGxTerminal({ ...options, wasm:term, terminal:{
+    cols:90, rows:24, write(){}, onData(){}, onResize(){},
+  }});
+  try {
+    await terminal.interactive;
+    terminal.write('/exit\r');
+    assert.equal(await terminal.exited, 0);
+  } finally { terminal.abort(); }
+});

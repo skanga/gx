@@ -424,6 +424,26 @@ For an xterm.js frontend connected to a gx process through a pseudoterminal, imp
 
 To discover AI Gateway language model IDs before opening an engine, import `listModels` from `sdk/browser.mjs` or `sdk/node.mjs` and call `await listModels({ apiKey })`. It returns the IDs in sorted order and accepts an optional `fetch` implementation. The browser module also exports in-memory persistence and the xterm adapter. Go hosts targeting `GOOS=js GOARCH=wasm` can run the Go SDK with `sdk.Options{InMemory: true}` and a host-provided workspace filesystem. Export the engine checkpoint and pass it to `sdk.Open` to continue the conversation in a new instance.
 
+### Node backend selection
+
+From `sdk/node.mjs`, call `await getBackendInfo({ surface: 'agent' })` or use `surface: 'terminal'` to inspect the available backend and each failed attempt. The engine, durable agent and terminal accept `backend: 'auto'` (default), `'native'` or `'wasm'`. Automatic selection tries the native addon first. Once a backend starts a session, errors propagate to the caller. The stock native addon provides the agent. The terminal uses the terminal WebAssembly build.
+
+To install both WebAssembly assets locally with the matching Go runtime, run
+
+```sh
+mkdir -p dist
+GOOS=js GOARCH=wasm go build -o dist/gx-acp.wasm ./sdk/wasm
+GOOS=js GOARCH=wasm go build -tags gx_terminal -o dist/gx-term.wasm ./sdk/wasm
+runtime="$(go env GOROOT)/lib/wasm/wasm_exec.js"
+[ -f "$runtime" ] || runtime="$(go env GOROOT)/misc/wasm/wasm_exec.js"
+cp "$runtime" dist/
+GX_TEST_WASM_DIR="$PWD/dist" node sdk/node-backend.test.mjs
+```
+
+Use `nativeAddon: false` to skip native loading or pass a custom `wasm` path, URL, bytes or compiled module. Go WebAssembly uses `wasm_exec.js` and the Node filesystem. It runs in the host process with access to local files. Use trusted modules only. WebAssembly engines keep session history in memory. Export a checkpoint to reopen a conversation. Use `backend: 'native'` for sessions reopened by ID.
+
+### Browser WebAssembly
+
 To serve ACP over JavaScript Web Streams, build the core with `GOOS=js GOARCH=wasm go build -o gx-acp.wasm ./sdk/wasm`. Load the matching Go distribution’s `wasm_exec.js` and supply a Go-compatible JavaScript filesystem with the workspace directory. Import `serveACP` from `sdk/browser.mjs` and call `serveACP({ wasm, workspace, stateDir, model, apiKey }, input, output)`. The `wasm` option accepts an asset URL, a Fetch response, bytes, a compiled module, or a promise of the response, bytes, or module. Sessions sharing the same source reuse the compiled module. The ACP streams carry newline-delimited UTF-8 messages. Closing input ends the session and closes output. An optional `signal` interrupts the connection.
 
 For a browser worker with files supplied by the host, import `createWorkspaceFS` from `sdk/browser.mjs`. After loading `wasm_exec.js` and before starting the core, set `globalThis.fs = createWorkspaceFS({"/project/note.txt": "Contents"})` in that worker. Pass `workspace: "/project"` and `stateDir: "/profile"` to `serveACP`. The snapshot accepts UTF-8 strings, byte arrays, and empty directories specified as `null`. The core can read these files during a turn. Pass a `fetch(url, init)` callback to route model requests through the host. Each WebAssembly instance uses its own callback and streams the returned response body. For a high-level browser session, call `await createGxEngine({ wasm, workspace, stateDir, model, apiKey })` from `sdk/browser.mjs`. Iterate over `engine.prompt(text)` to receive text and tool events, or await the turn’s `result`. To use a custom OpenAI-compatible endpoint, pass `provider: { name: "local", baseUrl: "https://example.com/v1" }` alongside the model and API key. Export `await engine.checkpoint()` before closing and pass the bytes as `checkpoint` to reopen the conversation. The browser entry point also exports `createGxAgent` for durable sessions using `memory()` or a supplied store. To let gx create and edit files in memory, pass `{ writable: true }` as the second argument to `createWorkspaceFS`. Call `fs.snapshot()` to review the resulting bytes or restore them in a new worker.

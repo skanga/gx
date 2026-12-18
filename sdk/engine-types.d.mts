@@ -12,7 +12,7 @@ export type GxCoreOptions = ModelOptions & {
   workspace: string;
   stateDir: string;
   provider?: 'chat' | 'codex' | Parameters<typeof import('./custom-provider.mjs').customProviderDefinition>[0];
-  nativeAddon?: string;
+  nativeAddon?: string | URL | object;
   readCheckpointImage?(sha256: string): ArrayBuffer | ArrayBufferView | null | undefined |
     Promise<ArrayBuffer | ArrayBufferView | null | undefined>;
   baseURL?: string;
@@ -49,7 +49,9 @@ export type GxHostTool =
       providerExecuted?: false; execute(input: any, execution: GxToolExecution): unknown }
   | { providerExecuted: true; execute?: never };
 
-export type GxEngineOptions = GxCoreOptions & {
+type NodeOptions<T> = T extends unknown ? Omit<T, 'nativeAddon'> & import('./node.mjs').GxBackendOptions : never;
+export type GxEngineOptions = NodeOptions<GxCoreOptions> & {
+  fetch?: import('./wasm.mjs').GxWasmOptions['fetch'];
   observe?: GxObserve;
   /** @deprecated Use observe. */
   hooks?: GxObserve;

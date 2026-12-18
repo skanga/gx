@@ -42,3 +42,8 @@ func run(s transport, opts sdk.Options) error {
 	<-copied
 	return err
 }
+
+// Identify the build to SDK hosts without starting a session.
+//
+//go:wasmexport gx_terminal
+func surfaceMarker() {}

@@ -6,27 +6,24 @@ import { createDurableAgentFactory, checkHandOffBound } from './durable.mjs';
 import { gxHarness } from './gx-harness.mjs';
 import { connectEngine } from './node-engine.mjs';
 import { closeSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { loadAddon, resolveBackend } from './node-backend.mjs';
 import { Duplex } from 'node:stream';
 import { createInterface } from 'node:readline';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+export { getBackendInfo } from './node-backend.mjs';
 
 export { createMemoryPersistence, FxFencedError, FxJournalVersionError } from './journal.mjs';
 export { memory, wakeHandler } from './durable.mjs';
 export { encodeXtermKeyEvent, xtermAdapter } from './xterm.mjs';
 export { listModels } from './models.mjs';
 
-const require = createRequire(import.meta.url);
-const defaultAddon = fileURLToPath(new URL('../dist/libgx.node', import.meta.url));
-
 /** Open an in-process, duplex ACP transport. End the stream to release the session. */
-export function openCore({ nativeAddon = defaultAddon, workspace, stateDir, readCheckpointImage, ...options }) {
+export function openCore({ nativeAddon, workspace, stateDir, readCheckpointImage, ...options }) {
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
   const provider = coreProviderOptions(options.provider, options.model, options.sessionId);
-  const addon = require(resolve(nativeAddon));
+  const addon = loadAddon(nativeAddon);
   if (readCheckpointImage !== undefined && typeof readCheckpointImage !== 'function') {
     throw new TypeError('readCheckpointImage must be a function');
   }
@@ -90,7 +87,14 @@ async function serveImageReads(input, output, readImage) {
 }
 
 /** Start or reopen a local gx session and stream its prompt events. */
-export async function createGxEngine(options) {
+export async function createGxEngine({ backend, nativeAddon, wasm, ...options }) {
+  const selected = await resolveBackend('agent', { backend, nativeAddon, wasm });
+  if (selected.info.backend === 'wasm') {
+    if (options.sessionId) throw new TypeError('WebAssembly requires a checkpoint to reopen a session');
+    const browser = await import('./browser-engine.mjs');
+    return browser.createGxEngine({ fetch: globalThis.fetch, ...options, wasm: selected.implementation });
+  }
+  options.nativeAddon = selected.implementation;
   const observer = normalizeObserve(options);
   const { observe, hooks, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage, instructions, tools, toolContext, ...coreOptions } = options;
   Object.assign(coreOptions, modelChoice(coreOptions));
@@ -200,4 +204,11 @@ async function handOffAll() {
   await Promise.allSettled([...sigtermAgents].map(([agent, within]) => agent.handOff({ within })));
   process.removeListener("SIGTERM", handOffAll);
   process.kill(process.pid, "SIGTERM");
+}
+
+export async function createGxTerminal({ backend, nativeAddon, wasm, ...options } = {}) {
+  const selected = await resolveBackend('terminal', { backend, nativeAddon, wasm });
+  if (selected.info.backend === 'native') return selected.implementation.createGxTerminal(options);
+  const browser = await import('./browser-terminal.mjs');
+  return browser.createGxTerminal({ fetch: globalThis.fetch, ...options, wasm: selected.implementation });
 }

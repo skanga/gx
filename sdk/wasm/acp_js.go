@@ -15,3 +15,8 @@ func run(s transport, opts sdk.Options) error {
 	opts.InMemory = true
 	return sdk.ServeACP(context.Background(), s, s, opts)
 }
+
+// Identify the build to SDK hosts without starting a session.
+//
+//go:wasmexport gx_acp
+func surfaceMarker() {}

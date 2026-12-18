@@ -3,7 +3,7 @@ import { createHostFetch } from './wasm-fetch.mjs';
 import { coreProviderOptions } from './custom-provider.mjs';
 
 export async function runWasm({wasm, workspace, stateDir, model, provider, baseURL, apiKey,
-  fetch: hostFetch, instructions, effort, fast, ultrafast, permissionMode, signal, readCheckpointImage}, input, output, terminal) {
+  fetch: hostFetch, systemPrompt, instructions, effort, fast, ultrafast, permissionMode, signal, readCheckpointImage}, input, output, terminal) {
   if (typeof globalThis.Go !== 'function') throw new Error('load the matching Go wasm_exec.js before serveACP');
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
   if (hostFetch !== undefined && typeof hostFetch !== 'function') throw new TypeError('fetch must be a function');
@@ -34,7 +34,7 @@ export async function runWasm({wasm, workspace, stateDir, model, provider, baseU
   signal?.throwIfAborted();
   const key = 'gx-acp-' + crypto.randomUUID();
   const config = JSON.stringify({workspace, stateDir, model, ...providerOptions, baseURL, apiKey,
-    hostInstructions: instructions, effort, fast, ultrafast, permissionMode});
+    systemPrompt, hostInstructions: instructions, effort, fast, ultrafast, permissionMode});
   const reader = input.getReader();
   let writer;
   try { writer = output.getWriter(); } catch (error) { reader.releaseLock(); throw error; }
