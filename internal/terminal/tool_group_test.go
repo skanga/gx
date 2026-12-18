@@ -294,3 +294,24 @@ func TestShellInterruptBeforeWorkerExit(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestUnappliedChangesKeepSeparateRows(t *testing.T) {
+	var g toolGroup
+	c := model.Call{Name: "edit_file", Arguments: `{"path":"src/main.go"}`}
+	edit := &session.EditSummary{Path: "src/main.go", Added: 1}
+	g.add(c, "", "completed", "", edit)
+	g.add(c, "", "denied", "Permission denied by user", nil)
+	g.add(c, "", "cancelled", "", nil)
+	g.add(c, "", "completed", "", edit)
+	got := g.text(false)
+	for _, want := range []string{"Edited main.go +2 · 2 edits", "Denied edit main.go", "Cancelled edit main.go"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	var denied toolGroup
+	denied.add(model.Call{Name: "write_file", Arguments: c.Arguments}, "", "denied", "", nil)
+	if got := denied.text(true); got != "● Denied write main.go\n" {
+		t.Fatal(got)
+	}
+}

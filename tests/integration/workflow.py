@@ -3965,6 +3965,63 @@ for protocol in ("chat", "codex"):
         assert sent[-3]["output"].startswith("aborted by user")
     assert "<turn_aborted>" in json.dumps(sent[-2]) and "What ran?" in json.dumps(sent[-1])
     print(protocol, "batch cancellation passed")
+# Port fx's interrupted write follow-up, including a repeated provider call ID.
+for protocol in ("chat", "codex"):
+    repo = tmp / ("interrupt-write-" + protocol) / "repo"
+    repo.mkdir(parents=True)
+    target = repo / "test.md"
+    requests, reviews = [], []
+    write = ("write_file", {"path": target.name, "content": "approved"})
+    steps = [write]
+    t = Terminal(flags=("-mode", "ask"))
+    try:
+        # Ctrl-C denies this operation. Escape interrupts the entire turn.
+        t.send(b"Try creating test.md")
+        t.expect(b"Apply this change?")
+        os.write(t.fd, b"\x03")
+        t.expect(b"Denied write test.md")
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+        assert not target.exists() and len(requests) == 2
+        requests.clear()
+        t.send(b"Create test.md")
+        t.expect(b"Apply this change?")
+        os.write(t.fd, b"\x1b")
+        t.expect(b"Interrupted.")
+        t.expect(b"gx> ")
+        assert not target.exists() and len(requests) == 1
+        t.send(b"What happened?")
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+        assert not target.exists() and len(requests) == 2
+        history = requests[-1].get("messages") or requests[-1]["input"]
+        assert json.dumps(history).count("<turn_aborted>") == 1
+        assert "aborted by user" in json.dumps(history[-3])
+        requests.clear()
+        t.send(b"Yes continue and create it")
+        t.expect(b"Apply this change?")
+        assert not target.exists()
+        t.send(b"y")
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+        assert target.read_text() == "approved" and len(requests) == 2
+        if protocol == "chat":
+            history = requests[-1]["messages"]
+            calls = [call["id"] for msg in history for call in msg.get("tool_calls", [])]
+            results = [msg["tool_call_id"] for msg in history if msg["role"] == "tool"]
+        else:
+            history = requests[-1]["input"]
+            calls = [msg["call_id"] for msg in history if msg.get("type") == "function_call"]
+            results = [msg["call_id"] for msg in history if msg.get("type") == "function_call_output"]
+        # Reuse the provider's IDs on the wire, with separate ledger entries.
+        assert calls == results == ["call0"] * 3, (calls, results)
+        snapshot, = t.profile.glob("sessions/*/*.json")
+        operations = json.loads(snapshot.read_text())["Operations"]
+        assert [op["Status"] for op in operations] == ["denied", "cancelled", "completed"]
+        assert len({op["Call"]["ID"] for op in operations}) == 3
+    finally:
+        t.close()
+    print(protocol, "interrupted write and explicit continuation passed")
 steps = repair_steps
 requests, reviews = [], []
 

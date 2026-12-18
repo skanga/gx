@@ -75,19 +75,30 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		g.addToolbox(activity, status, result)
 		return
 	}
-	g.endingFailures = 0
 	if c.Name == "shell" {
+		g.endingFailures = 0
 		g.addShell(c, status, result)
 		return
 	}
 	g.command = commandAttempts{}
 	g.refused = refusedCommands{}
-	count := g.count(c.Name)
 	var args struct{ Path, Pattern, Query string }
 	_ = json.Unmarshal([]byte(c.Arguments), &args)
 	if args.Path == "" && e != nil {
 		args.Path = e.Path
 	}
+	file := "a file"
+	if args.Path != "" {
+		file = statusLine(filepath.Base(args.Path), 100)
+	}
+	if status != "completed" && (c.Name == "write_file" || c.Name == "edit_file") {
+		g.lastKey, g.repeats = "", 0
+		subject := strings.TrimSuffix(c.Name, "_file") + " " + file
+		g.rows = append(g.rows, g.failureLabel(status, subject, result, ""))
+		return
+	}
+	g.endingFailures = 0
+	count := g.count(c.Name)
 	label := args.Path
 	failed := status != "completed"
 	if e != nil {
@@ -128,10 +139,6 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		g.lastKey, g.repeats = "", 0
 		g.addFetch(host, page, status)
 		return
-	}
-	file := "a file"
-	if args.Path != "" {
-		file = statusLine(filepath.Base(args.Path), 100)
 	}
 	if g.linkFiles && !failed && target != "" && (c.Name == "read_file" || c.Name == "write_file" || c.Name == "edit_file") {
 		file = storyFileLink(file, target)
@@ -224,35 +231,44 @@ func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, resul
 			g.mcpRows[activity.Key] = mcpToolRow{index: len(g.rows), calls: 1}
 		}
 	} else {
-		verb := "Failed"
-		switch status {
-		case "denied":
-			verb = "Denied"
-			g.deniedCalls++
-			g.endingFailures = 0
-		case "cancelled", "interrupted":
-			verb = "Cancelled"
-			g.cancelledCalls++
-			g.endingFailures = 0
-		default:
-			g.failedCalls++
-			g.endingFailures++
-		}
-		if activity.Kind == "mcp" {
-			verb = activity.Verb
-		}
 		if activity.Kind == "toolbox search" {
 			subject = "toolbox search " + subject
 		}
-		label = strings.TrimSpace(verb + " " + subject)
-		if reason := statusLine(result, 150); reason != "" {
-			label += " · " + g.palette.Paint("tool_stderr", reason)
+		var override string
+		if activity.Kind == "mcp" {
+			override = activity.Verb
 		}
+		label = g.failureLabel(status, subject, result, override)
 	}
 	if status == "cancelled" && activity.Kind == "mcp" {
 		g.cancellationNotices = append(g.cancellationNotices, "▪ "+label+cancellationFollowUp)
 	}
 	g.rows = append(g.rows, label)
+}
+
+func (g *toolGroup) failureLabel(status, subject, result, override string) string {
+	verb := "Failed"
+	switch status {
+	case "denied":
+		verb = "Denied"
+		g.deniedCalls++
+		g.endingFailures = 0
+	case "cancelled", "interrupted":
+		verb = "Cancelled"
+		g.cancelledCalls++
+		g.endingFailures = 0
+	default:
+		g.failedCalls++
+		g.endingFailures++
+	}
+	if override != "" {
+		verb = override
+	}
+	label := strings.TrimSpace(verb + " " + subject)
+	if reason := statusLine(result, 150); reason != "" {
+		label += " · " + g.palette.Paint("tool_stderr", reason)
+	}
+	return label
 }
 
 func (g *toolGroup) count(name string) *toolCount {
