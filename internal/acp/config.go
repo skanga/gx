@@ -11,12 +11,39 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gx/internal/agent"
 	"gx/internal/gateway"
 	"gx/internal/hooks"
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
 )
+
+func (s *server) prepareNewModel(ctx context.Context, v *active) *rpcError {
+	client, ok := v.a.Provider.(*provider.Client)
+	if !ok || client.Connection != nil || client.Protocol == "chat" {
+		return nil
+	}
+	if !s.embeddedClient && s.opts.NewProvider != nil {
+		s.stopPrompt(new(agent.SessionSwitch))
+		if s.refreshCatalog(ctx, v, client) {
+			return &rpcError{-32800, "Request cancelled"}
+		}
+	}
+	if client.Protocol != "gateway" || client.Model != "" || s.opts.GatewayStartup == nil {
+		return nil
+	}
+	name, paid := s.opts.GatewayStartup.EditorModel(ctx, client, v.catalog)
+	if paid {
+		standard := false
+		if err := v.a.Session.SetModelSpeed(client.SessionConnectionID(), name, "", &standard, &standard, ""); err != nil {
+			return &rpcError{-32603, "Failed to persist session model"}
+		}
+		v.a.EditorUltrafastOverride.Store(nil)
+	}
+	client.Model = name
+	return nil
+}
 
 // A cancelled first lookup stops session creation. Later refreshes are
 // optional, so callers can still return the existing options and retry later.

@@ -59,15 +59,18 @@ func (client *Client) observeGatewayPass(team gatewayTeam, active bool) {
 	}
 }
 
-// GatewayStartModel refreshes the team's answer. A chosen model takes
-// precedence. Only a new session without a model waits for an unknown answer.
-// Cancel ctx before waiting for the background lookup at shutdown.
-func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen string, save bool) (string, bool) {
+// GatewayStartup shares one team lookup across editor requests. Its wait
+// allowance begins at initialization, even if the editor opens a session later.
+type GatewayStartup struct {
+	team     gatewayTeam
+	deadline time.Time
+	done     <-chan struct{}
+	answer   func([]CatalogModel) (bool, bool)
+}
+
+func (check *GatewayStartup) Begin(ctx context.Context, client *Client, storage string, save bool) {
 	if gateway.Credential() == "" {
-		if chosen != "" {
-			return chosen, false
-		}
-		return GatewayDefaultModel, false
+		return
 	}
 	lookup := gateway.CurrentTeam()
 	team := gatewayTeam{client.ConnectionID(), client.catalogCredential()}
@@ -88,6 +91,7 @@ func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen str
 	}
 	client.gatewayMu.Unlock()
 	var answered, fresh bool
+	deadline := time.Now().Add(2 * time.Second)
 	done := make(chan struct{})
 	client.gatewayChecks.Add(1)
 	go func() {
@@ -110,46 +114,81 @@ func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen str
 		}
 		remember(fresh)
 	}()
-	if chosen != "" {
-		return chosen, false
+	check.team, check.done, check.deadline = team, done, deadline
+	check.answer = func(rows []CatalogModel) (bool, bool) {
+		client.gatewayMu.Lock()
+		defer client.gatewayMu.Unlock()
+		if revision != client.gatewayObservations {
+			return !client.teamHasNoPass(), true
+		}
+		if answered {
+			return fresh, true
+		}
+		if !active {
+			for _, row := range rows {
+				if row.Capabilities != nil && row.TokenPass {
+					active, known = true, true
+					remember(true)
+					break
+				}
+			}
+		}
+		return active, known
 	}
+}
+
+func (check *GatewayStartup) Wait() {
+	if check != nil && check.done != nil {
+		<-check.done
+	}
+}
+
+// EditorModel consumes the catalog already loaded for the editor's options.
+func (check *GatewayStartup) EditorModel(ctx context.Context, client *Client, rows []CatalogModel) (string, bool) {
+	if check == nil || check.answer == nil || check.team.connection != client.ConnectionID() || check.team.credential != client.catalogCredential() {
+		return GatewayDefaultModel, false
+	}
+	return check.resolve(ctx, rows, nil)
+}
+
+func (check *GatewayStartup) resolve(ctx context.Context, rows []CatalogModel, fetch *Client) (string, bool) {
+	active, known := check.answer(rows)
 	if !known {
-		timer := time.NewTimer(2 * time.Second)
+		timer := time.NewTimer(time.Until(check.deadline))
 		defer timer.Stop()
 		select {
-		case <-done:
+		case <-check.done:
 		case <-ctx.Done():
 			return GatewayDefaultModel, false
 		case <-timer.C:
 		}
-		client.gatewayMu.Lock()
-		active, known = fresh, answered
-		client.gatewayMu.Unlock()
-		if !known && ctx.Err() == nil {
+		active, known = check.answer(nil)
+		if !known && fetch != nil && ctx.Err() == nil {
 			catalogCtx, stop := context.WithTimeout(ctx, 2*time.Second)
 			defer stop()
-			rows, _ := client.Models(catalogCtx)
-			client.gatewayMu.Lock()
-			if revision != client.gatewayObservations {
-				active = !client.teamHasNoPass()
-			} else if answered {
-				active = fresh
-			} else {
-				for _, m := range rows {
-					if m.Capabilities != nil && m.TokenPass {
-						active = true
-						remember(true)
-						break
-					}
-				}
-			}
-			client.gatewayMu.Unlock()
+			catalog, _ := fetch.Models(catalogCtx)
+			active, _ = check.answer(catalog)
 		}
 	}
 	if active {
 		return tokenPassDefaultModel, true
 	}
 	return GatewayDefaultModel, false
+}
+
+// GatewayStartModel refreshes the team's answer. A chosen model takes
+// precedence. Only a new session without a model waits for an unknown answer.
+// Cancel ctx before waiting for the background lookup at shutdown.
+func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen string, save bool) (string, bool) {
+	var check GatewayStartup
+	check.Begin(ctx, client, storage, save)
+	if chosen != "" {
+		return chosen, false
+	}
+	if check.answer == nil {
+		return GatewayDefaultModel, false
+	}
+	return check.resolve(ctx, nil, client)
 }
 
 func (client *Client) WaitGatewayCheck() { client.gatewayChecks.Wait() }

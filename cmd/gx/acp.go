@@ -113,7 +113,7 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		}
 		return newClient(protocol), nil
 	}
-	opts := acp.Options{LogFile: launch.logFile, Storage: storage, Version: buildVersion(), ProviderNames: profile.OfferedProviders(storage, names), NewProvider: newClient}
+	opts := acp.Options{GatewayStartup: new(provider.GatewayStartup), LogFile: launch.logFile, Storage: storage, Version: buildVersion(), ProviderNames: profile.OfferedProviders(storage, names), NewProvider: newClient}
 	opts.Authenticate = func(ctx context.Context) error {
 		cwd, err := os.Getwd()
 		if err != nil {
@@ -131,6 +131,9 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 				return errors.New(help)
 			}
 			return err
+		}
+		if storage != "" && c.Protocol == "gateway" && c.Connection == nil {
+			opts.GatewayStartup.Begin(ctx, c, storage, true)
 		}
 		return nil
 	}
@@ -196,7 +199,7 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		if client.Model == "" && client.Protocol == "google" && client.Connection == nil {
 			client.Model = provider.GoogleDefaultModel
 		}
-		if err == nil && client.Protocol == "gateway" && client.Model == "" {
+		if err == nil && id != "" && client.Protocol == "gateway" && client.Model == "" {
 			client.Model = provider.GatewayDefaultModel
 		}
 		if err == nil && id == "" {
@@ -204,8 +207,14 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 			if initialEffort == "" {
 				initialEffort = w.DefaultEffort
 			}
-			if client.Model != "" || client.Connection != nil {
-				err = s.SetModelSpeed(client.SessionConnectionID(), client.Model, initialEffort, fast, nil, profile.FastBinding(client.ConnectionID(), client.Model))
+			// Seed the ordinary speed binding. Leave the client's model empty
+			// until the editor has checked the catalog for Token Pass coverage.
+			initialModel := client.Model
+			if initialModel == "" && client.Protocol == "gateway" && client.Connection == nil {
+				initialModel = provider.GatewayDefaultModel
+			}
+			if initialModel != "" || client.Connection != nil {
+				err = s.SetModelSpeed(client.SessionConnectionID(), initialModel, initialEffort, fast, nil, profile.FastBinding(client.ConnectionID(), initialModel))
 			} else if initialEffort != "" {
 				err = s.SetEffort(initialEffort)
 			}
@@ -234,6 +243,7 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 			s.Close()
 			return nil, err
 		}
+		client.TrackGatewayProfile(storage)
 		client.Routing = w.Routing.With(client.Routing)
 		client.ReasoningEffort = s.ReasoningEffort
 		client.FastMode = func() bool { return s.FastMode(nil, defaultFast) }

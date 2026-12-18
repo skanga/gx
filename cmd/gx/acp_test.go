@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"gx/internal/acp"
+	"gx/internal/agent"
 	"gx/internal/model"
 	"gx/internal/profile"
 	"gx/internal/provider"
@@ -924,5 +925,92 @@ func TestEditorTemporaryModelSelection(t *testing.T) {
 		if got := a.Provider.(*provider.Client).Model; got != tc.want {
 			t.Errorf("provider %q model %q got %q want %q", tc.explicit, tc.pin, got, tc.want)
 		}
+	}
+}
+
+func TestEditorGatewayStartModel(t *testing.T) {
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8319")
+	const paid = "deepseek/deepseek-v4.1-flash"
+	for _, tc := range []struct {
+		name, credits, selected, want string
+		marked, hold                  bool
+	}{
+		{"credits", `{"token_pass":{}}`, "", paid, false, false},
+		{"catalog", "", "", paid, true, true},
+		{"chosen", "", "openai/chosen", "openai/chosen", true, true},
+		{"saved", "", "", "openai/saved", true, true},
+		{"explicit default", "", provider.GatewayDefaultModel, provider.GatewayDefaultModel, true, true},
+		{"ordinary", `{"token_pass":null}`, "", provider.GatewayDefaultModel, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, root := t.TempDir(), testutil.Workspace(t)
+			if tc.name == "saved" {
+				if err := os.WriteFile(filepath.Join(store, "settings.json"), []byte(`{"models":{"gateway":"openai/saved"}}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old := http.DefaultTransport
+			defer func() { http.DefaultTransport = old }()
+			started := make(chan struct{}, 1)
+			http.DefaultTransport = editorTransport(func(r *http.Request) (*http.Response, error) {
+				body := fmt.Sprintf(`{"data":[{"id":"%s","type":"language","token_pass":%t}]}`, paid, tc.marked)
+				if strings.HasSuffix(r.URL.Path, "/credits") {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+					if tc.hold {
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					}
+					body = tc.credits
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			})
+			factory := func(name string) *provider.Client { return &provider.Client{Protocol: name, Model: tc.selected} }
+			on := true
+			opts := editorOptions(store, "auto", true, "", &on, &on, "gateway", "gateway", []string{"gateway"}, factory, editorLaunch{modelOverride: tc.selected != ""})
+			var run *agent.Agent
+			open := opts.Open
+			opts.Open = func(ctx context.Context, dir, id string) (*agent.Agent, error) {
+				var err error
+				run, err = open(ctx, dir, id)
+				return run, err
+			}
+			call, closeEditor := openEditorTest(t, opts, nil)
+			defer closeEditor()
+			if init := call("initialize", map[string]any{"protocolVersion": 1}); init["error"] != nil {
+				t.Fatal(init)
+			}
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("initialize did not start the credit check")
+			}
+			before := time.Now()
+			reply := call("session/new", map[string]any{"cwd": root})
+			if reply["error"] != nil {
+				t.Fatal(reply)
+			}
+			if tc.hold && time.Since(before) > time.Second {
+				t.Fatal("waited for credits despite a model or catalog answer")
+			}
+			choices := reply["result"].(map[string]any)["configOptions"].([]any)
+			if got := choices[1].(map[string]any)["currentValue"]; got != tc.want {
+				t.Fatalf("selected %s, want %s", got, tc.want)
+			}
+			c := run.Provider.(*provider.Client)
+			if c.SavedModel(run.Session) != tc.want {
+				t.Fatal("model was not saved")
+			}
+			if tc.want != paid && (!c.FastMode() || !c.UltrafastMode()) {
+				t.Fatal("lost explicit speed preferences")
+			}
+			if tc.want == paid && (c.FastMode() || c.UltrafastMode()) {
+				t.Fatal("Token Pass startup should use standard speed")
+			}
+		})
 	}
 }

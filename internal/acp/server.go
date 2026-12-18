@@ -31,6 +31,7 @@ import (
 )
 
 type Options struct {
+	GatewayStartup      *provider.GatewayStartup
 	ReadCheckpointImage func(string) ([]byte, error)
 	LogFile             *string
 	StartingMode        func(hostMode, cwd string) (string, error)
@@ -179,6 +180,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	defer func() {
 		s.closing.Store(true)
 		cancel()
+		s.opts.GatewayStartup.Wait()
 		s.workers.Wait()
 		s.endSession("exit", context.Canceled)
 		s.sessionHooks.Close()
@@ -754,11 +756,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 			run.EmbeddedClient = s.embeddedClient
 			v = &active{a: run}
-			if client, ok := run.Provider.(*provider.Client); ok && p.Method == "session/new" && !s.embeddedClient && s.opts.NewProvider != nil && client.Connection == nil && client.Protocol != "chat" {
-				s.stopPrompt(new(agent.SessionSwitch))
-				if s.refreshCatalog(ctx, v, client) {
+			if p.Method == "session/new" {
+				if issue := s.prepareNewModel(ctx, v); issue != nil {
 					run.Session.Close()
-					return nil, &rpcError{-32800, "Request cancelled"}
+					return nil, issue
 				}
 			}
 			if err := s.releaseSession(); err != nil {
