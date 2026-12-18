@@ -1280,7 +1280,12 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			return nil, err
 		}
 		trace.begin()
-		resp, err := c.send(req)
+		var resp *http.Response
+		if c.Protocol == "gateway" && c.Connection == nil && method == http.MethodPost && suffix == "/v4/ai/language-model" {
+			resp, err = c.sendGateway(req, trace)
+		} else {
+			resp, err = c.send(req)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

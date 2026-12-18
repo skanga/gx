@@ -733,12 +733,22 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				msg.Usage = &model.Usage{Input: in.Total, Output: out.Total, CacheRead: in.CacheRead, CacheWrite: in.CacheWrite, Reasoning: out.Reasoning}
 			}
 			msg.Calls = calls
+			complete := func(err error) (model.Message, error) {
+				var turn, step uint64
+				attempt := 1
+				if b, ok := body.(*tracedBody); ok {
+					turn, step = b.trace.call.TurnID, b.trace.call.StepID
+					attempt = max(1, b.trace.gatewayAttempt)
+				}
+				trace.Line("gateway", "event=stream_complete turn_id=%d step_id=%d attempt=%d finish_reason=%s content_bytes=%d tool_call_count=%d tool_calls=%d", turn, step, attempt, reason, len(msg.Content), len(calls), len(calls))
+				return msg, err
+			}
 			if vendor, ok := ctx.Value(gatewayCompactionKey{}).(string); ok {
 				if (reason != "stop" && reason != "other") ||
 					len(calls) != 0 || len(inputs) != 0 || !gatewayCompactionBlock(parts, vendor) {
 					return zero, errors.New("gateway did not return a complete compaction block")
 				}
-				return msg, nil
+				return complete(nil)
 			}
 			switch reason {
 			case "other":
@@ -757,14 +767,14 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				if b, ok := body.(*tracedBody); ok {
 					b.trace.call.ProviderStopReason = raw
 				}
-				return msg, nil
+				return complete(nil)
 			case "stop", "tool-calls":
 				if reason == "stop" && len(calls) > 0 || reason == "tool-calls" && len(calls) == 0 && !hasHosted {
 					return zero, errInvalid
 				}
-				return msg, nil
+				return complete(nil)
 			case "length":
-				return msg, model.ErrOutputLimit
+				return complete(model.ErrOutputLimit)
 			default:
 				return zero, errInvalid
 			}

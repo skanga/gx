@@ -14,10 +14,11 @@ import (
 // One trace row per HTTP submission, including a rejected credential or image
 // envelope that the client replaces within the same model turn.
 type modelTrace struct {
-	events   model.ModelEvents
-	template netdiag.NetworkCall
-	call     netdiag.NetworkCall
-	start    time.Time
+	gatewayAttempt int
+	events         model.ModelEvents
+	template       netdiag.NetworkCall
+	call           netdiag.NetworkCall
+	start          time.Time
 }
 
 func (t *modelTrace) begin() {
