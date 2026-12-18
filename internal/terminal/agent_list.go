@@ -556,6 +556,26 @@ func (l *agentList) input(ev inputEvent) bool {
 	return !l.browsing && l.index(l.selected) <= 0
 }
 
+// Use the selected agent's saved preferences even when its worker is idle.
+func (l *agentList) childModelStatus() string {
+	labels := l.labels[l.selected]
+	id := labels.Model
+	if i := l.index(l.selected); i > 0 {
+		id = cmp.Or(l.rows[i].agent.LiveModel, id)
+	}
+	if id == "" {
+		return ""
+	}
+	if labels.Effort != "" && labels.Effort != "auto" {
+		id += " · " + labels.Effort
+	}
+	switch labels.Speed {
+	case "fast", "ultrafast":
+		id += " · ⚡︎ " + labels.Speed
+	}
+	return strings.Join(strings.Fields(clean(id)), " ")
+}
+
 func (l *agentList) footer(height, width int, note agent.ActivityNote, working bool) []string {
 	if !l.browsing {
 		draft := l.draft()
@@ -584,6 +604,9 @@ func (l *agentList) footer(height, width int, note agent.ActivityNote, working b
 			lines = lines[:limit-1]
 		}
 		count := min(len(draft.rows), limit-len(lines), draftPageRows(height))
+		if status := l.childModelStatus(); status != "" && len(lines)+count < limit {
+			lines = append(lines, clipPanelText(status, width))
+		}
 		active := draftRowAt(draft.rows, draft.cursor)
 		first := max(0, min(active-count/2, len(draft.rows)-count))
 		draft.visibleFirst, draft.visibleLast = first, first+count-1

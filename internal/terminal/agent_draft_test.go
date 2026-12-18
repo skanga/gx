@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"gx/internal/agent"
+	"gx/internal/session"
 )
 
 func TestChildDraftViewport(t *testing.T) {
@@ -42,5 +43,25 @@ func TestChildSlashRouting(t *testing.T) {
 		if !list.localSlashCommand(prompt, skill) || list.draft().expandedDraft() != "" || strings.Contains(list.notice, "api-key") {
 			t.Errorf("unexpected routing for %q: %q", prompt, list.notice)
 		}
+	}
+}
+
+func TestChildModelStatusFollowsSelection(t *testing.T) {
+	list := agentList{drafts: make(map[string]*composer), selected: "one", labels: map[string]session.AgentDisplayLabels{
+		"one": {Model: "vendor/test", Effort: "high", Speed: "fast"},
+		"two": {Model: "other", Effort: "auto", Speed: "normal"},
+	}}
+	list.draft().setDraft("keep this")
+	lines := list.footer(12, 80, agent.ActivityNote{}, false)
+	if lines[len(lines)-2] != "vendor/test · high · ⚡︎ fast" || lines[len(lines)-1] != "> keep this" {
+		t.Fatal(lines)
+	}
+	lines = list.footer(4, 80, agent.ActivityNote{}, false)
+	if len(lines) != 2 || lines[1] != "> keep this" {
+		t.Fatal(lines)
+	}
+	list.selected = "two"
+	if got := list.childModelStatus(); got != "other" {
+		t.Fatal(got)
 	}
 }

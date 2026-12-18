@@ -4930,7 +4930,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 								list.notice = "gx " + cmp.Or(t.Version, terminalBuild())
 							default:
 								row := list.rows[list.index(list.selected)].agent
-								list.notice = clean(fmt.Sprintf("Status · %s · %s · %s · %s · %s", row.Name, row.State, cmp.Or(row.LiveModel, "default model"), list.mode, row.ID))
+								list.notice = clean(fmt.Sprintf("Status · %s · %s · %s · %s · %s", row.Name, row.State, cmp.Or(list.childModelStatus(), "default model"), list.mode, row.ID))
 							}
 							pager.render(t, 0)
 							continue
