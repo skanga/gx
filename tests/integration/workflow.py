@@ -6809,6 +6809,25 @@ def workspace_cmd(*args, cwd=repo, code=0):
     assert r.returncode == code and not r.stderr, r
     return json.loads(r.stdout)
 
+# An empty bracketed paste disarms exit and draft clearing at its start.
+# Wait for the redraw before supplying the end marker.
+t = Terminal()
+for key, hint, prompt in [(b"\x03", b"press Ctrl+C again to exit", b"gx> "),
+                          (b"seed\x1b", b"esc again to clear", b"gx> seed")]:
+    os.write(t.fd, key)
+    t.expect(hint)
+    os.write(t.fd, b"\x1b[200~")
+    t.wait_for(lambda: prompt in t.buf, "paste start resets gesture", timeout=.4)
+    t.expect(prompt)
+    os.write(t.fd, b"\x1b[201~")
+    time.sleep(.08)  # Separate delivery from the paste suffix.
+    os.write(t.fd, key[-1:])
+    t.expect(hint)
+    if key == b"\x03":
+        os.write(t.fd, b"a\x15")
+        t.expect(b"gx> a")
+t.close(terminate=True)
+
 # An idle Ctrl-C clears the draft and arms exit. Typing or waiting three
 # seconds disarms it, and a Ctrl-C used to dismiss a panel does not count.
 t = Terminal()
@@ -18780,7 +18799,7 @@ remove_store.mkdir(mode=0o700, parents=True)
 remove_a.mkdir()
 remove_b.mkdir()
 remove_url = "https://fixture.example/mcp"
-remove_cfg = json.dumps({"mcpServers": {"web": {"type": "http", "url": "https://${GX_REMOVE_HOST}/mcp"}}})
+remove_cfg = json.dumps({"mcpServers": {"web": {"type": "http", "url": remove_url}}})
 for target in [remove_home / "mcp.json", remove_a / ".mcp.json", remove_b / ".mcp.json"]:
     target.write_text(remove_cfg)
 remove_file = remove_store / "credentials-v3.json"
@@ -18793,6 +18812,15 @@ def remove_web(scope, workspace=remove_a):
                           env=dict(mcp_env, GX_HOME=str(remove_home), GX_REMOVE_HOST="fixture.example"), text=True, capture_output=True)
 assert remove_web([]).returncode == 2
 assert json.loads(remove_file.read_text())["servers"] == entries
+# fx uses the literal configured URL for the credential key. Expanding a
+# variable here could delete a login belonging to a different definition.
+project_file = remove_a / ".mcp.json"
+project_file.write_text(remove_cfg.replace("fixture.example", "${GX_REMOVE_HOST}"))
+result = remove_web(["--project"])
+assert result.returncode == 0 and "deleted its login" not in result.stdout, result
+assert "web" not in json.loads(project_file.read_text())["mcpServers"]
+assert json.loads(remove_file.read_text())["servers"] == entries
+project_file.write_text(remove_cfg)
 result = remove_web(["--project"])
 assert result.returncode == 0 and "and deleted its login" in result.stdout, result
 assert json.loads(remove_file.read_text())["servers"] == [entries[0], *entries[2:]]

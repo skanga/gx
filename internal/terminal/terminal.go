@@ -4794,6 +4794,16 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			// Reset gestures before waiting for the paste payload, even if
+			// the terminal sends an empty paste or stalls before the end.
+			if ev.pasteStart {
+				if exitExpired != nil || t.escapeHint != "" {
+					disarmExit()
+					disarmEscape()
+					redraw()
+				}
+				continue
+			}
 			// Switch and paste as one event so a stale selection can never
 			// send the text to a different conversation or a login field.
 			if ev.agentID != "" {

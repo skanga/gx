@@ -2,8 +2,10 @@ package terminal
 
 import (
 	"bufio"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"gx/internal/workspace"
 )
@@ -82,9 +84,39 @@ func TestViewportAndControls(t *testing.T) {
 	}
 }
 
+// The composer must be able to disarm Ctrl+C and Esc even while waiting
+// for the end marker of an empty paste.
+func TestPasteStartArrivesBeforePayload(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	queue := make(chan inputEvent, 4)
+	go readInput(reader, true, queue, nil)
+	for _, marker := range []string{"\x1b[200~", "\x1b[201~"} {
+		if _, err := io.WriteString(writer, marker); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case ev := <-queue:
+			if marker == "\x1b[200~" {
+				if !ev.pasteStart || ev.pasted || ev.submit {
+					t.Fatalf("unexpected paste start %+v", ev)
+				}
+			} else if !ev.emptyPaste || ev.pasteStart {
+				t.Fatalf("unexpected paste end %+v", ev)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no event for %q", marker)
+		}
+	}
+}
+
 func TestBracketedPasteNeverSubmitsEmbeddedNewlines(t *testing.T) {
 	queue := make(chan inputEvent, 80)
 	readInput(strings.NewReader("\x1b[200~one\r\ntwo\x03\x1b[201~\x1b[D\r"), true, queue, nil)
+	if start := <-queue; !start.pasteStart {
+		t.Fatalf("missing paste start: %+v", start)
+	}
 	ev := <-queue
 	if !ev.pasted || ev.line != "one\ntwo" || !ev.pasteSuffixDropped {
 		t.Fatalf("unexpected paste event %+v", ev)

@@ -13,23 +13,23 @@ import (
 type screenPoint struct{ row, column int }
 
 type inputEvent struct {
-	readAt              time.Time
-	click, cursorReport *screenPoint
-	pageRows            int
-	agentID             string
-	background          *terminalBackground
-	deviceAttributes    bool
-	schemeLight         *bool
-	chord               string
-	wire                *clipboardWireEvent
-	key                 key
-	line                string
-	submit, eof, pasted bool
-	pasteSuffixDropped  bool
-	emptyPaste          bool
-	ignoredKey          bool
-	notice              string
-	err                 error
+	readAt                 time.Time
+	click, cursorReport    *screenPoint
+	pageRows               int
+	agentID                string
+	background             *terminalBackground
+	deviceAttributes       bool
+	schemeLight            *bool
+	chord                  string
+	wire                   *clipboardWireEvent
+	key                    key
+	line                   string
+	submit, eof, pasted    bool
+	pasteSuffixDropped     bool
+	pasteStart, emptyPaste bool
+	ignoredKey             bool
+	notice                 string
+	err                    error
 }
 
 func readInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-chan struct{}) {
@@ -180,6 +180,9 @@ func readTerminalInput(in io.Reader, raw bool, events chan<- inputEvent, stop <-
 					}
 				}
 			case "\x1b[200~":
+				if !send(inputEvent{pasteStart: true}) {
+					return
+				}
 				source.timed = true
 				event, err := readPaste(reader)
 				source.timed = false
