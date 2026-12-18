@@ -1,9 +1,11 @@
+import { providerFetch } from './provider-fetch.mjs';
 import { loadModule } from './wasm-module.mjs';
 import { createHostFetch } from './wasm-fetch.mjs';
 import { coreProviderOptions } from './custom-provider.mjs';
 
-export async function runWasm({wasm, workspace, stateDir, model, provider, baseURL, apiKey,
-  fetch: hostFetch, systemPrompt, instructions, effort, fast, ultrafast, permissionMode, signal, readCheckpointImage}, input, output, terminal) {
+export async function runWasm(options, input, output, terminal) {
+  const {wasm, workspace, stateDir, model, provider, baseURL, apiKey,
+  fetch: hostFetch, systemPrompt, instructions, effort, fast, ultrafast, permissionMode, signal, readCheckpointImage} = providerFetch(options);
   if (typeof globalThis.Go !== 'function') throw new Error('load the matching Go wasm_exec.js before serveACP');
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
   if (hostFetch !== undefined && typeof hostFetch !== 'function') throw new TypeError('fetch must be a function');

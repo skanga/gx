@@ -1798,7 +1798,9 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 		}
 		if reply.OutputCut != nil {
-			a.operationalNotice(reply.OutputLimitNotice())
+			client, ok := a.Provider.(*provider.Client)
+			low := recovery.LowerEffort && ok && client.WillLowerEffort(ctx)
+			a.operationalNotice(reply.OutputLimitNotice(low))
 		}
 		if len(reply.Calls) == 0 && reply.OutputCut == nil {
 			return nil

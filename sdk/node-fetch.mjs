@@ -41,7 +41,7 @@ export function serveFetch(input, output, fetch, stream) {
     try {
       if (op === 'fetch') {
         state.response = await start(url, method, JSON.stringify(headers),
-          body == null ? undefined : Buffer.from(body, 'base64'), state.controller.signal);
+          body == null || method === 'GET' || method === 'HEAD' ? undefined : Buffer.from(body, 'base64'), state.controller.signal);
         reply = { status: state.response.status, headers: JSON.parse(state.response.headers) };
       } else {
         const bytes = await state.response.read(64 * 1024);

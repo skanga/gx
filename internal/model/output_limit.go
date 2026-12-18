@@ -18,7 +18,11 @@ type OutputCut struct {
 }
 
 // OutputLimitNotice describes the recovery step for a truncated response.
-func (m Message) OutputLimitNotice() string {
+func (m Message) OutputLimitNotice(lowEffort bool) string {
+	suffix := "."
+	if lowEffort {
+		suffix = ", at low effort."
+	}
 	switch {
 	case len(m.Calls) > 0:
 		word := "calls"
@@ -27,11 +31,11 @@ func (m Message) OutputLimitNotice() string {
 		}
 		return fmt.Sprintf("The reply reached its output limit and was cut off. gx received %d complete tool %s and will continue in smaller steps.", len(m.Calls), word)
 	case m.OutputCut.Skipped > 0:
-		return "The reply reached its output limit before its tool call was complete. Asking the model to do it in smaller steps."
+		return "The reply reached its output limit before its tool call was complete. Asking the model to do it in smaller steps" + suffix
 	case m.Content != "":
 		return "The reply reached its output limit and was cut off. Asking the model to continue from where it stopped."
 	default:
-		return "The reply reached its output limit before any text or tool call. Asking the model to take a smaller step."
+		return "The reply reached its output limit before any text or tool call. Asking the model to take a smaller step" + suffix
 	}
 }
 
@@ -60,7 +64,7 @@ func (m Message) CutNote() string {
 	if m.Content != "" {
 		return "Your reply reached its output limit. Continue from exactly where your text stopped, without repeating it."
 	}
-	return "Your reply reached its output limit before producing text or a tool call. Take a smaller step now."
+	return "Your last reply reached its output limit before any text or tool call, likely while thinking. Think less and take one small step now: one or two tool calls, or a short answer."
 }
 
 type OutputRecovery struct {

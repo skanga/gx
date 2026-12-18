@@ -416,6 +416,22 @@ func (c *Client) TurnSelection(ctx context.Context) model.TurnSelection {
 	return options
 }
 
+func lowerRecoveryEffort(caps Capabilities, effort string) bool {
+	if slices.Contains(caps.Efforts, "low") {
+		switch model.EffectiveEffort(caps.Efforts, effort) {
+		case "auto", "medium", "high", "xhigh", "max":
+			return true
+		}
+	}
+	return false
+}
+
+// WillLowerEffort uses the same model capabilities as the next recovery request.
+func (c *Client) WillLowerEffort(ctx context.Context) bool {
+	caps, err := c.modelCapabilities(ctx, c.requestModelID(ctx))
+	return err == nil && lowerRecoveryEffort(caps, c.TurnSelection(ctx).Effort)
+}
+
 func (c *Client) liveSelection(id string) model.TurnSelection {
 	s := model.TurnSelection{Provider: safeCallText(c.Protocol, 256), Model: safeCallText(id, 1024)}
 	if c.ReasoningEffort != nil {
@@ -590,11 +606,8 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		if capErr != nil {
 			return zero, capErr
 		}
-		if recovery.LowerEffort && slices.Contains(caps.Efforts, "low") {
-			switch model.EffectiveEffort(caps.Efforts, effort) {
-			case "auto", "medium", "high", "xhigh", "max":
-				effort = "low"
-			}
+		if recovery.LowerEffort && lowerRecoveryEffort(caps, effort) {
+			effort = "low"
 		}
 		if recovery.RaiseLimit && (c.Connection != nil || !codex || c.grok()) {
 			if limit := recoveryOutputLimit(caps); limit != 0 {
@@ -1242,6 +1255,10 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 		if codex {
 			req.Header.Set("OpenAI-Beta", "responses=experimental")
 			req.Header.Set("originator", "gx")
+			if id := model.ConversationID(ctx); id != "" {
+				req.Header.Set("session-id", id)
+				req.Header.Set("x-client-request-id", id)
+			}
 			if cred.AccountID != "" {
 				req.Header.Set("ChatGPT-Account-ID", cred.AccountID)
 			}

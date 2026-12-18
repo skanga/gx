@@ -1302,3 +1302,10 @@ for (const stage of ['headers', 'body']) {
     } finally { await engine.close(); }
   });
 }
+
+test('native Codex host refreshes a durable session and retries a cut reply', {timeout:15000}, async t => {
+  const {checkCodexHost} = await import('../testdata/codex-host.mjs');
+  const workspace = await mkdtemp(join(tmpdir(), 'gx-codex-host-'));
+  t.after(() => rm(workspace, {recursive:true, force:true}));
+  await checkCodexHost({workspace, stateDir:join(workspace,'state'), backend:'native', nativeAddon:process.env.GX_NATIVE_ADDON});
+});

@@ -190,3 +190,21 @@ test("hosts can normalize subscription credentials using the public helpers", as
     return Response.json({ sub: "grok-user" });
   }}), "grok-user");
 });
+
+test('Codex host callbacks stay outside core options and reject alternate destinations', async () => {
+  const {providerFetch} = await import('./provider-fetch.mjs');
+  let reads = 0;
+  const options = {
+    provider:'codex', model:'fixture',
+    credentials() { reads++; throw new Error('unexpected credential request'); },
+    fetch() { throw new Error('unexpected fetch'); },
+  };
+  assert.throws(() => providerFetch({...options, apiKey:'fixture'}), /apiKey/);
+  assert.throws(() => providerFetch({...options, baseURL:'https://fixture.invalid'}), /baseURL/);
+  assert.throws(() => providerFetch({...options, model:undefined}), /needs a model/);
+  assert.throws(() => providerFetch({...options, credentials:'invalid'}), /credentials/);
+  const core = providerFetch(options);
+  assert.equal(core.credentials, undefined);
+  assert.throws(() => core.fetch('https://fixture.invalid/backend-api/codex/responses', {}), /destination/);
+  assert.equal(reads, 0);
+});

@@ -6,6 +6,7 @@ import { createDurableAgentFactory, checkHandOffBound } from './durable.mjs';
 import { gxHarness } from './gx-harness.mjs';
 import { connectEngine } from './node-engine.mjs';
 import { closeSync } from 'node:fs';
+import { providerFetch } from './provider-fetch.mjs';
 import { serveFetch } from './node-fetch.mjs';
 import { loadAddon, resolveBackend } from './node-backend.mjs';
 import { Duplex } from 'node:stream';
@@ -21,7 +22,8 @@ export { encodeXtermKeyEvent, xtermAdapter } from './xterm.mjs';
 export { listModels } from './models.mjs';
 
 /** Open an in-process, duplex ACP transport. End the stream to release the session. */
-export function openCore({ nativeAddon, workspace, stateDir, readCheckpointImage, fetch, ...options }) {
+export function openCore(input) {
+  const { nativeAddon, workspace, stateDir, readCheckpointImage, fetch, ...options } = providerFetch(input);
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
   const provider = coreProviderOptions(options.provider, options.model, options.sessionId);
   const addon = loadAddon(nativeAddon);

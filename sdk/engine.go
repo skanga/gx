@@ -177,7 +177,7 @@ func openAgent(ctx context.Context, opts Options) (*agent.Agent, error) {
 	}
 	client.FastMode = func() bool { return s.FastMode(opts.Fast, false) }
 	client.UltrafastMode = func() bool { return s.UltrafastMode(opts.Ultrafast) }
-	a := &agent.Agent{Session: s, Workspace: w, Provider: client, Profile: state, Mode: opts.PermissionMode, SystemPrompt: opts.SystemPrompt, HostInstructions: opts.HostInstructions, Print: func(string) {}, EmbeddedClient: true, HookSurface: "sdk"}
+	a := &agent.Agent{Session: s, Workspace: w, Provider: client, Profile: state, Mode: opts.PermissionMode, SystemPrompt: opts.SystemPrompt, HostInstructions: opts.HostInstructions, Print: func(string) {}, EmbeddedClient: true, SessionTitles: new(bool), HookSurface: "sdk"}
 	a.Confirm = func(ctx context.Context, request agent.ApprovalPrompt) (string, error) {
 		if opts.Confirm == nil {
 			return "", agent.ErrApprovalUnavailable

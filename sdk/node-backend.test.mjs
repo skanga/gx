@@ -27,6 +27,8 @@ test('Go WebAssembly fallback runs a prompt and a terminal', { skip: !assets, ti
   t.after(() => fs.rmSync(workspace, { recursive:true, force:true }));
   const wasm = join(assets, 'gx-acp.wasm');
   const term = join(assets, 'gx-term.wasm');
+  const {checkCodexHost} = await import("./testdata/codex-host.mjs");
+  await checkCodexHost({workspace, stateDir:join(workspace,"codex"), backend:"wasm", wasm});
   const options = { nativeAddon:false, workspace, stateDir:join(workspace, 'state'), model:'fixture',
     provider:'chat', apiKey:'fixture', baseURL:'https://fixture.invalid/v1' };
   assert.equal((await getBackendInfo({ wasm, surface:'terminal' })).backend, 'unavailable');

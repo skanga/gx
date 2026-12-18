@@ -376,6 +376,16 @@ request headers (including provider credentials), body bytes and abort signal.
 Return a Fetch `Response` or a promise of one. The native addon streams the
 response on demand. Rebuild the addon before using this option.
 
+For an embedded Codex subscription, set `provider: 'codex'`, select a model,
+and supply `credentials({ provider, sessionId })` returning an access token
+as `accessToken`, with optional `refreshToken`, `accountId` and `expiresAt`
+(milliseconds since the epoch). Set `accountId` if the token does not contain
+the account claim. Omit `apiKey` and `baseURL` when using the callback.
+Use `onCredentials(next, request)` to persist rotated credentials and
+`refreshLock(request, refresh)` to await refresh under a shared account lock.
+The SDK authorizes only Codex model and response requests with these tokens.
+Embedded engines do not generate conversation titles automatically.
+
 For a JavaScript conversation, import `createGxEngine` from the same module.
 The engine accepts one prompt at a time. Iterate the turn to consume text,
 reasoning, and tool events, then await its result for the stop reason and token

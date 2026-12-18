@@ -682,7 +682,7 @@ func TestRepeatedOutputLimitEndsTurn(t *testing.T) {
 	a, _ := newTestAgent(t, "ask")
 	n := 0
 	a.Provider = turnFunc(func(ctx context.Context, history []model.Message, _ []model.Tool, _ func(string)) (model.Message, error) {
-		if n > 0 && (!strings.Contains(history[len(history)-1].Content, "smaller step") || !model.RecoveryFrom(ctx).RaiseLimit) {
+		if n > 0 && (!strings.Contains(history[len(history)-1].Content, "Think less and take one small step now") || !model.RecoveryFrom(ctx).RaiseLimit) {
 			t.Fatalf("missing recovery request on attempt %d", n+1)
 		}
 		n++

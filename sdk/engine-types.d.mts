@@ -8,7 +8,14 @@ type ModelOptions =
   | ({ model?: string } & ModelTuning)
   | { model: Exclude<GxModelChoice, string>; effort?: never; fast?: never; ultrafast?: never };
 
-export type GxCoreOptions = ModelOptions & {
+import type { CredentialRequest, ProviderCredentials } from './subscription.mjs';
+export interface GxCredentialOptions {
+  credentials?(request: CredentialRequest): ProviderCredentials | Promise<ProviderCredentials>;
+  onCredentials?(credentials: ProviderCredentials, request: CredentialRequest): void | Promise<void>;
+  refreshLock?(request: CredentialRequest, refresh: () => Promise<void>): void | Promise<void>;
+}
+
+export type GxCoreOptions = ModelOptions & GxCredentialOptions & {
   workspace: string;
   stateDir: string;
   provider?: 'chat' | 'codex' | Parameters<typeof import('./custom-provider.mjs').customProviderDefinition>[0];
