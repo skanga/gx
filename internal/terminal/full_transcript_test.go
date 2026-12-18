@@ -217,3 +217,16 @@ func TestMonitorTranscriptRetainsAuthorAndMultilineBody(t *testing.T) {
 		}
 	}
 }
+
+func TestDelegatedTextDisplaysControlsWithoutBreakingLayout(t *testing.T) {
+	const text = "Look 👩‍💻\n\t\x1b]2;title\a\u009b2J\r\x7f!"
+	const want = "Look 👩‍💻\n\t" + `\x1b]2;title\x07\u{009b}2J\x0d\x7f!`
+	for _, prompt := range []model.Message{
+		{Role: "user", ParentAuthored: true, Content: text},
+		{Role: "steering", ParentFeedbackID: "more", Content: text},
+	} {
+		if got := transcriptInputEntry(prompt).text; got != want {
+			t.Fatalf("displayed %q, want %q", got, want)
+		}
+	}
+}

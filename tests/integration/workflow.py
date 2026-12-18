@@ -1454,6 +1454,21 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 step = 3
             self.mcp_reply(200, stream("chat", step, "Finished this turn."), "text/event-stream")
             return
+        stop_prompts = ("Delegate and follow up.", "Work until interrupted.")
+        if request.get("tools") and any(m.get("content") in stop_prompts for m in request.get("messages", [])):
+            requests.append(request)
+            step = len(steps)
+            answer = "Waiting for worker."
+            if prompt in stop_prompts:
+                step = stop_prompts.index(prompt)
+            elif message.get("tool_call_id") == "call0":
+                step = 2
+            elif message.get("tool_call_id") == "call2":
+                step = 3
+            elif isinstance(prompt, str) and prompt.startswith("Subagent report"):
+                answer = "Worker report received."
+            self.mcp_reply(200, stream("chat", step, answer), "text/event-stream")
+            return
         gc_prompts = ("GC_MAIN_REQUEST", "GC_PARENT_TASK", "GC_CHILD_TASK")
         if request.get("tools") and any(m.get("content") in gc_prompts for m in request.get("messages", [])):
             requests.append(request)
@@ -5790,7 +5805,8 @@ requests.clear()
 # Switching agents redraws inline and keeps images with their original draft.
 switch_image = repo / "switch-draft.png"
 switch_image.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4oYAAAAASUVORK5CYII="))
-steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": "Review."}})]
+task = "Review. \x1b]2;pwned\x07 \x1b[31mred\x1b[0m \u009b2J tail"
+steps = [("subagent", {"request": {"action": "message", "agent": "reviewer", "message": task}})]
 t = Terminal(extra_env=dict(env, GX_HOME=str(tmp / "switch-drafts")))
 t.send(b"Delegate the review.")
 t.expect(b"Session continued.")
@@ -5808,6 +5824,8 @@ for first_visit in (True, False):
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 2")
     os.write(t.fd, b"\x1b[B\r")
+    t.expect("gx / reviewer · Review.".encode())
+    t.expect(rb"Review. \x1b]2;pwned\x07 \x1b[31mred\x1b[0m \u{009b}2J tail")
     t.expect(b"Ctrl+X agents")
     if first_visit:
         os.write(t.fd, b"child-draft")
@@ -5817,10 +5835,13 @@ for first_visit in (True, False):
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 2")
     os.write(t.fd, b"\x1b[A\r")
+    t.expect(b"\x1b]0;gx / Delegate the review.\x1b\\")
     t.expect(b"[Image 1] switch-draft.png")
     t.expect(b"gx> main-draft")
     assert b"child-draft" not in t.output.rsplit(b"\x1b[H\x1b[2J", 1)[-1]
 assert b"\x1b[?1049h" not in t.output[switch_start:]
+for control in (b"\x1b]2;pwned", b"\x1b[31mred", b"\xc2\x9b2J"):
+    assert control not in t.output
 t.send(b"")
 t.expect(b"Session continued.")
 parts = requests[-1]["messages"][-1]["content"]
@@ -5954,6 +5975,58 @@ finally:
     t.close(terminate=True)
     gc_release.unlink()
 requests.clear()
+steps = []
+
+# Interrupt and close both retire unread parent feedback exactly once.
+for action in ("stop", "close"):
+    started = repo / "interrupt-worker-started"
+    steps = [
+        ("subagent", {"request": {"action": "message", "agent": "worker", "message": "Work until interrupted."}}),
+        ("shell", {"command": "touch interrupt-worker-started; sleep 30", "timeout_ms": 45000}),
+        ("shell", {"command": "while [ ! -f interrupt-worker-started ]; do sleep 0.1; done"}),
+        ("subagent", {"request": {"action": "message", "agent": "worker", "message": "One more thing."}}),
+    ]
+    t = Terminal(extra_env=dict(env, GX_HOME=str(tmp / ("worker-" + action)), GX_MODE="full-access"), second_http=True)
+    try:
+        t.send(b"Delegate and follow up.")
+        t.expect(b"Waiting for worker.")
+        assert started.exists()
+        os.write(t.fd, b"\x1b[B")
+        t.expect(b"Agents 2")
+        os.write(t.fd, b"\x1b[B")
+        t.expect(b"Delete close")
+        t.expect("gx / worker · Work until interrupted.".encode())
+        if action == "stop":
+            os.write(t.fd, b"\r")
+            t.expect(b"Ctrl+X agents")
+            os.write(t.fd, b"\x1b")
+            t.expect(b"esc again to interrupt")
+            os.write(t.fd, b"\x1b")
+            t.expect(b"What can gx do differently?")
+            os.write(t.fd, b"\x18")
+            t.expect(b"Agents 2")
+            os.write(t.fd, b"\x1b[A")
+        else:
+            os.write(t.fd, b"\x7f")
+            t.expect(b"Press Delete again")
+            os.write(t.fd, b"\x1b[A")
+            t.expect(b"Enter switch")
+            os.write(t.fd, b"\x1b[B\x1b[3~")
+            t.expect(b"Press Delete again")
+            os.write(t.fd, b"\x1b[3~")
+            t.expect(b"Agents 1")
+        t.expect(b"gx / Delegate and follow up.")
+        os.write(t.fd, b"\r")
+        t.expect(b"Worker report received.")
+        t.expect(b"state=done:app=gx")
+        reports = [json.loads(r["messages"][-1]["content"].splitlines()[1]) for r in requests
+                   if str(r["messages"][-1].get("content")).startswith("Subagent report")]
+        assert len(reports) == 1 and reports[0]["cause"] == "user_" + action and reports[0]["dropped"] == 1, reports
+        assert sum("You are the subagent" in r["messages"][0]["content"] for r in requests) == 1
+    finally:
+        t.close(terminate=True)
+        started.unlink(missing_ok=True)
+    requests.clear()
 steps = []
 
 # The settled view recaps the repair, including the unsuccessful first command.

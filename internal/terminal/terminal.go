@@ -3325,7 +3325,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		if (t.raw || t.instance != nil) && observed != t.Agent.Session {
 			settledStatus = programIdle
-			tab.base = tabBase("", fallbackTab)
 			lastTitle = ""
 			observed = t.Agent.Session
 			saved = observed.WhenSaved()
@@ -3347,7 +3346,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			titleDone = pending
 			if title != lastTitle {
 				lastTitle = title
-				tab.base = tabBase(title, fallbackTab)
 				if renamer != nil && t.rexSessionRename {
 					renamer.Request(title)
 				}
@@ -3473,6 +3471,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					}
 				}
 			}
+			// Keep external session renames tied to main. The terminal
+			// title follows the visible conversation, including previews.
+			title := lastTitle
+			if pager != nil && pager.agents != nil {
+				title = pager.agents.tabTitle(title)
+			}
+			tab.base = tabBase(title, fallbackTab)
 			state := tabIdle
 			switch {
 			case status == programWorking:

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"gx/internal/localtime"
 	"gx/internal/model"
@@ -887,9 +889,32 @@ func liveMonitorRow(frame string) string {
 	return row
 }
 
+// A delegated prompt is model output. Show its control bytes literally
+// while retaining line breaks, indentation and joined emoji.
+func delegatedText(text string) string {
+	var b strings.Builder
+	start := 0
+	for i, r := range text {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+			continue
+		}
+		b.WriteString(text[start:i])
+		b.WriteString(model.SafeCallText(string(r), 8))
+		start = i + utf8.RuneLen(r)
+	}
+	if start == 0 {
+		return text
+	}
+	b.WriteString(text[start:])
+	return b.String()
+}
+
 func transcriptInputEntry(m model.Message) transcriptEntry {
 	if label, body, ok := monitorMessage(m); ok {
 		return transcriptEntry{text: "from " + label + "\n" + body}
+	}
+	if m.ParentAuthored || m.ParentFeedbackID != "" {
+		return transcriptEntry{userPrefix: transcriptPrompt(m), text: delegatedText(m.Content)}
 	}
 	return transcriptEntry{userPrefix: transcriptPrompt(m), text: m.Content, skillSpans: m.SkillSpans}
 }

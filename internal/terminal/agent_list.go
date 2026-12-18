@@ -149,6 +149,20 @@ func agentDisplayState(state, outcome string) string {
 	return state
 }
 
+func (l *agentList) tabTitle(main string) string {
+	i := l.index(l.selected)
+	if i <= 0 {
+		return main
+	}
+	row := l.rows[i].agent
+	labels := l.labels[row.ID]
+	title := cmp.Or(labels.Title, labels.Purpose)
+	if title == "" || title == row.Name {
+		return row.Name
+	}
+	return row.Name + " · " + title
+}
+
 func (l *agentList) childTitle(row session.LiveAgent, working bool) string {
 	labels := l.labels[row.ID]
 	state := agentDisplayState(row.State, labels.Outcome)
