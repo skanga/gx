@@ -59,9 +59,12 @@ def compare(fx, gx, root):
         (home / "settings.json").write_text(json.dumps(settings))
         (root / f".{name}.json").write_text(json.dumps(PROJECT))
     count = 0
-    for overrides in ({"MODEL": "gpt-test"}, OVERRIDES):
+    for overrides in (
+        {}, {"PROVIDER": "grok"}, {"PROVIDER": "google"}, {"PROVIDER": "missing"},
+        {"MODEL": "gpt-test"}, OVERRIDES,
+    ):
         for scope in ([], ["--global"], ["--workspace"]):
-            for key in ("", *PROFILE):
+            for key in ("", *PROFILE, "experimental.monitor", "sound.attention_required", "cache_warming"):
                 args = (["get", key] if key else ["list"]) + scope
                 expected = snapshot(fx, "fx", root, args, overrides)
                 actual = snapshot(gx, "gx", root, args, overrides)

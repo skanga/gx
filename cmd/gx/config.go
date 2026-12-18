@@ -359,6 +359,52 @@ func experimentalConfigEntries(root, key string, effective, global, workspace bo
 	return entries, nil
 }
 
+// When the selected connection has no usable model fx cannot construct
+// runtime settings. Config inspection still exposes the recorded overrides.
+func configModelUnavailable(root string) bool {
+	name := profile.CanonicalProvider(strings.TrimSpace(os.Getenv("GX_PROVIDER")))
+	if name == "" {
+		selected, err := profile.SelectedProvider(root)
+		if err != nil {
+			return false
+		}
+		name = selected
+	}
+	switch name {
+	case "", "gateway", "chat":
+		return false
+	case "google":
+		return !profile.ProfileExperimentEnabled(root, "google")
+	case "codex", "grok":
+	default:
+		connections, _, release, err := profile.ProviderConnections(root)
+		defer release()
+		if err != nil || !slices.ContainsFunc(connections, func(c profile.ModProvider) bool { return c.Name == name }) {
+			return true
+		}
+	}
+	if model.ValidModelID(strings.TrimSpace(os.Getenv("GX_MODEL"))) {
+		return false
+	}
+	id, err := profile.Model(root, name)
+	return err == nil && id == ""
+}
+
+// Keep the last occurrence of each matching field in source order.
+func lastConfigEntries(entries []configEntry) []configEntry {
+	last := map[string]int{}
+	for i, e := range entries {
+		last[e.Key] = i
+	}
+	selected := entries[:0]
+	for i, e := range entries {
+		if last[e.Key] == i {
+			selected = append(selected, e)
+		}
+	}
+	return selected
+}
+
 func configCommand(root string, args []string, out io.Writer) error {
 	var words []string
 	var positional bool
@@ -552,6 +598,11 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		}
 	}
 	if op == "list" || op == "get" {
+		var rawLookup string
+		if op == "get" && !global && !workspace && configModelUnavailable(root) {
+			rawLookup = key
+			op, key = "list", ""
+		}
 		entries := []configEntry{}
 		var order configOrder
 		if op == "list" {
@@ -1042,23 +1093,28 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				}
 				entries = unique
 			} else if head == "providers" || shortcutKey || key == "prompt_history" || experimentalKey || key == "shortcuts" || key == "status_line" || key == "context_limits" || placementKey {
-				last := map[string]int{}
-				for i, e := range entries {
-					last[e.Key] = i
-				}
-				selected := entries[:0]
-				for i, e := range entries {
-					if last[e.Key] == i {
-						selected = append(selected, e)
-					}
-				}
-				entries = selected
+				entries = lastConfigEntries(entries)
 			} else {
 				entries = entries[len(entries)-1:]
 			}
 		}
 		unknown := []unknownSetting{}
-		if op == "list" {
+		if rawLookup != "" {
+			order.sort(entries)
+			op, key = "get", rawLookup
+			// shortcutConfigEntries already matched canonical chords and kept
+			// their original spelling for display.
+			entries = slices.DeleteFunc(entries, func(e configEntry) bool {
+				if shortcutKey {
+					return !strings.HasPrefix(e.Key, "shortcuts.")
+				}
+				return e.Key != key && !strings.HasPrefix(e.Key, key+".")
+			})
+			entries = lastConfigEntries(entries)
+			if len(entries) == 0 {
+				return fail("ConfigKeyNotSet", key+" isn't set")
+			}
+		} else if op == "list" {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return err

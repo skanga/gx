@@ -1110,3 +1110,55 @@ func TestConfigEnvironmentOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigGetWithoutSelectedModel(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	for _, tc := range []struct {
+		name, settings, model string
+		defaults              bool
+	}{
+		{"codex", `"provider":"codex"`, "", false},
+		{"run model", `"provider":"codex"`, "test", true},
+		{"legacy selection", `"provider":"codex","codex_model":"test"`, "", true},
+		{"grok", `"provider":"grok"`, "", false},
+		{"google enabled", `"provider":"google","experimental":{"google":true}`, "", true},
+		{"google disabled", `"provider":"google"`, "", false},
+		{"missing connection", `"provider":"local","models":{"local":"test"}`, "", false},
+		{"connection", `"provider":"local","providers":{"local":{"protocol":"openai-chat-completions","base_url":"https://example.invalid/v1","auth":{"type":"none"}}}`, "", false},
+		{"connection with model", `"provider":"local","providers":{"local":{"protocol":"openai-chat-completions","base_url":"https://example.invalid/v1","auth":{"type":"none"}}},"models":{"local":"test"}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := "{" + tc.settings + `,"sound":{"turn_end":true}}`
+			if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(settings), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"sound", "sound.max"} {
+				cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "config", "get", key, "--json")
+				cmd.Dir = repo
+				cmd.Env = slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, "GX_") })
+				cmd.Env = append(cmd.Env, "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_MODEL="+tc.model)
+				raw, err := cmd.Output()
+				var result struct {
+					Entries []configEntry
+					Code    string
+				}
+				if parseErr := json.Unmarshal(raw, &result); parseErr != nil {
+					t.Fatalf("%v: %s", parseErr, raw)
+				}
+				if key == "sound.max" && !tc.defaults {
+					if err == nil || result.Code != "ConfigKeyNotSet" {
+						t.Fatal(string(raw))
+					}
+					continue
+				}
+				want := 1
+				if key == "sound" && tc.defaults {
+					want = 3
+				}
+				if err != nil || len(result.Entries) != want || key == "sound" && result.Entries[0].Value != true {
+					t.Fatalf("%v: %s", err, raw)
+				}
+			}
+		})
+	}
+}
