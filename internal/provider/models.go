@@ -450,6 +450,16 @@ type ModelOptionError struct {
 func (e *ModelOptionError) Error() string { return e.message }
 
 func (c *Client) ValidateSDKOptions(ctx context.Context, effort string, fast, ultra bool) error {
+	return c.validateOptions(ctx, effort, fast, ultra, nil)
+}
+
+// ValidateEditorOptions resolves the startup model from the same catalog used
+// for validation. The caller owns this temporary initialization client.
+func (c *Client) ValidateEditorOptions(ctx context.Context, effort string, fast, ultra bool, startup *GatewayStartup) error {
+	return c.validateOptions(ctx, effort, fast, ultra, startup)
+}
+
+func (c *Client) validateOptions(ctx context.Context, effort string, fast, ultra bool, startup *GatewayStartup) error {
 	reject := func(capability, message string) error {
 		return &ModelOptionError{"LIBFX_MODEL_UNSUPPORTED_" + strings.ToUpper(capability), c.Model, capability, message}
 	}
@@ -462,7 +472,14 @@ func (c *Client) ValidateSDKOptions(ctx context.Context, effort string, fast, ul
 		if c.Connection != nil {
 			caps = connectionCapabilities(c.Connection.ModelMetadata(c.Model))
 		} else {
-			_, err := c.Models(ctx)
+			rows, err := c.Models(ctx)
+			if startup != nil && c.Protocol == "gateway" && c.Model == "" {
+				var covered bool
+				c.Model, covered = startup.EditorModel(ctx, c, rows)
+				if covered {
+					ultra = false
+				}
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -471,9 +488,6 @@ func (c *Client) ValidateSDKOptions(ctx context.Context, effort string, fast, ul
 			if known {
 				caps = catalog.models[c.Model]
 			}
-		}
-		if ultra && c.Protocol == "gateway" && (!known || !caps.Ultrafast || !strings.HasPrefix(c.Model, "openai/")) {
-			return reject("ultrafast", fmt.Sprintf("Ultrafast mode is not available for model %q", c.Model))
 		}
 		if known && namedEffort && !slices.Contains(caps.Efforts, effort) {
 			message := "Reasoning effort is unavailable for the active model"
@@ -485,6 +499,13 @@ func (c *Client) ValidateSDKOptions(ctx context.Context, effort string, fast, ul
 		if known && fast && !caps.Fast && !strings.HasSuffix(c.Model, "-fast") {
 			return reject("fast", fmt.Sprintf("Fast mode is not available for model %q", c.Model))
 		}
+		if ultra && c.Protocol == "gateway" && !known {
+			return reject("ultrafast", "Ultrafast mode requires a verified Gateway model catalog")
+		}
+		if ultra && c.Protocol == "gateway" && (!caps.Ultrafast || !strings.HasPrefix(c.Model, "openai/")) {
+			return reject("ultrafast", fmt.Sprintf("Ultrafast mode is not available for model %q", c.Model))
+		}
+
 	}
 	if ultra && c.Protocol != "gateway" {
 		return reject("ultrafast", "Ultrafast mode is unavailable for the selected provider")

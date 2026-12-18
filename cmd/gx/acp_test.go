@@ -57,6 +57,10 @@ func TestEditorRoutesToSelectedModelAndRestoresConnection(t *testing.T) {
 			})}
 			return c
 		}
+		if name == "local" {
+			c.Connection.Defaults.Efforts = []profile.ConnectionEffort{{Name: "low", Fields: map[string]json.RawMessage{"reasoning_effort": json.RawMessage(`"low"`)}}}
+			c.Connection.HasDefaults = true
+		}
 		if name == "remote" {
 			c.Connection.Defaults.Efforts = []profile.ConnectionEffort{{Name: "high", Fields: map[string]json.RawMessage{"reasoning_effort": json.RawMessage(`"high"`)}}}
 			c.Connection.HasDefaults = true
@@ -939,6 +943,8 @@ func TestEditorGatewayStartModel(t *testing.T) {
 	}{
 		{"credits", `{"token_pass":{}}`, "", paid, false, false},
 		{"catalog", "", "", paid, true, true},
+		{"reject fast", "", "", paid, true, true},
+		{"reject effort", "", "", paid, true, true},
 		{"chosen", "", "openai/chosen", "openai/chosen", true, true},
 		{"saved", "", "", "openai/saved", true, true},
 		{"explicit default", "", provider.GatewayDefaultModel, provider.GatewayDefaultModel, true, true},
@@ -955,7 +961,7 @@ func TestEditorGatewayStartModel(t *testing.T) {
 			defer func() { http.DefaultTransport = old }()
 			started := make(chan struct{}, 1)
 			http.DefaultTransport = editorTransport(func(r *http.Request) (*http.Response, error) {
-				body := fmt.Sprintf(`{"data":[{"id":"%s","type":"language","token_pass":%t}]}`, paid, tc.marked)
+				body := fmt.Sprintf(`{"data":[{"id":"%s","type":"language","token_pass":%t,"reasoning_options":[{"type":"effort","values":["low","medium"]}]},{"id":"openai/chosen","owned_by":"openai","pricing":{"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}},{"id":"openai/saved","owned_by":"openai","pricing":{"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}},{"id":"google/gemini-4-neon","pricing":{"fast":{"input":"1","output":"2"}}}]}`, paid, tc.marked)
 				if strings.HasSuffix(r.URL.Path, "/credits") {
 					select {
 					case started <- struct{}{}:
@@ -970,8 +976,17 @@ func TestEditorGatewayStartModel(t *testing.T) {
 				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 			})
 			factory := func(name string) *provider.Client { return &provider.Client{Protocol: name, Model: tc.selected} }
-			on := true
-			opts := editorOptions(store, "auto", true, "", &on, &on, "gateway", "gateway", []string{"gateway"}, factory, editorLaunch{modelOverride: tc.selected != ""})
+			fast, ultra := tc.want == provider.GatewayDefaultModel, tc.want != provider.GatewayDefaultModel
+			effort, rejection := "", ""
+			switch tc.name {
+			case "reject fast":
+				fast, ultra = true, false
+				rejection = `Fast mode is not available for model "deepseek/deepseek-v4.1-flash"`
+			case "reject effort":
+				ultra, effort = false, "high"
+				rejection = `Reasoning effort "high" is not available for model "deepseek/deepseek-v4.1-flash" (available: low, medium)`
+			}
+			opts := editorOptions(store, "auto", true, effort, &fast, &ultra, "gateway", "gateway", []string{"gateway"}, factory, editorLaunch{modelOverride: tc.selected != ""})
 			var run *agent.Agent
 			open := opts.Open
 			opts.Open = func(ctx context.Context, dir, id string) (*agent.Agent, error) {
@@ -981,7 +996,15 @@ func TestEditorGatewayStartModel(t *testing.T) {
 			}
 			call, closeEditor := openEditorTest(t, opts, nil)
 			defer closeEditor()
-			if init := call("initialize", map[string]any{"protocolVersion": 1}); init["error"] != nil {
+			init := call("initialize", map[string]any{"protocolVersion": 1})
+			if rejection != "" {
+				issue, _ := init["error"].(map[string]any)
+				if issue["message"] != rejection {
+					t.Fatal(init)
+				}
+				return
+			}
+			if init["error"] != nil {
 				t.Fatal(init)
 			}
 			select {
@@ -1005,11 +1028,57 @@ func TestEditorGatewayStartModel(t *testing.T) {
 			if c.SavedModel(run.Session) != tc.want {
 				t.Fatal("model was not saved")
 			}
-			if tc.want != paid && (!c.FastMode() || !c.UltrafastMode()) {
+			if tc.want != paid && (c.FastMode() != fast || c.UltrafastMode() != ultra) {
 				t.Fatal("lost explicit speed preferences")
 			}
 			if tc.want == paid && (c.FastMode() || c.UltrafastMode()) {
 				t.Fatal("Token Pass startup should use standard speed")
+			}
+		})
+	}
+}
+
+func TestEditorSpeedInitialization(t *testing.T) {
+	t.Setenv("AI_GATEWAY_API_KEY", "")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	const catalog = `{"data":[{"id":"openai/plain"},{"id":"openai/demo","owned_by":"openai","pricing":{"fast":{},"service_tiers":{"ultrafast":{"input":"1","output":"2"}}}}]}`
+	for _, tc := range []struct {
+		speed, model string
+		status       int
+		want         string
+	}{
+		{"fast", "openai/plain", 200, `Fast mode is not available for model "openai/plain"`},
+		{"fast", "openai/demo", 200, ""},
+		{"fast", "openai/plain", 500, ""},
+		{"ultrafast", "openai/plain", 200, `Ultrafast mode is not available for model "openai/plain"`},
+		{"ultrafast", "openai/demo", 200, ""},
+		{"ultrafast", "openai/demo", 500, "Ultrafast mode requires a verified Gateway model catalog"},
+	} {
+		t.Run(fmt.Sprintf("%s/%s/%d", tc.speed, tc.model, tc.status), func(t *testing.T) {
+			transport := editorTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected %s %s", r.Method, r.URL)
+				}
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(catalog)), Header: make(http.Header)}, nil
+			})
+			factory := func(string) *provider.Client {
+				return &provider.Client{Protocol: "gateway", Model: tc.model, HostCredentials: true, APIKey: "fixture", HTTP: &http.Client{Transport: transport}}
+			}
+			fast, ultra := tc.speed == "fast", tc.speed == "ultrafast"
+			opts := editorOptions(t.TempDir(), "ask", true, "", &fast, &ultra, "gateway", "gateway", []string{"gateway"}, factory, editorLaunch{})
+			request, stop := openEditorTest(t, opts, nil)
+			defer stop()
+			reply := request("initialize", map[string]any{"protocolVersion": 1})
+			if tc.want == "" {
+				if reply["error"] != nil {
+					t.Fatal(reply)
+				}
+				return
+			}
+			issue, _ := reply["error"].(map[string]any)
+			data, _ := issue["data"].(map[string]any)
+			if issue["code"] != float64(-32602) || issue["message"] != tc.want || data["model"] != tc.model || data["capability"] != tc.speed || data["code"] != "LIBFX_MODEL_UNSUPPORTED_"+strings.ToUpper(tc.speed) {
+				t.Fatal(issue)
 			}
 		})
 	}

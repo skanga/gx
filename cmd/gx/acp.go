@@ -141,6 +141,26 @@ func editorOptions(storage, mode string, modeOverride bool, effort string, fast,
 		if storage != "" && c.Protocol == "gateway" && c.Connection == nil {
 			opts.GatewayStartup.Begin(ctx, c, storage, true)
 		}
+		enabled := false
+		if ultra != nil {
+			enabled = *ultra
+		} else {
+			enabled, err = profile.UltrafastDefault(storage, cwd)
+			if err != nil {
+				return err
+			}
+		}
+		if enabled || fast != nil && *fast || effort != "" && effort != "auto" {
+			if c.Model == "" {
+				c.Model, err = profile.WorkspaceModel(storage, cwd, c.ConnectionID())
+				if err != nil {
+					return err
+				}
+			}
+			return acp.CheckLaunchCatalog(ctx, func(wait context.Context) error {
+				return c.ValidateEditorOptions(wait, effort, fast != nil && *fast, enabled, startup)
+			})
+		}
 		return nil
 	}
 	opts.StartingMode = func(hostMode, cwd string) (string, error) {

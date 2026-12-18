@@ -475,7 +475,18 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if err != nil || version < 0 || version > 65535 {
 			return nil, &rpcError{-32602, "Invalid initialize params"}
 		}
-		if err := s.opts.Authenticate(ctx); err != nil {
+		launchCtx := ctx
+		if s.input != nil && !s.embeddedClient {
+			launchCtx = context.WithValue(ctx, launchInputKey{}, s.input)
+		}
+		if err := s.opts.Authenticate(launchCtx); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return nil, &rpcError{-32800, "Request cancelled"}
+			}
+			var detail *provider.ModelOptionError
+			if errors.As(err, &detail) {
+				return detail, &rpcError{-32602, detail.Error()}
+			}
 			if errors.Is(err, provider.ErrUnknownConfiguredProvider) {
 				return nil, &rpcError{-32603, "Failed to load startup state"}
 			}

@@ -97,3 +97,16 @@ func (in *catalogInput) cancelled(request packet, wake *os.File) bool {
 		}
 	}
 }
+
+type launchInputKey struct{}
+
+// CheckLaunchCatalog watches only the blocking catalog lookup. Authentication
+// and background credit checks retain the lifetime of the editor connection.
+func CheckLaunchCatalog(ctx context.Context, check func(context.Context) error) error {
+	input, _ := ctx.Value(launchInputKey{}).(*catalogInput)
+	var err error
+	if input.watch(ctx, func(wait context.Context) { err = check(wait) }) {
+		return context.Canceled
+	}
+	return err
+}

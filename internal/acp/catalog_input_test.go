@@ -237,3 +237,48 @@ func TestCancelledRefreshKeepsOptionsAndRetries(t *testing.T) {
 		})
 	}
 }
+
+func TestCancelInitializeCatalog(t *testing.T) {
+	for _, end := range []string{"cancel", "eof"} {
+		t.Run(end, func(t *testing.T) {
+			in, out, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			defer out.Close()
+			ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+			defer stop()
+			p := packet{ID: json.RawMessage("1"), Method: "initialize", Params: json.RawMessage(`{"protocolVersion":1}`)}
+			s := server{input: &catalogInput{reader: bufio.NewReader(in), file: in, request: p}}
+			s.opts.Authenticate = func(ctx context.Context) error {
+				return CheckLaunchCatalog(ctx, func(wait context.Context) error {
+					io.WriteString(out, `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"other"}}`+"\n")
+					io.WriteString(out, `{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":2}}`+"\n")
+					select {
+					case <-wait.Done():
+						t.Error("unrelated cancellation")
+					case <-time.After(20 * time.Millisecond):
+					}
+					if end == "eof" {
+						out.Close()
+					} else {
+						io.WriteString(out, `{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":1}}`+"\n")
+					}
+					<-wait.Done()
+					return wait.Err()
+				})
+			}
+			_, issue := s.dispatch(ctx, p)
+			if ctx.Err() != nil || s.initialized || issue == nil || *issue != (rpcError{-32800, "Request cancelled"}) {
+				t.Fatal(ctx.Err(), issue)
+			}
+			if end == "cancel" {
+				s.opts.Authenticate = func(context.Context) error { return nil }
+				if _, issue = s.dispatch(ctx, p); issue != nil || !s.initialized {
+					t.Fatal(issue)
+				}
+			}
+		})
+	}
+}
