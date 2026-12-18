@@ -103,3 +103,24 @@ func TestConfiguredServerNames(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestProfileKeyNotes(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	for _, tc := range []struct{ config, warning string }{
+		{`{"mcp":{},"mcpServers":{"ignored":{}},"mcp_servers":{"b":{"command":"unused"}}}`, `the key "mcp_servers" looks like a misspelling of "mcp", so gx doesn't read it. Move its servers into "mcp", then delete "mcp_servers".`},
+		{`{"servers":{"a":{"url":"unused"}}}`, `the key "servers" looks like a misspelling of "mcpServers", so gx doesn't read it. Move its servers into "mcpServers", then delete "servers".`},
+		{`{"servers":{"a":{"description":"metadata"}}}`, ""},
+	} {
+		if err := os.WriteFile(filepath.Join(home, "mcp.json"), []byte(tc.config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		servers, issues, err := Inventory(home, repo)
+		if err != nil || len(servers) != 0 || tc.warning == "" && len(issues) != 0 || tc.warning != "" && (len(issues) != 1 || issues[0] != "$GX_HOME/mcp.json: "+tc.warning) {
+			t.Fatal(servers, issues, err)
+		}
+	}
+	text, cut := boundedName(strings.Repeat("λ", 78) + "\x1b!")
+	if !cut || text != strings.Repeat("λ", 78)+"..." {
+		t.Fatal(text, cut)
+	}
+}

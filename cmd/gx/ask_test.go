@@ -809,3 +809,32 @@ func TestAskShellDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestAskMCPInventoryDiagnostics(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "mcp.json"), []byte(`{"mcp":{},"mcpServers":{"ignored":{"command":"unused"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".mcp.json"), []byte(`{"mcpServers":{"first":{"command":"unused"},"evil\u001b]0;pwned\u0007":{"command":"unused"},"second server":{"command":"unused"},"hidden\u202e":{"command":"unused"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"mcp", "list", "--json"}, {"ask", "--no-save", "--json", "hello"}} {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_PROVIDER=chat", "GX_API_KEY=fixture", "GX_MODEL=fixture", "GX_TEST_FINAL_REPLY=done")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil || !json.Valid(out) || strings.ContainsAny(stderr.String(), "\x1b\x07\u202e") {
+			t.Fatalf("%v: %v %q %q", args, err, out, stderr.String())
+		}
+		for _, want := range []string{`note: .mcp.json server 'evil\x1b]0;pwned\x07' was skipped: its name has a character gx won't print.`, `hidden\u{202e}`, `note: $GX_HOME/mcp.json server 'ignored' was skipped: the file has both "mcp" and "mcpServers"`} {
+			if strings.Count(stderr.String(), want) != 1 {
+				t.Fatalf("%v missing %q in %q", args, want, stderr.String())
+			}
+		}
+		if strings.Contains(stderr.String(), "gx ask: skipped unapproved project MCP servers: first, second server. Approve with gx mcp approve <name> before retrying.") != (args[0] == "ask") {
+			t.Fatal(stderr.String())
+		}
+	}
+}

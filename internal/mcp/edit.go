@@ -185,6 +185,37 @@ type configDocument struct {
 	info            os.FileInfo
 	fields, servers []entry
 	key             int
+	tooDeep         bool
+}
+
+// Count only container delimiters outside JSON strings. The parser still
+// validates the document before any entry is used.
+func exceedsEditDepth(data []byte) bool {
+	depth := 0
+	quoted := false
+	for i := 0; i < len(data); i++ {
+		if quoted {
+			switch data[i] {
+			case '\\':
+				i++
+			case '"':
+				quoted = false
+			}
+			continue
+		}
+		switch data[i] {
+		case '"':
+			quoted = true
+		case '[', '{':
+			depth++
+			if depth > 64 {
+				return true
+			}
+		case ']', '}':
+			depth--
+		}
+	}
+	return false
 }
 
 func (d *configDocument) read() error {
@@ -233,13 +264,16 @@ func (d *configDocument) read() error {
 	if len(data) <= maxConfigEditBytes && len(bytes.Trim(data, " \t\r\n")) == 0 {
 		return nil
 	}
-	if len(data) > maxConfigEditBytes || !json.Valid(data) {
+	d.tooDeep = exceedsEditDepth(data)
+	if len(data) > maxConfigEditBytes || (!d.tooDeep && !json.Valid(data)) {
 		return fmt.Errorf("%s isn't valid MCP configuration", d.label)
 	}
-	if err = uniqueKeys(data); err != nil {
-		return fmt.Errorf("%s: %w", d.label, err)
+	if !d.tooDeep {
+		if err = uniqueKeys(data); err != nil {
+			return fmt.Errorf("%s: %w", d.label, err)
+		}
 	}
-	d.fields, err = members(data)
+	d.fields, err = readObject(data, d.tooDeep)
 	if err != nil {
 		return err
 	}
@@ -306,14 +340,18 @@ func (d *configDocument) misspelledKey(name string) string {
 				real = d.fields[d.key].name
 			}
 			key := field.name
-			if len(key) > 128 {
+			cut := len(key) > 128
+			if cut {
 				key = key[:128]
 				for !utf8.ValidString(key) {
 					key = key[:len(key)-1]
 				}
-				return fmt.Sprintf("the key that starts with %q looks like a misspelling of %q. Move its servers into %q, then delete that key", safeText(key), real, real)
 			}
-			return fmt.Sprintf("the key %q looks like a misspelling of %q. Move its servers into %q, then delete %q", safeText(key), real, real, safeText(key))
+			shown, truncated := boundedName(key)
+			if cut || truncated {
+				return fmt.Sprintf(`the key that starts with "%s" looks like a misspelling of "%s", so gx doesn't read it. Move its servers into "%s", then delete that key`, shown, real, real)
+			}
+			return fmt.Sprintf(`the key "%s" looks like a misspelling of "%s", so gx doesn't read it. Move its servers into "%s", then delete "%s"`, shown, real, real, shown)
 		}
 	}
 	return ""
@@ -503,6 +541,9 @@ func editConfig(ctx context.Context, storage, cwd, op string, r editRequest, out
 		action, prep = "Removed", "from"
 		_ = json.Unmarshal(target.servers[index].raw, &removed)
 		target.servers = slices.Delete(target.servers, index, index+1)
+	}
+	if target.tooDeep {
+		return fmt.Errorf("Couldn't %s %s %s %s: the file is nested more than 64 levels deep; flatten it by hand first.", op, r.name, prep, target.label)
 	}
 	if why := target.misspelledKey(""); why != "" {
 		return fmt.Errorf("Couldn't %s %s %s %s: %s.", op, r.name, prep, target.label, why)

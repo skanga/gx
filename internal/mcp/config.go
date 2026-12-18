@@ -64,7 +64,14 @@ type entry struct {
 
 // JSON member order is the discovery order used in both list formats.
 func members(data []byte) ([]entry, error) {
+	return readObject(data, false)
+}
+
+// Deep metadata can exceed encoding/json's Decode limit. Walk values as
+// tokens in that case so the raw server map remains available for discovery.
+func readObject(data []byte, deep bool) ([]entry, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
 	t, err := dec.Token()
 	if err != nil || t != json.Delim('{') {
 		return nil, errors.New("expected object")
@@ -84,7 +91,26 @@ func members(data []byte) ([]entry, error) {
 		}
 		seen[name] = true
 		var value json.RawMessage
-		if err = dec.Decode(&value); err != nil {
+		if deep {
+			start = dec.InputOffset()
+			depth := 0
+			for {
+				token, err := dec.Token()
+				if err != nil {
+					return nil, err
+				}
+				switch token {
+				case json.Delim('{'), json.Delim('['):
+					depth++
+				case json.Delim('}'), json.Delim(']'):
+					depth--
+				}
+				if depth <= 0 {
+					break
+				}
+			}
+			value = bytes.TrimLeft(data[start:dec.InputOffset()], ": \r\n\t")
+		} else if err = dec.Decode(&value); err != nil {
 			return nil, err
 		}
 		result = append(result, entry{name: name, raw: value, key: key})
@@ -105,7 +131,40 @@ var variable = regexp.MustCompile(`\$\{([a-zA-Z_][a-zA-Z0-9_]*)(:-([^}]*))?\}`)
 // Configured names are existing JSON keys. Only add and tool aliases use
 // the restricted identifier grammar. Keep terminal output on one line.
 func configuredName(name string) bool {
-	return name != "" && strings.IndexFunc(name, unicode.IsControl) < 0
+	return name != "" && strings.IndexFunc(name, nonPrinting) < 0
+}
+
+func nonPrinting(r rune) bool {
+	return unicode.IsControl(r) || r >= 0x200b && r <= 0x200f || r >= 0x2028 && r <= 0x202e || r >= 0x2060 && r <= 0x206f || r == 0xfeff
+}
+
+// Bound the rendered name without cutting through a rune or visible escape.
+func diagnosticName(name string) string {
+	text, _ := boundedName(name)
+	return text
+}
+
+func boundedName(name string) (string, bool) {
+	const limit = 160
+	var b strings.Builder
+	boundary := 0
+	for _, r := range name {
+		switch {
+		case !nonPrinting(r):
+			b.WriteRune(r)
+		case r < 128:
+			fmt.Fprintf(&b, "\\x%02x", r)
+		default:
+			fmt.Fprintf(&b, "\\u{%04x}", r)
+		}
+		if b.Len() > limit {
+			return b.String()[:boundary] + "...", true
+		}
+		if b.Len() <= limit-3 {
+			boundary = b.Len()
+		}
+	}
+	return b.String(), false
 }
 
 // A suggested command must pass the exact configured name as one shell word.
@@ -116,7 +175,7 @@ func commandWord(name string) string {
 	return "'" + strings.ReplaceAll(name, "'", "'\\''") + "'"
 }
 
-func readEntries(path, label string) ([]entry, error) {
+func readEntries(path, label string, notes *[]string) ([]entry, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -146,26 +205,42 @@ func readEntries(path, label string) ([]entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	fields, err := members(data)
+	fields, err := readObject(data, exceedsEditDepth(data))
 	if err != nil || len(data) > 4<<20 {
 		return nil, fmt.Errorf("%s isn't valid JSON or repeats a key", label)
 	}
-	keys := []string{"mcp", "mcpServers"}
-	if label == ".mcp.json" {
-		keys = keys[1:]
-	}
-	for _, key := range keys {
-		for _, field := range fields {
-			if field.name == key {
-				items, err := members(field.raw)
-				if err != nil {
-					return nil, fmt.Errorf("invalid %s in %s", key, label)
-				}
-				return items, nil
+	doc := configDocument{fields: fields, label: label, key: -1}
+	alias := -1
+	for i, field := range fields {
+		switch field.name {
+		case "mcp":
+			if label != ".mcp.json" {
+				doc.key = i
 			}
+		case "mcpServers":
+			alias = i
 		}
 	}
-	return nil, nil
+	if doc.key < 0 {
+		doc.key = alias
+	}
+	if why := doc.misspelledKey(""); why != "" {
+		*notes = append(*notes, label+": "+why+".")
+	} else if alias >= 0 && alias != doc.key {
+		ignored, _ := members(fields[alias].raw)
+		for _, item := range ignored {
+			*notes = append(*notes, fmt.Sprintf(`%s server '%s' was skipped: the file has both "mcp" and "mcpServers", and gx reads only "mcp"; merge them into one.`, label, diagnosticName(item.name)))
+		}
+	}
+	if doc.key < 0 {
+		return nil, nil
+	}
+	field := fields[doc.key]
+	items, err := members(field.raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s in %s", field.name, label)
+	}
+	return items, nil
 }
 
 func validateEndpoint(raw string) error {
@@ -494,13 +569,13 @@ func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceO
 			servers = append(servers, added...)
 			notes = append(notes, issues...)
 		}
-		items, err := readEntries(src.path, src.label)
+		items, err := readEntries(src.path, src.label, &notes)
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, e := range items {
 			if !configuredName(e.name) {
-				notes = append(notes, src.label+" contains an invalid server name")
+				notes = append(notes, fmt.Sprintf("%s server '%s' was skipped: its name has a character gx won't print.", src.label, diagnosticName(e.name)))
 				continue
 			}
 			if seen[e.name] {
@@ -515,7 +590,7 @@ func resolvedInventory(storage, cwd string, mods []profile.PinnedMod, workspaceO
 				if !strings.HasPrefix(why, "field ") {
 					why = "was skipped: " + why
 				}
-				notes = append(notes, fmt.Sprintf("%s server '%s' %s.", src.label, e.name, why))
+				notes = append(notes, fmt.Sprintf("%s server '%s' %s.", src.label, diagnosticName(e.name), why))
 				continue
 			}
 			if err := s.setIdentity(e.raw); err != nil {

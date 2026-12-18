@@ -967,6 +967,14 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		if err != nil {
 			diagnostics = append(diagnostics, "MCP configuration: "+err.Error())
 		}
+		if a.HookSurface == "ask" && a.parentAgent == nil {
+			for i, note := range notes {
+				notes[i] = "note: " + note
+			}
+			if names := runtime.PendingApprovals(); len(names) > 0 {
+				notes = append(notes, "gx ask: skipped unapproved project MCP servers: "+strings.Join(names, ", ")+". Approve with gx mcp approve <name> before retrying.")
+			}
+		}
 		diagnostics = append(diagnostics, notes...)
 		runtime.ResolveLimit = turnWorkspace.ContextLimits.Resolve
 		if runtime.Configured() || runtime.EditorInventory != nil {

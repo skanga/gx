@@ -70,6 +70,17 @@ func (r *Runtime) StartConfigured(ctx context.Context, storage, cwd string, chan
 	r.startConfigured(ctx, storage, cwd, changed, false)
 }
 
+// PendingApprovals lists only the project servers visible to this agent.
+func (r *Runtime) PendingApprovals() []string {
+	var names []string
+	for _, s := range r.servers {
+		if s.Source == "project" && s.Status == "waiting_for_approval" {
+			names = append(names, s.Name)
+		}
+	}
+	return names
+}
+
 // ProjectTrustPending reports whether this workspace can use the folder-wide grant.
 func (r *Runtime) ProjectTrustPending() bool {
 	for _, s := range r.servers {
