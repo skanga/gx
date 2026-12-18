@@ -84,4 +84,65 @@ export async function checkGatewayHost(options) {
     assert.equal((await turn.result).stopReason, 'cancelled');
     assert.equal(posts, 1);
   } finally { await engine.close(); }
+
+  await checkProviderSearch(options);
+}
+
+// Adapted from fx/sdk/tests/test-agent-provider-tools.mjs. See notices/fx-LICENSE.
+async function checkProviderSearch(host) {
+  let modelRequests = 0;
+  async function fetch(url, request) {
+    if (request.method === 'GET') {
+      return Response.json({ object: 'list', data: [{ id: 'provider-tools/model', type: 'language', tags: ['tool-use'] }] });
+    }
+    const body = new TextDecoder().decode(request.body);
+    const tool = JSON.parse(body).tools.find(t => t.type === 'provider');
+    assert.match(tool.id, /^gateway\.(exa|perplexity|parallel)_search$/);
+    const events = [];
+    if (++modelRequests === 1) {
+      events.push(
+        { type: 'tool-input-start', id: 'search-1', toolName: tool.name },
+        { type: 'tool-call', toolCallId: 'search-1', toolName: tool.name, input: { query: 'search' }, providerExecuted: true },
+        { type: 'tool-result', toolCallId: 'search-1', result: { results: [{ title: 'Source', url: 'https://example.com', snippet: 'sourced-result' }] } },
+      );
+    } else {
+      assert.match(body, /sourced-result/, 'checkpoint omitted the provider-executed result');
+    }
+    events.push(
+      { type: 'text-delta', delta: modelRequests === 1 ? 'searched' : 'restored' },
+      { type: 'finish', finishReason: { unified: 'stop', raw: 'stop' }, usage: { inputTokens: { total: 3 }, outputTokens: { total: 1 } } },
+    );
+    return new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join('') + 'data: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } });
+  }
+
+  const options = checkpoint => ({
+    ...host, fetch, checkpoint, provider: 'gateway', confirm: () => true,
+    apiKey: 'provider-tools-key', model: 'provider-tools/model',
+    tools: [{ name: 'web_search', providerExecuted: true }],
+  });
+  let agent;
+  try {
+    agent = await createGxEngine(options());
+    const turn = agent.prompt("search the web");
+    const events = [];
+    for await (const event of turn) events.push(event);
+    assert.equal((await turn.result).stopReason, "end_turn");
+    assert.equal(events.find((event) => event.type === "tool_start")?.name, "web_search");
+    const ended = events.find((event) => event.type === "tool_end");
+    assert.equal(ended?.name, "web_search");
+    assert.equal(ended?.isError, false);
+    assert.ok(ended?.content?.includes("sourced-result"), `unexpected tool_end payload: ${JSON.stringify(ended)}`);
+    assert.equal(events.filter((event) => event.type === "text_delta").map((event) => event.delta).join(""), "searched");
+
+    const checkpoint = await agent.checkpoint();
+    await agent.close();
+    agent = await createGxEngine(options(checkpoint));
+    const restored = agent.prompt("use the saved search");
+    let restoredText = "";
+    for await (const event of restored) if (event.type === "text_delta") restoredText += event.delta;
+    assert.equal((await restored.result).stopReason, "end_turn");
+    assert.equal(restoredText, "restored");
+    assert.equal(modelRequests, 2);
+  } finally { await agent?.close(); }
 }

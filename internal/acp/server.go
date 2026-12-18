@@ -1431,6 +1431,10 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	}
 	a.ToolEvent = func(c model.Call, target, status, result string, _ *session.EditSummary) {
 		card := toolUpdate(c, status, result)
+		// SDK tool_end consumers need the search result behind the editor summary.
+		if a.HostTools != nil && c.Name == "web_search" && c.HostedName != "" && status == "completed" {
+			card["content"] = []object{{"type": "content", "content": object{"type": "text", "text": result}}}
+		}
 		if card["name"] == "read_tool_result" {
 			nameOutputSource(card, a.Session.Operations(), a.Workspace.Root)
 		}

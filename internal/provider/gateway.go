@@ -235,7 +235,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 		if report != nil {
 			for id, call := range pendingHosted {
 				if !previous[id] && call.HostedName != "" {
-					report(call, "error")
+					report(call, "error", "")
 				}
 			}
 		}
@@ -596,7 +596,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				if expectedSearch {
 					display.Name, display.HostedName = "web_search", call.Name
 					if report != nil && !previous[id] {
-						report(display, "started")
+						report(display, "started", "")
 					}
 				}
 				pendingHosted[id] = display
@@ -636,7 +636,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				novelIDs = append(novelIDs, id)
 			}
 			if report != nil && !previous[id] && call.HostedName != "" {
-				report(call, "completed")
+				report(call, "completed", string(event.Result))
 			}
 		case "error":
 			failure.observe(gatewayErrorEvent(data, credential))

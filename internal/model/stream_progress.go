@@ -35,7 +35,7 @@ func ReasoningSummaryFrom(ctx context.Context) ReasoningSummarySink {
 }
 
 // HostedToolEvent reports provider-executed work through the current turn's UI.
-type HostedToolEvent func(Call, string)
+type HostedToolEvent func(call Call, status, result string)
 type hostedToolEventKey struct{}
 
 func WithHostedToolEvent(ctx context.Context, report HostedToolEvent) context.Context {
