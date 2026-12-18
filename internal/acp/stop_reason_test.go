@@ -58,6 +58,7 @@ func TestEditorTurnLimits(t *testing.T) {
 	}{
 		{"one tool", 1, 1, false, "max_turn_requests"}, {"two tools", 2, 2, false, "max_turn_requests"},
 		{"last step finishes", 2, 1, false, "end_turn"}, {"three truncated replies", 0, 3, true, "max_tokens"},
+		{"truncated at step limit", 1, 1, true, "max_tokens"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -79,8 +80,9 @@ func TestEditorTurnLimits(t *testing.T) {
 			}
 			defer ss.Close()
 			p := editorSteps{remaining: tc.beforeFinal, cut: tc.cut}
+			native := tc.steps == 1
 			var wire bytes.Buffer
-			s := server{initialized: true, out: json.NewEncoder(&wire), active: &active{a: &agent.Agent{Provider: &p, Session: ss, Workspace: w, Mode: "full-access"}}}
+			s := server{initialized: true, notices: native, out: json.NewEncoder(&wire), active: &active{a: &agent.Agent{Provider: &p, Session: ss, Workspace: w, Mode: "full-access"}}}
 			prompt := func(text string) string {
 				t.Helper()
 				reason, issue := editorTestPrompt(t, &s, &wire, text)
@@ -91,6 +93,27 @@ func TestEditorTurnLimits(t *testing.T) {
 			}
 			if got := prompt("First prompt"); got != tc.want {
 				t.Fatalf("first stop: %s", got)
+			}
+			messages := ss.Messages()
+			summary := messages[len(messages)-1].TurnSummary
+			if summary == nil || summary.Failed != (tc.want != "end_turn") {
+				t.Fatalf("stop %q saved summary %+v", tc.want, summary)
+			}
+			switch tc.want {
+			case "max_turn_requests":
+				checkFailureText(t, wire.Bytes(), agent.ErrStepLimit.Error())
+			case "max_tokens":
+				times := ""
+				if tc.beforeFinal > 1 {
+					times = " 3 times in a row"
+				}
+				checkFailureText(t, wire.Bytes(), "The reply reached its output limit"+times+" before it was complete, so gx stopped the turn. Continue with a follow-up prompt if needed.")
+				if bytes.Contains(wire.Bytes(), []byte(`"severity":"warning"`)) != native || bytes.Count(wire.Bytes(), []byte("partial reply")) != tc.beforeFinal {
+					t.Fatal(wire.String())
+				}
+				if bytes.Count(wire.Bytes(), []byte("Asking the model to continue from where it stopped.")) != tc.beforeFinal-1 || !bytes.Contains(wire.Bytes(), []byte("The response hit the provider's length limit")) {
+					t.Fatal(wire.String())
+				}
 			}
 			if got := prompt("Continue."); got != "end_turn" {
 				t.Fatalf("continuation: %s", got)
@@ -117,6 +140,32 @@ func TestEditorTurnLimits(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkFailureText(t *testing.T, wire []byte, want string) {
+	t.Helper()
+	for _, line := range bytes.Split(bytes.TrimSpace(wire), []byte("\n")) {
+		var event struct {
+			Params struct {
+				Update struct {
+					SessionUpdate, MessageID string
+					Content                  json.RawMessage
+				}
+			}
+		}
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatal(err)
+		}
+		u := event.Params.Update
+		if u.SessionUpdate != "agent_message_chunk" {
+			continue
+		}
+		var content struct{ Text string }
+		if json.Unmarshal(u.Content, &content) == nil && content.Text == want && u.MessageID != "" {
+			return
+		}
+	}
+	t.Fatalf("missing message with ID for %q", want)
 }
 
 type editorTestResult struct {
@@ -189,9 +238,13 @@ func TestEditorProviderFailureHistory(t *testing.T) {
 				t.Fatal(got, issue)
 			}
 			p.remaining, p.failure, p.failuresLeft = tc.steps, tc.failure, tc.failures
+			s.notices = true
 			got, issue := editorTestPrompt(t, &s, &wire, "Prompt that failed")
 			if got.StopReason != tc.reason || (issue != nil) != tc.rpcErr || p.failuresLeft != 0 {
 				t.Fatal(got, issue, p.failuresLeft)
+			}
+			if tc.failure == block {
+				checkFailureText(t, wire.Bytes(), "Blocked by the content filter. Change your request and send it again.")
 			}
 			if _, ok := tc.failure.(model.ImagePromptError); ok && *issue != (rpcError{-32602, "Image prompts are unavailable for the selected model"}) {
 				t.Fatalf("image failure returned %+v", issue)

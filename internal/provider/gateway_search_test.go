@@ -363,3 +363,14 @@ func TestGatewayRecoveryKeepsNovelResultsAndSignatures(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayCutAfterHostedSearch(t *testing.T) {
+	wire := events(
+		`{"type":"tool-call","toolName":"exa_search","toolCallId":"s","input":{"query":"terms"}}`,
+		`{"type":"tool-result","toolCallId":"s","result":{"results":[]}}`,
+		`{"type":"finish","finishReason":{"unified":"length"}}`)
+	msg, err := readGatewaySearchReply(context.Background(), strings.NewReader(wire), nil, "m", "exa_search", "")
+	if !errors.Is(err, model.ErrOutputLimit) || msg.OutputCut == nil || !msg.OutputCut.ProviderExecuted {
+		t.Fatal(msg, err)
+	}
+}

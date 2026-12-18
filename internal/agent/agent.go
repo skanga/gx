@@ -170,7 +170,8 @@ type Agent struct {
 	Observer                TurnObserver
 	ObserveChild            func(parentID, childID, workID, prompt string, resumed bool) TurnObserver
 	Notice                  func(string)
-	OperationalNotice       func(string) // A transient turn update shown while work continues.
+	TurnFailureText         func(error, string) // Final text already saved with a failed turn.
+	OperationalNotice       func(string)        // A transient turn update shown while work continues.
 	RetryStatus             func(model.RetryStatus)
 	ContinueAfterFailure    func(context.Context, string, session.RequestRetry) error
 	ObserveChildSwitch      func(context.Context, *Agent, string, string)
@@ -228,10 +229,11 @@ func (a *Agent) groupsTool(call model.Call) bool {
 	return a.GroupToolOutput != nil && a.GroupToolOutput(call)
 }
 
-func (a *Agent) appendReply(reply model.Message, progress *turnProgress) error {
+func (a *Agent) appendReply(reply model.Message, progress *turnProgress, failed bool) error {
 	if reply.Role == "assistant" && len(reply.Calls) == 0 && reply.OutputCut == nil && (reply.Gateway == nil || !reply.Gateway.Continue) {
 		reply.WorkspaceCaptures = progress.capture.end()
 		reply.TurnSummary = progress.summaryAt(time.Now())
+		reply.TurnSummary.Failed = failed
 	}
 	announce := reply.ServedModel != "" && !a.Session.HasServedModel(reply.RequestedModel, reply.ServedModel)
 	if err := a.Session.AppendReply(reply); err != nil {
@@ -1516,7 +1518,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		if lifecycle.stop != nil {
 			a.notifyHook("warning", "A hook ended the turn: "+*lifecycle.stop)
-			return true, a.appendReply(model.Message{Role: "assistant"}, progress)
+			return true, a.appendReply(model.Message{Role: "assistant"}, progress, false)
 		}
 		maps.Copy(seenInstructions, learned)
 		maps.Copy(delivery.current, delivery.batch)
@@ -1606,27 +1608,45 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			continue
 		}
 		if errors.Is(err, model.ErrOutputLimit) && reply.OutputCut != nil {
-			if recovery.Consecutive >= 2 || len(reply.Calls) == 0 && a.Workspace.MaxAgentSteps != 0 && step+1 >= a.Workspace.MaxAgentSteps {
+			if partial.Len() == 0 && reply.Content != "" && a.AssistantText != nil {
+				a.AssistantText(reply.Content)
+				if a.AssistantTextDone != nil {
+					a.AssistantTextDone()
+				}
+			}
+			noStepLeft := a.Workspace.MaxAgentSteps != 0 && step+1 >= a.Workspace.MaxAgentSteps
+			// A provider tool already ran. Retrying the cut reply could repeat its effects.
+			if reply.OutputCut.ProviderExecuted || recovery.Consecutive >= 2 || len(reply.Calls) == 0 && noStepLeft {
+				reason := reply.OutputLimitStop(recovery.Consecutive + 1)
 				reply.Calls = nil
 				reply.OutputCut = nil
-				reason := fmt.Sprintf("The reply reached its output limit (%d consecutive cut replies). gx stopped the turn.", recovery.Consecutive+1)
-				reply.Content = strings.TrimSpace(reply.Content + "\n" + reason)
-				if saveErr := a.appendReply(reply, progress); errors.Is(saveErr, session.ErrSteered) {
+				if reply.Content != "" {
+					reply.Content += "\n\n"
+				}
+				reply.Content += reason
+				if saveErr := a.appendReply(reply, progress, true); errors.Is(saveErr, session.ErrSteered) {
 					continue
 				} else if saveErr != nil {
 					return saveErr
 				}
-				a.Print(reason + "\n")
+				if a.TurnFailureText != nil {
+					a.TurnFailureText(model.ErrOutputLimit, reason)
+				} else {
+					a.Print(reason + "\n")
+				}
 				return model.ErrOutputLimit
 			}
 			err = nil
 		}
 		if errors.Is(err, errMalformedCallLimit) {
 			final := model.Message{Role: "assistant", Content: err.Error()}
-			if saveErr := a.appendReply(final, progress); errors.Is(saveErr, session.ErrSteered) {
+			if saveErr := a.appendReply(final, progress, true); errors.Is(saveErr, session.ErrSteered) {
 				continue
 			} else if saveErr != nil {
 				return saveErr
+			}
+			if a.TurnFailureText != nil {
+				a.TurnFailureText(err, final.Content)
 			}
 			return err
 		}
@@ -1672,7 +1692,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			continue
 		}
 		if reply.Gateway != nil && reply.Gateway.Continue && len(reply.Calls) == 0 && reply.OutputCut == nil {
-			if err := a.appendReply(reply, progress); errors.Is(err, session.ErrSteered) {
+			if err := a.appendReply(reply, progress, false); errors.Is(err, session.ErrSteered) {
 				continue
 			} else if err != nil {
 				return err
@@ -1738,7 +1758,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 				reply.Gateway = nil
 			}
 		}
-		if err = a.appendReply(reply, progress); err != nil {
+		if err = a.appendReply(reply, progress, emptyOther && reply.Role == "assistant"); err != nil {
 			if errors.Is(err, session.ErrSteered) {
 				continue
 			}
@@ -1753,7 +1773,11 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			trace.Line("agent", "event=%s turn_id=%d step_id=%d provider_finish_reason=%s after_nudge=%t", event, turnID, step+1, *reply.OtherFinish, emptyNudged)
 			trace.Close()
 			if reply.Role == "assistant" {
-				return errors.New(emptyNotice)
+				failure := errors.New(emptyNotice)
+				if a.TurnFailureText != nil {
+					a.TurnFailureText(failure, emptyNotice)
+				}
+				return failure
 			}
 			a.operationalNotice(emptyNotice)
 		}
@@ -1774,7 +1798,7 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 			}
 		}
 		if reply.OutputCut != nil {
-			a.Print("The reply reached its output limit. Continuing in smaller steps.\n")
+			a.operationalNotice(reply.OutputLimitNotice())
 		}
 		if len(reply.Calls) == 0 && reply.OutputCut == nil {
 			return nil
@@ -1785,8 +1809,13 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		step++
 	}
-	if err := a.Session.Append(model.Message{Role: "assistant", Content: ErrStepLimit.Error(), WorkspaceCaptures: progress.capture.end(), TurnSummary: progress.summaryAt(time.Now())}); err != nil {
+	summary := progress.summaryAt(time.Now())
+	summary.Failed = true
+	if err := a.Session.Append(model.Message{Role: "assistant", Content: ErrStepLimit.Error(), WorkspaceCaptures: progress.capture.end(), TurnSummary: summary}); err != nil {
 		return err
+	}
+	if a.TurnFailureText != nil {
+		a.TurnFailureText(ErrStepLimit, ErrStepLimit.Error())
 	}
 	return ErrStepLimit
 }

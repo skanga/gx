@@ -42,6 +42,19 @@ def replay(binary, workspace, profile, session_id):
     return updates
 
 
+def compare_updates(label, expected, actual):
+    for index, (want, got) in enumerate(zip(expected, actual), 1):
+        if want != got:
+            fields = sorted(k for k in want.keys() | got.keys()
+                            if k not in want or k not in got or want[k] != got[k])
+            key = fields[0]
+            raise AssertionError(
+                f"{label} update {index} ({want.get('sessionUpdate')}) differs in {fields}. "
+                f"fx {key}={repr(want.get(key))[:400]}, gx {key}={repr(got.get(key))[:400]}")
+    if len(expected) != len(actual):
+        raise AssertionError(f"{label} expected {len(expected)} updates, got {len(actual)}")
+
+
 def tool_cases():
     for name in (
         "shell edit_file write_file glob_files grep_files web_fetch web_search monitor "
@@ -99,8 +112,7 @@ def compare_tools(source, fx, gx):
             if not any(u.get("sessionUpdate") == "tool_call" and u.get("name") == displayed
                        and u.get("status") == "pending" for u in expected):
                 raise AssertionError(f"Missing fx tool call for {name} {arguments}")
-            if actual != expected:
-                raise AssertionError(f"Replay differs from fx for {name} {arguments}")
+            compare_updates(f"{name} {arguments}", expected, actual)
     print(f"{count} tool cases matched")
 
 
@@ -123,8 +135,7 @@ def main():
                     path.write_text(json.dumps(meta))
             expected = replay(fx / "zig-out/bin/fx", workspace, workspace / ".fx", ids[0])
             actual = replay(args.gx.resolve(), workspace, workspace / ".gx", ids[0])
-            if actual != expected:
-                raise AssertionError(f"{name} session/load updates differ from fx")
+            compare_updates(name, expected, actual)
             print(f"{name} matched {len(actual)} updates")
 
     compare_tools(fixtures / "terminal", fx / "zig-out/bin/fx", args.gx.resolve())

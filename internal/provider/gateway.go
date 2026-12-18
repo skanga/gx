@@ -736,7 +736,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				}
 				return msg, nil
 			case "length":
-				msg.OutputCut = &model.OutputCut{Skipped: len(inputs)}
+				msg.OutputCut = &model.OutputCut{Skipped: len(inputs), ProviderExecuted: hasHosted}
 				return msg, model.ErrOutputLimit
 			default:
 				return zero, errInvalid

@@ -1108,7 +1108,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			text = plainEditorText(text)
 			data := object{"sessionUpdate": "notice", "severity": severity, "title": text}
 			if !s.notices {
-				data = object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": text}}
+				data = object{"sessionUpdate": "agent_message_chunk", "messageId": newMessageID(), "content": object{"type": "text", "text": text}}
 			}
 			s.update(v.a.Session.ID(), data)
 		}
@@ -1183,7 +1183,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			var retry *model.RetryFailure
 			filtered := errors.As(err, &retry) && retry.Cause == "content_filter"
 			if fromProvider && filtered {
-				s.update(v.a.Session.ID(), object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": "Blocked by the content filter. Change your request and send it again."}})
+				s.update(v.a.Session.ID(), object{"sessionUpdate": "agent_message_chunk", "messageId": newMessageID(), "content": object{"type": "text", "text": "Blocked by the content filter. Change your request and send it again."}})
 			}
 			refused := errors.As(err, &classified) || filtered
 			switch {
@@ -1302,7 +1302,7 @@ func (s *server) compact(ctx context.Context, v *active) *rpcError {
 			if stage == agent.CompactionStarted {
 				data := object{"sessionUpdate": "notice", "severity": "info", "title": notice}
 				if !s.notices {
-					data = object{"sessionUpdate": "agent_message_chunk", "content": object{"type": "text", "text": notice}}
+					data = object{"sessionUpdate": "agent_message_chunk", "messageId": newMessageID(), "content": object{"type": "text", "text": notice}}
 				}
 				s.update(a.Session.ID(), data)
 			}
@@ -1358,6 +1358,21 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 			}
 		} else {
 			output.chunk(text, true)
+		}
+	}
+	a.TurnFailureText = func(cause error, text string) {
+		if errors.Is(cause, model.ErrOutputLimit) {
+			const warning = "The response hit the provider's length limit and may be incomplete."
+			if s.notices {
+				update(object{"sessionUpdate": "notice", "severity": "warning", "title": warning})
+			} else {
+				output.chunk(warning, true)
+				output.chunk("\n\n", true)
+			}
+		}
+		id := newMessageID()
+		for _, part := range []string{plainEditorText(text), "\n"} {
+			update(object{"sessionUpdate": "agent_message_chunk", "messageId": id, "content": object{"type": "text", "text": part}})
 		}
 	}
 	a.OperationalNotice = func(text string) {

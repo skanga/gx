@@ -34,6 +34,7 @@ func TestFXSavedTranscriptAfterImportAndFork(t *testing.T) {
 		fmt.Fprintf(&journal, "%s,\"crc\":\"%08x\"}\n", line, crc32.Checksum([]byte(line), table))
 	}
 	write(fmt.Sprintf(`"kind":"session_created","id":%q,"workspace":%q,"role":"root","host":"app"`, id, repo))
+	write(`"kind":"set","key":"prefs","value":{"model":"fixture","effort":"auto","fast_mode":false}`)
 	for i, tc := range []struct{ tool, args, kind, data string }{
 		{"shell", `{"command":"sleep 30"}`, "cancelled_command", `{"call_id":"c1","future":true}`},
 		{"subagent", `{"action":"wait"}`, "cancelled_wait", `{"call_id":"c2","subagents":"lander, scout"}`},

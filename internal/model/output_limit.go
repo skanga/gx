@@ -12,8 +12,42 @@ var ErrOutputLimit = errors.New("provider reached its output limit")
 
 // OutputCut records the calls withheld from a length-limited provider reply.
 type OutputCut struct {
-	Skipped   int
-	FirstTool string `json:",omitempty"`
+	ProviderExecuted bool `json:",omitempty"`
+	Skipped          int
+	FirstTool        string `json:",omitempty"`
+}
+
+// OutputLimitNotice describes the recovery step for a truncated response.
+func (m Message) OutputLimitNotice() string {
+	switch {
+	case len(m.Calls) > 0:
+		word := "calls"
+		if len(m.Calls) == 1 {
+			word = "call"
+		}
+		return fmt.Sprintf("The reply reached its output limit and was cut off. gx received %d complete tool %s and will continue in smaller steps.", len(m.Calls), word)
+	case m.OutputCut.Skipped > 0:
+		return "The reply reached its output limit before its tool call was complete. Asking the model to do it in smaller steps."
+	case m.Content != "":
+		return "The reply reached its output limit and was cut off. Asking the model to continue from where it stopped."
+	default:
+		return "The reply reached its output limit before any text or tool call. Asking the model to take a smaller step."
+	}
+}
+
+func (m Message) OutputLimitStop(count int) string {
+	prefix := "The reply reached its output limit"
+	if count > 1 {
+		prefix += fmt.Sprintf(" %d times in a row", count)
+	}
+	const next = " Continue with a follow-up prompt if needed."
+	if m.OutputCut.ProviderExecuted {
+		return prefix + " after a provider tool ran, so gx stopped the turn." + next
+	}
+	if len(m.Calls) > 0 || m.OutputCut.Skipped > 0 {
+		return prefix + " before its tool calls were complete, so gx did not run them." + next
+	}
+	return prefix + " before it was complete, so gx stopped the turn." + next
 }
 
 func (m Message) CutNote() string {
