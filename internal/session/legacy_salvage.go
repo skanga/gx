@@ -170,5 +170,8 @@ func recoverLegacy(root, id string) (RecoveryResult, error) {
 	if err := dst.saveWithSummary(state, activity, summary); err != nil {
 		return result, err
 	}
-	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Status: status, Turns: summary.Turns, PermissionRulesDropped: dropped}, nil
+	// The v1 recovery report counts compacted summaries in the transcript.
+	// The catalog counts only user turns.
+	historyLen := summary.Turns + len(state.Checkpoints)
+	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Status: status, Turns: historyLen, PermissionRulesDropped: dropped}, nil
 }

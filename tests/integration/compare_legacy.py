@@ -132,6 +132,52 @@ def check_copy(fx, gx, key, source, action, id_field):
             raise AssertionError(f"{action} of {key} changed {field}")
 
 
+def recover_legacy(binary, name, workspace, fixture, key):
+    profile = workspace / ("." + name)
+    prepare(fixture, profile)
+    call = client(binary, workspace, profile)
+    log = profile / "sessions" / key / "events.jsonl"
+    original = log.read_bytes() if log.exists() else b""
+    rules = log.with_name("permissions.json")
+    saved = rules.read_bytes() if rules.exists() else None
+    rules.write_bytes(b"invalid")
+    dropped = recovery_copy(call, name, key)
+    if not dropped[0].get("permission_rules_dropped") or rules.read_bytes() != b"invalid":
+        raise AssertionError(f"{name} mishandled damaged permissions for {key}")
+    if saved is None:
+        rules.unlink()
+    else:
+        rules.write_bytes(saved)
+    if log.exists() and log.read_bytes() != original:
+        raise AssertionError(f"{name} changed source after dropping permissions for {key}")
+    # A partial line is ignored on resume. Once newline-terminated, the
+    # malformed frame requires recovery from the last validated boundary.
+    damaged = original + b'{"schema_ver'
+    log.write_bytes(damaged)
+    status, problem = call("session", "recover", key)
+    if status != 1 or problem.get("code") != "SessionRecoveryNotNeeded" or log.read_bytes() != damaged:
+        raise AssertionError(f"{name} mishandled torn tail for {key}")
+    damaged += b"\n"
+    log.write_bytes(damaged)
+    recovered = recovery_copy(call, name, key)
+    if log.read_bytes() != damaged:
+        raise AssertionError(f"{name} changed source log for {key}")
+    return dropped, recovered
+
+
+def recovery_copy(call, name, key):
+    status, report = call("session", "recover", key)
+    if status:
+        if report.get("code") != "SessionRecoveryBoundaryInvalid":
+            raise AssertionError(f"{name} unexpected recovery error for {key}")
+        return report, None
+    recovered = report.pop("recovered_id")
+    status, detail = call("session", recovered)
+    if status or recovered == key or detail.pop("id") != recovered:
+        raise AssertionError(f"{name} invalid recovery copy for {key}")
+    return report, detail
+
+
 def check_writable_members(fx, gx, fixtures, groups):
     if os.name != "posix":
         return
@@ -202,6 +248,12 @@ def main():
     groups = json.loads((fixtures / "manifest.json").read_bytes())["kinds"]
     check_writable_members(fx / "zig-out/bin/fx", args.gx_binary.resolve(), fixtures, groups)
     for name, ids in groups.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            expected = recover_legacy(fx / "zig-out/bin/fx", "fx", workspace, fixtures / name, ids[0])
+            actual = recover_legacy(args.gx_binary.resolve(), "gx", workspace, fixtures / name, ids[0])
+            if actual != expected:
+                raise AssertionError(f"{name} legacy recovery differs from fx")
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)
             prepare(fixtures / name, workspace / ".fx")
