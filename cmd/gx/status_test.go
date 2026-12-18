@@ -310,3 +310,47 @@ func TestStatusMissingGatewayCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedGatewayTeamDiagnostics(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	const issuer = "http://127.0.0.1:8765"
+	path := filepath.Join(home, "vercel-auth.json")
+	for _, tc := range []struct {
+		slug, want string
+		expired    bool
+	}{
+		{"dev-team", "dev-team", false}, {"bad\x1b[2J", "team_one", true},
+	} {
+		expires := int64(4102444800)
+		if tc.expired {
+			expires = 1
+		}
+		data, err := json.Marshal(map[string]any{"issuer": issuer, "login_id": strings.Repeat("a", 32), "client_id": "fixture", "access_token": "private-access", "refresh_token": "private-refresh", "expires_at": expires, "team_id": "team_one", "team_slug": tc.slug})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, command := range []string{"status", "doctor"} {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", command, "--json")
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_TEST_OAUTH_ISSUER_URL="+issuer, "GX_PROVIDER=gateway", "GX_MODEL=fixture", "AI_GATEWAY_API_KEY=", "VERCEL_OIDC_TOKEN=")
+			out, err := cmd.Output()
+			if err != nil && command != "doctor" {
+				t.Fatal(err)
+			}
+			var report struct {
+				Team        string
+				Refreshable bool `json:"auth_refreshable"`
+				Expired     bool `json:"auth_expired"`
+			}
+			if json.Unmarshal(out, &report) != nil || report.Team != tc.want || !report.Refreshable || report.Expired != tc.expired || strings.Contains(string(out), "private-access") || strings.Contains(string(out), "private-refresh") {
+				t.Fatalf("%s: unexpected auth metadata %+v", command, report)
+			}
+		}
+		if saved, err := os.ReadFile(path); err != nil || string(saved) != string(data) {
+			t.Fatal("diagnostic command modified the login", err)
+		}
+	}
+}

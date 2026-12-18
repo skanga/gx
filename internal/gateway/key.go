@@ -47,6 +47,21 @@ func KeychainDisabled() bool {
 type RequestAuth struct {
 	Key, Source, Team string
 	loginID           string
+	teamSlug          string
+	refreshable       bool
+	expires           int64
+}
+
+// DisplayTeam prefers the login's readable slug. Requests and credential
+// fingerprints always use the team ID.
+func (a RequestAuth) DisplayTeam() string {
+	if teamIdentifier.MatchString(a.teamSlug) {
+		return a.teamSlug
+	}
+	if teamIdentifier.MatchString(a.Team) {
+		return a.Team
+	}
+	return ""
 }
 
 func (a RequestAuth) Fingerprint() [sha256.Size]byte {
@@ -101,6 +116,19 @@ func LocalRequestAuth() RequestAuth {
 	return auth
 }
 func RequestCredential(ctx context.Context) (RequestAuth, error) { return resolveCredential(ctx, true) }
+
+type CredentialStatus struct {
+	Source, Team         string
+	Refreshable, Expired bool
+}
+
+// LocalCredentialStatus resolves the source and display team together without
+// refreshing the login or returning its secret.
+func LocalCredentialStatus() (CredentialStatus, error) {
+	auth, err := resolveCredential(context.Background(), false)
+	return CredentialStatus{Source: auth.Source, Team: auth.DisplayTeam(), Refreshable: auth.refreshable, Expired: auth.expires > 0 && time.Now().Unix() >= auth.expires}, err
+}
+
 func LocalCredential() (key, source string, err error) {
 	auth, err := resolveCredential(context.Background(), false)
 	return auth.Key, auth.Source, err
@@ -161,7 +189,7 @@ func lookupSource(ctx context.Context, refresh bool, preferred string, readStore
 	if preferred != "stored_key" {
 		s, ok, err := savedLoginCredential(ctx, refresh)
 		if err == nil && ok {
-			return RequestAuth{Key: s.Access, Source: "Vercel login", Team: s.TeamID, loginID: s.ID}, nil
+			return RequestAuth{Key: s.Access, Source: "Vercel login", Team: s.TeamID, loginID: s.ID, teamSlug: s.TeamSlug, refreshable: s.Refresh != "", expires: s.Expires}, nil
 		}
 		loginErr = err
 		if preferred == "fx_login" {

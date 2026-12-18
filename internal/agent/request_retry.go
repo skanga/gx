@@ -456,6 +456,7 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 	}
 	var suffix []model.Message
 	var firstFailure time.Time
+	loginNoticeShown := false
 	automatic := false
 	for {
 		if err := ctx.Err(); err != nil {
@@ -490,6 +491,15 @@ func (a *Agent) requestWithRetry(ctx context.Context, afterOverflow bool, tools 
 		}
 		var failure *model.RetryFailure
 		retryable := errors.As(err, &failure)
+		if retryable && failure.Cause == "login_refused" {
+			if a.ContinueAfterFailure == nil {
+				return reply, failure.Err
+			}
+			if !loginNoticeShown && failure.Notice != "" && ctx.Err() == nil {
+				a.Print(failure.Notice + "\n")
+				loginNoticeShown = true
+			}
+		}
 		if route != nil && route.Confirmed != nil {
 			r.ToolRecovery = route.ToolRecovery
 			if retryable {

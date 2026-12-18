@@ -308,3 +308,37 @@ data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"
 		t.Fatal(notices)
 	}
 }
+
+func TestRefusedLoginRetryRequiresInteractiveHost(t *testing.T) {
+	for _, interactive := range []bool{false, true} {
+		a, _ := newTestAgent(t, "auto")
+		var output strings.Builder
+		a.Print = func(text string) { output.WriteString(text) }
+		if interactive {
+			a.ContinueAfterFailure = func(context.Context, string, session.RequestRetry) error {
+				t.Fatal("unexpected sign-in picker")
+				return nil
+			}
+		} else {
+			a.ContinueAfterFailure = nil
+		}
+		calls := 0
+		denied := errors.New("HTTP 401")
+		a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
+			calls++
+			if calls <= 2 {
+				return model.Message{}, &model.RetryFailure{Cause: "login_refused", Notice: "team recovery guidance", Label: "Gateway refused the login", After: time.Millisecond, Err: denied}
+			}
+			return model.Message{Role: "assistant", Content: "done"}, nil
+		})
+		err := a.Run(context.Background(), "hi")
+		notices := strings.Count(output.String(), "team recovery guidance")
+		if interactive {
+			if err != nil || calls != 3 || notices != 1 {
+				t.Fatal(err, calls, output.String())
+			}
+		} else if !errors.Is(err, denied) || calls != 1 || notices != 0 {
+			t.Fatal(err, calls, output.String())
+		}
+	}
+}

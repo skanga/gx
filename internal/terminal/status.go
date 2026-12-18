@@ -47,6 +47,9 @@ func (t *Terminal) statusFields() []statusField {
 	if help != "" {
 		fields = append(fields, statusField{"Auth help", help})
 	}
+	if auth.Team != "" {
+		fields = append(fields, statusField{"Team", auth.Team})
+	}
 	limit := "unlimited"
 	if n := t.Agent.Workspace.MaxAgentSteps; n > 0 {
 		limit = strconv.FormatUint(n, 10)

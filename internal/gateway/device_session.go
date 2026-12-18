@@ -99,8 +99,13 @@ func readLogin(path string) (s deviceSession, err error) {
 		return s, err
 	}
 	defer clear(data)
-	if json.Unmarshal(data, &s) != nil || !validKey([]byte(s.Access)) || s.Refresh != "" && !validKey([]byte(s.Refresh)) || len(s.ID) != 32 || s.Client == "" || s.Expires <= 0 || s.TeamID != "" && !teamIdentifier.MatchString(s.TeamID) || s.TeamSlug != "" && !teamIdentifier.MatchString(s.TeamSlug) {
+	if json.Unmarshal(data, &s) != nil || !validKey([]byte(s.Access)) || s.Refresh != "" && !validKey([]byte(s.Refresh)) || len(s.ID) != 32 || s.Client == "" || s.Expires <= 0 || s.TeamID != "" && !teamIdentifier.MatchString(s.TeamID) {
 		return s, errors.New("invalid Vercel session")
+	}
+	// A malformed display label must never reach the terminal or prevent
+	// authentication with an otherwise valid team ID.
+	if !teamIdentifier.MatchString(s.TeamSlug) {
+		s.TeamSlug = ""
 	}
 	return
 }

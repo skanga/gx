@@ -13,11 +13,12 @@ var ErrOutOfCredits = errors.New("Out of credits")
 // RetryFailure carries only a local diagnostic suitable for displaying in a
 // retry notice. Provider bodies and URLs can contain credentials.
 type RetryFailure struct {
-	Fast  bool
-	Cause string
-	Label string
-	After time.Duration
-	Err   error
+	Notice string // Interactive guidance shown once before automatic retries.
+	Fast   bool
+	Cause  string
+	Label  string
+	After  time.Duration
+	Err    error
 }
 
 func (e *RetryFailure) Error() string { return e.Err.Error() }

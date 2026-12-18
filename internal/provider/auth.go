@@ -139,6 +139,7 @@ func (c *Client) CheckSelectionAuth(ctx context.Context) error {
 }
 
 type AuthStatus struct {
+	Team                 string
 	Source               string
 	Refreshable, Expired bool
 	Help                 string
@@ -171,12 +172,12 @@ func (c *Client) LocalAuth() AuthStatus {
 		return AuthStatus{Source: "Grok subscription", Refreshable: true, Expired: !access.Expires.After(time.Now())}
 	}
 	if c.Protocol == "gateway" {
-		_, source, err := gateway.LocalCredential()
+		status, err := gateway.LocalCredentialStatus()
 		if err != nil {
 			return AuthStatus{Source: "unavailable", Help: err.Error()}
 		}
-		if source != "missing" {
-			return AuthStatus{Source: source}
+		if status.Source != "missing" {
+			return AuthStatus{Source: status.Source, Team: status.Team, Refreshable: status.Refreshable, Expired: status.Expired}
 		}
 		return AuthStatus{Source: "missing", Help: "set AI_GATEWAY_API_KEY or VERCEL_OIDC_TOKEN, or run gx login vercel --api-key"}
 	}

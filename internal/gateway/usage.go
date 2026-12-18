@@ -443,7 +443,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 
 func fetchGatewayReport(ctx context.Context, r UsageReport, origin string, auth RequestAuth, now time.Time, progress UsageProgress) UsageReport {
 	today := now.Format(time.DateOnly)
-	r.Label = map[string]string{"API key": "API key (AI_GATEWAY_API_KEY)", "stored API key": "API key (stored)", "Vercel login": auth.Team + " (gx login)"}[auth.Source]
+	r.Label = map[string]string{"API key": "API key (AI_GATEWAY_API_KEY)", "stored API key": "API key (stored)", "Vercel login": auth.DisplayTeam() + " (gx login)"}[auth.Source]
 	member := auth.Source == "Vercel login"
 	if member && auth.Team == "" {
 		return r.problem("unavailable", "no_team")

@@ -42,6 +42,8 @@ type diagnosis struct {
 	Model       string        `json:"model"`
 	Auth        string        `json:"auth"`
 	Refreshable bool          `json:"auth_refreshable"`
+	Team        string        `json:"team,omitempty"`
+	Expired     bool          `json:"auth_expired,omitempty"`
 	Mode        string        `json:"permission_mode"`
 	Limit       uint64        `json:"agent_step_limit"`
 	Checks      []doctorCheck `json:"checks"`
@@ -96,7 +98,8 @@ func (d *diagnosis) checkProvider(storage string, c *provider.Client) {
 	}
 
 	auth := c.Status(nil).Auth
-	d.Auth, d.Refreshable = auth.Source, auth.Refreshable
+	d.Auth, d.Refreshable, d.Team = auth.Source, auth.Refreshable, auth.Team
+	d.Expired = auth.Expired
 	status, detail, fix := "ok", auth.Source+" is configured", ""
 	login := "gx login " + c.Protocol
 	switch {
@@ -542,7 +545,11 @@ func unsupportedGitName(keys, section string) bool {
 
 func (d diagnosis) text(out io.Writer) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "gx doctor  gx %s\n\n  Workspace    %s\n  Model        %s\n  Auth         %s\n  Permissions  %s\n", statusText(d.Version), statusText(d.Workspace), statusText(d.Model), statusText(d.Auth), statusText(d.Mode))
+	auth := statusText(d.Auth)
+	if d.Team != "" {
+		auth += " · team " + statusText(d.Team)
+	}
+	fmt.Fprintf(&b, "gx doctor  gx %s\n\n  Workspace    %s\n  Model        %s\n  Auth         %s\n  Permissions  %s\n", statusText(d.Version), statusText(d.Workspace), statusText(d.Model), auth, statusText(d.Mode))
 	limit := "none"
 	if d.Limit != 0 {
 		limit = fmt.Sprint(d.Limit)

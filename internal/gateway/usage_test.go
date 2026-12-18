@@ -159,7 +159,7 @@ func TestUsageRetriesRotatedTeamLogin(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			login := deviceSession{ID: strings.Repeat("1", 32), Issuer: issuer, Client: "fixture", Access: "launch", TeamID: "team_one", Expires: time.Now().Add(time.Hour).Unix()}
+			login := deviceSession{ID: strings.Repeat("1", 32), Issuer: issuer, Client: "fixture", Access: "launch", TeamID: "team_one", TeamSlug: "project-team", Expires: time.Now().Add(time.Hour).Unix()}
 			if err := writeLogin(path, login); err != nil {
 				t.Fatal(err)
 			}
@@ -214,7 +214,7 @@ func TestUsageRetriesRotatedTeamLogin(t *testing.T) {
 				t.Fatalf("got %d requests, want %d", calls, tc.want)
 			}
 			if tc.want > 2 {
-				if r.Status != "ready" || r.Totals.Spend != 2 {
+				if r.Status != "ready" || r.Totals.Spend != 2 || r.Label != "project-team (gx login)" {
 					t.Fatal(r)
 				}
 				r = fetchUsageAt(context.Background(), "month", "gateway", now, nil)

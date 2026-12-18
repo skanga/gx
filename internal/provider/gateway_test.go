@@ -2,9 +2,11 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -553,6 +555,59 @@ func TestGatewayDenialRecoveryDiagnostic(t *testing.T) {
 			if !errors.As(err, &notice) || !strings.Contains(notice.RecoveryNotice(), tc.want) || !strings.Contains(notice.RecoveryNotice(), "Provider: wafer") {
 				t.Fatal(err)
 			}
+		}
+	}
+}
+
+func TestRefusedRotatedGatewayLogin(t *testing.T) {
+	const issuer = "http://127.0.0.1:8765"
+	t.Setenv("GX_GATEWAY_BASE_URL", issuer)
+	t.Setenv("GX_TEST_OAUTH_ISSUER_URL", issuer)
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	t.Setenv("AI_GATEWAY_API_KEY", "")
+	for _, tc := range []struct{ slug, want string }{
+		{"dev-team", "dev-team"}, {"", "team_123"}, {"bad\x1b[2J", "team_123"}, {strings.Repeat("a", 129), "team_123"},
+	} {
+		home := t.TempDir()
+		t.Setenv("GX_HOME", home)
+		save := func(token, slug string) error {
+			raw, err := json.Marshal(map[string]any{"issuer": issuer, "login_id": strings.Repeat("a", 32), "client_id": "fixture", "team_id": "team_123", "team_slug": slug, "access_token": token, "expires_at": time.Now().Add(time.Hour).Unix()})
+			if err != nil {
+				return err
+			}
+			return gateway.WritePrivateFile(filepath.Join(home, gateway.LoginFile), raw)
+		}
+		if err := save("original-token", "old-label"); err != nil {
+			t.Fatal(err)
+		}
+		c := Client{Protocol: "gateway", Model: "fixture"}
+		count := 0
+		c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "GET" {
+				io.WriteString(w, `{"data":[{"id":"fixture"}]}`)
+				return
+			}
+			count++
+			token := "rotated-token"
+			if count == 1 {
+				token = "original-token"
+				if err := save("rotated-token", tc.slug); err != nil {
+					t.Error(err)
+				}
+			}
+			if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("x-vercel-ai-gateway-team") != "team_123" {
+				t.Error("wrong credential or team on attempt", count)
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"error":{"message":"Access denied for rotated-token"}}`)
+		}))
+		_, err := c.Turn(context.Background(), []model.Message{{Role: "user", Content: "hi"}}, nil, nil)
+		var retry *model.RetryFailure
+		if count != 2 || !errors.As(err, &retry) || retry.Cause != "login_refused" {
+			t.Fatalf("calls=%d err=%v", count, err)
+		}
+		if !strings.Contains(retry.Notice, "Vercel team "+tc.want+".") || !strings.Contains(retry.Notice, "run /login") || !strings.Contains(retry.Notice, "Access denied for [redacted]") || strings.ContainsAny(retry.Notice, "\x1b") || strings.Contains(err.Error(), "rotated-token") {
+			t.Fatal(retry.Notice)
 		}
 	}
 }

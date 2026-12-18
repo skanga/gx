@@ -157,6 +157,9 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	if auth.Help != "" {
 		field("auth_help", auth.Help)
 	}
+	if auth.Team != "" {
+		field("team", auth.Team)
+	}
 	field("permission_mode", mode)
 	data["mode"] = mode
 	data["modes"] = profile.ModeChoices()

@@ -1404,7 +1404,12 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			}
 			if resp.StatusCode == 401 && !title && c.Protocol == "gateway" && suffix == "/v4/ai/language-model" && gatewayAuth.Source == "Vercel login" {
 				if attempt > 0 {
-					return nil, &model.RetryFailure{Cause: "login_refused", Label: "Gateway refused the login", Err: httpFailure{status: 401}}
+					diagnostic, _ := gateway.HTTPDiagnostic(resp.StatusCode, detail, cred.AccessToken)
+					notice := diagnostic
+					if team := gatewayAuth.DisplayTeam(); team != "" {
+						notice += "\ngx sent this request for the Vercel team " + team + ".\n└ Wrong team? Press Esc twice, run /login, choose another team, and send it again."
+					}
+					return nil, &model.RetryFailure{Cause: "login_refused", Label: "Gateway refused the login", Notice: notice, Err: httpFailure{status: 401, detail: diagnostic}}
 				}
 				if next, ok := gatewayAuth.RenewRejectedLogin(ctx); ok {
 					gatewayAuth, cred.AccessToken = next, next.Key
