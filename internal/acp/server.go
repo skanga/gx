@@ -1344,6 +1344,7 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 	a.AssistantTextDone = output.finish
 	publishNotice := func(text string) {
 		if s.notices {
+			output.finish()
 			text = plainEditorText(text)
 			title := strings.Trim(strings.TrimPrefix(text, "[context]"), " \t\r\n")
 			if title == "" {
@@ -1355,6 +1356,15 @@ func (s *server) prompt(ctx context.Context, v *active, text string, images []mo
 		} else {
 			output.chunk(text, true)
 		}
+	}
+	a.OperationalNotice = func(text string) {
+		publishNotice(text)
+		if !s.notices {
+			output.chunk("\n", true)
+		}
+	}
+	a.RestartAnswer = func(int) {
+		publishNotice("\n\n↻ Restarted the answer\n\n")
 	}
 	a.ContextNotice = func(text string) {
 		if _, seen := v.contextNotices.LoadOrStore(text, struct{}{}); !seen {
