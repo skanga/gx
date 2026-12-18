@@ -589,6 +589,9 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		draft, back = c.draftViewport(c.cursor, available, palette)
 	}
 	hint := ""
+	if c.keyProvider != "" && len(c.text) == 0 {
+		hint = "Paste or type a key"
+	}
 	if picker != nil && picker.label == "Fork" {
 		hint = picker.forkHint(available)
 	}
@@ -637,6 +640,9 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		back += hintWidth
 	}
 	rows := c.files.rows(width-1, height-1, palette)
+	if c.keyProvider != "" {
+		rows = keyPromptRows(c.keyProvider, width-1, height-1, palette)
+	}
 	if (isDraft || picker != nil) && len(rows) == 0 && height > 1 {
 		menuHeight := min(8, max(1, height-10-max(0, len(c.rows)-1)))
 		if picker != nil && picker.label == welcomeLabel {
@@ -2425,9 +2431,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.print("Key pasted. Press Enter to save.\n")
 			}
 			if t.raw && !k.submitted {
-				var mask composer
-				mask.set(strings.Repeat("•", min(len(k.draft), 32)))
-				t.draw(prefix, &mask)
+				input.set(strings.Repeat("•", min(len(k.draft), 32)))
+				t.draw(prefix, &input)
 			}
 			return
 		}
@@ -2662,6 +2667,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					return
 				}
 			}
+			draft := input
+			keySetupDraft, input = &draft, composer{keyProvider: protocol}
 			keyInput = newHiddenKeyInput()
 			loginPaste = &loginInput{key: keyInput}
 			wireClipboard.abandon()
@@ -4324,8 +4331,6 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				prefix = "gx> "
 				if change.UseGeminiKey {
-					draft := input
-					keySetupDraft, input = &draft, composer{}
 					startSwitch("google", true, profile.GeminiAPIKey)
 					continue
 				}

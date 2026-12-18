@@ -235,6 +235,15 @@ func keyProvider(filename string) string {
 	}
 	return "Gateway"
 }
+
+// KeyStorageLabel describes where the interactive key prompt will save a key.
+func KeyStorageLabel(filename string) string {
+	if useKeychain(filename) {
+		return "macOS Keychain"
+	}
+	return "profile file"
+}
+
 func useKeychain(filename string) bool {
 	return runtime.GOOS == "darwin" && !(filename == GeminiKeyFile && KeychainDisabled())
 }

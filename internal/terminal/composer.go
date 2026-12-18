@@ -76,6 +76,7 @@ type killedText struct {
 }
 
 type composer struct {
+	keyProvider       string
 	approval          *approvalMenu
 	mods              bool
 	pastes            []pasteBlock

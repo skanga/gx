@@ -153,10 +153,13 @@ func (t *Terminal) requestRecoveryChoice(ctx context.Context, child string, retr
 			entry.Options = []agent.QuestionOption{{Label: "Change model"}, {Label: "Open " + child + "'s screen"}, {Label: "Stop " + child}}
 			actions = append(actions, openWaitingChild, stopWaitingChild)
 		} else {
+			help := "Switch models: /model"
 			if retry.OfferGeminiKey {
+				help += "    Use a Gemini API key: /provider google api-key"
 				entry.Options = append(entry.Options, agent.QuestionOption{Label: "Use a Gemini API key", Description: "Enter an API key with your message kept in the composer."})
 				actions = append(actions, useGeminiKey)
 			}
+			t.print(help + "\n")
 			entry.Options = append(entry.Options, agent.QuestionOption{Label: "Cancel this turn", Description: "Stop this request."})
 			actions = append(actions, cancelRequest)
 		}

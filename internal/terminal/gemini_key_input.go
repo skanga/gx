@@ -5,6 +5,7 @@ import (
 	"unicode/utf8"
 
 	"gx/internal/gateway"
+	"gx/internal/syntax"
 )
 
 // The event loop owns the fixed-size draft until submission. The writer then
@@ -77,4 +78,28 @@ func (k *hiddenKeyInput) clear() {
 		clear(key)
 	default:
 	}
+}
+
+// keyPromptRows only receives display metadata. Key bytes stay in hiddenKeyInput.
+func keyPromptRows(provider string, width, height int, palette syntax.Palette) []string {
+	if width < 1 || height < 1 {
+		return nil
+	}
+	file := gateway.GeminiKeyFile
+	if provider == "gateway" {
+		file = gateway.KeyFile
+	}
+	help := "enter saves · esc cancels"
+	if width < 25 {
+		help = "enter save  esc cancel"
+	}
+	lines := []string{help, "/provider " + provider + " api-key", "Saves to " + gateway.KeyStorageLabel(file)}
+	lines = lines[:min(height, len(lines))]
+	if len(lines) > 1 {
+		lines[0], lines[1] = lines[1], lines[0]
+	}
+	for i, line := range lines {
+		lines[i] = palette.Paint("dim", clipPanelText(line, width))
+	}
+	return lines
 }
