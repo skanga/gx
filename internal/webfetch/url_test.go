@@ -49,3 +49,31 @@ func TestArgumentsBeforeApproval(t *testing.T) {
 		t.Fatalf("approval target for %s: %v %v", raw, u, err)
 	}
 }
+
+func TestRedirectTarget(t *testing.T) {
+	current, err := normalize("https://example.com/a/b/page?x=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for location, want := range map[string]string{
+		"../next?q=1":                 "https://example.com/a/next?q=1",
+		"next//./docs/?q=//":          "https://example.com/a/b/next/docs/?q=//",
+		"?page=2":                     "https://example.com/a/b/?page=2",
+		"#a fragment":                 "https://example.com/a/b/page?x=1",
+		"//www.example.com/next#frag": "https://www.example.com/next",
+		"/a/../b":                     "https://example.com/a/../b",
+		"https://example.com/a/../b":  "https://example.com/a/../b",
+		"sub%2Fdir/file":              "https://example.com/a/b/sub%2Fdir/file",
+	} {
+		got, err := redirectTarget(current, location)
+		if err != nil || got.String() != want {
+			t.Errorf("%q: got %v, %v, want %s", location, got, err, want)
+		}
+	}
+	for location, want := range map[string]string{"javascript:alert(1)": "UnsupportedScheme", "/a b": "RequestTargetWhitespace", "/x\ny": "ControlByte", "https://internal/": "MalformedLocation", "//other.org:8443/": "PortChanged"} {
+		_, err := redirectTarget(current, location)
+		if err == nil || transportErrorName(err) != want {
+			t.Errorf("%q: got %v, want %s", location, err, want)
+		}
+	}
+}

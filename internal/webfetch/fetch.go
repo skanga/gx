@@ -60,28 +60,9 @@ func (t transport) fetch(ctx context.Context, u *url.URL) (*Response, error) {
 		if result != nil {
 			return result, nil
 		}
-		if strings.IndexFunc(location, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
-			return nil, transportCause("ControlByte")
-		}
-		if strings.Contains(location, " ") {
-			return nil, transportCause("RequestTargetWhitespace")
-		}
-		if location == "" {
-			return nil, errMalformed
-		}
-		ref, err := url.Parse(location)
-		if err != nil {
-			return nil, errMalformed
-		}
-		next, err := normalize(current.ResolveReference(ref).String())
+		next, err := redirectTarget(current, location)
 		if err != nil {
 			return nil, err
-		}
-		if next.Port() != current.Port() {
-			return nil, transportCause("PortChanged")
-		}
-		if strings.TrimPrefix(next.Hostname(), "www.") != strings.TrimPrefix(current.Hostname(), "www.") {
-			return nil, &Redirect{next}
 		}
 		current = next
 	}

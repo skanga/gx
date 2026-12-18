@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 
@@ -54,6 +55,59 @@ func ParseArguments(raw string) (*Target, error) {
 }
 
 func normalize(raw string) (*url.URL, error) {
+	return normalizeURL(raw, false)
+}
+
+// Resolve the original Location bytes before parsing. Go's URL resolver
+// cleans absolute paths and accepts schemes that fx rejects on redirects.
+func redirectTarget(current *url.URL, location string) (*url.URL, error) {
+	if location == "" {
+		return nil, errMalformed
+	}
+	if strings.IndexFunc(location, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+		return nil, transportCause("ControlByte")
+	}
+	ref, _, _ := strings.Cut(location, "#")
+	base := current.Scheme + "://" + current.Host
+	var absolute string
+	switch {
+	case ref == "":
+		absolute = current.String()
+	case strings.HasPrefix(ref, "https://"), strings.HasPrefix(ref, "http://"):
+		absolute = ref
+	case strings.HasPrefix(ref, "//"):
+		absolute = current.Scheme + ":" + ref
+	case strings.HasPrefix(ref, "/"):
+		absolute = base + ref
+	default:
+		if i := strings.IndexAny(ref, ":/?"); i >= 0 && ref[i] == ':' {
+			return nil, errUnsupportedScheme
+		}
+		// Only relative paths collapse dot segments and repeated slashes.
+		// Keep escaped separators and the query outside path normalization.
+		rawPath := current.EscapedPath()
+		relative, _, _ := strings.Cut(ref, "?")
+		joined := rawPath[:strings.LastIndexByte(rawPath, '/')+1] + relative
+		clean := path.Clean(joined)
+		if clean != "/" && strings.HasSuffix(joined, "/") {
+			clean += "/"
+		}
+		absolute = base + clean + ref[len(relative):]
+	}
+	next, err := normalizeURL(absolute, true)
+	if err != nil {
+		return nil, err
+	}
+	if next.Port() != current.Port() {
+		return nil, transportCause("PortChanged")
+	}
+	if strings.TrimPrefix(next.Hostname(), "www.") != strings.TrimPrefix(current.Hostname(), "www.") {
+		return nil, &Redirect{next}
+	}
+	return next, nil
+}
+
+func normalizeURL(raw string, redirect bool) (*url.URL, error) {
 	if raw == "" {
 		return nil, errors.New(`web_fetch field "url" must not be empty`)
 	}
@@ -75,10 +129,18 @@ func normalize(raw string) (*url.URL, error) {
 		authority = rest[:i]
 	}
 	if authority == "" {
+		if redirect {
+			return nil, errMalformed
+		}
 		return nil, errors.New("web_fetch url must include a host")
 	}
 	if strings.Contains(authority, "@") {
 		return nil, errCredentialed
+	}
+	if redirect && strings.HasPrefix(authority, "[") {
+		if host, _, ok := strings.Cut(authority, "]"); ok && strings.Contains(host, "%") {
+			return nil, transportCause("ScopeIdRejected")
+		}
 	}
 	if strings.Contains(authority, "%") || strings.HasSuffix(authority, ":") {
 		return nil, errMalformed
@@ -88,6 +150,9 @@ func normalize(raw string) (*url.URL, error) {
 		return nil, errMalformed
 	}
 	if u.Hostname() == "" {
+		if redirect {
+			return nil, errMalformed
+		}
 		return nil, errors.New("web_fetch url must include a host")
 	}
 	if strings.IndexFunc(u.Hostname(), func(r rune) bool { return r > 127 }) >= 0 {
@@ -139,6 +204,9 @@ func normalize(raw string) (*url.URL, error) {
 		if numeric > 0 && (len(labels) == 4 || len(labels) > 1 && numeric == len(labels)) {
 			return nil, errMalformed
 		}
+		if redirect && len(labels) == 1 {
+			return nil, errMalformed
+		}
 		if len(labels) == 1 || host == "metadata.goog" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".localdomain") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 			return nil, errNonPublic
 		}
@@ -157,6 +225,9 @@ func normalize(raw string) (*url.URL, error) {
 		}
 	}
 	if path, _, _ := strings.Cut(rest[len(authority):], "#"); strings.Contains(path, " ") {
+		if redirect {
+			return nil, transportCause("RequestTargetWhitespace")
+		}
 		return nil, errMalformed
 	}
 	u.Scheme, u.Host, u.Fragment, u.RawFragment = "https", host, "", ""

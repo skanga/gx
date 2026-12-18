@@ -37,6 +37,15 @@ func TestPinnedHTTPSRedirects(t *testing.T) {
 			w.WriteHeader(http.StatusFound)
 		case "/loop":
 			http.Redirect(w, r, "/loop", http.StatusFound)
+		case "/scope", "/host-space", "/missing-host", "/scheme", "/port":
+			w.Header().Set("Location", map[string]string{
+				"/scope":        "https://[2606:4700:4700::1111%25en0]/",
+				"/host-space":   "https://exa mple.com/",
+				"/missing-host": "https:///next",
+				"/scheme":       "HTTPS://example.com/next",
+				"/port":         "https://example.com:8443/docs",
+			}[r.URL.Path])
+			w.WriteHeader(http.StatusFound)
 		case "/credentials":
 			http.Redirect(w, r, "https://user:fixture@example.com/docs", http.StatusFound)
 		case "/zstd":
@@ -94,10 +103,16 @@ func TestPinnedHTTPSRedirects(t *testing.T) {
 		t.Fatal(resp, err)
 	}
 	for _, tc := range []struct{ path, code string }{
+		{"/scope", "ScopeIdRejected"}, {"/host-space", "MalformedLocation"}, {"/missing-host", "MalformedLocation"},
+		{"/scheme", "UnsupportedScheme"}, {"/port", "PortChanged"},
 		{"/missing-location", "MissingRedirectLocation"}, {"/empty-location", "MalformedLocation"}, {"/loop", "RedirectLimitExceeded"}, {"/credentials", "CredentialedUrl"},
 	} {
 		u.Path = tc.path
+		before := lookups
 		_, err := tr.fetch(context.Background(), u)
+		if tc.path != "/loop" && lookups != before+1 {
+			t.Errorf("%s: followed rejected redirect", tc.path)
+		}
 		if err == nil || transportErrorName(err) != tc.code {
 			t.Errorf("%s: %v", tc.path, err)
 		}
