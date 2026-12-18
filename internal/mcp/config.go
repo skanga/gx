@@ -570,7 +570,7 @@ func List(out io.Writer, servers []Server, asJSON bool) error {
 		return json.NewEncoder(out).Encode(map[string]any{"servers": servers})
 	}
 	if len(servers) == 0 {
-		_, err := fmt.Fprintln(out, "No MCP servers configured.")
+		_, err := fmt.Fprintln(out, "No MCP servers configured. Add one with: gx mcp add NAME URL")
 		return err
 	}
 	w := tabwriter.NewWriter(out, 0, 1, 2, ' ', 0)

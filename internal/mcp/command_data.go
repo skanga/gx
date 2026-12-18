@@ -25,10 +25,10 @@ func ValidateCommandArguments(args string) error {
 		return errors.New("the arguments nest deeper than 128 levels.")
 	}
 	if _, ok := value.(map[string]any); !ok || why != "" || !utf8.ValidString(args) {
-		return errors.New("the arguments must be one JSON object")
+		return errors.New(`the arguments must be one JSON object, such as '{"team":"ENG"}'.`)
 	}
 	if _, err := d.Token(); err != io.EOF {
-		return errors.New("the arguments must be one JSON object")
+		return errors.New(`the arguments must be one JSON object, such as '{"team":"ENG"}'.`)
 	}
 	return nil
 }
