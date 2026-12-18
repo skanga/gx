@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"gx/internal/safepath"
 )
@@ -64,13 +65,20 @@ func recoverFXJournal(root, dir, id string) (RecoveryResult, error) {
 	if err != nil {
 		return result, err
 	}
-	dst, err := newSavedCopy(root, workspace)
+	// The recovered root is a new session. Keep the original timestamps
+	// on individual turns, but sort the copy by the time it was recovered.
+	summary.Created = time.Now().UnixMilli()
+	summary.Updated = summary.Created
+	if summary.Workspace == "" {
+		summary.Workspace = workspace
+	}
+	dst, err := newSavedCopy(root, summary.Workspace)
 	if err != nil {
 		return result, err
 	}
 	defer dst.Close()
 	view := fxJournalView{dir: dir, bounded: true, file: f, length: end}
-	if err := dst.importFXJournal(workspace, view, summary, fxFamily{forkSeq: forkSeq}, nil, moved); err != nil {
+	if err := dst.importFXJournal(summary.Workspace, view, summary, fxFamily{forkSeq: forkSeq}, nil, moved); err != nil {
 		return result, err
 	}
 	status := "recovered"

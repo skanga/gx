@@ -596,7 +596,11 @@ func inspectLegacy(root, id string, tail int) (Detail, error) {
 		return result, err
 	}
 	if _, err := os.Lstat(v2dir); err == nil {
-		return inspectFXJournal(v2dir, id, tail)
+		detail, err := inspectFXJournal(v2dir, id, tail)
+		if errors.Is(err, ErrInvalidSessionFormat) {
+			err = &CorruptFXJournal{ID: id}
+		}
+		return detail, err
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}

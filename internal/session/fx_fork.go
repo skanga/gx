@@ -10,13 +10,13 @@ import (
 	"strings"
 )
 
-type CorruptForkSource struct{ ID string }
+type CorruptFXJournal struct{ ID string }
 
-func (e *CorruptForkSource) Error() string {
+func (e *CorruptFXJournal) Error() string {
 	return fmt.Sprintf("session %s is corrupt; run `gx session recover %s`", e.ID, e.ID)
 }
 
-func (e *CorruptForkSource) Unwrap() error { return ErrInvalidSessionFormat }
+func (e *CorruptFXJournal) Unwrap() error { return ErrInvalidSessionFormat }
 
 // Pin each journal independently. A root fork ends at the latest finished
 // turn. Its children are read as of that boundary's timestamp.
@@ -31,7 +31,7 @@ func forkFXJournal(root, id string) (ForkResult, error) {
 	}
 	dst, err := copyFXForkMember(root, filepath.Join(v2, id), id, "", "", nil, 0)
 	if errors.Is(err, ErrInvalidSessionFormat) {
-		return ForkResult{}, &CorruptForkSource{ID: id}
+		return ForkResult{}, &CorruptFXJournal{ID: id}
 	}
 	if err != nil {
 		return ForkResult{}, err

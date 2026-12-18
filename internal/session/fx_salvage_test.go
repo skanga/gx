@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"gx/internal/filelock"
 )
@@ -133,5 +135,47 @@ func TestRecoverFXJournal(t *testing.T) {
 			requireOK(t, err)
 			requireOK(t, s.Close())
 		})
+	}
+}
+
+func TestFXRecoveryUsesWorkspaceAtLastGoodTurn(t *testing.T) {
+	home, original, active, later := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	const id = "MovedJournal"
+	fxFamilyFixture(t, home, original)(id, "root", "",
+		fmt.Sprintf(`"kind":"set","key":"workspace","value":%q`, active),
+		`"kind":"turn_started","turn":1`,
+		`"kind":"item","turn":1,"type":"user","data":{"text":"keep me","images":[]}`,
+		`"kind":"item","turn":1,"type":"assistant","data":{"text":"done"}`,
+		`"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`,
+		`"kind":"turn_committed","turn":1`,
+		fmt.Sprintf(`"kind":"set","key":"workspace","value":%q`, later),
+		`"kind":"turn_started","turn":2`)
+	log := filepath.Join(home, "sessions", "v2", id, "log.jsonl")
+	raw, err := os.ReadFile(log)
+	requireOK(t, err)
+	raw = append(raw, []byte("corrupt\n")...)
+	requireOK(t, os.WriteFile(log, raw, 0600))
+	if _, err := Inspect(home, original, id, 1); !errors.Is(err, ErrInvalidSessionFormat) || !strings.Contains(err.Error(), "gx session recover "+id) {
+		t.Fatalf("unexpected recovery guidance: %v", err)
+	}
+	before := time.Now().UnixMilli()
+	result, err := Recover(home, original, id)
+	requireOK(t, err)
+	after := time.Now().UnixMilli()
+	if result.Turns != 1 {
+		t.Fatal(result)
+	}
+	latest, err := LatestSummary(home, active)
+	requireOK(t, err)
+	if latest.ID != result.RecoveredID || latest.Workspace != active || latest.Origin != active || latest.Created < before || latest.Created > after || latest.Updated != latest.Created {
+		t.Fatalf("recovered session: %+v", latest)
+	}
+	s, err := OpenWorkspaceID(home, active, result.RecoveredID)
+	requireOK(t, err)
+	requireOK(t, s.Close())
+	data, err := os.ReadFile(log)
+	requireOK(t, err)
+	if !bytes.Equal(data, raw) {
+		t.Fatal("source was modified")
 	}
 }
