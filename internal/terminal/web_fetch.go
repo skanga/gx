@@ -300,21 +300,3 @@ func (g *toolGroup) explainFetchFailure(reason string) {
 		g.endingFailures++
 	}
 }
-
-func (t *Terminal) finishToolTurn() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	f := t.lastFetchFailure
-	t.lastFetchFailure = nil
-	if f != nil {
-		group := f.group
-		if group == nil {
-			group = &t.group
-		}
-		group.explainFetchFailure(f.reason)
-		if group.published && group.entry < len(t.display.entries) {
-			t.publishToolGroupLocked(group)
-		}
-	}
-	t.flushGroupLocked()
-}

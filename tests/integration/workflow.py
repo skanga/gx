@@ -6528,6 +6528,21 @@ t.close()
 t = Terminal(True, extra_env=job_env)
 assert_story_rows(t.output)
 t.close()
+# A check that returns while the job runs settles only when the turn ends.
+poll_env = dict(job_env, GX_HOME=str(tmp / "shell-poll"))
+steps = [("shell", {"command": "sleep 60", "yield_time_ms": 0}),
+         ("shell", story_followup("interact", yield_time_ms=10))]
+requests.clear()
+t = Terminal(extra_env=poll_env)
+t.send(b"Check the fixture job and leave it running.")
+t.expect("Waiting for sleep · 2 calls".encode())
+t.expect(b"Session continued.")
+waited = "Waited for sleep · 2 calls".encode()
+t.expect(waited)
+t.close()
+t = Terminal(True, extra_env=poll_env)
+assert t.output.count(waited) == 1 and b"Waiting for sleep" not in t.output, t.output[-1200:]
+t.close()
 # A TTY command that exits after input has the same identity on its final row.
 script = repo / "finish-story.sh"
 script.write_text('read -r answer\nprintf "%s" "$answer"\n', encoding="utf-8")

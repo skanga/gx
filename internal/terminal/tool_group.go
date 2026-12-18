@@ -33,6 +33,7 @@ type toolGroup struct {
 	reopenedCalls            int
 	mcpRows                  map[string]countedToolRow
 	previewingRow            bool
+	liveShell                bool
 	cancellationNotices      []string
 	shellInterruptShown      bool
 	palette                  syntax.Palette
@@ -850,6 +851,9 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 	if live && t.raw && !t.collapseTools && !t.viewerOpen {
 		t.publishGroupLocked()
 	}
+	if live && t.raw && c.Name == "shell" {
+		t.group.liveShell = true
+	}
 	if live && t.raw && c.Name == "web_fetch" && fetchFailedStatus(status) {
 		if reason := fetchReason(result); reason != "" {
 			t.lastFetchFailure = &fetchFailure{reason: reason}
@@ -900,9 +904,39 @@ func (t *Terminal) flushGroupLocked() {
 	if !t.group.published {
 		t.publishGroupLocked()
 	}
-	if f := t.lastFetchFailure; f != nil && f.group == nil && t.group.published {
+	f := t.lastFetchFailure
+	waiting := t.group.liveShell && t.group.hasWaitingCheck()
+	if t.group.published && (waiting || f != nil && f.group == nil) {
 		saved := t.group
-		f.group = &saved
+		if waiting {
+			t.waitingGroups = append(t.waitingGroups, &saved)
+		}
+		if f != nil && f.group == nil {
+			f.group = &saved
+		}
 	}
 	t.group = toolGroup{programs: t.group.programs}
+}
+
+// A reply can separate multiple groups of checks in one turn. Settle
+// their labels without changing the running state of the commands.
+func (t *Terminal) finishToolTurn() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.flushGroupLocked()
+	f := t.lastFetchFailure
+	t.lastFetchFailure = nil
+	if f != nil && f.group != nil {
+		f.group.explainFetchFailure(f.reason)
+		if !f.group.hasWaitingCheck() {
+			t.waitingGroups = append(t.waitingGroups, f.group)
+		}
+	}
+	for _, group := range t.waitingGroups {
+		group.finishChecks()
+		if group.entry < len(t.display.entries) {
+			t.publishToolGroupLocked(group)
+		}
+	}
+	t.waitingGroups = nil
 }

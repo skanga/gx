@@ -48,6 +48,7 @@ func plainShellWord(word string) bool {
 type shellStoryRow struct {
 	index, calls int
 	state        string
+	waiting      bool
 }
 
 func (g *toolGroup) shellName(run workspace.ShellRun) string {
@@ -218,6 +219,8 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		}
 	case stopped:
 		row = "Stopped " + name
+	case outcome.State == "running" && run.Action == "interact" && run.Chars == "":
+		row = "Waiting for " + name
 	case outcome.State == "running":
 		row = "Still running " + name
 	default:
@@ -252,6 +255,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		}
 		job.calls++
 		job.state = outcome.State
+		job.waiting = !failed && outcome.State == "running" && run.Action == "interact" && run.Chars == ""
 		if job.calls > 1 {
 			row += fmt.Sprintf(" · %d calls", job.calls)
 		}
@@ -484,7 +488,16 @@ func (c *commandAttempts) extendBatch(command string) bool {
 // row and must leave the preceding successful steps intact.
 func (t *Terminal) previewCommandBatch(run workspace.ShellRun) {
 	g := &t.group
-	if t.viewerOpen || !g.published || run.Action != "run" || run.Command == "" {
+	if t.viewerOpen || !g.published {
+		return
+	}
+	if run.Action == "interact" && run.Chars == "" {
+		if job, ok := g.jobs[run.SessionID]; ok && job.state == "running" {
+			t.previewRow(job.index, fmt.Sprintf("Waiting for %s · %d calls", g.shellName(run), job.calls+1))
+		}
+		return
+	}
+	if run.Action != "run" || run.Command == "" {
 		return
 	}
 	next := g.command
@@ -507,5 +520,24 @@ func (t *Terminal) previewCommandBatch(run workspace.ShellRun) {
 		g.batches[index] = prior
 	} else {
 		delete(g.batches, index)
+	}
+}
+
+func (g *toolGroup) hasWaitingCheck() bool {
+	for _, job := range g.jobs {
+		if job.waiting {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *toolGroup) finishChecks() {
+	for id, job := range g.jobs {
+		if job.waiting {
+			g.rows[job.index] = strings.Replace(g.rows[job.index], "Waiting for ", "Waited for ", 1)
+			job.waiting = false
+			g.jobs[id] = job
+		}
 	}
 }

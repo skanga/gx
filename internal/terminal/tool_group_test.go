@@ -528,3 +528,34 @@ func TestCommandWorkspacePrefixDoesNotChangeRetryIdentity(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestShellPollTurn(t *testing.T) {
+	const running = `{"state":"running","session_id":"shell-1"}`
+	launch := model.Call{Name: "shell", Arguments: `{"command":"sleep 30","yield_time_ms":0}`}
+	check := model.Call{Name: "shell", Arguments: `{"action":"interact","session_id":"shell-1","yield_time_ms":10}`}
+	var out strings.Builder
+	term := Terminal{raw: true, Out: &out}
+	term.display.width, term.display.height = 100, 30
+	term.observeTool(launch, "", "completed", running, nil, true)
+	assertRow := func(want string) {
+		t.Helper()
+		if got := term.display.entries[0].shown; got != "● "+want+"\n" {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	assertRow("Still running sleep")
+	term.observeTool(check, "", "started", "", nil, true)
+	assertRow("Waiting for sleep · 2 calls")
+	term.observeTool(check, "", "completed", running, nil, true)
+	assertRow("Waiting for sleep · 2 calls")
+	term.print("The command is still running.\n")
+	term.finishToolTurn()
+	assertRow("Waited for sleep · 2 calls")
+	term.observeTool(check, "", "completed", running, nil, true)
+	term.observeTool(check, "", "completed", `{"state":"completed","exit_code":0}`, nil, true)
+	term.finishToolTurn()
+	if got := term.display.entries[2].shown; got != "● Ran sleep · 2 calls ✓\n" {
+		t.Fatal(got)
+	}
+	assertRow("Waited for sleep · 2 calls")
+}

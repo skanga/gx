@@ -209,6 +209,7 @@ type Terminal struct {
 	collapseTools       bool
 	group               toolGroup
 	lastFetchFailure    *fetchFailure
+	waitingGroups       []*toolGroup
 	rexSessionRename    bool
 	monitorCount        int
 	monitorsStopped     bool
@@ -911,6 +912,7 @@ func (t *Terminal) transcript() {
 	t.mu.Lock()
 	t.group = toolGroup{}
 	t.lastFetchFailure = nil
+	t.waitingGroups = nil
 	t.display.resumedScrollback = t.raw
 	t.mu.Unlock()
 	if t.resumeWrites != nil {
@@ -930,6 +932,13 @@ func (t *Terminal) transcript() {
 		byID[op.Call.ID] = op
 		if op.Call.Name == "ask_user_question" && (op.Status == "completed" || op.Status == "cancelled" || op.RecordedStoppedQuestion()) {
 			questions[op.Call.ID] = op
+		}
+	}
+	lastSummary := -1
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].TurnSummary != nil || messages[i].TranscriptInterruption != "" {
+			lastSummary = i
+			break
 		}
 	}
 	var recap turnRecap
@@ -998,6 +1007,11 @@ func (t *Terminal) transcript() {
 				result = op.Result
 			}
 			t.observeTool(op.Call, op.Target, status, result, op.EditSummary(), false)
+			if op.Call.Name == "shell" && i <= lastSummary {
+				t.mu.Lock()
+				t.group.finishChecks()
+				t.mu.Unlock()
+			}
 			if op.Call.Name == "web_fetch" && fetchFailedStatus(status) && lastToolBeforeSummary(messages[i:]) {
 				t.mu.Lock()
 				t.group.explainFetchFailure(fetchReason(result))
@@ -1244,6 +1258,7 @@ func (t *Terminal) activateSessionWithProvider(next *session.Session, modelID st
 	t.display.reset()
 	t.group = toolGroup{}
 	t.lastFetchFailure = nil
+	t.waitingGroups = nil
 	t.mu.Unlock()
 	t.Agent.ClearGrants()
 	if err := previous.Close(); err != nil {
