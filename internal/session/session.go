@@ -1399,12 +1399,8 @@ func (s *Session) appendMessage(m model.Message, system *string, interactive boo
 	}
 	setMessageCheckpoint(&m, len(s.state.Checkpoints))
 	next := s.state
-	if source == appendFollowUp {
-		i := slices.IndexFunc(next.PendingFollowUps, func(item FollowUp) bool { return item.ID == m.ClientTurnID })
-		if i < 0 {
-			return errors.New("follow-up is missing")
-		}
-		next.PendingFollowUps = append(slices.Clip(next.PendingFollowUps[:i]), next.PendingFollowUps[i+1:]...)
+	if source == appendFollowUp && !next.takeFollowUp(m.ClientTurnID) {
+		return errors.New("follow-up is missing")
 	}
 	if source == appendQueuedPrompt {
 		if m.Role != "user" || len(next.PendingPrompts) == 0 || m.SentAtMS != next.PendingPrompts[0].SentAtMS {

@@ -1173,7 +1173,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		journalStarted := recovery
 		if s.embeddedClient && a.Meta.FX.Journal {
 			v.a.Journal = func(kind string, data any) error {
-				if kind == "turn_progress" {
+				if kind == "turn_progress" || kind == "compacted_progress" {
 					journalStarted = true
 				}
 				return s.appendJournal(turn, v.a.Session.ID(), kind, data)
@@ -1247,6 +1247,13 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				issue = &rpcError{-32603, err.Error()}
 			}
 		}
+		explicitCancel := errors.Is(context.Cause(turn), agent.ErrEditorPromptCancelled)
+		cancelledFollowUp := explicitCancel && v.a.ClientFollowUp && !journalStarted
+		if cancelledFollowUp {
+			if err := v.a.Session.CancelFollowUp(v.a.ClientTurnID); err != nil {
+				issue = &rpcError{-32603, err.Error()}
+			}
+		}
 		if v.a.Journal != nil {
 			// The final append returns unused steering to the durable queue.
 			// Stop accepting changes before the host records that boundary.
@@ -1255,7 +1262,10 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			steering.mu.Unlock()
 			var journalErr error
 			_, pending, last := v.a.Session.ClientTurns()
-			if reason == "yielded" {
+			if cancelledFollowUp {
+				// Before first progress, no placement record consumes this input.
+				journalErr = s.appendJournal(journalCtx, v.a.Session.ID(), "input_withdrawn", object{"id": v.a.ClientTurnID})
+			} else if reason == "yielded" {
 				journalErr = v.a.Journal("turn_yielded", nil)
 			} else if journalStarted && !pending && !errors.Is(context.Cause(turn), agent.ErrSessionClosing) {
 				// An explicit cancellation can still close a turn. Its final store
@@ -1275,7 +1285,6 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				issue = &rpcError{-32603, journalErr.Error()}
 			}
 		}
-		explicitCancel := errors.Is(context.Cause(turn), agent.ErrEditorPromptCancelled)
 		if explicitCancel && v.recoveryVisible {
 			v.a.RetryStatus(model.RetryStatus{})
 		}

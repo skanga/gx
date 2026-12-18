@@ -36,7 +36,7 @@ func TestNodeEngineTurns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	id := ""
-	for run := 0; run < 35; run++ {
+	for run := 0; run < 37; run++ {
 		scenario := "handoff"
 		if run == 2 {
 			scenario = "crash"
@@ -81,6 +81,9 @@ func TestNodeEngineTurns(t *testing.T) {
 		}
 		if run == 30 || run == 31 {
 			scenario = []string{"compactHistory", "reopenHistory"}[run-30]
+		}
+		if run >= 35 {
+			scenario = []string{"cancelFollowUp", "reopenFollowUp"}[run-35]
 		}
 		if run == 34 {
 			scenario = "fencedProgress"
@@ -461,13 +464,13 @@ func TestNodeEngineTurns(t *testing.T) {
 		if run == 14 && requests != 3 {
 			t.Fatalf("window made %d model requests", requests)
 		}
-		if run == 25 && requests != 0 {
+		if (run == 25 || run == 36) && requests != 0 {
 			t.Fatal("reopened a finished turn twice")
 		}
 		if run == 16 && requests != 2 {
 			t.Fatalf("host tool turn made %d requests", requests)
 		}
-		if run >= 8 && run != 14 && run != 16 && run != 25 && run != 30 && requests != 1 {
+		if run >= 8 && run < 35 && run != 14 && run != 16 && run != 25 && run != 30 && requests != 1 {
 			t.Fatalf("%s made %d model requests", scenario, requests)
 		}
 		if run == 7 && requests != 8 {

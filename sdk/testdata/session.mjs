@@ -51,6 +51,9 @@ const memory = createMemoryPersistence();
 const journalEvents = () => memory.records.flatMap(r => JSON.parse(Buffer.from(r.data)).events);
 const persistence = {
   load: async () => {
+    if (scenario === 'reopenFollowUp') {
+      await memory.append({expected:null, idempotencyKey:'seed', data:await readFile(join(workspace,'cancel-follow-up.json'))});
+    }
     if (scenario === 'reopenHistory') {
       await memory.append({expected:null, idempotencyKey:'seed', data:await readFile(join(workspace,'compacted-journal.json'))});
     }
@@ -88,7 +91,7 @@ const engine = await connectEngine(Duplex.from({ readable, writable }), {
   ...await journalOptions(),
   ...(scenario === 'storedJournal' && {journalRecords: [await readFile(join(workspace,'named-journal.json'))]}),
   ...(['hostTools','autoYield'].includes(scenario) && { checkpointAfterBytes: 0 }),
-  ...(['store','compactHistory','reopenHistory','fencedFile','fencedProgress'].includes(scenario) && { persistence }),
+  ...(['cancelFollowUp','reopenFollowUp','store','compactHistory','reopenHistory','fencedFile','fencedProgress'].includes(scenario) && { persistence }),
   ...(['hostTools','fencedWrite','reopenWrites','resumeWrites','resumeDelta','autoYield','restoreAutoYield'].includes(scenario) && { persistence,
     tools: {
       read: { description: 'Concurrent reads', inputSchema: { type: 'object' }, idempotent: true,
@@ -306,7 +309,16 @@ async function testConversation() {
   }
 }
 try {
-  if (scenario === 'checkpoint' || scenario === 'restore') {
+  if (scenario === 'cancelFollowUp') {
+    const queued = engine.followUp('Cancel me immediately.');
+    const started = await queued;
+    started.cancel();
+    assert.equal((await started.result).stopReason, 'cancelled');
+    assert.equal(engine.resume(), null);
+    await writeFile(join(workspace,'cancel-follow-up.json'),JSON.stringify({format:'libfx-journal-v1', events:journalEvents()}));
+  } else if (scenario === 'reopenFollowUp') {
+    assert.equal(engine.resume(), null, 'cancelled follow-up ran again');
+  } else if (scenario === 'checkpoint' || scenario === 'restore') {
     const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jP0cAAAAASUVORK5CYII=';
     const bytes = Buffer.concat([Buffer.alloc(7), Buffer.from(image, 'base64'), Buffer.alloc(3)]);
     const pixels = new DataView(bytes.buffer, bytes.byteOffset + 7, bytes.length - 10);

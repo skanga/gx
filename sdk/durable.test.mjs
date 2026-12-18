@@ -64,6 +64,13 @@ test('workers sharing memory deduplicate a delivered prompt and replay its outpu
     }
     assert.deepEqual(lines.map(line => line.type), ['turn_start', 'text_delta', 'turn_end']);
     assert.equal(new TextDecoder().decode(await reader.checkpoint()), 'one message');
+    await assert.rejects(reader.steer('again', {messageId:'msg-1'}), {code:'FX_MESSAGE_ID_IN_USE'});
+    await assert.rejects(reader.steer('bad', {messageId:'no spaces'}), TypeError);
+    await writer.steer('guide me', {messageId:'guide'});
+    await reader.steer('guide me', {messageId:'guide'});
+    const after = reader.prompt('after the guide', {messageId:'after'});
+    assert.equal((await after.result).stopReason, 'end_turn');
+    assert.equal(turns, 3, 'a steer retried on a second worker must run only once');
   } finally {
     await Promise.all([first.close(), second.close()]);
   }

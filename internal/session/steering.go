@@ -37,6 +37,26 @@ func (s *Session) QueueFollowUp(input FollowUp) error {
 	return s.save(next)
 }
 
+func (next *snapshot) takeFollowUp(id string) bool {
+	i := slices.IndexFunc(next.PendingFollowUps, func(item FollowUp) bool { return item.ID == id })
+	if i < 0 {
+		return false
+	}
+	next.PendingFollowUps = append(slices.Clip(next.PendingFollowUps[:i]), next.PendingFollowUps[i+1:]...)
+	return true
+}
+
+// CancelFollowUp consumes a cancelled prompt even when it never reached BeginFollowUp.
+func (s *Session) CancelFollowUp(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state
+	if !next.takeFollowUp(id) {
+		return nil
+	}
+	return s.save(next)
+}
+
 func (s *Session) FollowUpByID(id string) FollowUp {
 	s.mu.Lock()
 	defer s.mu.Unlock()

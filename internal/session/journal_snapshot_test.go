@@ -308,3 +308,25 @@ func TestJournalSnapshotAfterActiveCompaction(t *testing.T) {
 	}
 	t.Fatal("compacted snapshot lost the active prompt")
 }
+
+func TestCancelFollowUpPreservesNeighbors(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s := newSession(t, root, repo)
+	for _, id := range []string{"first", "cancel", "last"} {
+		requireOK(t, s.QueueFollowUp(FollowUp{ID: id, Text: id}))
+	}
+	requireOK(t, s.CancelFollowUp("cancel"))
+	requireOK(t, s.CancelFollowUp("cancel"))
+	id := s.ID()
+	requireOK(t, s.Close())
+	reopened, err := OpenID(root, repo, id)
+	requireOK(t, err)
+	defer reopened.Close()
+	if reopened.NextFollowUp().ID != "first" || reopened.FollowUpByID("cancel").ID != "" {
+		t.Fatal("wrong follow-up after cancellation")
+	}
+	requireOK(t, reopened.CancelFollowUp("first"))
+	if reopened.NextFollowUp().ID != "last" {
+		t.Fatal("later follow-up lost")
+	}
+}
