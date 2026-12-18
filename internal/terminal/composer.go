@@ -167,7 +167,7 @@ func (c *composer) clear() {
 	c.draft = draftSnapshot{}
 }
 
-func (c *composer) remember(line string) {
+func (c *composer) remember(line string) (dropped int) {
 	d := draftSnapshot{visible: line}
 	if (len(c.pastes) > 0 || len(c.bound) > 0) && c.expandedDraft() == line {
 		d = c.snapshot()
@@ -179,9 +179,22 @@ func (c *composer) remember(line string) {
 			c.historyImageBytes -= c.history[0].imageBytes()
 			c.history[0] = draftSnapshot{}
 			c.history = c.history[1:]
+			dropped++
 		}
 	}
 	c.clear()
+	return dropped
+}
+
+// Share immutable recall entries across agent screens. Each screen retains
+// its own unsent draft and position, including while browsing older entries.
+func (c *composer) followHistory(source *composer, dropped int) {
+	if c.index == len(c.history) {
+		c.index = len(source.history)
+	} else {
+		c.index = max(0, c.index-dropped)
+	}
+	c.history, c.historyImageBytes = source.history, source.historyImageBytes
 }
 
 func (c *composer) selectedRange() (int, int) {

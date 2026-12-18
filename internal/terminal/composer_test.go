@@ -656,3 +656,31 @@ func TestCutsStayOnLogicalLine(t *testing.T) {
 		t.Fatal(string(c.text))
 	}
 }
+
+func TestSharedRecallKeepsDraftWhileOtherAgentSubmits(t *testing.T) {
+	var parent, child composer
+	for i := 1; i <= 100; i++ {
+		parent.remember(strings.Repeat("a", i))
+	}
+	child.followHistory(&parent, 0)
+	parent.set("unfinished")
+	parent.edit(home)
+	parent.edit(up)
+	if parent.index != 99 {
+		t.Fatalf("recall index %d", parent.index)
+	}
+	child.set("child input")
+	dropped := child.remember(child.expandedDraft())
+	parent.followHistory(&child, dropped)
+	if parent.index != 98 || parent.expandedDraft() != strings.Repeat("a", 100) {
+		t.Fatal("lost the selected prompt after eviction")
+	}
+	parent.edit(down)
+	if parent.expandedDraft() != "child input" {
+		t.Fatal("missing child prompt")
+	}
+	parent.edit(down)
+	if parent.expandedDraft() != "unfinished" || child.expandedDraft() != "" {
+		t.Fatal("draft crossed agent screens")
+	}
+}

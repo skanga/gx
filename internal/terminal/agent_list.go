@@ -23,6 +23,7 @@ type agentListRow struct {
 }
 
 type agentList struct {
+	history          *composer
 	drafts           map[string]*composer
 	approval         *question
 	approvalOffset   int
@@ -275,6 +276,9 @@ func (l *agentList) draft() *composer {
 	c := l.drafts[l.selected]
 	if c == nil {
 		c = new(composer)
+		if l.history != nil {
+			c.followHistory(l.history, 0)
+		}
 		l.drafts[l.selected] = c
 	}
 	return c
@@ -330,7 +334,6 @@ func (l *agentList) permissionCommand(prompt string, change func(string, bool, b
 	if len(fields) == 0 || (fields[0] != "/permissions" && fields[0] != "/mode") {
 		return false
 	}
-	l.draft().remember(prompt)
 	if len(fields) == 1 {
 		l.notice = "Permission mode: " + l.mode
 		return true

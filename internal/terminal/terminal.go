@@ -2134,6 +2134,27 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		t.print("Prompt history disabled: " + err.Error() + "\n")
 	}
 	historyLoaded := false
+	var waiting *question
+	var savedDraft composer
+	childDrafts := map[string]*composer{}
+	// Keep the current history available even while a question owns input.
+	var recall composer
+	recordHistory := func(c *composer, line string) {
+		dropped := c.remember(line)
+		recall.followHistory(c, dropped)
+		main := &input
+		if waiting != nil {
+			main = &savedDraft
+		}
+		if main != c {
+			main.followHistory(c, dropped)
+		}
+		for _, child := range childDrafts {
+			if child != c {
+				child.followHistory(c, dropped)
+			}
+		}
+	}
 	loadHistory := func() {
 		rows, err := profile.RecentPrompts(t.Storage, t.launchDirectory())
 		if err != nil {
@@ -2141,7 +2162,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		} else {
 			historyLoaded = true
 			for _, row := range rows {
-				input.remember(row)
+				recordHistory(&input, row)
 			}
 		}
 	}
@@ -2179,14 +2200,14 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print("attached image: " + img.Name + "\n")
 		}
 	}
-	rememberInput := func(line string) {
+	rememberInput := func(c *composer, line string) {
 		if historyEnabled {
-			input.remember(line)
+			recordHistory(c, line)
 			if err := profile.RememberPrompt(t.Storage, t.launchDirectory(), line); err != nil {
 				t.print("Could not save prompt history: " + err.Error() + "\n")
 			}
 		} else {
-			input.clear()
+			c.clear()
 		}
 	}
 	prefix := "gx> "
@@ -2393,7 +2414,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 		return t.drawStatus(statusFields, offset)
 	}
-	childDrafts := map[string]*composer{}
+
 	var directChildID string
 	var modelCommandChild *session.LiveAgent
 	var modelCommandNotice string
@@ -2466,10 +2487,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	// that child's place until the request continues or its card returns.
 	var recoveryOwner string
 	var recoveryDone <-chan struct{}
-	var waiting *question
 	var guardRecoveryEnter bool
 	var digitChoiceAt time.Time
-	var savedDraft composer
 	leaveAgentView := func() {
 		childApproval := pager.agents.approval
 		closePager()
@@ -4641,7 +4660,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				usage.close()
 				dismissResume()
 				if ev.agentID != t.Agent.Session.ID() {
-					list := &agentList{drafts: childDrafts, selected: ev.agentID}
+					list := &agentList{history: &recall, drafts: childDrafts, selected: ev.agentID}
 					list.refresh(t)
 					if list.selected == ev.agentID {
 						if waiting.childRecoveryCard() && waiting.childID == ev.agentID {
@@ -4809,7 +4828,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							pager.render(t, 0)
 							continue
 						}
-						if list.mainSessionCommand(prompt) || list.permissionCommand(prompt, changeChildMode) {
+						if list.mainSessionCommand(prompt) {
+							pager.render(t, 0)
+							continue
+						}
+						if list.permissionCommand(prompt, changeChildMode) {
+							rememberInput(list.draft(), prompt)
 							pager.render(t, 0)
 							continue
 						}
@@ -4825,7 +4849,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 									break
 								}
 								if ev.key != 16 {
-									list.draft().remember(prompt)
+									rememberInput(list.draft(), prompt)
 								}
 								waiting.response <- prompt
 								dismissQuestion()
@@ -4835,7 +4859,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							default:
 								query := strings.TrimSpace(strings.TrimPrefix(prompt, "/model"))
 								if ev.key != 16 {
-									list.draft().remember(prompt)
+									rememberInput(list.draft(), prompt)
 								}
 								ctx, stop := context.WithCancel(turns)
 								modelCommandChild, cancelModelCommand = &row, stop
@@ -4854,13 +4878,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 							if err := t.Agent.SubmitChildPrompt(turnCtx, row, prompt, confirm); err != nil {
 								list.notice = clean(err.Error())
 							} else {
-								list.draft().remember(prompt)
+								rememberInput(list.draft(), prompt)
 								list.notice = "Sent to " + row.Name
 							}
 							pager.render(t, 0)
 							continue
 						}
-						list.draft().remember(prompt)
+						rememberInput(list.draft(), prompt)
 						ctx := startTurnContext()
 						done = make(chan error, 1)
 						directChildID = row.ID
@@ -4935,7 +4959,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 			}
 			if t.raw && agentShortcut && !ev.pasted && (waiting == nil || ev.key == 24) && picker == nil && workspacePicker == nil && statusOffset < 0 && catalogCommand == "" && input.files == nil && !usage.open && len(t.Agent.Session.OpenChildNames()) > 0 {
-				list := &agentList{drafts: childDrafts, browsing: true, selected: t.Agent.Session.ID(), origin: t.Agent.Session.ID()}
+				list := &agentList{history: &recall, drafts: childDrafts, browsing: true, selected: t.Agent.Session.ID(), origin: t.Agent.Session.ID()}
 				pager = &transcriptPager{agents: list, follow: true, color: t.colorEnabled(), palette: t.currentPalette(t.colorEnabled())}
 				disarmExit()
 				disarmEscape()
@@ -5798,7 +5822,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				line = input.expandedDraft()
 			}
 			if waiting == nil && slashNameEndsAtNewline(line) {
-				rememberInput(line)
+				rememberInput(&input, line)
 				t.print("Unknown command. Try /help.\n")
 				t.draw(prefix, &input)
 				continue
@@ -5940,7 +5964,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 				t.printUserMessage(marker, line, spans)
 				t.images = nil
-				rememberInput(line)
+				rememberInput(&input, line)
 				t.draw(prefix, &input)
 				continue
 			}
@@ -5980,7 +6004,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			draftImages := input.draftImages()
 			selectedSkills := input.selectedSkills()
 			if !shortcutCommand {
-				rememberInput(line)
+				rememberInput(&input, line)
 			}
 			if t.raw && line == "/mcp" && done == nil {
 				browser = &mcpMenu{}

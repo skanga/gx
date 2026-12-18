@@ -5064,6 +5064,9 @@ try:
     t.expect(b"state=idle:app=gx")
     os.write(t.fd, b"\r")
     t.expect(b"Ctrl+X agents")
+    os.write(t.fd, b"\x1b[A")
+    t.expect(b"> Wait in the main shell.")
+    os.write(t.fd, b"\x1b[B")
     child_prompt = "Answer while the main shell is working."
     t.send(child_prompt.encode())
     t.expect(b"Sent to reviewer")
@@ -5091,7 +5094,35 @@ try:
     t.expect(b"\x1b[?1049l")
 finally:
     shell_release.touch()
+os.write(t.fd, b"\x1b[A")
+t.expect(b"gx> " + child_prompt.encode())
+os.write(t.fd, b"\x1b[B")
 t.close()
+
+# Disabling recall also covers commands entered directly on a child screen.
+state = Path(agent_list_env["GX_HOME"])
+journal = state / "history.jsonl"
+before_history = journal.read_bytes()
+settings_path = state / "settings.json"
+saved_settings = settings_path.read_bytes() if settings_path.exists() else None
+settings_path.write_text(json.dumps({"prompt_history": {"enabled": False}}))
+t = Terminal(True, extra_env=agent_list_env)
+try:
+    os.write(t.fd, b"\x18")
+    t.expect(b"Agents 2")
+    os.write(t.fd, b"\x1b[B\r")
+    t.expect(b"Ctrl+X agents")
+    t.send(b"/mode")
+    t.expect(b"Permission mode:")
+    os.write(t.fd, b"\x1b[Ax")
+    t.expect(b"> x")
+    assert journal.read_bytes() == before_history
+finally:
+    t.close(terminate=True)
+    if saved_settings is None:
+        settings_path.unlink()
+    else:
+        settings_path.write_bytes(saved_settings)
 requests.clear()
 steps = []
 t = Terminal(True, extra_env=dict(agent_list_env, GX_MODE="ask"), second_http=True)
@@ -5109,6 +5140,12 @@ t.expect(b"Inspect child fixture.")
 t.expect(b"Enter switch")
 os.write(t.fd, b"\r")
 t.expect(b"Ctrl+X agents")
+# The child's accepted prompt survives restart, just before /quit.
+os.write(t.fd, b"\x1b[A")
+t.expect(b"> /quit")
+os.write(t.fd, b"\x1b[A\x1b[A")
+t.expect(b"> " + child_prompt.encode())
+os.write(t.fd, b"\x1b[B\x1b[B")
 # A direct follow-up uses the child's history, and its approval goes to the
 # person on this screen. Escape denies the first write; Enter confirms the next.
 for allow in (False, True):
