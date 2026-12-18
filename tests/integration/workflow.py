@@ -5801,6 +5801,43 @@ requests.clear()
 t.close()
 switch_image.unlink()
 
+# An explicit quit leaves the parent a cancellation report for the next launch.
+for quit_from_child in (False, True):
+    quit_env = dict(env, GX_HOME=str(tmp / ("quit-delegating-" + str(quit_from_child))))
+    requests.clear()
+    prompt = "Wait for the user to quit."
+    held, release = threading.Event(), threading.Event()
+    suspended_requests[prompt] = held, release
+    steps = [("subagent", {"request": {"action": "message", "agent": "worker", "message": prompt}})]
+    t = Terminal(extra_env=quit_env, second_http=True)
+    try:
+        t.send(b"Delegate slow work.")
+        t.wait_for(held.is_set, "worker started")
+        t.expect(b"waiting on 1 subagent (")
+        if quit_from_child:
+            os.write(t.fd, b"\x18")
+            t.expect(b"Agents 2")
+            os.write(t.fd, b"\x1b[B\r")
+            t.expect(b"Ctrl+X agents")
+        t.send(b"/quit")
+        t.close(finished=True, timeout=8)
+    finally:
+        release.set()
+        del suspended_requests[prompt]
+    steps = ["Parent received the quit report."]
+    requests.clear()
+    t = Terminal(True, extra_env=quit_env)
+    t.expect(b"Parent received the quit report.")
+    report = requests[0]["messages"][-1]["content"]
+    assert report.startswith("Subagent report"), report
+    detail = json.loads(report.splitlines()[1])
+    assert detail["agent"] == "worker" and detail["cause"] == "fx_quit" and detail["outcome"] == "cancelled", detail
+    assert "gx quit before it finished." in detail["output"]
+    t.close()
+    assert len(requests) == 1
+steps = []
+requests.clear()
+
 # The settled view recaps the repair, including the unsuccessful first command.
 recap_env = dict(env, GX_HOME=str(tmp / "turn-recaps"), GX_MODE="full-access", NO_COLOR="1")
 recap_file = repo / "recap-test"

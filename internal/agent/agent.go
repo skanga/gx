@@ -65,6 +65,7 @@ var ErrUserInterrupt = errors.New("user interrupted turn")
 var ErrTurnYielded = errors.New("turn yielded")
 
 var ErrSessionClosing = errors.New("session closing")
+var ErrUserQuit = fmt.Errorf("user quit: %w", ErrSessionClosing)
 
 var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-up prompt if needed.")
 

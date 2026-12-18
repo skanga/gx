@@ -294,7 +294,10 @@ func (a *Agent) closeChildHost(cause error) error {
 	h.workers.Wait()
 	switching, _ := cause.(*SessionSwitch)
 	var result error
-	for _, c := range h.named {
+	for name, c := range h.named {
+		if errors.Is(cause, ErrUserQuit) && c.outstanding > 0 {
+			result = errors.Join(result, c.saveQuitReport(h.parent, name))
+		}
 		if switching != nil && c.outstanding > 0 {
 			switching.stopped.Add(1)
 			result = errors.Join(result, c.cancelSavedWork(h.parent))
@@ -303,6 +306,27 @@ func (a *Agent) closeChildHost(cause error) error {
 	}
 	a.children = nil
 	return result
+}
+
+// Workers have joined. Persist the report without waking a closing parent.
+// Leave an already completed reply for the usual recovery path.
+func (c *askChild) saveQuitReport(parent *session.Session, name string) error {
+	child := c.agent.Session
+	evidence := child.ChildTaskEvidence(c.lastTask.WorkID)
+	if evidence.Completed {
+		return nil
+	}
+	unread := child.UnreadParentFeedback()
+	if child.HasPendingTurn() {
+		if err := child.MarkInterrupted(""); err != nil {
+			return err
+		}
+	}
+	if err := child.SetChildWork("", "cancelled"); err != nil {
+		return err
+	}
+	output := evidence.EndedOutput("gx quit before it finished.", "What it had written")
+	return parent.QuitListedChild(name, child.CurrentChildWork(), limitChildOutput(output, c.agent.Workspace.MaxToolResultBytes), unread)
 }
 
 // Pending update checkpoints and user recovery choices both belong to the

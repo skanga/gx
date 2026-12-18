@@ -4887,9 +4887,10 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						case "/quit", "/exit":
 							if len(strings.Fields(prompt)) != 1 {
 								list.notice = "usage: " + firstCommand(prompt)
-							} else if done != nil || modelCommandDone != nil {
+							} else if done != nil && !workingTurn || modelCommandDone != nil {
 								list.notice = "Wait for the current operation to finish."
 							} else {
+								closeTurns(agent.ErrUserQuit)
 								return nil
 							}
 							pager.render(t, 0)
@@ -6024,6 +6025,13 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				input.clear()
 				t.draw(prefix, &input)
 				continue
+			}
+			if workingTurn && waiting == nil && localCommand && len(fieldsForSwitch) == 1 && (fieldsForSwitch[0] == "/quit" || fieldsForSwitch[0] == "/exit") {
+				if !shortcutCommand {
+					rememberInput(&input, line)
+				}
+				closeTurns(agent.ErrUserQuit)
+				return nil
 			}
 			freshSession := workingTurn && len(fieldsForSwitch) == 1 &&
 				(fieldsForSwitch[0] == "/new" || fieldsForSwitch[0] == "/clear" || fieldsForSwitch[0] == "/reset")

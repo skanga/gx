@@ -99,6 +99,13 @@ func (s *Session) StopListedChild(name string, work ChildWork, evidence string, 
 	return s.endListedWork(name, &work, "user_stop", evidence, unread)
 }
 
+// QuitListedChild keeps the fx wire cause so restored reports use the
+// same vocabulary as imported sessions.
+func (s *Session) QuitListedChild(name string, work ChildWork, evidence string, unread int) error {
+	_, err := s.endListedWork(name, &work, "fx_quit", evidence, unread)
+	return err
+}
+
 // InterruptListedChild retires work whose approval can no longer reach the editor.
 func (s *Session) InterruptListedChild(name string, work ChildWork, evidence string, unread int) (string, error) {
 	return s.endListedWork(name, &work, "interrupted", evidence, unread)
@@ -142,6 +149,9 @@ func (s *Session) endListedWork(name string, work *ChildWork, cause, evidence st
 			} else if dropped > 0 {
 				ended.WorkID, ended.StartedBy = "", ""
 				ended.Output = fmt.Sprintf("The user %s it, and %d of your messages waiting for it were dropped.", verb, dropped)
+				if cause == "fx_quit" {
+					ended.Output = fmt.Sprintf("gx quit, and %d of your messages waiting for it were dropped.", dropped)
+				}
 				report = ended.Message(false)
 			}
 		}
