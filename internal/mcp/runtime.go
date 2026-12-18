@@ -743,7 +743,8 @@ func (s *Server) failureMessage(err error) string {
 	why := err.Error()
 	// Process launch errors may quote a command or path expanded from the environment.
 	var refusal catalogRefusal
-	if s.Transport == "stdio" && !errors.As(err, &refusal) && !errors.Is(err, context.DeadlineExceeded) {
+	var diagnostic *startupDiagnostic
+	if s.Transport == "stdio" && !errors.As(err, &diagnostic) && !errors.As(err, &refusal) && !errors.Is(err, context.DeadlineExceeded) {
 		why = "the server did not complete startup or tool discovery"
 	}
 	return fmt.Sprintf("MCP server '%s' is unavailable: %s", s.Name, model.RedactDiagnostic(why))

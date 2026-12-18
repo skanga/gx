@@ -35,6 +35,7 @@ type omissions struct {
 }
 
 type rpcClient struct {
+	startup                  *startupOutput
 	progress                 sync.Map // wire request ID -> *progressWatch
 	instructions             *string
 	forms                    bool
@@ -499,7 +500,12 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms b
 		return nil, err
 	}
 	c.forms, c.editorInput = forms, modes
-	err = c.withTimeout(parent, startupTimeout(s), func() error {
+	timeout := startupTimeout(s)
+	// Give the owner time to reap the child and send the startup result.
+	if c.attach != nil {
+		timeout += time.Second
+	}
+	err = c.withTimeout(parent, timeout, func() error {
 		var version string
 		var hasTools bool
 		var err error
@@ -512,6 +518,9 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms b
 			return err
 		}
 		c.version = version
+		if c.startup != nil {
+			c.startup.finish(nil, nil)
+		}
 		if hasTools {
 			if err = c.list(s); err != nil {
 				c.initialListError = err
@@ -521,10 +530,13 @@ func startServer(parent context.Context, storage, cwd string, s *Server, forms b
 		return nil
 	})
 	if err != nil {
-		if s.Transport == "stdio" && c.version == "" && parent.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || err.Error() == context.DeadlineExceeded.Error()) {
+		if s.Transport == "stdio" && c.version == "" && c.attach == nil && parent.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || err.Error() == context.DeadlineExceeded.Error()) {
 			err = initializeTimeout{}
 		}
 		c.close()
+		if c.startup != nil && c.version == "" && parent.Err() == nil {
+			err = c.startup.finish(err, s.env)
+		}
 		return nil, err
 	}
 	return c, nil

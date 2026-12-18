@@ -156,6 +156,21 @@ def check(binary, name, root):
         if sorted(key for key, _ in rows) != ["old", "proj"] or notes:
             raise AssertionError((name, levels, rows, notes))
         snapshots.append((rows, notes))
+    if Path("/bin/sh").exists():
+        project.write_text("{}")
+        for shared in (False, True):
+            for script, expected in (
+                ("echo one >&2; echo two >&2; echo three >&2; echo four >&2; exit 7", "exited with code 7"),
+                ("echo 'Server started on stdio'; while read -r line; do :; done", "Server started on stdio"),
+            ):
+                server = dict(command=["/bin/sh", "-c", script], shared=shared, startup_timeout_ms=500)
+                profile.write_text(json.dumps({"mcp": {"local": server}}))
+                result = run("show", "local", "--json")
+                details = json.loads(result.stdout)
+                if result.returncode != 1 or details["status"] != "retrying" or expected not in details["error"]:
+                    raise AssertionError((name, shared, details))
+                snapshots.append(details["error"].replace("fx's", "gx's"))
+
     return snapshots
 
 

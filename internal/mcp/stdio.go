@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gx/internal/subprocess"
@@ -63,6 +64,9 @@ func (launch launchSpec) open(parent context.Context, changed func()) (*connecti
 	cmd.Args[0] = launch.Args[0]
 	subprocess.Configure(cmd)
 	cmd.Dir = launch.Dir
+	startup := new(startupOutput)
+	cmd.Stderr = startup
+	cmd.WaitDelay = 250 * time.Millisecond
 	cmd.Env = []string{}
 	for k, v := range launch.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -88,12 +92,16 @@ func (launch launchSpec) open(parent context.Context, changed func()) (*connecti
 		timer := time.AfterFunc(250*time.Millisecond, func() { cmd.Cancel() })
 		cmd.Wait()
 		timer.Stop()
+		if code := cmd.ProcessState.ExitCode(); code >= 0 {
+			startup.exitCode = &code
+		}
 		output.Close()
 	}
 	lines := messageScanner(output, maxMessageBytes)
 	client := newStdioClient(input)
 	client.changed = changed
-	c := &connection{rpcClient: client, close: closeConn, interrupt: interrupt}
+	client.startup = startup
+	c := &connection{rpcClient: client, close: sync.OnceFunc(closeConn), interrupt: interrupt}
 	go func() {
 		defer close(readerDone)
 		c.readStdio(lines)
@@ -305,6 +313,9 @@ func (c *rpcClient) readStdio(lines *bufio.Scanner) {
 		}
 		msg, why := decodeEnvelope(line)
 		if why != nil {
+			if c.startup != nil && !json.Valid(line) {
+				c.startup.unexpected(line)
+			}
 			c.refuseStdioLine(line, why)
 			continue
 		}

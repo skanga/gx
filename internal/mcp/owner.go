@@ -71,6 +71,10 @@ func (o *sharedOwner) acquire(a attachment, peer chan struct{}, forms bool) (*ow
 					s.version, s.tools, err = s.conn.discover()
 					return err
 				})
+				if s.err != nil {
+					s.conn.close()
+				}
+				s.err = s.conn.startup.finish(s.err, a.Launch.Env)
 			}
 		}()
 	}
@@ -211,7 +215,8 @@ func (o *sharedOwner) serve(peer ownerStream) {
 		return response, err
 	}
 	if server.err != nil {
-		send(map[string]any{"id": req.ID, "result": map[string]any{"failure": server.err.Error()}})
+		var diag *startupDiagnostic
+		send(map[string]any{"id": req.ID, "result": map[string]any{"failure": server.err.Error(), "startupDiagnostic": errors.As(server.err, &diag), "timeout": errors.Is(server.err, context.DeadlineExceeded)}})
 		return
 	}
 	editorURLs := string(req.Params["editorURLs"]) == "true" && string(req.Params["forms"]) == "true"
@@ -428,6 +433,13 @@ func sharedConnection(peer ownerStream, a attachment) *connection {
 		var version, failure string
 		var tools bool
 		if json.Unmarshal(result["failure"], &failure) == nil && failure != "" {
+			if string(result["startupDiagnostic"]) == "true" {
+				var cause error
+				if string(result["timeout"]) == "true" {
+					cause = context.DeadlineExceeded
+				}
+				return "", false, &startupDiagnostic{failure, cause}
+			}
 			return "", false, errors.New(failure)
 		}
 		if json.Unmarshal(result["version"], &version) != nil || json.Unmarshal(result["tools"], &tools) != nil {
