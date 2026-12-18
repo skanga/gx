@@ -1,4 +1,5 @@
 // Adapted from vercel-labs/fx. See notices/fx-LICENSE.
+export { tokenString, jwtClaims, normalizeCredentials } from "./credentials.mjs";
 import { boundedText } from "./response-text.mjs";
 
 const refreshSkewMs = 5 * 60 * 1000;

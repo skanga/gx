@@ -2,8 +2,8 @@
 import { normalizeCredentials } from "./credentials.mjs";
 import { hostFetch, pkceChallenge, randomSecret, readSignInAddress, signInError, wait } from "./oauth.mjs";
 
-const grokIssuer = "https://auth.x.ai";
-const grokClientId = "b1a00492-073a-47ea-816f-4c329264a828";
+export const grokIssuer = "https://auth.x.ai";
+export const grokClientId = "b1a00492-073a-47ea-816f-4c329264a828";
 const scope = "openid profile email offline_access grok-cli:access api:access";
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code";
 const slowDownMs = 5000;
@@ -15,12 +15,12 @@ const form = (fields) => ({
   body: new URLSearchParams(fields).toString(),
 });
 
-function normalizeGrokCredentials(value) {
+export function normalizeGrokCredentials(value) {
   return normalizeCredentials(value, { label: "Grok", accountClaim: (claims) => claims?.sub });
 }
 
 /** The xAI account an access token belongs to: the `sub` of its userinfo. */
-async function grokAccountId(accessToken, { fetch, signal } = {}) {
+export async function grokAccountId(accessToken, { fetch, signal } = {}) {
   const response = await hostFetch(fetch)(`${grokIssuer}/oauth2/userinfo`, {
     redirect: "error",
     headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" },
@@ -42,7 +42,7 @@ async function grokAccountId(accessToken, { fetch, signal } = {}) {
  * response does not rotate it, and confirms the new token is for the same
  * account.
  */
-async function refreshGrokCredentials(credentials, { fetch, signal } = {}) {
+export async function refreshGrokCredentials(credentials, { fetch, signal } = {}) {
   if (credentials.refreshToken === undefined) throw new TypeError("Grok credentials have no refreshToken");
   const response = await hostFetch(fetch)(`${grokIssuer}/oauth2/token`, {
     ...form({ grant_type: "refresh_token", client_id: grokClientId, refresh_token: credentials.refreshToken }),

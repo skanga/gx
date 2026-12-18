@@ -64,3 +64,8 @@ export declare function refreshCredentials(credentials: ChatgptCredentials, opti
 
 export declare function isCodexRequest(url: string | URL): boolean;
 export declare const codexSubscription: import("./subscription.mjs").ProviderSpec;
+
+export declare const chatgptIssuer: string;
+export declare const chatgptClientId: string;
+export declare function normalizeChatgptCredentials(value: unknown): ChatgptCredentials & { accountId: string };
+export declare function refreshChatgptCredentials(credentials: ChatgptCredentials, options?: ChatgptRequestOptions): Promise<ChatgptCredentials>;

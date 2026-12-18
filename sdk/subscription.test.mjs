@@ -165,3 +165,28 @@ test("custom provider settings preserve arbitrary model IDs and reject invalid d
     { ...provider, models: { first: { contextWindow: 10, maxOutputTokens: 10 } } },
   ]) assert.throws(() => customProviderDefinition(invalid));
 });
+
+test("hosts can normalize subscription credentials using the public helpers", async () => {
+  const { jwtClaims, normalizeCredentials, tokenString } = await import("./subscription.mjs");
+  const chat = await import("./chatgpt.mjs");
+  const grok = await import("./grok.mjs");
+  const claims = { sub: "grok-user", exp: 123, "https://api.openai.com/auth": { chatgpt_account_id: "chat-user" } };
+  const accessToken = "header." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".fixture";
+  assert.deepEqual(jwtClaims(accessToken), claims);
+  assert.equal(jwtClaims("opaque"), null);
+  assert.throws(() => tokenString("", "accessToken", true, "fixture"), TypeError);
+  assert.equal(tokenString(undefined, "refreshToken", false, "fixture"), undefined);
+  assert.deepEqual(normalizeCredentials({ accessToken }, { label: "fixture", accountClaim: c => c.sub }),
+    { accessToken, accountId: "grok-user", expiresAt: 123000 });
+  assert.equal(chat.normalizeChatgptCredentials({ accessToken }).accountId, "chat-user");
+  assert.equal(grok.normalizeGrokCredentials({ accessToken }).accountId, "grok-user");
+  assert.equal(chat.refreshChatgptCredentials, codexSubscription.refresh);
+  assert.equal(grok.refreshGrokCredentials, grokSubscription.refresh);
+  assert.equal(chat.chatgptIssuer, "https://auth.openai.com");
+  assert.ok(chat.chatgptClientId && grok.grokClientId);
+  assert.equal(await grok.grokAccountId(accessToken, { fetch: async (url, init) => {
+    assert.equal(url, grok.grokIssuer + "/oauth2/userinfo");
+    assert.equal(init.headers.authorization, "Bearer " + accessToken);
+    return Response.json({ sub: "grok-user" });
+  }}), "grok-user");
+});

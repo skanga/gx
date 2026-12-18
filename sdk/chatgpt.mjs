@@ -2,15 +2,15 @@
 import { normalizeCredentials } from "./credentials.mjs";
 import { hostFetch, pkceChallenge, randomSecret, readSignInAddress, signInError, wait } from "./oauth.mjs";
 
-const chatgptIssuer = "https://auth.openai.com";
-const chatgptClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
+export const chatgptIssuer = "https://auth.openai.com";
+export const chatgptClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
 
 const redirectUri = "http://localhost:1455/auth/callback";
 const deviceRedirectUri = `${chatgptIssuer}/deviceauth/callback`;
 const scope = "openid profile email offline_access api.connectors.read api.connectors.invoke";
 const deviceCodeLifetimeMs = 15 * 60 * 1000;
 
-function normalizeChatgptCredentials(value) {
+export function normalizeChatgptCredentials(value) {
   return normalizeCredentials(value, {
     label: "ChatGPT",
     accountClaim: (claims) => claims?.["https://api.openai.com/auth"]?.chatgpt_account_id,
@@ -21,7 +21,7 @@ function normalizeChatgptCredentials(value) {
  * Exchanges a refresh token at OpenAI. Keeps the old refresh token when the
  * response does not rotate it.
  */
-async function refreshChatgptCredentials(credentials, { fetch, signal } = {}) {
+export async function refreshChatgptCredentials(credentials, { fetch, signal } = {}) {
   if (credentials.refreshToken === undefined) throw new TypeError("ChatGPT credentials have no refreshToken");
   const response = await hostFetch(fetch)(`${chatgptIssuer}/oauth/token`, {
     method: "POST",

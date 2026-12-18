@@ -67,3 +67,9 @@ export declare function refreshCredentials(credentials: GrokCredentials, options
 
 export declare function isGrokRequest(url: string | URL): boolean;
 export declare const grokSubscription: import("./subscription.mjs").ProviderSpec;
+
+export declare const grokIssuer: string;
+export declare const grokClientId: string;
+export declare function normalizeGrokCredentials(value: unknown): GrokCredentials & { accountId: string };
+export declare function refreshGrokCredentials(credentials: GrokCredentials, options?: GrokRequestOptions): Promise<GrokCredentials>;
+export declare function grokAccountId(accessToken: string, options?: GrokRequestOptions): Promise<string>;

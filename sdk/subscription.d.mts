@@ -39,3 +39,12 @@ export declare function createSubscriptionAuthorizer(specs: ProviderSpec[], opti
   specFor(url: string | URL): ProviderSpec | undefined;
   fetch(spec: ProviderSpec, endpoint: string | URL, hostFetch: HostFetch, input: string | URL, init?: RequestInit): Promise<Response>;
 };
+
+export declare function tokenString(value: unknown, name: string, required: true, label: string): string;
+export declare function tokenString(value: unknown, name: string, required: boolean, label: string): string | undefined;
+/** Decodes the payload without verifying its signature. */
+export declare function jwtClaims(token: unknown): Record<string, unknown> | null;
+export declare function normalizeCredentials(value: unknown, options: {
+  label: string;
+  accountClaim(claims: Record<string, unknown> | null): unknown;
+}): ProviderCredentials & { accountId: string };

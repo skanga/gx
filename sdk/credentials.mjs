@@ -15,7 +15,7 @@ export function tokenString(value, name, required, label) {
 }
 
 /** The claims of a JWT, or null when it is not one. Does not verify it. */
-function jwtClaims(token) {
+export function jwtClaims(token) {
   const part = typeof token === "string" ? token.split(".")[1] : undefined;
   if (!part) return null;
   try {
