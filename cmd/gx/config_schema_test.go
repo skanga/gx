@@ -28,6 +28,18 @@ func TestConfigSchemasAndEffort(t *testing.T) {
 		}
 		return string(raw)
 	}
+	for _, key := range []string{"sound", "status_line", "skill_symlink_authorities"} {
+		for _, args := range [][]string{{"config", "set", key, "{}", "--json"}, {"config", "unset", key, "--json"}} {
+			if got := run(2, args...); !strings.Contains(got, "can't change "+key+" with gx config; ") || !strings.Contains(got, "RefusedConfigSetting") {
+				t.Fatal(got)
+			}
+		}
+	}
+	for key, hint := range map[string]string{"theme": "$GX_HOME/themes", "effort": "use auto or an effort name such as high"} {
+		if got := run(2, "config", "set", key, "invalid!", "--json"); !strings.Contains(got, "invalid value for "+key+": invalid!") || !strings.Contains(got, hint) {
+			t.Fatal(got)
+		}
+	}
 	for _, file := range []string{"gx.json", "settings.json"} {
 		args := []string{"config", "schema"}
 		if file == "gx.json" {

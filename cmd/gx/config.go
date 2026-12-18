@@ -1203,19 +1203,19 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		return fail("RefusedConfigSetting", "can't change provider_order with gx config; use --provider-order for one run, or edit "+configSettingsPath(root))
 	}
 	if key == "skill_symlink_authorities" {
-		return fail("RefusedConfigSetting", "edit "+configSettingsPath(root)+" to change "+key)
+		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; edit "+configSettingsPath(root))
 	}
 	if limitKey {
 		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; use --context-limit for one run, or edit "+configSettingsPath(root))
 	}
 	if key == "sound" {
-		return fail("RefusedConfigSetting", "set sound.attention_required, sound.max, or sound.turn_end")
+		return fail("RefusedConfigSetting", "can't change sound with gx config; set sound.attention_required, sound.max, or sound.turn_end")
 	}
 	if key == "prompt_history" {
 		return fail("RefusedConfigSetting", "can't change prompt_history with gx config; set prompt_history.enabled")
 	}
 	if key == "status_line" {
-		return fail("RefusedConfigSetting", "set status_line.context, status_line.session, or status_line.workspace")
+		return fail("RefusedConfigSetting", "can't change status_line with gx config; set status_line.context, status_line.session, or status_line.workspace")
 	}
 	if modelKey {
 		return fail("RefusedConfigSetting", "can't change "+key+" with gx config; use /model in a session")
@@ -1264,8 +1264,9 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		raw := ""
 		if op == "set" {
 			raw = words[2]
-			if raw == "" {
-				return fail("InvalidConfigValue", "theme name is empty")
+			if !profile.ValidThemeName(raw) {
+				themes := strings.TrimSuffix(configSettingsPath(root), profile.SettingsFile) + "themes"
+				return fail("InvalidConfigValue", fmt.Sprintf("invalid value for theme: %s (use off for the terminal's own colors, fx for gx's own (the default), light, dark, a theme gx ships (see /theme), or the name of a theme file in %s or an enabled mod)", gateway.SafeLine(raw), themes))
 			}
 		}
 		var saved string
@@ -1293,7 +1294,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		if op == "set" {
 			raw = words[2]
 			if _, e := model.ParseEffort(raw); e != nil {
-				return fail("InvalidConfigValue", e.Error())
+				return fail("InvalidConfigValue", fmt.Sprintf("invalid value for effort: %s (use auto or an effort name such as high)", gateway.SafeLine(raw)))
 			}
 			value = raw
 		}
