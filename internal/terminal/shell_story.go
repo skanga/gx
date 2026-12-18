@@ -199,7 +199,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 	g.refused = refusedCommands{}
 	stopped := outcome.State == "stopped"
 	failed := status != "completed" || outcome.Error != "" || !stopped && (outcome.Signal != 0 || outcome.ExitCode != nil && *outcome.ExitCode != 0)
-	var row, detail string
+	var row, suffix, detail string
 	switch {
 	case status == "interrupted":
 		row = "Failed " + name + " · " + g.palette.Paint("tool_stderr", statusLine(result, 150))
@@ -227,7 +227,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		row = "Ran " + name
 	}
 	if corrected {
-		row += " · " + ordinalRun(tries) + " try"
+		suffix = " · " + ordinalRun(tries) + " try"
 	}
 	if failed {
 		g.failedRows++
@@ -257,9 +257,9 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		job.state = outcome.State
 		job.waiting = !failed && outcome.State == "running" && run.Action == "interact" && run.Chars == ""
 		if job.calls > 1 {
-			row += fmt.Sprintf(" · %d calls", job.calls)
+			suffix += fmt.Sprintf(" · %d calls", job.calls)
 		}
-		row = g.commandRow(job.index, row, name, run.Command, detail)
+		row = g.commandRow(job.index, row, suffix, name, run.Command, detail)
 		if outcome.QuietNotice != "" {
 			row += "\n  " + statusLine(outcome.QuietNotice, 300)
 		}
@@ -278,13 +278,13 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		prev.runs++
 		prev.lastFailed = failed
 		prev.hadFailure = prev.hadFailure || failed
-		row = fmt.Sprintf("Ran %s ×%d", name, prev.runs)
-		row = g.commandRow(len(g.rows)-1, row, name, run.Command, detail)
+		row = "Ran " + name
+		suffix = fmt.Sprintf(" ×%d", prev.runs)
 		if !failed && prev.hadFailure {
-			row += fmt.Sprintf(" · passed on the %s run", ordinalRun(prev.runs))
+			suffix += fmt.Sprintf(" · passed on the %s run", ordinalRun(prev.runs))
 		}
 		g.results.observe(len(g.rows)-1, false, failed)
-		g.rows[len(g.rows)-1] = row
+		g.rows[len(g.rows)-1] = g.commandRow(len(g.rows)-1, row, suffix, name, run.Command, detail)
 		return
 	}
 	if executed && !failed && !corrected {
@@ -314,7 +314,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 	if executed {
 		g.command = commandAttempts{source: run.Command, runs: 1, corrected: corrected, lastFailed: failed, hadFailure: failed}
 	}
-	g.rows = append(g.rows, g.commandRow(len(g.rows), row, name, run.Command, detail))
+	g.rows = append(g.rows, g.commandRow(len(g.rows), row, suffix, name, run.Command, detail))
 	g.results.observe(len(g.rows)-1, outcome.State == "running", failed)
 }
 
@@ -536,6 +536,10 @@ func (g *toolGroup) finishChecks() {
 	for id, job := range g.jobs {
 		if job.waiting {
 			g.rows[job.index] = strings.Replace(g.rows[job.index], "Waiting for ", "Waited for ", 1)
+			if layout, ok := g.diagnostics[job.index]; ok {
+				layout.phrase = strings.Replace(layout.phrase, "Waiting for ", "Waited for ", 1)
+				g.diagnostics[job.index] = layout
+			}
 			job.waiting = false
 			g.jobs[id] = job
 		}

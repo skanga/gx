@@ -6588,17 +6588,20 @@ requests.clear()
 # Three executions of one flaky check have one summary and three full results.
 script = repo / "retry-test.sh"
 script.write_text('n=$(cat retry-count 2>/dev/null || echo 0)\nn=$((n+1))\necho "$n" > retry-count\necho "ATTEMPT_OUTPUT_$n"\ntest "$n" -eq 3\n')
-steps = [("shell", {"command":"sh retry-test.sh"})] * 3
+retry_command = "sh retry-test.sh --run-project-verification-suite"
+steps = [("shell", {"command":retry_command})] * 3
 requests.clear()
 t = Terminal(extra_env=job_env)
 t.send(b"Retry the flaky fixture check.")
-retry_row = "● Ran sh retry-test.sh ×3 · passed on the 3rd run ✓".encode()
+retry_row = f"● Ran {retry_command} ×3 · passed on the 3rd run ✓".encode()
 t.expect(retry_row)
 t.expect(b"Session continued.")
 assert [json.loads(m["content"])["exit_code"] for m in requests[-1]["messages"] if m["role"]=="tool"] == [1,1,0]
 t.close()
 t = Terminal(True, extra_env=job_env)
 assert t.output.count(retry_row)==1 and b"ATTEMPT_OUTPUT_" not in t.output
+fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 64, 0, 0))
+t.expect("… ×3 · passed on the 3rd run ✓".encode())
 fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 100, 120, 0, 0))
 os.write(t.fd, b"\x0f")
 t.expect(b"Full transcript")

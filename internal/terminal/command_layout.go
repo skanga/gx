@@ -7,20 +7,20 @@ import (
 )
 
 type commandRow struct {
-	phrase, reason string
-	shorter        []string
+	phrase, suffix, reason string
+	shorter                []string
 }
 
 // Keep the plain diagnostic separate from its color so a narrow window
 // never clips inside an escape sequence. A retry replaces the same row.
-func (g *toolGroup) commandRow(index int, phrase, name, command, detail string) string {
+func (g *toolGroup) commandRow(index int, phrase, suffix, name, command, detail string) string {
 	reason := statusLine(detail, 160)
-	if reason == "" {
+	if reason == "" && suffix == "" {
 		delete(g.diagnostics, index)
 		return phrase
 	}
-	row := commandRow{phrase: phrase, reason: reason}
-	if strings.Contains(name, ", ") && command != "" {
+	row := commandRow{phrase: phrase, suffix: suffix, reason: reason}
+	if reason != "" && strings.Contains(name, ", ") && command != "" {
 		steps := shellStepList{functions: map[string]bool{}, variables: map[string]string{}}
 		steps.parse(command, 0)
 		for n := len(steps.steps) - 1; n > 0; n-- {
@@ -32,7 +32,10 @@ func (g *toolGroup) commandRow(index int, phrase, name, command, detail string) 
 		g.diagnostics = map[int]commandRow{}
 	}
 	g.diagnostics[index] = row
-	return phrase + " · " + g.palette.Paint("tool_stderr", reason)
+	if reason == "" {
+		return phrase + suffix
+	}
+	return phrase + suffix + " · " + g.palette.Paint("tool_stderr", reason)
 }
 
 func clipCommandText(s string, width int) string {
@@ -45,6 +48,16 @@ func clipCommandText(s string, width int) string {
 	return clipPanelText(s, width-1) + "…"
 }
 
+// Keep the retry count and outcome together unless they would take
+// more than half the row, in which case the command takes priority.
+func clipCommandTail(body, tail string, width int) string {
+	n := blockWidth(tail)
+	if n*2 > width {
+		return clipCommandText(body+tail, width)
+	}
+	return clipCommandText(body, width-n) + tail
+}
+
 func (r commandRow) fit(marker, mark string, width int, palette syntax.Palette) string {
 	if r.reason == "" {
 		phrase := marker + r.phrase
@@ -54,7 +67,7 @@ func (r commandRow) fit(marker, mark string, width int, palette syntax.Palette) 
 			}
 			phrase = marker + shorter
 		}
-		return clipCommandText(phrase, width-blockWidth(mark)) + mark
+		return clipCommandTail(phrase, r.suffix+mark, width)
 	}
 	const separator = " · "
 	const minReason = 8
@@ -62,17 +75,17 @@ func (r commandRow) fit(marker, mark string, width int, palette syntax.Palette) 
 		return clipCommandText(marker+r.phrase+mark, width)
 	}
 	budget := width - blockWidth(mark)
-	phrase := marker + r.phrase
+	phrase := marker + r.phrase + r.suffix
 	want := blockWidth(separator) + blockWidth(r.reason)
 	for _, shorter := range r.shorter {
 		if blockWidth(phrase)+want <= budget {
 			break
 		}
-		phrase = marker + shorter
+		phrase = marker + shorter + r.suffix
 	}
 	remaining := budget - blockWidth(phrase) - blockWidth(separator)
 	if remaining < minReason {
-		return clipCommandText(marker+r.phrase, budget) + mark
+		return clipCommandTail(marker+r.phrase, r.suffix+mark, width)
 	}
 	return phrase + separator + palette.Paint("tool_stderr", clipCommandText(r.reason, remaining)) + mark
 }
@@ -94,10 +107,8 @@ func (g toolGroup) commandLayout(shown string, other func(int) string) func(int)
 		line += 1 + strings.Count(raw, "\n")
 	}
 	mark := ""
-	if len(g.rows) == 1 && g.command.runs > 1 && g.command.lastFailed {
-		mark = " ✗"
-	} else if len(g.rows) == 1 && len(g.command.steps) > 0 && g.failedRows == 0 && g.ran {
-		mark = " ✓"
+	if len(g.rows) == 1 && !strings.Contains(strings.TrimSuffix(shown, "\n"), "\n") {
+		mark = g.singleRowMark()
 	}
 	palette := g.palette
 	return func(width int) string {

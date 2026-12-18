@@ -54,3 +54,56 @@ func TestCommandReasonGraphemeReflow(t *testing.T) {
 		t.Fatal("stale reason after success")
 	}
 }
+
+func TestCommandRetryNoteReflow(t *testing.T) {
+	c := model.Call{Name: "shell", Arguments: `{"command":"sh long-project-verification-test-script.sh --verbose"}`}
+	var g toolGroup
+	g.add(c, "", "completed", `{"exit_code":1,"output":"FAIL flaky check"}`, nil)
+	g.add(c, "", "completed", `{"exit_code":0}`, nil)
+	single, render := g.layout(false)
+	if render == nil {
+		t.Fatal("retry row cannot reflow")
+	}
+	if got := render(72); !strings.HasSuffix(got, "… ×2 · passed on the 2nd run ✓\n") || blockWidth(strings.TrimSpace(got)) != 72 {
+		t.Fatal(got)
+	}
+	if got := render(32); got != clipCommandText(strings.TrimSpace(single), 32)+"\n" {
+		t.Fatal(got)
+	}
+	g.add(model.Call{Name: "read_file", Arguments: `{"path":"main.ts"}`}, "", "completed", "", nil)
+	wide, group := g.layout(false)
+	if group == nil {
+		t.Fatal("grouped retry row cannot reflow")
+	}
+	rows := strings.Split(group(72), "\n")
+	if !strings.HasSuffix(rows[1], "… ×2 · passed on the 2nd run") || blockWidth(rows[1]) != 72 || rows[2] != "└ Read main.ts" {
+		t.Fatal(rows)
+	}
+	if group(140) != wide || render(140) != single {
+		t.Fatal("resize lost original command or result")
+	}
+}
+
+func TestCommandPollNoteReflow(t *testing.T) {
+	var g toolGroup
+	g.add(model.Call{Name: "shell", Arguments: `{"command":"sh long-project-verification-test-script.sh"}`}, "", "completed", `{"state":"running","session_id":"shell-1"}`, nil)
+	check := model.Call{Name: "shell", Arguments: `{"action":"interact","session_id":"shell-1"}`}
+	g.add(check, "", "completed", `{"state":"running","session_id":"shell-1","quiet_notice":"No output"}`, nil)
+	_, waiting := g.layout(false)
+	g.finishChecks()
+	_, waited := g.layout(false)
+	for prefix, render := range map[string]func(int) string{"Waiting for": waiting, "Waited for": waited} {
+		if render == nil {
+			t.Fatal("missing poll layout")
+		}
+		got := render(36)
+		if !strings.HasPrefix(got, "● "+prefix) || !strings.HasSuffix(got, "… · 2 calls\n  No output\n") {
+			t.Fatal(got)
+		}
+	}
+	g.add(check, "", "completed", `{"state":"completed","exit_code":0}`, nil)
+	_, done := g.layout(false)
+	if got := done(36); !strings.HasSuffix(got, "… · 3 calls ✓\n") {
+		t.Fatal(got)
+	}
+}

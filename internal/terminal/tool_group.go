@@ -614,18 +614,22 @@ func (g toolGroup) summaryOnly(collapsed bool) bool {
 	return len(g.rows) == 0 || collapsed && (len(g.rows) != 1 || g.counts["read_tool_result"] == nil && len(g.jobs) == 0 && g.command.runs < 2 && !g.command.corrected)
 }
 
+func (g toolGroup) singleRowMark() string {
+	if g.command.runs > 1 && g.command.lastFailed {
+		return " ✗"
+	}
+	if (g.ran || g.hasStoppedJob()) && g.failedRows == 0 && !g.hasRunningJob() {
+		return " ✓"
+	}
+	return ""
+}
+
 func (g toolGroup) rowText(collapsed bool) string {
 	if g.summaryOnly(collapsed) {
 		return g.header(collapsed)
 	}
 	if len(g.rows) == 1 {
-		mark := ""
-		if g.command.runs > 1 && g.command.lastFailed {
-			mark = " ✗"
-		}
-		if (g.ran || g.hasStoppedJob()) && g.failedRows == 0 && !g.hasRunningJob() {
-			mark = " ✓"
-		}
+		mark := g.singleRowMark()
 		row := g.rows[0]
 		if collapsed {
 			row, _, _ = strings.Cut(row, "\n")
@@ -676,6 +680,10 @@ func (g *toolGroup) addReopened(row, status string) {
 // owns the saved row until the new call has a result.
 func (t *Terminal) previewRow(index int, text string) {
 	saved := t.group.rows[index]
+	if layout, ok := t.group.diagnostics[index]; ok {
+		delete(t.group.diagnostics, index)
+		defer func() { t.group.diagnostics[index] = layout }()
+	}
 	t.group.rows[index] = text
 	t.publishGroupLocked()
 	t.group.rows[index] = saved
