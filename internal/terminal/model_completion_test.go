@@ -121,3 +121,19 @@ func TestModelPickerKeepsPortableEffort(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogPickerModelQuery(t *testing.T) {
+	catalog := []provider.CatalogModel{{ID: "local"}, {ID: "local  thinker", Capabilities: &provider.Capabilities{Efforts: []string{"high"}}}, {ID: "openai/other"}}
+	p := liveModelChoices(catalog, "local", nil)
+	for _, q := range []string{"local  thinker high", "/model local  thinker high fast"} {
+		p.filter(q)
+		entry, query := p.modelQuery()
+		if entry == nil || entry.ID != "local  thinker" || len(p.items) != 1 || p.items[0].id != entry.ID || modelCommandArgs(catalog, query)[1] != "high" {
+			t.Fatalf("query %q: %v, %v", q, entry, p.items)
+		}
+	}
+	p.filter("local  th")
+	if entry, _ := p.modelQuery(); entry != nil || len(p.items) != 1 || p.items[0].id != "local  thinker" {
+		t.Fatalf("partial name treated as command: %v, %v", entry, p.items)
+	}
+}

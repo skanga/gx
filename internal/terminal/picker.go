@@ -197,6 +197,8 @@ func (p *sessionPicker) filter(query string) {
 	}
 	if p.label == "Model" || p.label == "Skills" {
 		var buckets [21][]pickerItem
+		target, _ := p.modelQuery()
+
 		for _, item := range p.all {
 			var score int
 			if p.label == "Skills" {
@@ -206,6 +208,12 @@ func (p *sessionPicker) filter(query string) {
 				score = skillScore(*item.skill, query)
 			} else {
 				if p.modelTab != 0 && modelProviderTab(item.id) != p.modelTabs[p.modelTab] {
+					continue
+				}
+				if target != nil {
+					if target.ID == item.id {
+						p.items = append(p.items, item)
+					}
 					continue
 				}
 				base := item.id[strings.LastIndexByte(item.id, '/')+1:]
@@ -635,8 +643,37 @@ func (t *Terminal) effortPicker(catalog []provider.CatalogModel, args []string, 
 	return p
 }
 
+// A complete model command can be pasted into the catalog while the original
+// prompt is set aside. Keep multi-word model names intact during filtering.
+func (p *sessionPicker) modelQuery() (*provider.CatalogModel, string) {
+	if p.label != "Model" {
+		return nil, ""
+	}
+	query := strings.TrimSpace(p.query)
+	query = strings.TrimSpace(strings.TrimPrefix(query, "/model "))
+	entry, tail := modelCommandPrefix(p.modelEntries, query)
+	args := strings.Fields(tail)
+	if entry == nil || len(args) == 0 {
+		return nil, ""
+	}
+	// A prefix of a longer model name is still a search.
+	if level, err := model.ParseEffort(args[0]); err != nil || level != "auto" && (entry.Capabilities == nil || !slices.Contains(entry.Efforts, level)) {
+		return nil, ""
+	}
+	return entry, query
+}
+
 // advanceModelPicker keeps the draft local until the last applicable stage.
 func (t *Terminal) advanceModelPicker(p *sessionPicker, client *provider.Client) *sessionPicker {
+	if entry, query := p.modelQuery(); entry != nil && p.items[p.selected].id == entry.ID {
+		id, effort, fast, ultra, err := typedModelChoice(client, p.modelEntries, modelCommandArgs(p.modelEntries, query))
+		if err != nil {
+			t.print(err.Error() + "\n")
+			return p
+		}
+		t.applyModelSpeed(client, id, effort, fast, ultra)
+		return nil
+	}
 	current := model.TurnSelection{Effort: t.Agent.Session.ReasoningEffort(), Fast: t.Agent.Session.FastMode(t.FastOverride, t.fastDefault), Ultrafast: t.ultrafastMode()}
 	next, picked := t.nextModelStage(p, current)
 	if next == nil {

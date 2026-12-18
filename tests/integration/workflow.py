@@ -3405,6 +3405,17 @@ def check_inline_model():
         os.write(t.fd, b"\r")
         t.expect(b"Model: unlisted-fixture-model")
         assert len(model_completion_requests) == 1, model_completion_requests
+        os.write(t.fd, b"keep draft\x1b[D\x10")
+        t.expect(b"Model [")
+        os.write(t.fd, b"\x1b[200~fixture minimal\x1b[201~")
+        t.expect(b"Model [1/1]> fixture minimal")
+        time.sleep(0.15)
+        os.write(t.fd, b"\r")
+        t.expect(b"Model: fixture")
+        t.expect(b"gx> keep draft")
+        assert json.loads(settings.read_text())["effort"] == "minimal"
+        os.write(t.fd, b"X")
+        t.expect(b"gx> keep drafXt")
     finally:
         release_model_completion.set()
         t.close(terminate=True)
