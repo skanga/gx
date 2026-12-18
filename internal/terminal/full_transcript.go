@@ -299,6 +299,10 @@ func interruptedToolDetail(op session.Operation, interrupted bool) string {
 }
 
 func transcriptEntries(messages []model.Message, operations []session.Operation) []transcriptEntry {
+	return transcriptEntriesAt(messages, operations, "")
+}
+
+func transcriptEntriesAt(messages []model.Message, operations []session.Operation, root string) []transcriptEntry {
 	var entries []transcriptEntry
 	add := func(s string) { entries = append(entries, transcriptEntry{text: s}) }
 	assistant := func(text string) { entries = append(entries, transcriptEntry{text: text, assistant: true}) }
@@ -384,6 +388,13 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 			flush(m.Content, true)
 			for _, call := range m.Calls {
 				if _, resolved := questions[call.ID]; !resolved && interruptedToolDetail(ops[call.ID], m.InterruptedTool) == "" {
+					op := ops[call.ID]
+					if op.Call.Name == "shell" && op.Status == "completed" {
+						if run := shellRunForDisplay(op.Call.Arguments); run.Action == "run" && run.Command != "" {
+							add("● Ran " + model.CommandSourceText(model.RedactDiagnostic(run.Command), root))
+							continue
+						}
+					}
 					add("[" + call.Name + "] " + call.Arguments)
 				}
 			}
@@ -413,6 +424,9 @@ func transcriptEntries(messages []model.Message, operations []session.Operation)
 			}
 			if op.DisplayError != "" {
 				m.Content = op.DisplayError
+			}
+			if op.Call.Name == "shell" {
+				m.Content = model.WorkspacePathText(m.Content, root)
 			}
 			label := op.Call.Name
 			if label == "" {
@@ -717,7 +731,11 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 		p.width = w
 	}
 	if revision != p.revision {
-		entries := transcriptEntries(messages, ops)
+		root := ""
+		if main {
+			root = t.launchDirectory()
+		}
+		entries := transcriptEntriesAt(messages, ops, root)
 		if main && len(t.ConfigWarnings) != 0 {
 			warnings := make([]transcriptEntry, 0, len(t.ConfigWarnings)+len(entries))
 			for _, issue := range t.ConfigWarnings {

@@ -27,6 +27,7 @@ type mcpToolRow struct {
 }
 
 type toolGroup struct {
+	workspaceRoot            string
 	diagnostics              map[int]commandRow
 	reopenedCalls            int
 	mcpRows                  map[string]mcpToolRow
@@ -49,12 +50,11 @@ type toolGroup struct {
 	ran                      bool
 	results                  commandResults
 	command                  commandAttempts
+	batches                  map[int]commandAttempts
 	refused                  refusedCommands
 	rows                     []string
 	published                bool
 	entry                    int
-	lastKey                  string
-	repeats                  int
 	files                    map[string]*fileStoryRow
 	programs                 map[string]string
 	jobs                     map[string]shellStoryRow
@@ -94,7 +94,6 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	}
 	if status != "completed" {
 		if subject := fileAction(c.Name, args.Path, args.Pattern, args.Query); subject != "" {
-			g.lastKey, g.repeats = "", 0
 			if c.Name == "read_file" || c.Name == "grep_files" || c.Name == "glob_files" {
 				result = workspace.FileFailureSummary(c.Name, result, args.Path)
 			}
@@ -145,7 +144,6 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 		if status == "denied" {
 			g.fetchDenied++
 		}
-		g.lastKey, g.repeats = "", 0
 		g.addFetch(host, page, status)
 		return
 	}
@@ -156,8 +154,6 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	if c.Name == "monitor" {
 		row = monitorRow(c.Arguments, status)
 	}
-	g.lastKey = ""
-	g.repeats = 0
 	if c.Name == "web_search" {
 		row = searchRow
 		if g.webRows == nil {
@@ -244,7 +240,6 @@ func fileAction(name, path, pattern, query string) string {
 func (g *toolGroup) addToolbox(activity workspace.ToolboxActivity, status, result string) {
 	g.command = commandAttempts{}
 	g.refused = refusedCommands{}
-	g.lastKey, g.repeats = "", 0
 	subject := statusLine(activity.Subject, 100)
 	label := strings.TrimSpace(activity.Verb + " " + subject)
 	if status == "completed" {
@@ -625,7 +620,6 @@ func (g toolGroup) rowText(collapsed bool) string {
 func (g *toolGroup) addReopened(row, status string) {
 	g.command = commandAttempts{}
 	g.refused = refusedCommands{}
-	g.lastKey, g.repeats = "", 0
 	if status == "completed" {
 		g.endingFailures = 0
 		g.count("read_tool_result").n++
@@ -719,6 +713,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		t.flushGroupLocked()
 		return
 	}
+	t.group.workspaceRoot = t.launchDirectory()
 	handle, query := t.savedWebQuery(c)
 	var saved savedOutputRow
 	if c.Name == "read_tool_result" && query == "" && reopenedID(c) == "" {
@@ -740,6 +735,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 			} else if c.Name == "shell" {
 				sh := shellRunForDisplay(c.Arguments)
 				t.progress.phase = t.group.shellActivity(sh)
+				t.previewCommandBatch(sh)
 			} else if activity, ok := workspace.DescribeToolboxActivity(c, "started", ""); ok {
 				t.progress.phase = strings.TrimSpace(activity.Verb + " " + statusLine(activity.Subject, 100))
 				if row, ok := t.group.mcpRows[activity.Key]; activity.Kind == "mcp" && ok && !t.viewerOpen {
@@ -793,7 +789,6 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 	} else if query != "" && status == "completed" {
 		t.group.command = commandAttempts{}
 		t.group.refused = refusedCommands{}
-		t.group.lastKey, t.group.repeats = "", 0
 		t.group.endingFailures = 0
 		t.group.count("search").n++
 		t.group.explore(handle, "Searched web results for", query, query, "")

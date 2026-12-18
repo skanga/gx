@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -161,7 +162,7 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		}
 	}
 	if id == "" {
-		name = foregroundName(run, name)
+		name = g.foregroundName(run, name)
 	}
 	if status == "invalid" && run.Action == "run" && run.Command != "" && g.recordRefusal(name, result) {
 		return
@@ -170,7 +171,6 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 	if status == "denied" || status == "cancelled" {
 		g.refused = refusedCommands{}
 		g.command = commandAttempts{}
-		g.lastKey = ""
 		if cancelledShellRun(run, status, result, outcome.State) {
 			g.cancelledCalls++
 			row := "Cancelled " + name + cancelledOutputDetail(statusLine(outcome.Output, 150), outcome.FullOutput, outcome.ReplayError)
@@ -262,12 +262,11 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		g.results.observe(job.index, outcome.State == "running", failed)
 		g.rows[job.index] = row
 		g.jobs[id] = job
-		g.lastKey = ""
 		return
 	}
 	// Match the full launch command, never its abbreviated display label.
 	executed := id == "" && run.Action == "run" && reported && !stopped && (outcome.ExitCode != nil || outcome.Signal != 0)
-	if executed && g.command.runs > 0 && g.command.source == run.Command {
+	if executed && g.command.runs > 0 && len(g.command.steps) == 0 && g.command.source == run.Command {
 		prev := &g.command
 		if prev.lastFailed {
 			g.failedRows--
@@ -282,32 +281,51 @@ func (g *toolGroup) addShell(call model.Call, status, result string) {
 		}
 		g.results.observe(len(g.rows)-1, false, failed)
 		g.rows[len(g.rows)-1] = row
-		g.lastKey = ""
 		return
 	}
-	g.command = commandAttempts{}
-	// Ordinary successful invocations of the same script share a row.
-	key := ""
-	words := strings.Fields(run.Command)
-	if !failed && len(words) >= 2 && (words[0] == "sh" || words[0] == "bash" || words[0] == "zsh") && plainShellWord(words[1]) && strings.HasSuffix(words[1], ".sh") {
-		key = "shell " + words[0] + " " + words[1]
-	}
-
-	if key != "" && g.lastKey == key {
-		g.repeats++
-		g.rows[len(g.rows)-1] = fmt.Sprintf("Ran %s · %d calls", g.shellName(run), g.repeats)
-	} else {
-		if executed {
-			g.command = commandAttempts{source: run.Command, runs: 1, corrected: corrected, lastFailed: failed, hadFailure: failed}
+	if executed && !failed && !corrected {
+		if g.command.extendBatch(run.Command) {
+			g.setCommandBatch(len(g.rows)-1, g.command)
+			return
 		}
-		g.rows = append(g.rows, g.commandRow(len(g.rows), row, name, run.Command, detail))
-		g.repeats = 1
+		// A read can separate two reports of the same set of steps.
+		// Only fold into a successful batch, never into a retry or a failure.
+		if len(g.batches) > 0 && g.command.runs == 0 {
+			var current commandAttempts
+			current.addSteps(run.Command)
+			for index := len(g.rows) - 1; index >= 0; index-- {
+				if g.results.failed[index] {
+					break
+				}
+				batch, ok := g.batches[index]
+				if ok && slices.Equal(batch.steps, current.steps) {
+					batch.runs++
+					g.setCommandBatch(index, batch)
+					return
+				}
+			}
+		}
 	}
+	g.command = commandAttempts{}
+	if executed {
+		g.command = commandAttempts{source: run.Command, runs: 1, corrected: corrected, lastFailed: failed, hadFailure: failed}
+	}
+	g.rows = append(g.rows, g.commandRow(len(g.rows), row, name, run.Command, detail))
 	g.results.observe(len(g.rows)-1, outcome.State == "running", failed)
-	g.lastKey = key
+}
+
+func (g *toolGroup) setCommandBatch(index int, batch commandAttempts) {
+	if g.batches == nil {
+		g.batches = map[int]commandAttempts{}
+	}
+	g.batches[index] = batch
+	g.rows[index] = batch.batchRow().phrase
+	g.results.observe(index, false, false)
 }
 
 type commandAttempts struct {
+	running                           bool
+	steps                             []string
 	source                            string
 	runs                              int
 	lastFailed, hadFailure, corrected bool
@@ -375,7 +393,6 @@ func (g *toolGroup) recordRefusal(name, result string) bool {
 	g.results.lastRow = len(g.rows)
 	g.failedCalls++
 	g.endingFailures++
-	g.lastKey = ""
 	g.command = commandAttempts{}
 	fields := len(rejected.Error.Problems)
 	reason := "invalid request"
@@ -388,7 +405,8 @@ func (g *toolGroup) recordRefusal(name, result string) bool {
 	return true
 }
 
-func foregroundName(run workspace.ShellRun, fallback string) string {
+func (g *toolGroup) foregroundName(run workspace.ShellRun, fallback string) string {
+	run.Command = model.WorkspacePathText(run.Command, g.workspaceRoot)
 	// fx keeps a short, single foreground command when its words are plain.
 	if run.Action == "run" && len(run.Command) <= 60 && !strings.ContainsAny(run.Command, "\r\n") {
 		words := strings.Fields(run.Command)
@@ -404,4 +422,82 @@ func foregroundName(run workspace.ShellRun, fallback string) string {
 		}
 	}
 	return fallback
+}
+
+// A group of successful commands names each step at its most recent position.
+func (c *commandAttempts) addSteps(command string) {
+	parsed := shellStepList{functions: map[string]bool{}, variables: map[string]string{}, all: true}
+	parsed.parse(command, 0)
+	if len(parsed.steps) == 0 {
+		parsed.steps = []string{ShellProgram(command)}
+	}
+	for _, step := range parsed.steps {
+		if i := slices.Index(c.steps, step); i >= 0 {
+			c.steps = slices.Delete(c.steps, i, i+1)
+		}
+		c.steps = append(c.steps, step)
+	}
+}
+
+func (c commandAttempts) batchRow() commandRow {
+	var row commandRow
+	verb := "Ran"
+	if c.running {
+		verb = "Running"
+	}
+	for i := max(0, len(c.steps)-3); i < len(c.steps); i++ {
+		summary := strings.Join(c.steps[i:], ", ")
+		if i > 0 {
+			summary = fmt.Sprintf("+%d, %s", i, summary)
+		}
+		phrase := fmt.Sprintf("%s %s · %d calls", verb, summary, c.runs)
+		if row.phrase == "" {
+			row.phrase = phrase
+		} else {
+			row.shorter = append(row.shorter, phrase)
+		}
+	}
+	return row
+}
+
+func (c *commandAttempts) extendBatch(command string) bool {
+	if c.hadFailure || c.corrected || len(c.steps) == 0 && (c.runs != 1 || command == c.source) {
+		return false
+	}
+	if len(c.steps) == 0 {
+		c.addSteps(c.source)
+	}
+	c.addSteps(command)
+	c.runs++
+	return true
+}
+
+// Preview the next step without committing it. A failure gets a separate
+// row and must leave the preceding successful steps intact.
+func (t *Terminal) previewCommandBatch(run workspace.ShellRun) {
+	g := &t.group
+	if t.viewerOpen || !g.published || run.Action != "run" || run.Command == "" {
+		return
+	}
+	next := g.command
+	next.steps = slices.Clone(next.steps)
+	if !next.extendBatch(run.Command) {
+		return
+	}
+	next.running = true
+	index := len(g.rows) - 1
+	prior, ok := g.batches[index]
+	if g.batches == nil {
+		g.batches = map[int]commandAttempts{}
+	}
+	g.batches[index] = next
+	ran, mark := g.ran, g.results.mark
+	g.ran, g.results.mark = false, ""
+	t.previewRow(index, next.batchRow().phrase)
+	g.ran, g.results.mark = ran, mark
+	if ok {
+		g.batches[index] = prior
+	} else {
+		delete(g.batches, index)
+	}
 }

@@ -25,6 +25,7 @@ func shellSteps(command string) string {
 }
 
 type shellStepList struct {
+	all       bool
 	programs  map[string]bool // optional diagnostic lookup, including steps omitted from the display
 	steps     []string
 	count     int
@@ -196,7 +197,7 @@ func (s *shellStepList) call(words []*syntax.Word, piped bool, depth int) {
 	}
 	if label != s.last {
 		s.count++
-		if len(s.steps) < 3 {
+		if s.all || len(s.steps) < 3 {
 			s.steps = append(s.steps, label)
 		}
 		s.last = label

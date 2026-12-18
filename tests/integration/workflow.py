@@ -13336,6 +13336,50 @@ def check_saved_search_rows(cancel):
 check_saved_search_rows(False)
 check_saved_search_rows(True)
 
+def check_command_summary():
+    state = tmp / "command-summary"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               TERM_PROGRAM="fixture", NO_COLOR="1", GX_MODE="full-access")
+    nested = repo/"vercel/packages/cli/test/fixtures/unit/commands/git/connect/unlink"
+    nested.mkdir(parents=True)
+    commands = ["cd . && printf TOOL_SUMMARY_FIRST_COMMAND",f"cd {nested} && pwd","printf TOOL_SUMMARY_THIRD_COMMAND"]
+    before = len(other_requests)
+    calls = [{"type":"tool-call","toolCallId":f"summary_{i}","toolName":"shell",
+              "input":{"request":{"action":"run","yield_time_ms":30000,"command":command}}}
+             for i,command in enumerate(commands)]
+    other_replies.extend([[*calls,{"type":"finish","finishReason":{"unified":"tool-calls"}}],
+                          [{"type":"text-delta","delta":"TOOL_SUMMARY_FINAL"},{"type":"finish","finishReason":{"unified":"stop"}}]])
+    row = "● Ran pwd, printf · 3 calls ✓".encode()
+    for resume in (False,True):
+        t = Terminal(model="native-model",extra_env=env,resume=resume)
+        try:
+            if not resume:
+                t.send(b"Run the prepared command summary fixture.")
+                t.expect("● Running pwd, printf · 3 calls".encode())
+                t.expect(b"TOOL_SUMMARY_FINAL")
+                assert "Running pwd, printf · 3 calls ✓".encode() not in t.output
+                t.expect(b"gx> ")
+            assert row in t.output and str(repo).encode() not in t.output, t.output[-1700:]
+            fcntl.ioctl(t.fd,termios.TIOCSWINSZ,struct.pack("HHHH",60,100,0,0))
+            t.expect(row)
+            os.write(t.fd,b"\x0f")
+            t.expect(b"Full transcript")
+            details = t.expect(b"Ctrl+O or Esc close")
+            for command in commands:
+                label = command.removeprefix("cd . && ").replace(str(repo),".")
+                assert ("● Ran "+label).encode() in details, details[-2500:]
+            assert b"Ran cd . &&" not in details and str(repo).encode() not in details, details[-2500:]
+        finally:
+            t.close(terminate=True)
+    assert len(other_requests)==before+2
+    outputs = [part for msg in other_requests[-1] if msg["role"]=="tool" for part in msg["content"]]
+    assert [part["toolCallId"] for part in outputs]==["summary_0","summary_1","summary_2"]
+    assert str(nested) in json.dumps(outputs[1])
+
+check_command_summary()
+
 def check_missing_result():
     state = tmp / "missing-result"
     state.mkdir()

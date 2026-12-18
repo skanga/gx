@@ -37,7 +37,7 @@ func (t *Terminal) describeSavedOutput(c model.Call) savedOutputRow {
 		case "shell":
 			run := shellRunForDisplay(call.Arguments)
 			if run.Action == "run" {
-				row.source = foregroundName(run, t.group.shellName(run))
+				row.source = t.group.foregroundName(run, t.group.shellName(run))
 			}
 		}
 	}
@@ -76,7 +76,6 @@ func (r savedOutputRow) label(active bool) string {
 func (g *toolGroup) addSavedOutput(r savedOutputRow, status, result string) {
 	g.command = commandAttempts{}
 	g.refused = refusedCommands{}
-	g.lastKey, g.repeats = "", 0
 	if status != "completed" {
 		if reason, _, ok := strings.Cut(result, ": ResultHandleNotFound."); ok {
 			result = reason + ": ResultHandleNotFound"

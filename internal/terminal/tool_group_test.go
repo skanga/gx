@@ -473,3 +473,58 @@ func TestCorrectedShellRequestThenFailedRetry(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSuccessfulCommandSteps(t *testing.T) {
+	var g toolGroup
+	add := func(cmd string) {
+		g.add(model.Call{Name: "shell", Arguments: `{"command":"` + cmd + `"}`}, "", "completed", `{"exit_code":0}`, nil)
+	}
+	for _, cmd := range []string{"cd . && printf FIRST", "cd /workspace/nested && pwd", "printf THIRD"} {
+		add(cmd)
+	}
+	if got := g.text(false); got != "● Ran pwd, printf · 3 calls ✓\n" {
+		t.Fatal(got)
+	}
+	g = toolGroup{}
+	for _, cmd := range []string{"git status", "git diff", "ls", "cat notes.md", "rg retry", "sed -n 1p notes.md", "wc -l notes.md", "git status", "git diff", "git rev-parse HEAD", "head -5 notes.md", "git log -1"} {
+		add(cmd)
+	}
+	_, render := g.layout(false)
+	for width, want := range map[int]string{80: "● Ran +7, git rev-parse, head, git log · 12 calls ✓", 40: "● Ran +8, head, git log · 12 calls ✓", 30: "● Ran +9, git log · 12 calls ✓"} {
+		if got := render(width); got != want+"\n" {
+			t.Errorf("%d: %q", width, got)
+		}
+	}
+}
+
+func TestCommandBatchAcrossReadPreservesFailure(t *testing.T) {
+	var g toolGroup
+	add := func(cmd, result string) {
+		g.add(model.Call{Name: "shell", Arguments: `{"command":"` + cmd + `"}`}, "", "completed", result, nil)
+	}
+	const good = `{"exit_code":0}`
+	for _, command := range []string{"grep -n x a.log", "sed -n 1,9p a.log", "grep -n y b.ts"} {
+		add(command, good)
+	}
+	g.add(model.Call{Name: "read_file", Arguments: `{"path":"b.ts"}`}, "", "completed", "source", nil)
+	add("sed -n 2p c.ts; grep -c z c.ts", good)
+	add("sed -n 3p d.ts; grep -c z d.ts", `{"exit_code":1}`)
+	if got := g.text(false); !strings.Contains(got, "├ Ran sed, grep · 4 calls\n├ Read b.ts\n└ Exited 1 sed, grep") {
+		t.Fatal(got)
+	}
+}
+
+func TestCommandWorkspacePrefixDoesNotChangeRetryIdentity(t *testing.T) {
+	g := toolGroup{workspaceRoot: "/repo"}
+	run := func(cmd string) {
+		g.add(model.Call{Name: "shell", Arguments: `{"command":"` + cmd + `"}`}, "", "completed", `{"exit_code":0}`, nil)
+	}
+	run("cat /repo/file")
+	if got := g.text(false); got != "● Ran cat ./file ✓\n" {
+		t.Fatal(got)
+	}
+	run("cat ./file")
+	if got := g.text(false); got != "● Ran cat · 2 calls ✓\n" {
+		t.Fatal(got)
+	}
+}

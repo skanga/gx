@@ -46,6 +46,16 @@ func clipCommandText(s string, width int) string {
 }
 
 func (r commandRow) fit(marker, mark string, width int, palette syntax.Palette) string {
+	if r.reason == "" {
+		phrase := marker + r.phrase
+		for _, shorter := range r.shorter {
+			if blockWidth(phrase+mark) <= width {
+				break
+			}
+			phrase = marker + shorter
+		}
+		return clipCommandText(phrase, width-blockWidth(mark)) + mark
+	}
 	const separator = " · "
 	const minReason = 8
 	if width <= 2*blockWidth(mark) {
@@ -76,7 +86,9 @@ func (g toolGroup) commandLayout(shown string, other func(int) string) func(int)
 		line++
 	}
 	for i, raw := range g.rows {
-		if r, ok := g.diagnostics[i]; ok {
+		if batch, ok := g.batches[i]; ok {
+			rows[line] = batch.batchRow()
+		} else if r, ok := g.diagnostics[i]; ok {
 			rows[line] = r
 		}
 		line += 1 + strings.Count(raw, "\n")
@@ -84,6 +96,8 @@ func (g toolGroup) commandLayout(shown string, other func(int) string) func(int)
 	mark := ""
 	if len(g.rows) == 1 && g.command.runs > 1 && g.command.lastFailed {
 		mark = " ✗"
+	} else if len(g.rows) == 1 && len(g.command.steps) > 0 && g.failedRows == 0 && g.ran {
+		mark = " ✓"
 	}
 	palette := g.palette
 	return func(width int) string {

@@ -56,7 +56,7 @@ func (g toolGroup) layout(collapsed bool) (string, func(int) string) {
 			rows = g.webLayout(shown, rows)
 		}
 	}
-	if len(g.diagnostics) > 0 && !g.summaryOnly(collapsed) {
+	if (len(g.diagnostics) > 0 || len(g.batches) > 0) && !g.summaryOnly(collapsed) {
 		rows = g.commandLayout(shown, rows)
 	}
 	if len(g.order) == 0 || len(g.rows) < 2 && !g.summaryOnly(collapsed) {
