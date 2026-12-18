@@ -13175,6 +13175,36 @@ def check_restarted_answer():
 
 check_restarted_answer()
 
+def check_cancel_recovery():
+    state = tmp / "cancel-recovery"
+    state.mkdir()
+    (state / "settings.json").write_text('{"session_titles":false}')
+    env = dict(gateway_env, GX_HOME=str(state), GX_PROVIDER="gateway", AI_GATEWAY_API_KEY="other-fixture",
+               TERM_PROGRAM="fixture", NO_COLOR="1")
+    before = len(other_requests)
+    failure = [{"type":"error","error":{"code":"provider_error","message":"route failed"}},
+               {"type":"finish","finishReason":{"unified":"error","raw":"provider_error"}}]
+    other_replies.extend([failure,[{"type":"text-delta","delta":"partial recovery output"},*failure],failure,
+                          [{"type":"text-delta","delta":"must not send"},{"type":"finish","finishReason":{"unified":"stop"}}]])
+    t = Terminal(model="native-model",extra_env=env)
+    try:
+        t.send(b"Cancel during provider recovery backoff.")
+        t.expect(b"partial recovery output")
+        t.expect(b"attempt 3")
+        os.write(t.fd,b"\x1b")
+        t.expect(b"esc again to interrupt")
+        os.write(t.fd,b"\x1b")
+        t.expect(b"What can gx do differently?")
+        t.expect(b"gx> ")
+        assert len(other_requests)==before+3 and len(other_replies)==1
+        for unexpected in (b"Cancelled",b"Cancelling",b"ModelError",b"must not send"):
+            assert unexpected not in t.output
+    finally:
+        t.close(terminate=True)
+        other_replies.clear()
+
+check_cancel_recovery()
+
 def check_gateway_retry_trace():
     state = tmp / "retry-trace-profile"
     trace = tmp / "retry-trace.log"

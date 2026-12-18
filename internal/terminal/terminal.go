@@ -2347,7 +2347,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var manualCompaction, hookRunning bool
 	var childOperationID, childOperationNotice string
 	var undoResult string
-	var workingTurn bool
+	var workingTurn, interruptingRetry bool
 	var submittedPrompt model.Message
 	var progressTick <-chan time.Time
 	var progressTimer *time.Ticker
@@ -2394,6 +2394,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			if turnCtx.Err() == nil {
 				t.playSound("press")
 				t.acknowledgeToolInterrupt()
+				// InterruptTurn clears the retry checkpoint before the turn returns.
+				interruptingRetry = workingTurn && t.Agent.Session.RequestRetry().Attempt > 0
 			}
 			cancelTurn(agent.ErrUserInterrupt)
 		} else if cancel != nil {
@@ -4321,6 +4323,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				}
 			}
 			wasQuestion := questionInterrupted
+			interruptedRetry := interruptingRetry
+			interruptingRetry = false
 			questionInterrupted = false
 			if errors.Is(err, context.Canceled) {
 				if workingTurn {
@@ -4619,7 +4623,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 					t.print(message + "\n")
 				}
 			} else if errors.Is(err, context.Canceled) {
-				if !wasQuestion {
+				if !wasQuestion && interruptedRetry {
+					t.print("Interrupted. What can gx do differently?\n")
+				} else if !wasQuestion {
 					t.print("Interrupted.\n")
 				}
 			} else if err != nil {
