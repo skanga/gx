@@ -45,6 +45,10 @@ func TestDoctorFixture(t *testing.T) {
 		case "server/discover":
 			result = map[string]any{"resultType": "complete", "supportedVersions": []string{"2026-07-28"}, "capabilities": map[string]any{"tools": map[string]any{}}}
 		case "tools/list":
+			if filepath.Base(marker) == "refused" {
+				json.NewEncoder(os.Stdout).Encode(map[string]any{"jsonrpc": "2.0", "error": map[string]any{"code": -32601, "message": "private-sample"}, "id": req.ID})
+				continue
+			}
 			result = map[string]any{"resultType": "complete", "tools": []any{map[string]any{"name": "ping", "inputSchema": map[string]any{"type": "object"}}}}
 		default:
 			continue
@@ -114,10 +118,17 @@ func TestDoctorCLI(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, "denied")); !os.IsNotExist(err) {
 		t.Fatal("unapproved server launched", err)
 	}
-	active["broken"] = map[string]any{"command": filepath.Join(home, "missing")}
+	active["refused"] = fixture("refused")
+	active["broken"] = map[string]any{"command": filepath.Join(home, "private-sample")}
 	write(filepath.Join(home, "mcp.json"), map[string]any{"mcp": active})
 	d = check(1)
-	if d.Failures != 1 {
+	found := false
+	for _, c := range d.Checks {
+		if c.Detail == "broken did not start" && c.Fix == "gx mcp show broken" {
+			found = true
+		}
+	}
+	if !found || d.Failures != 1 {
 		t.Fatal(d)
 	}
 	for _, s := range d.MCP.Servers {
@@ -126,11 +137,12 @@ func TestDoctorCLI(t *testing.T) {
 		}
 	}
 	text := run(1)
-	for _, want := range []string{"ready ready, 1 tool", "gx mcp approve unapproved", "fix: gx mcp show broken", "1 failure"} {
+	for _, want := range []string{"refused ready, 0 tools", "broken did not start", "ready ready, 1 tool", "gx mcp approve unapproved", "fix: gx mcp show broken", "1 failure"} {
 		if !strings.Contains(text, want) {
 			t.Fatal(text)
 		}
 	}
+	delete(active, "refused")
 	delete(active, "broken")
 	active["slow"] = map[string]any{"command": exe, "args": []string{"-test.run=^TestDoctorFixture$"}, "startup_timeout_ms": 100, "env": map[string]string{"GX_DOCTOR_FIXTURE": filepath.Join(home, "slow"), "GX_DOCTOR_STALL": "1"}}
 	write(filepath.Join(home, "mcp.json"), map[string]any{"mcp": active})

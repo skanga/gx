@@ -71,7 +71,7 @@ func (r *Runtime) inspect(ctx context.Context, s Server) (ServerDetails, error) 
 		if s.Transport == "stdio" || s.Transport == "http" {
 			err := r.load(&s)
 			needsLogin := s.Transport == "http" && s.Source != "acp" && needsHTTPLogin(err)
-			if c := r.connections[s.Name]; !needsLogin && !storeUnreadable(err) && !errors.Is(err, errRefreshUnavailable) && c != nil && !c.dead.Load() && c.initialListError != nil && errors.Is(err, c.initialListError) {
+			if connectedWithoutCatalog(r.connections[s.Name], err) {
 				err = nil
 			}
 			if ctx.Err() != nil {
@@ -209,4 +209,11 @@ func toolCount(n int) string {
 		return "1 tool"
 	}
 	return fmt.Sprintf("%d tools", n)
+}
+
+// A live server may decline tools/list after a successful handshake.
+// Show and doctor report connection health separately from tool availability.
+func connectedWithoutCatalog(c *connection, err error) bool {
+	return c != nil && !c.dead.Load() && c.initialListError != nil && errors.Is(err, c.initialListError) &&
+		!needsHTTPLogin(err) && !storeUnreadable(err) && !errors.Is(err, errRefreshUnavailable)
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +82,9 @@ func CheckHealthWithProgress(ctx context.Context, storage, cwd string, limit tim
 	reports := make([]Probe, len(health.Servers))
 	var pending []int
 	for i := range reports {
+		if servers[i].Status == "disabled" || servers[i].Status == "rejected" {
+			continue
+		}
 		reports[i] = localProbe(servers[i])
 		if reports[i].Detail == "" {
 			pending = append(pending, i)
@@ -88,8 +93,11 @@ func CheckHealthWithProgress(ctx context.Context, storage, cwd string, limit tim
 	if ready != nil {
 		ready(len(pending))
 	}
+	findings := func() []Probe {
+		return append(clashes, slices.DeleteFunc(reports, func(p Probe) bool { return p.Detail == "" })...)
+	}
 	if len(pending) == 0 {
-		return health, append(clashes, reports...)
+		return health, findings()
 	}
 	indices := make(chan int)
 	var workers sync.WaitGroup
@@ -113,7 +121,7 @@ func CheckHealthWithProgress(ctx context.Context, storage, cwd string, limit tim
 			break
 		}
 	}
-	return health, append(clashes, reports...)
+	return health, findings()
 }
 
 func localProbe(s Server) Probe {
@@ -130,18 +138,15 @@ func localProbe(s Server) Probe {
 	case "waiting_for_approval":
 		result.Detail = s.Name + " is waiting for approval"
 		result.Fix = "gx mcp approve " + s.Name
-	case "rejected", "disabled":
-		result.Detail = s.Name + " is " + s.Status
-		result.Fix = "review " + s.label
 	case "not_supported":
 		result.Detail = s.Name + " uses a transport gx does not support"
 		result.Fix = "use stdio or HTTP in " + s.label
 	}
 	if strings.HasPrefix(s.Name, "-") {
 		if result.Detail == "" {
-			result.Detail = s.Name + " was not checked: its name starts with a dash"
+			result.Detail = s.Name + " was not checked: gx mcp show reads a name that starts with \"-\" as an option"
 		}
-		result.Fix = "rename the server in " + s.label + " so its name does not start with a dash"
+		result.Fix = "rename the server in " + s.label + " so its name does not start with \"-\""
 	}
 	return result
 }
@@ -173,7 +178,9 @@ func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer
 	r := Runtime{ctx: ctx, storage: storage, cwd: cwd, connections: map[string]*connection{}, failures: map[string]error{}, aliases: map[string]Match{}, reserved: map[string]toolIdentity{}}
 	defer r.Close()
 	err := r.load(&s)
-	var refusal catalogRefusal
+	if connectedWithoutCatalog(r.connections[s.Name], err) {
+		err = nil
+	}
 	switch {
 	case ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
 		row.Connection = "timed_out"
@@ -188,16 +195,35 @@ func probe(ctx context.Context, storage, cwd string, s Server, row *HealthServer
 	case needsHTTPLogin(err):
 		row.Connection, row.Authentication = "failed", "needs_login"
 		result.Detail = s.Name + " needs sign-in"
-		result.Fix = "check credentials in " + s.label
-	case err != nil && !errors.As(err, &refusal):
-		row.Connection = "failed"
-		result.Detail = s.Name + " failed to connect"
+		result.Fix = "gx mcp login " + s.Name
 	case err != nil:
-		row.Connection = "ready"
-		result.Detail = s.Name + " refused the tool list"
+		row.Connection = "failed"
+		if retry, ok := r.startupRetries[s.Name]; ok && retry.status() == "retrying" {
+			result.Detail = s.Name + " did not start"
+		} else {
+			result.Detail = s.Name + " failed: " + probeFailure(err)
+		}
 	default:
 		row.Connection, row.Authentication = "ready", "ok"
 		result = Probe{Status: "ok", Detail: s.Name + " ready, " + toolCount(len(r.connections[s.Name].catalog.Tools))}
 	}
 	return result
+}
+
+// Never print a raw launch or transport error. It may include expanded
+// environment variables, command paths or a private endpoint.
+func probeFailure(err error) string {
+	var status httpStatusError
+	switch {
+	case errors.As(err, &status):
+		return status.Error()
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "server closed the connection during startup"
+	case storeUnreadable(err):
+		return "could not read saved credentials"
+	case errors.Is(err, errRefreshUnavailable):
+		return "could not refresh saved credentials"
+	default:
+		return "the server did not complete startup or tool discovery"
+	}
 }
