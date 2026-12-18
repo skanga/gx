@@ -230,3 +230,59 @@ func TestForkFXInterruptedTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestFXForkLanguageAtTurnBoundary(t *testing.T) {
+	for _, reopen := range []bool{false, true} {
+		home, repo := t.TempDir(), t.TempDir()
+		const id = "fxLanguage01"
+		write := fxFamilyFixture(t, home, repo)
+		write(id, "root", "",
+			`"kind":"turn_started","turn":1`,
+			`"kind":"item","turn":1,"type":"user","data":{"text":"hello","images":[]}`,
+			`"kind":"item","turn":1,"type":"assistant","data":{"text":"first reply"}`,
+			`"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`,
+			`"kind":"turn_committed","turn":1`,
+			`"kind":"set","key":"language","value":"ja"`,
+			`"kind":"turn_started","turn":2`,
+			`"kind":"item","turn":2,"type":"user","data":{"text":"second","images":[]}`,
+			`"kind":"turn_interrupted","turn":2,"reason":"cancel"`,
+			`"kind":"set","key":"language","value":"ko"`)
+		if reopen {
+			s, err := OpenWorkspaceID(home, repo, id)
+			requireOK(t, err)
+			first, _, err := s.ForkBefore(home, 1)
+			requireOK(t, err)
+			if got := first.state.conversationLanguage(); got != "und" {
+				t.Errorf("first fork language %q", got)
+			}
+			requireOK(t, first.Close())
+			requireOK(t, s.Close())
+		}
+		fork, err := ForkID(home, repo, id)
+		requireOK(t, err)
+		page, err := SavedPage(home, repo, false, 10, "")
+		requireOK(t, err)
+		found := false
+		for _, item := range page.Sessions {
+			if item.ID == fork.ForkID {
+				found = true
+				if item.Title != "Untitled session" || item.Language != "ja" {
+					t.Errorf("reopen=%v unexpected fork catalog entry %+v", reopen, item)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("fork missing from catalog")
+		}
+		detail, err := Inspect(home, repo, fork.ForkID, 0)
+		requireOK(t, err)
+		if detail.Language != "ja" || len(detail.History) != 2 {
+			t.Errorf("reopen=%v fork language %q, turns %d", reopen, detail.Language, len(detail.History))
+		}
+		original, err := Inspect(home, repo, id, 0)
+		requireOK(t, err)
+		if original.Language != "ko" {
+			t.Errorf("source language %q", original.Language)
+		}
+	}
+}

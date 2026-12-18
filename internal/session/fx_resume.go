@@ -144,7 +144,7 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 	if err := artifacts.loadMoved(movedRef); err != nil {
 		return err
 	}
-	state := snapshot{Version: 1, Repository: summary.Workspace, Workspace: repo, Title: summary.Title, Language: summary.Language}
+	state := snapshot{Version: 1, Repository: summary.Workspace, Workspace: repo, Title: summary.Title, Language: "und"}
 	roster := fxFamily{forkSeq: family.forkSeq}
 	var instructions string
 	var prefsValue, permissions, clientPrompt, usageValue json.RawMessage
@@ -154,6 +154,13 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 	var starts []fxTurnStart
 	var accepted []fxRecord
 	settled := make(map[uint64]bool)
+	// scanFXJournal validates the final value. Earlier malformed settings
+	// can be corrected later, so only valid updates affect turn seals.
+	observeLanguage := func(raw json.RawMessage) {
+		if language, err := fxLanguage(raw); err == nil {
+			state.Language = language
+		}
+	}
 	observe := func(r fxRecord) error {
 		switch r.Kind {
 		case "turn_started":
@@ -168,6 +175,12 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 			return nil
 		case "compacted":
 			return nil
+		case "snapshot":
+			var saved struct{ Language json.RawMessage }
+			if json.Unmarshal(r.State, &saved) != nil {
+				return ErrInvalidSessionFormat
+			}
+			observeLanguage(saved.Language)
 		case "set":
 			switch r.Key {
 			case "compaction_records":
@@ -186,7 +199,10 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 				clientPrompt = r.Value
 			case "usage":
 				usageValue = r.Value
-			case "workspace", "language", "title", "moved_files", "v1_source":
+			case "language":
+				// Each turn seal captures the language available to a fork at that turn.
+				observeLanguage(r.Value)
+			case "workspace", "title", "moved_files", "v1_source":
 				// v1_source records which original files fx may remove after conversion.
 			default:
 				return fmt.Errorf("gx cannot import fx setting %s yet", r.Key)
@@ -352,7 +368,7 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 		// appears in the catalog when its new snapshot is saved.
 		state.ActiveAt = 0
 		state.Summary = nil
-		return s.save(state)
+		return s.saveFork(state, state.Title == "")
 	} else if err := family.restoreChildren(s, &state, filepath.Dir(dir)); err != nil {
 		return err
 	}

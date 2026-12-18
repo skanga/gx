@@ -340,15 +340,24 @@ func scanFXJournal(f io.Reader, size int64, id string, goodBytes *int64, visit f
 			err = ErrInvalidFXSetting
 		}
 	}
-	if err == nil && language != nil {
-		if json.Unmarshal(language, &s.Language) != nil {
-			err = ErrInvalidFXSetting
-		}
-		s.Language = strings.Trim(s.Language, " \t\r\n")
-		if len(s.Language) == 0 || len(s.Language) > 24 {
-			err = ErrInvalidFXSetting
-		}
+	if err == nil {
+		s.Language, err = fxLanguage(language)
 	}
 	s.Origin = s.Workspace
 	return s, role == "root", err
+}
+
+func fxLanguage(raw json.RawMessage) (string, error) {
+	if raw == nil {
+		return "und", nil
+	}
+	var language string
+	if json.Unmarshal(raw, &language) != nil {
+		return "", ErrInvalidFXSetting
+	}
+	language = strings.Trim(language, " \t\r\n")
+	if len(language) == 0 || len(language) > 24 {
+		return "", ErrInvalidFXSetting
+	}
+	return language, nil
 }

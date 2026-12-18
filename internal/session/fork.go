@@ -205,6 +205,7 @@ func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end in
 	state.ChildOrder = nil
 	state.ClosedChildren = nil
 	state.UserClosedChildren = nil
+	untitled := state.Summary != nil && state.Summary.Title == "Untitled session" && state.Title == ""
 	state.Summary = nil
 	state.ActiveAt = 0
 	state.InteractiveAt = 0
@@ -235,7 +236,7 @@ func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end in
 		remapped[entry.ID] = id
 	}
 	state.rebindForkSeals(remapped)
-	if err = fork.save(state); err != nil {
+	if err = fork.saveFork(state, untitled); err != nil {
 		fork.Close()
 		return nil, false, err
 	}
@@ -250,6 +251,18 @@ func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end in
 
 	}
 	return fork, complete, nil
+}
+
+// An untitled source keeps its catalog placeholder. Leave the actual
+// title unset so future turns can still supply one.
+func (s *Session) saveFork(state snapshot, untitled bool) error {
+	if !untitled {
+		return s.save(state)
+	}
+	now := time.Now()
+	summary := summarize(state, now.UnixMilli())
+	summary.Title = "Untitled session"
+	return s.saveWithSummary(state, now.UnixNano(), summary)
 }
 
 // Copy a direct child's last completed transcript at the parent fork point.
