@@ -188,8 +188,8 @@ func FetchGrokUsage(ctx context.Context, storage, period string, progress UsageP
 	if data, err := ReadPrivateFile(cachePath, 512<<10); err == nil && json.Unmarshal(data, &cache) == nil && cache.At > 0 && cache.Usage != nil {
 		at := cache.At
 		r.Grok, r.Fetched = cache.Usage, &at
-		progress.snapshot(r)
 	}
+	progress.snapshot(r)
 	get := func(path string) ([]byte, string) {
 		return accountUsageGet(ctx, "https://cli-chat-proxy.grok.com/v1"+path, RequestAuth{Key: login.Token}, "x-userid", login.Account, 256<<10)
 	}
@@ -236,6 +236,15 @@ func FetchGrokUsage(ctx context.Context, storage, period string, progress UsageP
 	return r
 }
 
+// GrokFailure returns the provider-specific reason for a failed refresh.
+func (r UsageReport) GrokFailure() string {
+	if r.Reason == nil {
+		return ""
+	}
+	msg := map[string]string{"network": "couldn't reach Grok", "refused": "Grok refused this sign-in", "not_available": "usage isn't available for this plan", "rate_limited": "rate limited, try again shortly", "server": "Grok error", "bad_response": "unexpected Grok response", "cache": "couldn't save the usage cache"}
+	return msg[*r.Reason]
+}
+
 func (r UsageReport) grokText() string {
 	var b strings.Builder
 	b.WriteString("Grok usage from xAI")
@@ -244,8 +253,7 @@ func (r UsageReport) grokText() string {
 	}
 	b.WriteByte('\n')
 	if r.Reason != nil {
-		msg := map[string]string{"network": "couldn't reach Grok", "refused": "Grok refused this sign-in", "not_available": "usage isn't available for this plan", "rate_limited": "rate limited, try again shortly", "server": "Grok error", "bad_response": "unexpected Grok response", "cache": "couldn't save the usage cache"}
-		fmt.Fprintf(&b, "Refresh failed: %s.\n", msg[*r.Reason])
+		fmt.Fprintf(&b, "Refresh failed: %s.\n", r.GrokFailure())
 	}
 	u := r.Grok
 	if u == nil {

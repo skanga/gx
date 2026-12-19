@@ -206,7 +206,7 @@ func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
 			p.editQuery(ev)
 			return false, false
 		}
-		if p.detail {
+		if p.detail || p.report.Source == "grok" {
 			return false, false
 		}
 		delta := 1
@@ -237,14 +237,14 @@ func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
 func (p *usagePanel) rows(width, height int) ([]string, int, int) {
 	period := usagePeriods[p.index]
 	r := p.report.ForPeriod(period)
+	if r.Source == "grok" {
+		return p.grokRows(width, height, time.Now())
+	}
 	rows := p.models(r)
 	p.selected = max(0, min(p.selected, len(rows)-1))
 	tabs := usagePeriods
 	tabs[p.index] = "[" + period + "]"
 	label := gateway.SafeLine(r.Label)
-	if r.Source == "grok" {
-		label = "Grok (xAI)"
-	}
 	if r.Source == "chatgpt" {
 		label = "codex (ChatGPT)"
 		if r.Codex != nil && r.Codex.Profile != nil && r.Codex.Profile.Name != nil {
@@ -367,7 +367,7 @@ func clipPanelText(line string, width int) string {
 }
 func usageSummary(r gateway.UsageReport) []string {
 	var lines []string
-	if r.Source == "chatgpt" || r.Source == "grok" || r.Status == "failed" && !r.HasRows("today") && !r.HasRows("7d") && !r.HasRows("month") || r.Status == "unavailable" {
+	if r.Source == "chatgpt" || r.Status == "failed" && !r.HasRows("today") && !r.HasRows("7d") && !r.HasRows("month") || r.Status == "unavailable" {
 		for _, line := range strings.Split(strings.TrimSpace(r.Text()), "\n")[1:] {
 			if strings.HasPrefix(line, "By model") || strings.HasPrefix(line, "- ") && r.Source != "chatgpt" {
 				break
