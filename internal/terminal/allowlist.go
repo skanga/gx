@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"gx/internal/gateway"
+	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/profile"
 )
@@ -135,7 +136,10 @@ func (t *Terminal) allowlist(line string) error {
 	case "add", "remove":
 		kind, pattern := nextWord(rest)
 		var err error
-		rule, err = parseAllowlistRule(kind, pattern)
+		rule, err = t.parseAllowlistRule(kind, pattern)
+		if err != nil && !strings.EqualFold(kind, "mcp") {
+			return fmt.Errorf("usage: /allowlist %s [command|tool|url|web-fetch-domain] <pattern>", op)
+		}
 		if err != nil {
 			return err
 		}
@@ -146,7 +150,7 @@ func (t *Terminal) allowlist(line string) error {
 			group = strings.TrimSuffix(group, "s")
 		case "command", "tool", "url", "web-fetch-domain", "all":
 		default:
-			return fmt.Errorf("usage: /allowlist reset commands|tools|urls|web-fetch-domains|all")
+			return fmt.Errorf("usage: /allowlist reset [commands|tools|urls|web-fetch-domains|all]")
 		}
 	default:
 		return fmt.Errorf("usage: /allowlist [view [effective|workspace|global]|[workspace|global] add|remove|reset ...]")
@@ -202,9 +206,40 @@ func allowlistChange(scope, op, group string, rule profile.Rule, removed int) st
 	return fmt.Sprintf(`%s %s: "%s" (scope=%s)`, verb, kind, gateway.SafeLine(rule.Pattern), scope)
 }
 
-func parseAllowlistRule(kind, pattern string) (profile.Rule, error) {
+func (t *Terminal) registeredTool(name string) bool {
+	if t.Agent == nil {
+		return false
+	}
+	contains := func(tools []model.Tool) bool {
+		for _, tool := range tools {
+			if tool.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	if host := t.Agent.HostTools; host != nil {
+		return contains(host.Tools)
+	}
+	w := t.Agent.Workspace
+	if w == nil {
+		return false
+	}
+	// These tools are installed on the per-turn workspace copy. Checking
+	// their names at the prompt must not trigger a provider catalog lookup.
+	if name == "subagent" || name == "vision" {
+		return w.AllowsAgentTool(name)
+	}
+	if strings.HasPrefix(name, "mcp_") {
+		return w.MCP != nil && w.MCP.KnownTool(name) && w.AllowsAgentTool(name)
+	}
+	direct, behind := w.ToolCatalog()
+	return contains(direct) || contains(behind)
+}
+
+func (t *Terminal) parseAllowlistRule(kind, pattern string) (profile.Rule, error) {
 	if !strings.EqualFold(kind, "mcp") {
-		return permissions.AllowRule(kind, pattern)
+		return permissions.AllowRuleWithRegistry(kind, pattern, t.registeredTool)
 	}
 	action, rest := nextWord(pattern)
 	name, target := nextWord(rest)

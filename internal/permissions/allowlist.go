@@ -30,6 +30,11 @@ func toolPermission(name string) string {
 }
 
 func AllowRule(kind, pattern string) (profile.Rule, error) {
+	return AllowRuleWithRegistry(kind, pattern, nil)
+}
+
+// AllowRuleWithRegistry resolves whole-tool grants against the current session.
+func AllowRuleWithRegistry(kind, pattern string, registered func(string) bool) (profile.Rule, error) {
 	if len(pattern) >= 2 && (pattern[0] == '"' || pattern[0] == '\'') && pattern[len(pattern)-1] == pattern[0] {
 		pattern = pattern[1 : len(pattern)-1]
 	}
@@ -45,7 +50,23 @@ func AllowRule(kind, pattern string) (profile.Rule, error) {
 		case "command":
 			return profile.Rule{Permission: "bash", Pattern: pattern, Action: "allow"}, nil
 		case "tool":
-			if perm := toolPermission(pattern); perm != "" {
+			perm := toolPermission(pattern)
+			switch pattern {
+			case "web_fetch":
+				return profile.Rule{}, fmt.Errorf("web_fetch requires an exact web-fetch domain")
+			case "read", "edit", "glob", "grep", "skill", "web_search":
+				// Permission categories remain available without a tool registry.
+			default:
+				if registered != nil {
+					if strings.ContainsAny(pattern, "*?") || strings.TrimSpace(pattern) != pattern || !registered(pattern) {
+						return profile.Rule{}, fmt.Errorf("unknown tool")
+					}
+					if perm == "" {
+						perm = pattern
+					}
+				}
+			}
+			if perm != "" {
 				return profile.Rule{Permission: perm, Pattern: "*", Action: "allow"}, nil
 			}
 		}
