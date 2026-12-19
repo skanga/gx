@@ -453,10 +453,9 @@ Options:
 Keys are dotted, as in status_line.context. Use gx config get experimental to see the experimental switches. Set experimental.workspace_capture in the profile settings.json. Model, permission, and account settings have their own commands.`)
 			return err
 		default:
-			valueExpected := len(words) == 2 && words[0] == "set"
-			dashValue := valueExpected && !strings.HasPrefix(arg, "--") && (sandboxKey(words[1]) ||
-				(profile.NumericSetting(words[1]) && len(arg) > 1 && arg[1] >= '0' && arg[1] <= '9'))
-			if strings.HasPrefix(arg, "-") && !dashValue {
+			// Only long options and -h are flags. A setting may accept
+			// a leading dash, for example in a provider's effort name.
+			if strings.HasPrefix(arg, "--") {
 				if unknownFlag == "" {
 					unknownFlag = arg
 				}

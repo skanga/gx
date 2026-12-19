@@ -11,6 +11,41 @@ import (
 	"testing"
 )
 
+func TestConfigSingleDashArguments(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GX_HOME", root)
+	t.Setenv("GX_EFFORT", "")
+	run := func(wantError bool, args ...string) string {
+		t.Helper()
+		var out strings.Builder
+		err := configCommand(root, append([]string{"--json"}, args...), &out)
+		if (err != nil) != wantError {
+			t.Fatalf("%v: %v %s", args, err, out.String())
+		}
+		return out.String()
+	}
+	for _, tc := range []struct {
+		args []string
+		code string
+	}{
+		{[]string{"set", "fast_mode", "-custom"}, "InvalidConfigValue"},
+		{[]string{"set", "max_agent_steps", "-bad"}, "InvalidConfigValue"},
+		{[]string{"get", "-key"}, "UnknownConfigSetting"},
+		{[]string{"set", "effort", "--custom"}, "InvalidConfigArgs"},
+	} {
+		if got := run(true, tc.args...); !strings.Contains(got, tc.code) {
+			t.Errorf("%v: %s", tc.args, got)
+		}
+	}
+	for _, value := range []string{"-custom", "-1", "-"} {
+		for _, args := range [][]string{{"set", "effort", value}, {"get", "effort"}} {
+			if got := run(false, args...); !strings.Contains(got, `"value":"`+value+`"`) {
+				t.Fatal(got)
+			}
+		}
+	}
+}
+
 func TestConfigSchemasAndEffort(t *testing.T) {
 	t.Setenv("GX_THEME", "")
 	repo, home := t.TempDir(), filepath.Join(t.TempDir(), "profile")
