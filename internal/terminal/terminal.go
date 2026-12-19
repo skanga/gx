@@ -3540,6 +3540,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(pasteLimitNotice + "\n")
 		}
 
+		if done == nil && childFinished == nil {
+			t.Agent.Workspace.SyncDirectories()
+		}
 		// The workspace index is shared. Only the visible draft owns a ranking job.
 		nextDraft := cmp.Or(focusedChildDraft(), &input)
 		switched := nextDraft != fileDraft
@@ -4829,6 +4832,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 			}
 		case ev := <-source:
+			if done == nil && childFinished == nil {
+				t.Agent.Workspace.SyncDirectories()
+			}
 			// Reset gestures before waiting for the paste payload, even if
 			// the terminal sends an empty paste or stalls before the end.
 			if ev.pasteStart {
@@ -7109,9 +7115,7 @@ func (t *Terminal) workspaceCommand(args string, busy bool) {
 	var out strings.Builder
 	if action != "list" {
 		const reloadFailure = "Workspace settings are uncertain and could not be reloaded: "
-		originalFlags := len(w.DirectoryLaunch.Added)
-		launch := w.DirectoryLaunch
-		paths, changed, err := launch.Change(t.Storage, w.LaunchDirectory, action, path)
+		changed, restore, err := w.ChangeDirectories(t.Storage, action, path)
 		var reconciliation profile.DirectoryReconciliation
 		uncertain := errors.As(err, &reconciliation)
 		if uncertain && reconciliation != profile.DirectoryIntended {
@@ -7136,19 +7140,12 @@ func (t *Terminal) workspaceCommand(args string, busy bool) {
 			t.print(prefix + err.Error() + "\n")
 			return
 		}
-		rows, err = launch.Rows(paths)
-		if err != nil {
-			t.print(reloadFailure + err.Error() + "\n")
-			return
-		}
-		w.DirectoryLaunch = launch
-		w.SavedDirectories = paths
-		w.InstallDirectoryRows(rows)
+		rows = w.DirectoryRows
 		if uncertain {
 			t.print("Workspace settings durability is uncertain; reloaded settings match the requested update.\n")
 			return
 		}
-		restore := originalFlags > len(w.DirectoryLaunch.Added)
+
 		fmt.Fprintf(&out, "[workspace] %s saved_changed=%t runtime_changed=%t launch_flag_can_restore=%t\n", args, changed, !slices.Equal(before, rows), restore)
 		if restore {
 			out.WriteString("warning: repeating --add-dir can restore removed access on the next launch\n")

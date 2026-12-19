@@ -2,6 +2,8 @@ package terminal
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"gx/internal/agent"
@@ -39,4 +41,24 @@ func TestHostWaitTakesPriorityOverUnseenCompletions(t *testing.T) {
 	h.focus(third)
 	h.focus(first)
 	check("", false)
+}
+
+func TestPartialInstanceStartup(t *testing.T) {
+	var output strings.Builder
+	calls := 0
+	launch := func() error {
+		calls++
+		if calls == 2 {
+			return errors.New("profile unavailable")
+		}
+		return nil
+	}
+	fillInstances(&output, 2, 1, launch)
+	if calls != 0 {
+		t.Fatal("started extra instance beyond restored group")
+	}
+	fillInstances(&output, 2, 5, launch)
+	if calls != 2 || output.String() != "Started 3 of 5 gx instances: profile unavailable\r\n" {
+		t.Fatal(calls, output.String())
+	}
 }

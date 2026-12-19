@@ -20,6 +20,12 @@ Run `go test -count=1 ./internal/mcp ./internal/hooks ./internal/profile ./inter
 - Turn hooks retain the turn ID through a failed model request and its retry. Subagent hooks identify the child with its gx session ID. Hooks outside a turn omit the turn ID.
 - Extension manifests reject duplicate keys at any depth, including escaped equivalents, and malformed Unicode. Installation and update tests cover reviewed versions.
 
+## Workspaces and instances
+
+Run `go test -race -count=1 ./internal/workspace ./internal/terminal ./internal/profile`. The directory tests cover concurrent edits, isolation between launches, in-flight snapshots, suppressed saved paths, availability changes and failed edits. The startup test checks that a failure stops further launches and reports the number already open.
+
+The Linux terminal workflow in `tests/integration/workflow.py` removes a launch-only directory and adds a saved directory in the first instance. It verifies the second instance’s model request, clears the roots, deletes the original directory and opens a third instance. Other scenarios switch away from a running turn, restore a group from a sibling, skip a missing session and check model and effort overrides across profiles.
+
 ## Model providers and authentication
 
 Run `go test -count=1 ./internal/provider ./internal/gateway ./internal/googleauth ./internal/netdiag ./internal/terminal ./cmd/gx ./sdk`. The first four packages also run under `go test -race`.

@@ -43,6 +43,8 @@ type Workspace struct {
 	ShellOwner            string
 	NewShellReplay        func() (*os.File, error)
 	jobs                  *shellJobs
+	directoryGroup        *DirectoryGroup
+	directoryVersion      *directorySnapshot
 	DirectoryLaunch       profile.DirectoryLaunch
 	SavedDirectories      []string
 	AdditionalDirectories []string
@@ -121,6 +123,10 @@ func (w *Workspace) ConfigureSandbox(enabled bool) {
 
 // OpenConfigured applies the profile and project defaults once at session startup.
 func OpenConfigured(root, authPath, storage, cwd string, launch profile.DirectoryLaunch) (*Workspace, error) {
+	return new(DirectoryGroup).OpenConfigured(root, authPath, storage, cwd, launch)
+}
+
+func (g *DirectoryGroup) OpenConfigured(root, authPath, storage, cwd string, launch profile.DirectoryLaunch) (*Workspace, error) {
 	w, err := Open(cwd, authPath)
 	if err != nil {
 		return nil, err
@@ -137,19 +143,7 @@ func OpenConfigured(root, authPath, storage, cwd string, launch profile.Director
 	} else {
 		w.ConfigureSandbox(enabled)
 	}
-	dirs, err := profile.SavedDirectories(storage, primary)
-	if errors.Is(err, profile.ErrInvalidDirectories) {
-		w.SettingsWarnings = append(w.SettingsWarnings, err.Error())
-	} else if err != nil {
-		return nil, err
-	}
-	w.DirectoryLaunch, err = launch.Canonical(primary)
-	if err != nil {
-		return nil, err
-	}
-	w.SavedDirectories = dirs
-	_, err = w.RefreshDirectories()
-	if err != nil {
+	if err := g.attach(w, storage, launch); err != nil {
 		return nil, err
 	}
 	layers, err := profile.SettingsLayers(storage, primary)
@@ -1076,11 +1070,19 @@ func (a *Action) apply(ctx context.Context) error {
 }
 
 func (w *Workspace) RefreshDirectories() ([]profile.DirectoryRow, error) {
+	if g := w.directoryGroup; g != nil {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		w.SyncDirectories()
+	}
 	rows, err := w.DirectoryLaunch.Rows(w.SavedDirectories)
 	if err != nil {
 		return nil, err
 	}
 	w.InstallDirectoryRows(rows)
+	if w.directoryGroup != nil {
+		w.publishDirectories(w.directoryVersion.storage)
+	}
 	return rows, nil
 }
 

@@ -12742,6 +12742,41 @@ def exchange(t, prompt):
     t.expect(b"Session continued.")
     t.expect(b"gx> ")
 
+# Directory grants follow the host across switches and fresh launches.
+instance_home = tmp / "directory-host"
+instance_home.mkdir()
+instance_extra = tmp / "instance extra"
+instance_extra.mkdir()
+instance_saved = tmp / "instance saved"
+instance_saved.mkdir()
+host = Terminal(flags=("--instances", "2", "--add-dir", str(instance_extra)),
+                extra_env={"GX_HOME": str(instance_home)}, first_output=b"gx 1/2")
+host.expect(b"gx> ")
+host.send(("/workspace remove " + str(instance_extra)).encode())
+host.expect(b"launch_flag_can_restore=true")
+host.expect(b"gx> ")
+host.send(("/workspace add " + str(instance_saved)).encode())
+host.expect(b"saved_changed=true runtime_changed=true")
+host.expect(b"gx> ")
+os.write(host.fd, b"\x18")
+host.expect(b"Enter switch")
+os.write(host.fd, b"\x1b[B\r")
+host.expect(b"gx 2/2")
+host.expect(b"gx> ")
+exchange(host, "Check the second instance's authorized directories.")
+scope = requests[-1]["messages"][0]["content"]
+assert str(instance_saved) in scope and str(instance_extra) not in scope, scope
+host.send(b"/workspace clear")
+host.expect(b"additional directories: (none)")
+host.expect(b"gx> ")
+instance_extra.rmdir()
+host.send(b"/launch")
+host.expect(b"gx 3/3")
+host.expect(b"gx> ")
+host.send(b"/workspace list")
+host.expect(b"additional directories: (none)")
+host.close(terminate=True)
+
 # A busy root keeps running while a different root accepts input.
 requests.clear()
 host = Terminal(flags=("--instances", "2"), first_output=b"gx 1/2", second_http=True)

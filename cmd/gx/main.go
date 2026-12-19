@@ -982,10 +982,11 @@ Options:
 	if err != nil {
 		return err
 	}
+	var directoryGroup workspace.DirectoryGroup
 	openInstance := func(launch launchOptions, agentName, resumeID string, programResume *terminal.ProgramResume, initialProfile profile.AgentProfile) (*terminal.Terminal, error) {
 		client := newClient(*protocol)
 		client.Model = launchDefaults.Model
-		w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, directories)
+		w, err := directoryGroup.OpenConfigured(repo, client.AuthPath, storage, cwd, directories)
 		if err != nil {
 			return nil, err
 		}

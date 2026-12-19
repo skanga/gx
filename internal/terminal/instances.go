@@ -207,6 +207,16 @@ func (i *terminalInstance) Pause(ctx context.Context, id string, approval <-chan
 	}
 }
 
+// Startup is best effort once the requested session and its group are open.
+func fillInstances(out io.Writer, opened, requested int, launch func() error) {
+	for ; opened < requested; opened++ {
+		if err := launch(); err != nil {
+			fmt.Fprintf(out, "Started %d of %d gx instances: %v\r\n", opened, requested, err)
+			return
+		}
+	}
+}
+
 // RunInstances shares a terminal between independent sessions. The factory opens
 // each additional session with the requested agent profile.
 func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restored *RelaunchRequest, create func(name, resumeID string) (*Terminal, error)) (runErr error) {
@@ -333,6 +343,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 				if errors.Is(err, filelock.ErrBusy) {
 					// Another live host owns this sibling and may still update its record.
 					h.group = profile.HostGroup{}
+					err = errors.New("another gx is using that session; close it there and try again")
 				}
 				if !errors.Is(err, os.ErrNotExist) {
 					fmt.Fprintf(first.instance, "Couldn't bring back session %s with this one: %v\r\n", other.ID, err)
@@ -341,13 +352,14 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 			}
 			start(t, other.ID != "", false)
 		}
-		for len(h.rows) < count {
+		fillInstances(first.instance, len(h.rows), count, func() error {
 			t, err := create("", "")
 			if err != nil {
 				return err
 			}
 			start(t, false, false)
-		}
+			return nil
+		})
 		if len(h.rows) > 1 {
 			selected := 0
 			if restored != nil {
