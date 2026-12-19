@@ -14,13 +14,10 @@ func (m *approvalMenu) feedbackDraft() *composer {
 }
 
 func (m *approvalMenu) editFeedback(ev inputEvent) bool {
-	if m.setFeedback == nil {
-		return false
-	}
-	answer := m.choices[m.selected].answer
-	if ev.key == '\t' && !ev.pasted {
+	if ev.key == '\t' && !ev.pasted && !ev.submit {
+		answer := m.choices[m.selected].answer
 		m.typedChoice = ""
-		if answer == "session" {
+		if m.setFeedback == nil || answer == "session" {
 			m.moveChoice(down)
 			return true
 		}
@@ -112,14 +109,4 @@ func (m *approvalMenu) submitFeedback(answer string) {
 	if draft := m.drafts[answer]; draft != nil && len(draft.text) > 0 {
 		m.setFeedback(string(draft.text))
 	}
-}
-
-func (m *approvalMenu) feedbackHint() string {
-	if m.setFeedback == nil {
-		return ""
-	}
-	if m.choices[m.selected].answer == "session" {
-		return "Tab options · "
-	}
-	return "Tab amend · "
 }

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"gx/internal/agent"
+	"gx/internal/model"
 	"gx/internal/syntax"
 )
 
@@ -52,18 +52,12 @@ func toolApprovalMenu(p agent.ApprovalPrompt) *approvalMenu {
 			args = compact.String()
 		}
 		const maxPreview = 4096
-		preview := projectCommand(strings.ReplaceAll(args, "\n", `\x0a`))
-		if len(preview) > maxPreview {
-			end := maxPreview - len("…")
-			for !utf8.RuneStart(preview[end]) {
-				end--
-			}
-			preview = preview[:end] + "…"
-		}
 		menu.mcp = &mcpReview{
-			name: clean(p.Call.Name), target: statusLine(strings.TrimPrefix(p.Label, p.Call.Name+" "), 4096),
-			reason:    strings.Join(strings.Fields(clean(p.Explanation)), " "),
-			arguments: preview, agentName: statusLine(p.AgentName, 160),
+			name:      model.SafeCallText(p.Call.Name, maxPreview),
+			target:    model.SafeCallText(strings.TrimPrefix(p.Label, p.Call.Name+" "), maxPreview),
+			reason:    model.SafeCallText(p.Explanation, maxPreview),
+			arguments: model.SafeCallText(args, maxPreview),
+			agentName: model.SafeCallText(p.AgentName, 160),
 		}
 		menu.choices[0].label = "Allow once"
 		if p.SessionScope != "" {
@@ -219,31 +213,52 @@ func (m *approvalMenu) answer(text string) string {
 }
 
 func (t *Terminal) paintMCPReview(m *approvalMenu, width, height int, typed, heading string, palette syntax.Palette) {
-	r := m.mcp
-	reason := r.reason
-	if reason == "" || reason == "Approval requested in ask mode" {
-		reason = "This MCP tool needs approval before gx can send the request."
+	controls := m.rows(width, height, typed, palette)
+	rows := m.mcp.previewRows(width, height-len(controls), heading)
+	rows = append(rows, controls...)
+	_ = t.writePanel("\x1b[H\x1b[2J" + strings.Join(rows, "\r\n"))
+}
+
+// Reserve the action line before adding explanatory text. A short window
+// should still identify the tool and show the arguments being authorized.
+func (r *mcpReview) previewRows(width, room int, heading string) []string {
+	if room < 1 || width < 1 {
+		return nil
 	}
 	if heading == "" && r.agentName != "" {
 		heading = "Approval for " + r.agentName
 	}
-	prefix := r.name + " · "
+	prefix := "  " + r.name + " · "
 	if width >= blockWidth(prefix+"Arguments for this request: ")+16 {
 		prefix += "Arguments for this request: "
 	}
-	rows := []string{"MCP tool · " + r.name, "Allow this MCP tool call?", reason, r.target, prefix + r.arguments}
-	if heading != "" {
-		rows = append([]string{heading}, rows...)
+	action := prefix + r.arguments
+	rows := []string{}
+	if heading != "" && room >= 2 {
+		rows = append(rows, heading)
 	}
-	for i, line := range rows {
-		if clipped := clipPanelText(line, width); len(clipped) < len(line) && width > 0 {
-			rows[i] = clipPanelText(clipped, width-1) + "…"
+	available := room - len(rows)
+	if available >= 4 {
+		rows = append(rows, "MCP tool · "+r.name)
+	}
+	if available >= 3 {
+		rows = append(rows, "Allow this MCP tool call?")
+	}
+	if available >= 5 {
+		reason := r.reason
+		if reason == "" || reason == "Approval requested in ask mode" {
+			reason = "This MCP tool needs approval before gx can send the request."
 		}
+		rows = append(rows, reason)
 	}
-	controls := m.rows(width, height, typed, palette)
-	rows = rows[:min(len(rows), max(0, height-len(controls)))]
-	rows = append(rows, controls...)
-	_ = t.writePanel("\x1b[H\x1b[2J" + strings.Join(rows, "\r\n"))
+	if available >= 2 {
+		rows = append(rows, r.target)
+	}
+	rows = append(rows, action)
+	for i, line := range rows {
+		rows[i] = resumeCell(line, width)
+	}
+	return rows
 }
 
 func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Palette) []string {
@@ -267,15 +282,7 @@ func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Pale
 		rows = append(rows, palette.Paint(slot, line))
 	}
 	if len(rows) < height {
-		hint := []string{"↑↓ choose · Enter confirm · Esc cancel"}
-		if m.setFeedback != nil {
-			hint[0] = "↑↓ choose · " + m.feedbackHint() + "Enter confirm · Esc cancel"
-		}
-		if m.command != nil || m.mcp != nil {
-			hint[0] = commandDecisionHint(width, len(m.choices), false, m.feedbackHint())
-		}
-		clipPanelLines(hint, width)
-		rows = append(rows, palette.Paint("dim", hint[0]))
+		rows = append(rows, palette.Paint("dim", m.decisionHint(width, false)))
 	}
 	return rows
 }
@@ -404,7 +411,7 @@ func (t *Terminal) paintFileReview(m *approvalMenu, width, height int, typed, he
 		}
 	}
 	choiceCount := len(controls)
-	controls = append(controls, clipPanelText(fmt.Sprintf("1–%d choose · ↑↓ options · %swheel scroll · Enter confirm · Esc cancel", len(m.choices), m.feedbackHint()), width))
+	controls = append(controls, palette.Paint("dim", m.decisionHint(width, true)))
 	r.loadRows(width, max(0, height+r.fromEnd-len(controls)), palette)
 	choicesEnd := len(r.rows) + choiceCount
 	total := len(r.rows) + len(controls)
@@ -456,4 +463,31 @@ func (t *Terminal) drawApprovalScreen(c *composer) {
 func (r *fileReview) canConfirm(t *Terminal) bool {
 	w, h, err := t.size()
 	return r.ready && err == nil && w == r.width && h == r.height
+}
+
+// Drop less important shortcuts before losing the confirmation and cancel keys.
+func (m *approvalMenu) decisionHint(width int, scroll bool) string {
+	keys := fmt.Sprintf("1–%d choose", len(m.choices))
+	navigation := "↑↓ or Tab options"
+	if m.setFeedback != nil && m.choices[m.selected].answer != "session" {
+		navigation = "↑↓ options · Tab amend"
+	}
+	wheel := ""
+	if scroll {
+		wheel = "wheel scroll · "
+	}
+	const confirm = "Enter confirm · Esc cancel"
+	for _, hint := range []string{
+		keys + " now · " + navigation + " · " + wheel + confirm,
+		keys + " now · ↑↓ options · " + wheel + confirm,
+		keys + " · " + wheel + confirm,
+		keys + " · " + confirm,
+		confirm,
+		"Enter · Esc",
+	} {
+		if blockWidth(hint) <= width {
+			return hint
+		}
+	}
+	return clipPanelText("Esc cancel", width)
 }

@@ -4542,10 +4542,17 @@ for decision in ("deny", "once", "session", "narrow"):
         t.expect(b"Deny")
         assert not calls.exists()
         if decision == "narrow":
+            t.expect(b"Enter confirm")
+            t.expect(b"Esc cancel")
             panel = t.output.rsplit(b"\x1b[2J", 1)[-1].split(b"\x1b[?2026l", 1)[0]
             assert b"hidden-tail" not in panel
             visible = re.sub(rb"\x1b\[[0-9;]*m", b"", panel)
             assert all(len(line.decode()) <= 44 for line in visible.split(b"\r\n")), visible
+            fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 7, 44, 0, 0))
+            t.expect(b"MCP server fixture")
+            t.expect(b'{"text":"review-first')
+            t.expect(b"Esc cancel")
+            assert not calls.exists()
         os.write(t.fd, {"deny": b"3", "narrow": b"3", "once": b"1", "session": b"2"}[decision])
         if decision == "once":
             t.expect(b'{"text":"review-second"}')

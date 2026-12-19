@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	"gx/internal/agent"
+	"gx/internal/model"
 	"gx/internal/syntax"
 )
 
@@ -28,7 +29,7 @@ func newCommandReview(p agent.ApprovalPrompt) *commandReview {
 	}
 	delete(args, "command")
 	delete(args, "action")
-	r := &commandReview{command: projectCommand(command), reason: statusLine(p.Explanation, 512), target: projectCommand(p.CommandTarget)}
+	r := &commandReview{command: projectCommand(command), reason: model.SafeCallText(p.Explanation, 512), target: projectCommand(p.CommandTarget)}
 	r.title = "Permission needed"
 	if p.AgentName != "" {
 		r.title = "Approval for " + statusLine(p.AgentName, 160)
@@ -159,7 +160,7 @@ func (t *Terminal) paintCommandReview(m *approvalMenu, w, h int, typed, title st
 		divider := palette.Paint("divider", strings.Repeat("─", w))
 		rows = []string{divider, clipPanelText(title+" · Choose one", w), clipPanelText(commandQuestion, w), clipPanelText(r.reason, w), ""}
 		controls = append(controls, "", divider)
-		hint := commandDecisionHint(w, len(m.choices), true, m.feedbackHint())
+		hint := m.decisionHint(w, true)
 		controls = append(controls, palette.Paint("dim", hint))
 	}
 	r.page = max(0, h-len(rows)-len(controls))
@@ -177,19 +178,4 @@ func (t *Terminal) paintCommandReview(m *approvalMenu, w, h int, typed, title st
 	}
 	rows = append(rows, controls...)
 	_ = t.writePanel("\x1b[H\x1b[2J" + strings.Join(rows, "\r\n"))
-}
-
-func commandDecisionHint(width, choices int, scroll bool, amendHint string) string {
-	keys := fmt.Sprintf("1–%d choose · ", choices)
-	const confirm = "Enter confirm · Esc cancel"
-	wheel := ""
-	if scroll {
-		wheel = "wheel scroll · "
-	}
-	for _, hint := range []string{keys + "↑↓ options · " + amendHint + wheel + confirm, keys + wheel + confirm, confirm} {
-		if blockWidth(hint) <= width {
-			return hint
-		}
-	}
-	return clipPanelText("Esc cancel", width)
 }

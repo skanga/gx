@@ -19,9 +19,13 @@ func SafeTitleText(s string, limit int) string {
 func safeText(s string, limit int, keepJoiner bool) string {
 	var out strings.Builder
 	boundary := 0
-	for _, r := range s {
-		token := string(r)
+	for len(s) > 0 {
+		r, n := utf8.DecodeRuneInString(s)
+		token := s[:n]
+		s = s[n:]
 		switch {
+		case r == utf8.RuneError && n == 1:
+			token = fmt.Sprintf("\\x%02x", token[0])
 		case keepJoiner && r == 0x200d:
 		// Keep the original rune.
 		case r < 0x20 || r == 0x7f:
