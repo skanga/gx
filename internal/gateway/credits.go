@@ -7,12 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -69,28 +66,16 @@ func SafeLine(s string) string {
 
 const defaultOrigin = "https://ai-gateway.vercel.sh"
 
-func gatewayOrigin(raw string) (string, error) {
-	if strings.TrimSpace(raw) == "" {
-		return defaultOrigin, nil
-	}
-	u, err := url.Parse(raw)
-	if err == nil && u.Scheme == "http" && u.User == nil && u.Port() != "" && !strings.ContainsAny(raw, " \t\r\n") {
-		_, _, hostErr := net.SplitHostPort(u.Host)
-		_, portErr := strconv.ParseUint(u.Port(), 10, 16)
-		switch strings.ToLower(u.Hostname()) {
-		case "localhost", "127.0.0.1", "::1":
-			if hostErr == nil && portErr == nil && u.RawQuery == "" && u.Fragment == "" {
-				return strings.TrimRight(raw, "/"), nil
-			}
-		}
-	}
-	return "", errors.New("GX_GATEWAY_BASE_URL requires a loopback HTTP address with a port")
-}
-
 var amount = regexp.MustCompile(`^-?([0-9]+(\.[0-9]*)?|\.[0-9]+)$`)
 var resetTime = regexp.MustCompile(`^[0-9TZ:.+-]{1,40}$`)
 
-func Origin() (string, error) { return gatewayOrigin(os.Getenv("GX_GATEWAY_BASE_URL")) }
+func Origin() (string, error) {
+	origin, err := gatewayOrigin(os.Getenv("GX_GATEWAY_BASE_URL"))
+	if err != nil {
+		return "", fmt.Errorf("GX_GATEWAY_BASE_URL requires a loopback HTTP address with a port: %w", err)
+	}
+	return origin, nil
+}
 
 func Credential() string {
 	key, _, _ := LocalCredential()

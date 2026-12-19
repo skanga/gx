@@ -17,7 +17,14 @@ import (
 type gatewayTurnFixture struct{ turns int }
 
 func (f *gatewayTurnFixture) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Host != "localhost:8196" || r.Header.Get("Authorization") != "Bearer own-key" {
+	host := "localhost:8196"
+	if os.Getenv("GX_TEST_DEFAULT_GATEWAY") == "1" {
+		host = "ai-gateway.vercel.sh"
+		if r.URL.Scheme != "https" {
+			return nil, errors.New("expected HTTPS for default gateway")
+		}
+	}
+	if r.URL.Host != host || r.Header.Get("Authorization") != "Bearer own-key" {
 		return nil, errors.New("incorrect gateway endpoint or credential")
 	}
 	if r.URL.Path == "/coding-agent/v1/credits" {
@@ -484,6 +491,40 @@ func TestGatewayCatalogFailureWithImages(t *testing.T) {
 		}
 		if r.Final != "hello" || strings.Count(diag, "aren't reaching the model") != 1 || !strings.Contains(diag, "fast mode is off") && !strings.Contains(diag, "Fast mode is unavailable") {
 			t.Errorf("resumed: %s %q", r.Final, diag)
+		}
+	}
+}
+
+func TestAskGatewayOriginWarning(t *testing.T) {
+	for _, tc := range []struct{ raw, shown string }{
+		{"https://example.com/v1", "https://example.com/v1"},
+		{"http://user:pa/ss@127.0.0.1:8080", "http://[redacted]@127.0.0.1:8080"},
+		{"user:SECRET_ALPHA@example.com/v1?cb=https://other.com", "[redacted]@example.com/v1?[redacted]"},
+		{"http://localhost:8196/v1\r\nX-Injected: 1", `http://localhost:8196/v1\x0d\x0aX-Injected: 1`},
+		{"http://localhost:8196", ""},
+		{"", ""},
+	} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--provider", "gateway", "--model", "fixture", "--json", "--no-save", "Say hello.")
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL="+tc.raw, "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_CREDITS={}", "GX_TEST_FINAL_REPLY=hello")
+		if tc.raw != "http://localhost:8196" {
+			cmd.Env = append(cmd.Env, "GX_TEST_DEFAULT_GATEWAY=1")
+		}
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		var result askResult
+		if err != nil || json.Unmarshal(out, &result) != nil || result.Final != "hello" {
+			t.Fatalf("%q: %v %s %s", tc.raw, err, out, stderr.String())
+		}
+		var warnings []string
+		for _, line := range strings.Split(stderr.String(), "\n") {
+			if strings.Contains(line, "GX_GATEWAY_BASE_URL=") {
+				warnings = append(warnings, line)
+			}
+		}
+		if tc.shown == "" && len(warnings) != 0 || tc.shown != "" && (len(warnings) != 1 || !strings.HasPrefix(warnings[0], "gx ask: warning: GX_GATEWAY_BASE_URL="+tc.shown+" is ignored:")) || strings.ContainsAny(stderr.String(), "\r") || strings.Contains(stderr.String(), "SECRET_ALPHA") || strings.Contains(stderr.String(), "pa/ss") {
+			t.Errorf("%q: stderr %q", tc.raw, stderr.String())
 		}
 	}
 }
