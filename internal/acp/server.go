@@ -1252,7 +1252,12 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			if fromProvider && filtered {
 				s.update(v.a.Session.ID(), object{"sessionUpdate": "agent_message_chunk", "messageId": newMessageID(), "content": object{"type": "text", "text": "Blocked by the content filter. Change your request and send it again."}})
 			}
-			refused := errors.As(err, &classified) || filtered
+			// An explicit Gateway error finish can reject a partially
+			// streamed tool call. Report the stream failure as an RPC error,
+			// while an HTTP rejection before streaming remains a refusal.
+			var stream *provider.GatewayStreamFailure
+			rejectedStream := errors.Is(err, model.ErrRequestRejected) && errors.As(err, &stream) && stream.ErrorFinish
+			refused := filtered || !rejectedStream && errors.As(err, &classified)
 			switch {
 			case fromProvider && refused && failure.Kept:
 				reason = "end_turn"
