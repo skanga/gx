@@ -13,7 +13,7 @@ test('backend probing respects requested surface and never opens a session', asy
   const terminal = await getBackendInfo({ surface:'terminal', nativeAddon, backend:'native' });
   assert.equal(terminal.backend, 'unavailable');
   assert.equal(terminal.attempts[0].reason.code, 'LIBFX_NATIVE_SURFACE_MISSING');
-  await assert.rejects(createGxEngine({ nativeAddon, workspace:'.', stateDir:'.', model:'fixture' }), /session failed/);
+  await assert.rejects(createGxEngine({ backend:'native', nativeAddon, workspace:'.', stateDir:'.', model:'fixture' }), /session failed/);
   await assert.rejects(getBackendInfo({ model: 'ignored' }), /does not accept model/);
   await assert.rejects(getBackendInfo({ backend:'invalid' }), TypeError);
   const failed = await getBackendInfo({ nativeAddon:false, wasm:new Uint8Array(1) });
@@ -145,4 +145,55 @@ test('nonlocal file URLs preserve Node errors during probing and creation', {
     assert.equal(attempts[0].reason.causeCode, 'ERR_INVALID_FILE_URL_HOST');
     await assert.rejects(createGxEngine(options), {code:'ERR_INVALID_FILE_URL_HOST'});
   }
+});
+
+test('automatic selection retries native startup with Wasm for engines and terminals', {skip:!assets, timeout:30000}, async t => {
+  globalThis.fs = fs;
+  await import(join(assets, 'wasm_exec.js'));
+  const workspace = fs.mkdtempSync(join(tmpdir(), 'gx-start-'));
+  t.after(() => fs.rmSync(workspace, {recursive:true, force:true}));
+  const attempts = [];
+  const failure = new Error('native initialization failed');
+  const nativeAddon = {
+    openCore() { attempts.push('agent'); throw failure; },
+    async createGxTerminal() { attempts.push('terminal'); throw failure; },
+  };
+  const options = { nativeAddon, workspace, stateDir:join(workspace,'profile'), provider:'chat',
+    model:'fixture', apiKey:'fixture', baseURL:'https://fixture.invalid/v1' };
+  const engine = await createGxEngine({...options, wasm:join(assets,'gx-acp.wasm'), fetch:async () => new Response(
+    'data: {"choices":[{"delta":{"content":"fallback ready"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    {headers:{'content-type':'text/event-stream'}})});
+  try {
+    const events = await Array.fromAsync(engine.prompt('hello'));
+    assert.match(JSON.stringify(events), /fallback ready/);
+  } finally { await engine.close(); }
+  const terminal = await createGxTerminal({...options, backend:'auto', wasm:join(assets,'gx-term.wasm'),
+    terminal:{cols:90, rows:24, write(){}, onData(){}, onResize(){}}});
+  try {
+    await terminal.interactive;
+    terminal.write('/exit\r');
+    assert.equal(await terminal.exited, 0);
+  } finally { terminal.abort(); }
+  assert.deepEqual(attempts, ['agent','terminal']);
+});
+
+test('explicit native selection, session resume and model errors never retry startup', async () => {
+  for (const code of ['LIBFX_MODEL_UNSUPPORTED_FAST','LIBFX_MODEL_UNSUPPORTED_EFFORT','LIBFX_MODEL_METADATA_MISSING',undefined]) {
+    const error = Object.assign(new Error('native startup'), {code});
+    const fail = () => { throw error; };
+    const options = {nativeAddon:{openCore:fail, createGxTerminal:fail}, workspace:'.', stateDir:'.',
+      model:'fixture', wasm:new Uint8Array(1), backend:code ? 'auto' : 'native'};
+    await assert.rejects(createGxEngine(options), e => e === error);
+    await assert.rejects(createGxTerminal(options), e => e === error);
+    await assert.rejects(createGxEngine({...options, backend:'auto', sessionId:'saved'}), e => e === error);
+  }
+});
+
+test('failed automatic startup preserves both causes and skips fallback after cancellation', async () => {
+  const failure = new Error('native failed');
+  const options = {nativeAddon:{openCore() { throw failure; }}, workspace:'.', stateDir:'.',
+    model:'fixture', wasm:new Uint8Array(1)};
+  await assert.rejects(createGxEngine(options), error => error instanceof AggregateError &&
+    error.errors[0] === failure && error.errors[1] instanceof WebAssembly.CompileError);
+  await assert.rejects(createGxEngine({...options, signal:AbortSignal.abort()}), error => error === failure);
 });

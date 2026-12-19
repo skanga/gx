@@ -24,6 +24,10 @@ export { listModels } from './models.mjs';
 
 /** Open an in-process, duplex ACP transport. End the stream to release the session. */
 export function openCore(input) {
+  return startCore(prepareCore(input));
+}
+
+function prepareCore(input) {
   const { nativeAddon, workspace, stateDir, readCheckpointImage, fetch, ...options } = providerFetch(input);
   if (!workspace || !stateDir) throw new TypeError('workspace and stateDir are required');
   const provider = coreProviderOptions(options.provider, options.model, options.sessionId);
@@ -32,10 +36,15 @@ export function openCore(input) {
     throw new TypeError('readCheckpointImage must be a function');
   }
   if (fetch !== undefined && typeof fetch !== 'function') throw new TypeError('fetch must be a function');
-  const fds = addon.openCore(JSON.stringify({
+  const config = JSON.stringify({
     ...options, ...provider, ...modelChoice(options), workspace: resolve(workspace), stateDir: resolve(stateDir),
     checkpointImageReader: readCheckpointImage !== undefined, hostFetch: fetch !== undefined,
-  }));
+  });
+  return { addon, config, readCheckpointImage, fetch };
+}
+
+function startCore({ addon, config, readCheckpointImage, fetch }) {
+  const fds = addon.openCore(config);
   const sockets = [];
   try {
     for (const [i, fd] of fds.entries()) {
@@ -96,18 +105,33 @@ async function serveImageReads(input, output, readImage) {
   }
 }
 
+// Retry only native startup. Once a session is connected, retrying could
+// replay host callbacks or start a second session with different state.
+async function fallbackModule(surface, backend, wasm, options, error) {
+  const code = error?.code;
+  if (backend === 'native' || options.sessionId || options.signal?.aborted ||
+      code === 'LIBFX_MODEL_UNSUPPORTED_FAST' || code === 'LIBFX_MODEL_UNSUPPORTED_EFFORT' ||
+      (typeof code === 'string' && code.startsWith('LIBFX_MODEL_METADATA_'))) throw error;
+  try {
+    return (await resolveBackend(surface, { backend:'wasm', wasm })).implementation;
+  } catch (cause) {
+    throw new AggregateError([error, cause], 'Native startup and WebAssembly loading both failed', { cause });
+  }
+}
+
+async function wasmEngine(options, wasm) {
+  if (options.sessionId) throw new TypeError('WebAssembly requires a checkpoint to reopen a session');
+  const browser = await import('./browser-engine.mjs');
+  return browser.createGxEngine({ fetch: globalThis.fetch, ...options, wasm });
+}
+
 /** Start or reopen a local gx session and stream its prompt events. */
 export async function createGxEngine({ backend, nativeAddon, wasm, ...options }) {
   const selected = await resolveBackend('agent', { backend, nativeAddon, wasm });
-  if (selected.info.backend === 'wasm') {
-    if (options.sessionId) throw new TypeError('WebAssembly requires a checkpoint to reopen a session');
-    const browser = await import('./browser-engine.mjs');
-    return browser.createGxEngine({ fetch: globalThis.fetch, ...options, wasm: selected.implementation });
-  }
-  options.nativeAddon = selected.implementation;
-  options[credentialSession] = {};
+  if (selected.info.backend === 'wasm') return wasmEngine(options, selected.implementation);
+  const nativeOptions = { ...options, nativeAddon:selected.implementation, [credentialSession]:{} };
   const observer = normalizeObserve(options);
-  const { observe, hooks, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage, instructions, tools, toolContext, ...coreOptions } = options;
+  const { observe, hooks, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage, instructions, tools, toolContext, ...coreOptions } = nativeOptions;
   Object.assign(coreOptions, modelChoice(coreOptions));
   const imageStore = persistence?.[Symbol.for('libfx.persistenceImages')];
   if (imageStore != null && (typeof imageStore.get !== 'function' || typeof imageStore.put !== 'function')) {
@@ -133,8 +157,15 @@ export async function createGxEngine({ backend, nativeAddon, wasm, ...options })
   if (instructions !== undefined || coreOptions.systemPrompt === undefined) {
     coreOptions.hostInstructions = normalizeInstructions(instructions);
   }
+  const prepared = prepareCore(coreOptions);
+  let stream;
   try {
-    return await connectEngine(openCore(coreOptions), { ...coreOptions, observer, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage: writeImage, tools, toolContext });
+    stream = startCore(prepared);
+  } catch (error) {
+    return wasmEngine(options, await fallbackModule('agent', backend, wasm, options, error));
+  }
+  try {
+    return await connectEngine(stream, { ...coreOptions, observer, checkpoint, journalSnapshot, journalRecords, persistence, checkpointAfterBytes, resizeImage, writeCheckpointImage: writeImage, tools, toolContext });
   } catch (error) {
     if (readFailure) throw readFailure.error;
     throw error;
@@ -219,7 +250,14 @@ async function handOffAll() {
 
 export async function createGxTerminal({ backend, nativeAddon, wasm, ...options } = {}) {
   const selected = await resolveBackend('terminal', { backend, nativeAddon, wasm });
-  if (selected.info.backend === 'native') return selected.implementation.createGxTerminal(options);
+  let implementation = selected.implementation;
+  if (selected.info.backend === 'native') {
+    try {
+      return await implementation.createGxTerminal(options);
+    } catch (error) {
+      implementation = await fallbackModule('terminal', backend, wasm, options, error);
+    }
+  }
   const browser = await import('./browser-terminal.mjs');
-  return browser.createGxTerminal({ fetch: globalThis.fetch, ...options, wasm: selected.implementation });
+  return browser.createGxTerminal({ fetch: globalThis.fetch, ...options, wasm: implementation });
 }

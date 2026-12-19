@@ -66,7 +66,7 @@ test('createGxEngine passes normalized host instructions to the core', async t =
     const config = JSON.parse(raw);
     throw Object.assign(new Error('captured'), { config });
   };`);
-  const options = { nativeAddon, workspace: dir, stateDir: dir };
+  const options = { backend: 'native', nativeAddon, workspace: dir, stateDir: dir };
   for (const [value, expected] of [[undefined, ''], [[], ''], [' host ', ' host '],
     [['one', '', 'two'], 'one\n\ntwo'], ['é'.repeat(32768), 'é'.repeat(32768)]]) {
     await assert.rejects(createGxEngine({ ...options, instructions: value }), error =>

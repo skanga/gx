@@ -490,7 +490,7 @@ To discover AI Gateway language model IDs before opening an engine, import `list
 
 ### Node backend selection
 
-From `sdk/node.mjs`, call `await getBackendInfo({ surface: 'agent' })` or use `surface: 'terminal'` to inspect the available backend and each failed attempt. The engine, durable agent and terminal accept `backend: 'auto'` (default), `'native'` or `'wasm'`. Automatic selection tries the native addon first. Once a backend starts a session, errors propagate to the caller. The stock native addon provides the agent. The terminal uses the terminal WebAssembly build.
+From `sdk/node.mjs`, call `await getBackendInfo({ surface: 'agent' })` or use `surface: 'terminal'` to inspect the available backend and each failed attempt. The engine, durable agent and terminal accept `backend: 'auto'` (default), `'native'` or `'wasm'`. Automatic selection tries the native addon first. If native startup fails, gx tries WebAssembly. A native session ID requires native resume. Cancellation, unsupported model options, and model metadata errors skip the retry. Once a backend starts a session, errors propagate to the caller. If native startup and WebAssembly loading both fail, the factory rejects with an `AggregateError` containing both errors in that order. The stock native addon provides the agent. The terminal uses the terminal WebAssembly build.
 
 Pass a module object, local path or file URL as `nativeAddon` to try a specific addon. The asynchronous factories also accept ES modules with a default export and top-level await. The synchronous `openCore()` entry point needs a synchronously loadable module. gx checks `libgxApiVersion` when the addon exports it and continues to accept older unversioned gx addons.
 
