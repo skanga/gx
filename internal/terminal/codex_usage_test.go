@@ -16,9 +16,10 @@ func TestCodexPlanAndWindows(t *testing.T) {
 		{Name: "codex", Primary: &gateway.CodexWindow{Used: 42, Seconds: 18000, Reset: &first}, Secondary: &gateway.CodexWindow{Used: 18, Seconds: 604800, Reset: &second}},
 		{Name: "code review", Primary: &gateway.CodexWindow{Used: 100, Seconds: 604800, Reset: &past}},
 	}}
-	p := usagePanel{report: gateway.UsageReport{Source: "chatgpt", Codex: u}}
+	at := now.Add(-2 * time.Minute).UnixMilli()
+	p := usagePanel{report: gateway.UsageReport{Source: "chatgpt", Status: "ready", Fetched: &at, Codex: u}}
 	lines, _, _ := p.codexRows(80, 12, now)
-	for i, want := range map[int]string{0: "Usage: codex (ChatGPT)", 2: "plan          credits   spend limit", 3: "plus             none       reached", 5: "limit        window   used  resets", 6: "codex            5h    42%  in 2h 13m", 7: "codex            7d    18%  in 3d 4h", 8: "code review      7d   100%  now"} {
+	for i, want := range map[int]string{0: "Usage: codex (ChatGPT)" + strings.Repeat(" ", 43) + "updated 2m ago", 2: "plan          credits   spend limit", 3: "plus             none       reached", 5: "limit        window   used  resets", 6: "codex            5h    42%  in 2h 13m", 7: "codex            7d    18%  in 3d 4h", 8: "code review      7d   100%  now"} {
 		if lines[i] != want {
 			t.Errorf("row %d got %q want %q", i, lines[i], want)
 		}

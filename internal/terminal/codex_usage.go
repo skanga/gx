@@ -218,16 +218,11 @@ func (p *usagePanel) codexRows(width, height int, now time.Time) ([]string, int,
 	r, u := p.report, p.report.Codex
 	period := usagePeriods[p.index]
 	label := "codex (ChatGPT)"
-	help := "ctrl+r refresh  esc close"
-	status := r.CodexFailure()
-	if r.Status == "fetching" {
-		status = "fetching…"
-	} else if r.Fetched != nil {
-		if status != "" {
-			status += ", last "
-		}
-		status += "updated " + usageAge(now.Sub(time.UnixMilli(*r.Fetched)))
+	help := usageHint(width, "ctrl+r refresh     esc close", "ctrl+r  esc")
+	if p.reply != nil {
+		r.Status = "fetching"
 	}
+	status := usageStatus(r, now)
 	var tokens, models, where, record, habits, plan []string
 	title := ""
 	if u != nil {
@@ -240,7 +235,7 @@ func (p *usagePanel) codexRows(width, height int, now time.Time) ([]string, int,
 		var matches []gateway.CodexShare
 		empty := "No matching models"
 		if u.Breakdown != nil {
-			help = "↑↓ scroll  tab period  ctrl+r refresh  esc close"
+			help = usageHint(width, "↑↓ navigate     tab period     ctrl+r refresh     esc close", "↑↓ move  tab period  ctrl+r  esc", "tab  ctrl+r  esc")
 			all, surfaces := u.ActivityShares("all", now)
 			for _, m := range all {
 				n = max(n, uniseg.StringWidth(gateway.SafeLine(m.Model)))
@@ -327,7 +322,7 @@ func usageHeading(title, label, status string, width int) string {
 		title += label
 	} else if status != "" {
 		room := width - uniseg.StringWidth(title) - uniseg.StringWidth(status) - 5
-		if room >= 16 {
+		if label != "" && room >= min(8, uniseg.StringWidth(label)) {
 			if uniseg.StringWidth(label) > room {
 				label = clipPanelText(label, room-1) + "…"
 			}

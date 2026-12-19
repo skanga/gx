@@ -86,15 +86,7 @@ func grokPlan(u *gateway.GrokUsage, width int) []string {
 }
 
 func grokHeader(r gateway.UsageReport, title string, width int, now time.Time) string {
-	status := r.GrokFailure()
-	if r.Status == "fetching" {
-		status = "fetching…"
-	} else if r.Fetched != nil {
-		if status != "" {
-			status += ", last "
-		}
-		status += "updated " + usageAge(now.Sub(time.UnixMilli(*r.Fetched)))
-	}
+	status := usageStatus(r, now)
 	label := "grok (xAI)"
 	if status != "" {
 		label += " · " + status
@@ -153,6 +145,9 @@ func (p *usagePanel) grokRows(width, height int, now time.Time) ([]string, int, 
 		available = max(1, available-1)
 	}
 	r := p.report
+	if p.reply != nil {
+		r.Status = "fetching"
+	}
 	title := "Usage"
 	var body, products, plan []string
 	if u := r.Grok; u != nil {
@@ -197,7 +192,7 @@ func (p *usagePanel) grokRows(width, height int, now time.Time) ([]string, int, 
 		row, col = len(lines), min(width, 2+uniseg.StringWidth(text)-back)
 		lines = append(lines, "┃ "+text)
 	}
-	lines = append(lines, "ctrl+r refresh     esc close")
+	lines = append(lines, usageHint(width, "ctrl+r refresh     esc close", "ctrl+r  esc"))
 	clipPanelLines(lines, width)
 	return lines, row, col
 }

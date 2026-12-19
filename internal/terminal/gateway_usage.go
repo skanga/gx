@@ -275,22 +275,14 @@ func (p *usagePanel) gatewayRows(r gateway.UsageReport, width, height int, now t
 	p.selected = max(0, min(p.selected, len(rows)-1))
 	tabs := usagePeriods
 	tabs[p.index] = "[" + r.Period + "]"
-	status := ""
-	if p.reply != nil || r.Status == "fetching" {
-		status = "fetching…"
-	} else if r.Fetched != nil {
-		status = "updated " + usageAge(now.Sub(time.UnixMilli(*r.Fetched)))
-	}
+	status := usageStatus(r, now)
 	title := fmt.Sprintf("Usage %d  %s", len(rows), strings.Join(tabs[:], "  "))
 	if len(title)+uniseg.StringWidth(status)+2 > width {
 		title = fmt.Sprintf("Usage %d  [%s]", len(rows), r.Period)
 	}
 	header := usageHeading(title, gateway.SafeLine(r.Label), status, width)
 	lines := []string{header}
-	help := "↑↓ navigate     tab period     enter detail     ctrl+r refresh     esc close"
-	if width < 75 {
-		help = "↑↓ move  tab period  enter detail  ctrl+r  esc"
-	}
+	help := usageHint(width, "↑↓ navigate     tab period     enter detail     ctrl+r refresh     esc close", "↑↓ move  tab period  enter detail  ctrl+r  esc", "↑↓  enter  tab  ctrl+r  esc")
 	available := max(1, height-3)
 	if len(p.query.text) > 0 {
 		available = max(1, available-1)
@@ -299,31 +291,23 @@ func (p *usagePanel) gatewayRows(r gateway.UsageReport, width, height int, now t
 		model := rows[p.selected].Model
 		lines[0] = usageHeading("", fmt.Sprintf("%s, model %d of %d", gateway.SafeLine(model), p.selected+1, len(rows)), status, width)
 		lines = append(lines, gatewayDetail(r, model, width)...)
-		help = "↑↓ navigate     ctrl+r refresh     esc back"
+		help = usageHint(width, "↑↓ next model     esc back     ctrl+r refresh", "↑↓ model  esc back  ctrl+r", "↑↓  esc  ctrl+r")
 	} else {
-		if r.Reason != nil {
-			parts := strings.SplitN(r.Text(), "\n", 3)
-			if len(parts) > 1 {
-				lines = append(lines, parts[1])
-			}
+		summary := gatewayPeriods(r, width)
+		if len(lines)+len(summary)+3 <= available {
+			lines = append(lines, summary...)
 		}
-		if r.Status != "unavailable" && r.Status != "" {
-			summary := gatewayPeriods(r, width)
-			if len(lines)+len(summary)+3 <= available {
-				lines = append(lines, summary...)
-			}
-			if r.Budget != nil && len(lines)+6 <= available {
-				lines = append(lines, usageBudget(r.Budget, width, now)...)
-			}
-			if available-len(lines) > 2 {
-				lines = append(lines, "")
-			}
-			tableStart := len(lines) + 1
-			table := p.gatewayTable(r, rows, width, available-len(lines))
-			lines = append(lines, table...)
-			if len(rows) > 0 {
-				p.highlight = tableStart + p.selected - p.first
-			}
+		if r.Budget != nil && len(lines)+6 <= available {
+			lines = append(lines, usageBudget(r.Budget, width, now)...)
+		}
+		if available-len(lines) > 2 {
+			lines = append(lines, "")
+		}
+		tableStart := len(lines) + 1
+		table := p.gatewayTable(r, rows, width, available-len(lines))
+		lines = append(lines, table...)
+		if len(rows) > 0 {
+			p.highlight = tableStart + p.selected - p.first
 		}
 	}
 	lines = lines[:min(len(lines), available)]

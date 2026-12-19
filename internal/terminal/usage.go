@@ -225,6 +225,12 @@ func (p *usagePanel) rows(width, height int) ([]string, int, int) {
 	p.highlight = -1
 	period := usagePeriods[p.index]
 	r := p.report.ForPeriod(period)
+	if p.reply != nil {
+		r.Status = "fetching"
+	}
+	if !usageHasData(r) {
+		return p.usageMessage(r, width, height, time.Now())
+	}
 	if r.Source == "grok" {
 		return p.grokRows(width, height, time.Now())
 	}
