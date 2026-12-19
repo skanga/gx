@@ -40,8 +40,18 @@ type ModeSetting struct {
 	Origin, File, Workspace string
 }
 
+// Permission labels use ASCII case folding. Unicode lookalikes are invalid.
+func permissionLabel(value string) string {
+	for i := 0; i < len(value); i++ {
+		if value[i] >= 128 {
+			return ""
+		}
+	}
+	return strings.ToLower(value)
+}
+
 func CanonicalPermissionMode(value string) string {
-	switch strings.ToLower(value) {
+	switch permissionLabel(value) {
 	case "full access", "full-access", "yolo":
 		return "full-access"
 	case "auto":
@@ -60,25 +70,43 @@ func (s ModeSetting) Mode() string {
 	return CanonicalPermissionMode(value)
 }
 
+// Decode permission keys exactly. encoding/json struct matching also
+// accepts case variants, which can turn an unknown key into a grant.
+type permissionLayers [2]map[string]json.RawMessage
+
+func readPermissionLayers(root, repo string) (permissionLayers, error) {
+	var layers permissionLayers
+	data, err := SettingsJSON(root)
+	if err != nil || data == nil {
+		return layers, err
+	}
+	if err := json.Unmarshal(data, &layers[0]); err != nil {
+		return layers, err
+	}
+	if raw := layers[0]["workspaces"]; raw != nil && repo != "" {
+		var workspaces map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &workspaces); err != nil {
+			return layers, err
+		}
+		if local := workspaces[WorkspaceKey(workspaces, repo)]; local != nil {
+			if err := json.Unmarshal(local, &layers[1]); err != nil {
+				return layers, err
+			}
+		}
+	}
+	return layers, nil
+}
+
 func PermissionModeSettings(root, repo string) ([]ModeSetting, error) {
 	if root == "" {
 		return nil, nil
 	}
-	data, err := SettingsJSON(root)
+	settings, err := readPermissionLayers(root, repo)
 	if err != nil {
 		return nil, err
 	}
-	var settings struct {
-		Mode       json.RawMessage            `json:"permission_mode"`
-		Workspaces map[string]json.RawMessage `json:"workspaces"`
-	}
-	if data != nil {
-		if err := json.Unmarshal(data, &settings); err != nil {
-			return nil, err
-		}
-	}
 	path := filepath.Join(root, SettingsFile)
-	global := ModeSetting{Raw: settings.Mode, Origin: "global", File: path}
+	global := ModeSetting{Raw: settings[0]["permission_mode"], Origin: "global", File: path}
 	saved, err := savedPermissionMode(root)
 	if err != nil {
 		return nil, err
@@ -91,16 +119,8 @@ func PermissionModeSettings(root, repo string) ([]ModeSetting, error) {
 	if global.Raw != nil {
 		layers = append(layers, global)
 	}
-	if raw := settings.Workspaces[WorkspaceKey(settings.Workspaces, repo)]; repo != "" && raw != nil {
-		var w struct {
-			Mode json.RawMessage `json:"permission_mode"`
-		}
-		if err := json.Unmarshal(raw, &w); err != nil {
-			return nil, err
-		}
-		if w.Mode != nil {
-			layers = append(layers, ModeSetting{w.Mode, "workspace", path, repo})
-		}
+	if raw := settings[1]["permission_mode"]; raw != nil {
+		layers = append(layers, ModeSetting{raw, "workspace", path, repo})
 	}
 	return layers, nil
 }

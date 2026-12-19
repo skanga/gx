@@ -223,7 +223,6 @@ type settingsLayer struct {
 	ReviewModel     json.RawMessage `json:"review_model"`
 	RoutingSettings
 	Sound         json.RawMessage `json:"sound"`
-	Permission    json.RawMessage `json:"permission"`
 	Ultrafast     json.RawMessage `json:"ultrafast_mode"`
 	PromptHistory json.RawMessage `json:"prompt_history"`
 	StatusLine    json.RawMessage `json:"status_line"`

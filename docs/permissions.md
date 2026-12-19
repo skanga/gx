@@ -48,6 +48,14 @@ On a child’s screen, the footer shows the mode its next tool call will use. Sh
 
 Run `gx config get permission --show-origin` to inspect the rules stored in the profile and workspace override. To inspect one tool or target, use a dotted key such as `permission.read` or `permission.read.notes.txt`. Add `--global` or `--workspace` to inspect one settings layer.
 
+## How rules interact
+
+Use lowercase setting names such as `permission` and `permission_mode`. gx accepts ASCII case variations of the actions `allow`, `ask`, and `deny`. Spaces around an action are invalid. A workspace policy replaces a valid global policy. If the global policy is malformed, fix it before using the workspace override.
+
+For command rules, use `bash` or `run_command`. A blanket `shell` denial also blocks monitor launches. Allowing visibility of the shell tool alone does not authorize a command. For example, with `{"permission":{"bash":{"*":"deny","echo *":"allow"}}}`, gx can run `echo hi` inside the workspace. The redirection in `echo hi > note` makes the wildcard allow inapplicable, so the denial still applies.
+
+A matching session grant or exact saved approval can satisfy an `ask` rule. A configured denial takes priority. A hook that requests confirmation or a retry with an uncertain outcome requires a fresh decision.
+
 ## Saved session rules
 
 Use `/permissions remember allow|deny <tool-name> <arguments-json>` to remember one exact action. gx previews the rule and asks for confirmation. For example, `/permissions remember deny edit_file {"path":"version.txt","old_string":"1.0","new_string":"2.0"}` records a decision for that edit. Run `/permissions` to see the rule ID and `/permissions revoke <id>` to remove it.

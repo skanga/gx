@@ -224,6 +224,17 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 	check("glob_files", globArgs, false, false)
 	check("grep_files", grepArgs, true, false)
 	check("grep_files", `{"pattern":"changed","mode":"count"}`, false, true)
+	t.Run("configured ask accepts only the saved identity", func(t *testing.T) {
+		a.Profile = store
+		settings := []byte(`{"permission":{"read":"ask","skill":"ask"}}`)
+		if err := os.WriteFile(filepath.Join(store, "settings.json"), settings, 0600); err != nil {
+			t.Fatal(err)
+		}
+		check("read_file", readArgs, true, false)
+		check("read_file", `{"path":"sample"}`, false, true)
+		check("install_skill", installArgs, true, false)
+		check("install_skill", `{"source":"example/pack","skill":"other"}`, false, true)
+	})
 	t.Run("terminal rule for monitor controls", func(t *testing.T) {
 		a.Profile = store
 		settings := []byte(`{"permission":{"terminal":{"monitor":"allow"}}}`)

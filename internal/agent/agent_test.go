@@ -828,3 +828,79 @@ func TestFailedEditReadDisclosure(t *testing.T) {
 		})
 	}
 }
+
+func TestCommandRuleDenialSurvivesInapplicableWildcard(t *testing.T) {
+	for _, viaToolbox := range []bool{false, true} {
+		a, storage := newTestAgent(t, "ask")
+		a.Profile = storage
+		cfg := `{"permission":{"run_command":{"echo *":"DeNy"},"bash":{"echo hi*":"AlLoW"}}}`
+		if err := os.WriteFile(filepath.Join(storage, "settings.json"), []byte(cfg), 0600); err != nil {
+			t.Fatal(err)
+		}
+		call := toolCall("blocked", "shell", map[string]string{"command": "echo hi > blocked-marker"})
+		if viaToolbox {
+			a.Workspace.Placement = workspace.ToolPlacement{"shell": true}
+			call = model.Call{ID: call.ID, Name: "toolbox", Arguments: `{"run":"shell","arguments":` + call.Arguments + "}"}
+		}
+		a.Confirm = func(context.Context, ApprovalPrompt) (string, error) {
+			t.Error("prompted for a denied command")
+			return "no", nil
+		}
+		a.Provider = scripted(t, []model.Call{call}, nil)
+		if err := a.Run(context.Background(), "check policy"); err != nil {
+			t.Fatal(err)
+		}
+		ops := a.Session.Operations()
+		if len(ops) != 1 || ops[0].Status != "denied" {
+			t.Fatalf("toolbox=%v: %+v", viaToolbox, ops)
+		}
+		if _, err := os.Stat(filepath.Join(a.Workspace.Root, "blocked-marker")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected command effect: %v", err)
+		}
+	}
+}
+
+func TestConfiguredAskHonorsScopedGrantAndFreshChecks(t *testing.T) {
+	a, store := newTestAgent(t, "auto")
+	a.Profile = store
+	path := filepath.Join(store, "settings.json")
+	if err := os.WriteFile(path, []byte(`{"permission":{"bash":"ask","web_fetch":"ask"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct{ tool, field, value, same, other string }{
+		{"shell", "command", "pwd", "pwd", "pwd -P"},
+		{"web_fetch", "url", "https://example.com/a", "https://example.com/b", "https://other.example.com/a"},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			prompted := 0
+			a.Confirm = func(_ context.Context, p ApprovalPrompt) (string, error) {
+				prompted++
+				if prompted == 1 {
+					if p.SessionScope == "" {
+						t.Error("missing session scope")
+					}
+					return "session", nil
+				}
+				return "no", nil
+			}
+			for _, step := range []struct {
+				value, hook, retry string
+				allow              bool
+				prompts            int
+			}{
+				{tc.value, "", "", true, 1}, {tc.same, "", "", true, 1}, {tc.other, "", "", false, 2},
+				{tc.same, "ask", "", false, 3}, {tc.same, "", "unknown outcome", false, 4},
+			} {
+				action, err := a.Workspace.Prepare(ctx, toolCall("call", tc.tool, map[string]string{tc.field: step.value}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				allowed, why, err := a.authorize(ctx, "auto", "", step.hook, step.retry, action, new(permissions.Turn), true)
+				if err != nil || allowed != step.allow || prompted != step.prompts {
+					t.Fatalf("%+v: allowed=%v reason=%s prompts=%d err=%v", step, allowed, why, prompted, err)
+				}
+			}
+		})
+	}
+}

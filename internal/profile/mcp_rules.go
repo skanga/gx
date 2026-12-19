@@ -161,7 +161,7 @@ func (rules PermissionRules) denyAllFor(tool, permission string) bool {
 // EffectivePermissionRules reads the user's ordered permission settings. A workspace
 // entry replaces the profile setting. The gx allowlist remains the fallback.
 func EffectivePermissionRules(storage, launchDir, repo string) (PermissionRules, error) {
-	layers, err := readSettingsLayers(storage, launchDir)
+	layers, err := readPermissionLayers(storage, launchDir)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +172,7 @@ func EffectivePermissionRules(storage, launchDir, repo string) (PermissionRules,
 // AllowlistView reports which rules are visible in this scope and whether
 // workspace rules take precedence over a populated global scope.
 func AllowlistView(storage, launchDir, repo, scope string) (rules PermissionRules, shadowed bool, err error) {
-	layers, err := readSettingsLayers(storage, launchDir)
+	layers, err := readPermissionLayers(storage, launchDir)
 	if err != nil {
 		return nil, false, err
 	}
@@ -191,28 +191,40 @@ func AllowlistView(storage, launchDir, repo, scope string) (rules PermissionRule
 	return rules, false, nil
 }
 
-func permissionScope(storage, repo, scope string, layers []settingsLayer) (PermissionRules, string, error) {
-	for i := len(layers) - 1; i >= 0; i-- {
-		origin := "global"
-		if i == 1 {
-			origin = "workspace"
-		}
-		if raw := layers[i].Permission; raw != nil && (scope == "effective" || scope == origin) {
+func permissionScope(storage, repo, scope string, layers permissionLayers) (PermissionRules, string, error) {
+	// Validate the profile before applying a workspace replacement. An
+	// invalid global policy must not disappear behind a local allow.
+	var selected PermissionRules
+	var source string
+	for i, origin := range []string{"global", "workspace"} {
+		if raw := layers[i]["permission"]; raw != nil && (scope == "effective" || scope == origin) {
 			rules, err := parsePermissionRules(raw)
-			return rules, origin, err
+			if err != nil {
+				return nil, origin, err
+			}
+			selected, source = rules, origin
 		}
+	}
+	if source != "" {
+		return selected, source, nil
 	}
 	return legacyRuleScope(storage, repo, scope)
 }
+
+func trimPermissionKey(s string) string { return strings.Trim(s, " \t\r\n") }
 
 func parsePermissionRules(raw json.RawMessage) (PermissionRules, error) {
 	var rules PermissionRules
 	add := func(name, pattern string, raw json.RawMessage) error {
 		var action string
-		if json.Unmarshal(raw, &action) != nil || (action != "deny" && action != "allow" && action != "ask") {
+		if err := json.Unmarshal(raw, &action); err != nil {
 			return fmt.Errorf("invalid permission action for %q", name)
 		}
-		rules = append(rules, Rule{Permission: name, Pattern: strings.TrimSpace(pattern), Action: action})
+		action = permissionLabel(action)
+		if action != "deny" && action != "allow" && action != "ask" {
+			return fmt.Errorf("invalid permission action for %q", name)
+		}
+		rules = append(rules, Rule{Permission: name, Pattern: trimPermissionKey(pattern), Action: action})
 		return nil
 	}
 	if len(raw) > 0 && raw[0] == '"' {
@@ -224,7 +236,7 @@ func parsePermissionRules(raw json.RawMessage) (PermissionRules, error) {
 		return nil, fmt.Errorf("permission: %w", err)
 	}
 	for _, entry := range entries {
-		name := strings.TrimSpace(entry.name)
+		name := trimPermissionKey(entry.name)
 		if name == "" {
 			return nil, fmt.Errorf("empty permission name")
 		}

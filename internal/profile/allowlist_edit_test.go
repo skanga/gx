@@ -65,3 +65,53 @@ func TestLegacyAllowlistEditsStayEffective(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPermissionLabelsAndLiteralWhitespace(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	settings := `{"permission":{"read":"DeNy","edit":"AlLow","bash":{"pwd":"ALLOW","echo *":"aSk"},"glob":{"\u00a0*\u00a0":"allow"}}}`
+	if err := os.WriteFile(filepath.Join(root, SettingsFile), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := EffectivePermissionRules(root, repo, repo)
+	if err != nil || rules.Decision("glob", "file") != "" || rules.Decision("read", "x") != "deny" || rules.Decision("edit", "x") != "allow" || rules.Decision("bash", "echo hi") != "ask" {
+		t.Fatal(rules, err)
+	}
+	count, err := EditAllowlistWithCount(root, repo, repo, "global", "reset", Rule{}, "all")
+	if err != nil || count != 3 {
+		t.Fatal(count, err)
+	}
+	rules, err = EffectivePermissionRules(root, repo, repo)
+	if err != nil || !slices.Equal(rules, PermissionRules{{"read", "*", "deny"}, {"bash", "echo *", "ask"}}) {
+		t.Fatal(rules, err)
+	}
+	for _, bad := range []string{" deny", "allow ", "asK", "aſk", "accept", ""} {
+		if _, err := parsePermissionRules([]byte(fmt.Sprintf("%q", bad))); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestPermissionSettingsUseExactKeysAndValidateBothScopes(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, SettingsFile), []byte(fmt.Sprintf(data, repo)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"permission":"deny","PERMISSION":"allow","permission_mode":"ask","PERMISSION_MODE":"yolo","WORKSPACES":{%q:{"permission":"allow","permission_mode":"full-access"}}}`)
+	if mode, err := WorkspacePermissionMode(root, repo); err != nil || mode != "ask" {
+		t.Fatal(mode, err)
+	}
+	if rules, err := EffectivePermissionRules(root, repo, repo); err != nil || rules.Decision("read", "file") != "deny" {
+		t.Fatal(rules, err)
+	}
+	write(`{"permission":"invalid","workspaces":{%q:{"permission":"allow"}}}`)
+	if rules, err := EffectivePermissionRules(root, repo, repo); err == nil || len(rules) != 0 {
+		t.Fatalf("accepted workspace grant over invalid profile: %v %v", rules, err)
+	}
+	write(`{"permission":"deny","workspaces":{%q:{"permission":{}}}}`)
+	if rules, err := EffectivePermissionRules(root, repo, repo); err != nil || len(rules) != 0 {
+		t.Fatal(rules, err)
+	}
+}

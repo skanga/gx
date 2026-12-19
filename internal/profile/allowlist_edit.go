@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 )
 
 // EditAllowlist changes the selected settings scope under the settings writer
@@ -103,10 +102,11 @@ func editPermissionObject(node, perms map[string]any, op string, rule Rule, grou
 		if !ok {
 			entries = map[string]any{}
 			if value, exists := perms[rule.Permission]; exists {
-				if _, ok := value.(string); !ok {
+				label, ok := value.(string)
+				if !ok {
 					return 0, ErrInvalidSettingsFormat
 				}
-				if rule.Pattern == "*" && value == rule.Action {
+				if rule.Pattern == "*" && permissionLabel(label) == rule.Action {
 					return 0, nil
 				}
 				entries["*"] = value
@@ -122,7 +122,7 @@ func editPermissionObject(node, perms map[string]any, op string, rule Rule, grou
 			}
 			perms[rule.Permission] = entries
 		}
-		if entries[rule.Pattern] == rule.Action {
+		if label, ok := entries[rule.Pattern].(string); ok && permissionLabel(label) == rule.Action {
 			return 0, nil
 		}
 		entries[rule.Pattern] = rule.Action
@@ -142,18 +142,18 @@ func editPermissionObject(node, perms map[string]any, op string, rule Rule, grou
 	case "reset":
 		changed := 0
 		for name, value := range perms {
-			if !resetCategory(group, strings.TrimSpace(name)) {
+			if !resetCategory(group, trimPermissionKey(name)) {
 				continue
 			}
 			switch entries := value.(type) {
 			case string:
-				if entries == "allow" {
+				if permissionLabel(entries) == "allow" {
 					delete(perms, name)
 					changed++
 				}
 			case map[string]any:
 				for pattern, action := range entries {
-					if action == "allow" {
+					if label, ok := action.(string); ok && permissionLabel(label) == "allow" {
 						delete(entries, pattern)
 						changed++
 						if len(entries) == 0 {
@@ -176,7 +176,7 @@ func permissionKey(values map[string]any, name string) string {
 		return name
 	}
 	for key := range values {
-		if strings.TrimSpace(key) == name {
+		if trimPermissionKey(key) == name {
 			return key
 		}
 	}

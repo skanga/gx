@@ -15,6 +15,21 @@ The harness builds gx and uses a real terminal, Git repository and Go test with 
 
 Each case checks the failing test, edit, passing rerun, diff before and after restart, saved session ID, turn count and follow-up conversation. The unrelated user edit must survive. The interrupted command must run exactly once. The harness reruns the repaired test independently with caching disabled and leaves the temporary directory for inspection.
 
+## Tools and permissions
+
+Build gx and compare it with the pinned fx binary in disposable profiles.
+
+```sh
+go build -o dist/gx ./cmd/gx
+python3 tests/integration/compare_permissions.py fx dist/gx
+python3 tests/integration/compare_mcp_config.py fx dist/gx
+go test ./internal/agent ./internal/permissions ./internal/profile ./internal/workspace ./internal/session ./internal/terminal ./internal/acp ./internal/mcp ./cmd/gx
+```
+
+The 122 permission cases compare effective modes and ordered rules, including invalid settings and workspace overrides. On invalid settings the comparison checks that inspection fails without printing a policy. Diagnostic wording can differ. The MCP comparison covers 60 configuration scenarios.
+
+The Go tests exercise tool execution, including denial through toolbox, wildcard rules for shell commands, scoped grants, approval retries and saved decisions imported from fx. The terminal workflow in `tests/integration/workflow.py` covers approval while a panel is open, saving a shell denial, restarting, confirming no command ran, revoking the rule and restarting again. Run `go test -timeout 30m ./tests/integration` for the full terminal workflow.
+
 ## CLI and configuration
 
 Build gx with `go build -o dist/gx ./cmd/gx`, then run `python3 tests/integration/compare_config.py fx dist/gx` with the local fx binary available. The comparison creates temporary homes and checks the profile, workspace and project schema property names. It exercises 1,200 cases across the two binaries.

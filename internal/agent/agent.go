@@ -1955,15 +1955,16 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		if err != nil {
 			return false, "Cannot read configured permission rules: " + err.Error(), nil
 		}
-		category, target := tool, action.Target
-		if tool == "shell" {
-			category, target = "bash", action.ShellCommand()
-		} else if tool == "terminal" {
-			target = action.Call.Name
-		} else if skillAction {
-			category, target = "skill", skillTarget
+		switch {
+		case tool == "shell":
+			configured = permissions.CommandRule(rules, a.Workspace.Root, action.Target, action.ShellCommand())
+		case tool == "terminal":
+			configured = rules.MatchingRule(tool, tool, action.Call.Name)
+		case skillAction:
+			configured = rules.MatchingRule(tool, "skill", skillTarget)
+		default:
+			configured = rules.MatchingRule(tool, tool, action.Target)
 		}
-		configured = rules.MatchingRule(tool, category, target)
 		if configured.Action == "deny" {
 			return false, permissions.PolicyDenied(tool), nil
 		}
@@ -2019,7 +2020,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			case "deny":
 				return false, permissions.PolicyDenied(action.Call.Name), nil
 			case "allow":
-				if grantable && (action.Edit != nil || fileDecision != "ask") && (configured.Action != "ask" || sessionTool || tool == "terminal") && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
+				if grantable && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
 					if legacy != nil {
 						*action = *legacy
 					}
@@ -2028,9 +2029,23 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			}
 		}
 	}
+	// An explicit session grant can satisfy a configured ask. A fresh
+	// hook request, uncertain retry or shell reload still needs a decision.
+	// Mutations check each affected path separately above.
+	if configured.Action == "ask" || fileDecision == "ask" || fetchDecision == "ask" || hookDecision == "ask" {
+		remember := retry == "" && hookDecision != "ask" && action.CanRemember()
+		if remember && action.Edit == nil && mcpDecision != "ask" && visionDecision != "ask" {
+			for _, grant := range a.SessionGrants() {
+				if grant.Allows(action) {
+					return true, "Approved session grant", nil
+				}
+			}
+		}
+		return decide("ask", nil, remember)
+	}
 	if checkFetch {
-		if hookDecision == "ask" || fetchDecision == "ask" || retry != "" {
-			return decide("ask", nil, retry == "" && hookDecision != "ask")
+		if retry != "" {
+			return decide("ask", nil, false)
 		}
 		if fetchDecision == "allow" {
 			return true, "Configured web_fetch domain allow rule", nil
@@ -2042,22 +2057,11 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		}
 		return decide("ask", nil, true)
 	}
-	if sessionTool && retry == "" && hookDecision != "ask" {
-		if configured.Action == "ask" {
-			for _, grant := range a.SessionGrants() {
-				if grant.Allows(action) {
-					return true, "Approved session grant", nil
-				}
-			}
-			return decide("ask", nil, true)
-		}
+	if sessionTool && retry == "" {
 		if tool == "ask_user_question" {
 			return true, "Ask for a decision", nil
 		}
 		return true, "Read previously available session output", nil
-	}
-	if configured.Action == "ask" || fileDecision == "ask" || hookDecision == "ask" {
-		return decide("ask", nil, action.Edit != nil && retry == "" && hookDecision != "ask")
 	}
 	if fileDecision == "allow" && retry == "" {
 		return true, fileReason, nil
@@ -2085,7 +2089,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 	if retry == "" && mcpDecision == "allow" {
 		allowed, reason = true, "Configured MCP allow rule"
 	}
-	if !allowed && retry == "" && configured.Action == "allow" && (skillAction || tool == "terminal" || permissions.RuleAllows(configured, a.Workspace.Root, action)) {
+	if !allowed && retry == "" && configured.Action == "allow" {
 		allowed = true
 		reason = "Configured allow rule: " + permissions.RuleText(configured)
 	}

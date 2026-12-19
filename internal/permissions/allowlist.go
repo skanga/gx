@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"gx/internal/profile"
-	"gx/internal/workspace"
 )
 
 func toolPermission(name string) string {
@@ -74,14 +73,26 @@ func AllowRuleWithRegistry(kind, pattern string, registered func(string) bool) (
 	return profile.Rule{}, fmt.Errorf("expected command, tool, url, or web-fetch-domain followed by a pattern")
 }
 
-func RuleAllows(r profile.Rule, root string, a *workspace.Action) bool {
-	if r.Action != "allow" {
-		return false
+// CommandRule applies the static command grammar before selecting the last
+// matching rule. A wildcard that cannot authorize a compound command must
+// not mask an earlier denial. Only workspace commands can reuse an allow.
+func CommandRule(rules profile.PermissionRules, root, cwd, command string) profile.Rule {
+	for i := len(rules) - 1; i >= 0; i-- {
+		r := rules[i]
+		if r.Action == "allow" && (!within(root, cwd) || !commandMatches(r.Pattern, command)) {
+			continue
+		}
+		one := rules[i : i+1]
+		if one.MatchingRule("run_command", "bash", command).Action != "" {
+			return r
+		}
+		// Keep restrictions on shell itself, but a tool visibility rule
+		// must not grant permission to run arbitrary commands.
+		if r.Action != "allow" && one.Decision("shell", command) != "" {
+			return r
+		}
 	}
-	if a.PermissionTool() == "shell" {
-		return within(root, a.Target) && (r.Permission == "bash" || r.Permission == "shell") && commandMatches(r.Pattern, a.ShellCommand())
-	}
-	return r.Permission != "" && r.Permission == toolPermission(a.PermissionTool()) && r.Pattern == "*"
+	return profile.Rule{}
 }
 
 func RuleText(r profile.Rule) string {
