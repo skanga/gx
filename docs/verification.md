@@ -202,3 +202,11 @@ Run `go test -race -count=1 ./internal/agent ./internal/session ./internal/termi
 `TestResumeOverlappingFXChildren` forks an fx journal and separately resumes it, removes the fixture's original journals, and reopens the saved gx family. It checks child IDs and pending report senders when two reviewers share a name and a third already owns the first available suffix. Original journal inspection follows fx name lookup. In writable copies, the most recent spawn or finish keeps the original name, including a closed binding. Older live conversations receive available suffixes starting at `-2`, in creation order.
 
 `TestChildOutputBudget` checks UTF-8 boundaries, binary output and truncation notices against the byte budget shared by live and restored reports.
+
+## Web retrieval
+
+Run `go test -race -count=1 ./internal/webfetch/... ./internal/terminal ./internal/provider/... ./internal/gateway ./internal/agent ./internal/session ./internal/workspace ./internal/acp`. The fetch tests exercise URL validation, redirects, content conversion, caching, artifacts and transport failures.
+
+The terminal fixtures in `web_search_test.go` cover the search rows from fx's `tool_group_projection.zig`. Repeated searches share a row and count toward the header total. When the header cannot show a shared site, each query keeps its site on the row. Resize tests check that widening restores the original words and that subsequent calls leave earlier entries unchanged.
+
+In `tests/integration/workflow.py`, `check_running_search_group` and `check_search_rows` exercise live output, resume and the full transcript. The scripted Gateway and editor checks cover preliminary and final results, saved result handles, mixed search and fetch turns, and redaction. `check_dns_cancellation` interrupts a blocked lookup in the CLI and editor and checks the timeout trace. These fixtures use controlled responses and require no live provider credentials.

@@ -14273,8 +14273,8 @@ def check_search_rows():
                     t.send((kind+" search fixture.").encode())
                     t.expect((kind+" results complete.").encode())
                     t.expect(b"gx> ")
-            for label in ("Couldn't search broken lookup","Searched createWindow in src, desktop","Matched *.ts","Searched GitHub for zig tls client · 2 calls",
-                          r"Searched the web for a\u{009b}31mred"):
+            for label in ("Couldn't search broken lookup","Searched createWindow in src, desktop","Matched *.ts","zig tls client · GitHub · 2 calls",
+                          "Searched the web · 4 queries", r"├ a\u{009b}31mred"):
                 assert label.encode() in t.output, (label,t.output[-1900:])
             fcntl.ioctl(t.fd,termios.TIOCSWINSZ,struct.pack("HHHH",80,120,0,0))
             os.write(t.fd,b"\x0f")

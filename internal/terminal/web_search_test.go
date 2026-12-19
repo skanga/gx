@@ -3,6 +3,7 @@ package terminal
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"gx/internal/model"
@@ -79,7 +80,63 @@ func TestWebSearchCountsIdenticalCalls(t *testing.T) {
 	}
 	c.Arguments = `{"query":"another"}`
 	g.add(c, "", "completed", "", nil)
-	if got := g.text(false); got != "● Searched the web · 2 queries\n├ a\\u{009b}31mred · 2 calls\n└ another\n" {
+	if got := g.text(false); got != "● Searched the web · 3 queries\n├ a\\u{009b}31mred · 2 calls\n└ another\n" {
 		t.Fatal(got)
+	}
+}
+
+func TestWebSearchGroupReflow(t *testing.T) {
+	search := func(query, domain string) model.Call {
+		args, _ := json.Marshal(map[string]any{"query": query, "include_domains": []string{domain}})
+		return model.Call{Name: "web_search", HostedName: "exa_search", Arguments: string(args)}
+	}
+	var g toolGroup
+	g.add(search("scraper import export shipment records bill of lading", "github.com"), "", "completed", "", nil)
+	g.add(search("mca21 company master data client", "pypi.org"), "", "completed", "", nil)
+	g.add(search("indian company registry data", ""), "", "completed", "", nil)
+	wide, draw := g.layout(false)
+	if got := draw(40); got != "● Searched the web · 3 queries\n├ scraper import export… · GitHub\n├ mca21 company master data… · PyPI\n└ indian company registry data\n" {
+		t.Fatal(got)
+	}
+	if draw(120) != wide {
+		t.Fatal(draw(120))
+	}
+	var mixed toolGroup
+	mixed.add(fetchCall("https://github.com/docs/README.md"), "", "completed", "", nil)
+	mixed.add(search("zig release notes", "github.com"), "", "completed", "", nil)
+	wide, draw = mixed.layout(false)
+	if wide != "● Read a web page, searched GitHub\n├ Fetched README.md · github.com\n└ Searched zig release notes\n" {
+		t.Fatal(wide)
+	}
+	narrow := draw(30)
+	if !strings.HasSuffix(narrow, "└ Searched zig… · GitHub\n") {
+		t.Fatal(narrow)
+	}
+	mixed.add(search("", "gitlab.com"), "", "completed", "", nil)
+	if got := mixed.text(false); got != "● Searched the web · 2 queries, read a web page\n├ Fetched README.md · github.com\n├ Searched zig release notes · GitHub\n└ Searched GitLab\n" {
+		t.Fatal(got)
+	}
+	if draw(30) != narrow || draw(120) != wide {
+		t.Fatal("later calls changed prior search rows")
+	}
+}
+
+func TestWebSearchWordBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		query string
+		width int
+		want  string
+	}{
+		{"zig allocator for arena pools", 40, "zig allocator…"},
+		{"zig tls client, server and proxy setup", 40, "zig tls client…"},
+		{"zig agents (crawl4ai (python) firecrawl camoufox)", 55, "zig agents…"},
+		{"zig agents (crawl4ai (python)) firecrawl camoufox and more tools", 60, "zig agents (crawl4ai (python))…"},
+		{"(crawl4ai (python) firecrawl camoufox)", 45, "(crawl4ai (python) fi…"},
+		{"zaubacorpscrapercinlookupdirectoryexport", 40, "zaubacorpscraper…"},
+	} {
+		d := searchDisplay{query: tc.query, site: "the web", status: "completed"}
+		if got := d.render(false, false, "", tc.width-2); got != "Searched the web for "+tc.want {
+			t.Errorf("%d: %q", tc.width, got)
+		}
 	}
 }

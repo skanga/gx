@@ -38,7 +38,7 @@ type toolGroup struct {
 	shellInterruptShown      bool
 	palette                  syntax.Palette
 	exploration              map[string]*explorationRow
-	webRows                  map[int]bool
+	webRows                  map[int]searchDisplay
 	webQueries               map[string]countedToolRow
 	pendingWeb               []model.Call
 	fetchRows                map[int]bool
@@ -175,8 +175,10 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	}
 	identity := target
 	var searchRow string
+	var search searchDisplay
 	if c.Name == "web_search" {
-		label, searchRow = webSearchLabel(c, status)
+		search = searchDetails(c, status)
+		label, searchRow = search.site, search.render(false, false, "", 0)
 		identity = label
 		if !failed {
 			if g.webQueries == nil {
@@ -187,7 +189,10 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 			previous.calls++
 			if previous.calls > 1 {
 				g.webQueries[key] = previous
-				g.rows[previous.index] = fmt.Sprintf("%s · %d calls", searchRow, previous.calls)
+				count.n++
+				search.repeat = fmt.Sprintf(" · %d calls", previous.calls)
+				g.webRows[previous.index] = search
+				g.rows[previous.index] = searchRow + search.repeat
 				return
 			}
 			previous.index = len(g.rows)
@@ -232,9 +237,9 @@ func (g *toolGroup) add(c model.Call, target, status, result string, e *session.
 	if c.Name == "web_search" {
 		row = searchRow
 		if g.webRows == nil {
-			g.webRows = make(map[int]bool)
+			g.webRows = make(map[int]searchDisplay)
 		}
-		g.webRows[len(g.rows)] = true
+		g.webRows[len(g.rows)] = search
 	} else if failed {
 		if c.Name != "monitor" {
 			row = "Failed: " + row
@@ -414,14 +419,14 @@ func (g toolGroup) summary(collapsed bool) toolHeader {
 		return toolHeader{}
 	}
 	names := []string{}
-	for _, name := range []string{"edit_file", "write_file", "shell", "mcp", "tool open", "skill open", "toolbox search", "read_file"} {
+	for _, name := range []string{"edit_file", "write_file", "shell", "mcp", "tool open", "skill open", "toolbox search", "web_fetch", "web_search", "read_file"} {
 		if g.counts[name] != nil {
 			names = append(names, name)
 		}
 	}
 	for _, name := range g.order {
 		switch name {
-		case "edit_file", "write_file", "shell", "mcp", "tool open", "skill open", "toolbox search", "read_file":
+		case "edit_file", "write_file", "shell", "mcp", "tool open", "skill open", "toolbox search", "web_fetch", "web_search", "read_file":
 		default:
 			names = append(names, name)
 		}
@@ -520,11 +525,14 @@ func (g toolGroup) summary(collapsed bool) toolHeader {
 			if len(g.pendingWeb) > 0 {
 				part = "searching " + site
 			}
-			if c.n > 1 && len(names) == 1 {
+			if c.n > 1 {
 				part += fmt.Sprintf(" · %d queries", c.n)
 			}
 		case "web_fetch":
 			part = "read web pages"
+			if amount[name] == 1 {
+				part = "read a web page"
+			}
 		case "list_files":
 			part = "listed files"
 		default:
@@ -698,14 +706,15 @@ func (g toolGroup) rowText(collapsed bool) string {
 		return "● " + row + mark + "\n"
 	}
 	var out strings.Builder
-	out.WriteString(g.header(false))
+	header := g.header(false)
+	out.WriteString(header)
 	for i, row := range g.rows {
 		branch := "├ "
 		if i == len(g.rows)-1 {
 			branch = "└ "
 		}
-		if c := g.counts["web_search"]; c != nil && len(g.order) == 1 && !c.different {
-			row = strings.TrimPrefix(row, "Searched "+c.first+" for ")
+		if search, ok := g.webRows[i]; ok {
+			row = search.render(true, len(g.rows) != len(g.webRows), header, 0)
 		}
 		out.WriteString(branch + row + "\n")
 	}

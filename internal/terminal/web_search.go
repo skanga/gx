@@ -32,7 +32,16 @@ func siteFromHost(host string) searchSite {
 
 var searchQuotes = strings.NewReplacer("\"", "", "“", "", "”", "")
 
+type searchDisplay struct {
+	site, query, status, repeat string
+}
+
 func webSearchLabel(call model.Call, status string) (site, row string) {
+	d := searchDetails(call, status)
+	return d.site, d.render(false, false, "", 0)
+}
+
+func searchDetails(call model.Call, status string) searchDisplay {
 	var args struct {
 		Query   string
 		Allowed json.RawMessage `json:"allowed_domains"`
@@ -99,26 +108,100 @@ func webSearchLabel(call model.Call, status string) (site, row string) {
 		kept = plain
 	}
 	query := statusLine(strings.Join(kept, " "), 4096)
-	site = strings.Join(sites, ", ")
+	site := strings.Join(sites, ", ")
 	if site == "" {
 		site = "the web"
 	}
-	verb := "Searched "
-	switch status {
-	case "started":
+	return searchDisplay{site: site, query: query, status: status}
+}
+
+// Keep the site beside the query when it disappears from a narrow header.
+func (d searchDisplay) render(grouped, mixed bool, header string, width int) string {
+	verb, words, tail := "Searched ", d.query, d.repeat
+	if d.status == "started" {
 		verb = "Searching "
-	case "completed":
-	default:
-		if query != "" {
-			return site, "Couldn't search " + query
+	}
+	if d.status != "started" && d.status != "completed" {
+		verb = "Couldn't search "
+	} else if !grouped {
+		if words != "" {
+			verb += d.site + " for "
 		}
-		return site, "Couldn't search " + site
+	} else {
+		if !mixed {
+			verb = ""
+		}
+		if words != "" && d.site != "the web" && !headerNamesSite(header, d.site) {
+			tail = " · " + d.site + tail
+		}
 	}
-	row = verb + site
-	if query != "" {
-		row += " for " + query
+	if words == "" {
+		words = d.site
 	}
-	return site, row
+	full := verb + words + tail
+	if width <= 0 || blockWidth(full) <= width {
+		return full
+	}
+	if blockWidth(tail)*2 > width {
+		return clipPanelText(full, width-1) + "…"
+	}
+	room := width - blockWidth(verb+tail) - 1
+	if room < 1 {
+		return clipPanelText(full, width-1) + "…"
+	}
+	return verb + clipSearchWords(words, room) + "…" + tail
+}
+
+func headerNamesSite(header, site string) bool {
+	for _, verb := range []string{"earched ", "earching "} {
+		if _, rest, ok := strings.Cut(header, verb+site); ok && (rest == "" || strings.ContainsAny(rest[:1], " ,\n")) {
+			return true
+		}
+	}
+	return false
+}
+
+// Prefer complete words and balanced parenthetical phrases. When no
+// complete phrase fits, show as much of the first one as possible.
+func clipSearchWords(words string, room int) string {
+	cut := clipPanelText(words, room)
+	depth, end := 0, 0
+	for i, r := range words {
+		if i > len(cut) {
+			break
+		}
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ' ':
+			if depth == 0 {
+				end = i
+			}
+		}
+	}
+	if end > 0 {
+		whole := strings.TrimRight(words[:end], ",;:- ")
+		for {
+			i := strings.LastIndexByte(whole, ' ')
+			if i < 0 {
+				break
+			}
+			switch strings.ToLower(whole[i+1:]) {
+			case "a", "an", "the", "and", "or", "for", "of", "to", "in", "on", "with", "by", "from", "at", "as", "vs", "via", "behind":
+				whole = strings.TrimRight(whole[:i], ",;:- ")
+			default:
+				return whole
+			}
+		}
+		if whole != "" {
+			return whole
+		}
+	}
+	return strings.TrimRight(cut, " ")
 }
 
 // Replay the assistant text and hosted calls in their saved stream order.
@@ -183,6 +266,9 @@ func walkGatewayParts(parts []json.RawMessage, remaining string, showText func(s
 // Preserve the row indexes for this transcript entry when later calls join its group.
 func (g toolGroup) webLayout(shown string, other func(int) string) func(int) string {
 	fetchLine := make(map[int]bool)
+	searches := map[int]searchDisplay{}
+	mixed := len(g.rows) != len(g.webRows)
+	summary := g.summary(false)
 	type fetchLayout struct {
 		host  string
 		pages fetchPages
@@ -203,8 +289,10 @@ func (g toolGroup) webLayout(shown string, other func(int) string) func(int) str
 			pages.paths = slices.Clone(pages.paths)
 			fetches[line] = fetchLayout{host, pages}
 		}
-		if g.webRows[i] || g.fetchRows[i] {
-			fetchLine[line] = g.fetchRows[i]
+		if search, ok := g.webRows[i]; ok {
+			searches[line] = search
+		} else if g.fetchRows[i] {
+			fetchLine[line] = true
 		}
 		line += 1 + strings.Count(row, "\n")
 	}
@@ -224,19 +312,18 @@ func (g toolGroup) webLayout(shown string, other func(int) string) func(int) str
 			}
 		}
 		for i := range fetchLine {
-			if i >= len(rows) || blockWidth(rows[i]) <= width {
-				continue
+			if i < len(rows) && blockWidth(rows[i]) > width {
+				rows[i] = strings.TrimRight(clipPanelText(rows[i], width-1), " ") + "…"
 			}
-			full := rows[i]
-			cut := clipPanelText(full, width-1)
-			if pos := strings.LastIndexByte(cut, ' '); !fetchLine[i] && pos > 2 && full[len(cut)] != ' ' {
-				// Keep a whole word when the query has room for one.
-				lead := strings.Index(full, " for ")
-				if lead < 0 || pos > lead+4 {
-					cut = cut[:pos]
+		}
+		if len(searches) > 0 {
+			drawn := summary.line(width)
+			for i, search := range searches {
+				if i < len(rows) {
+					marker, _, _ := strings.Cut(rows[i], " ")
+					rows[i] = marker + " " + search.render(header, mixed, drawn, width-blockWidth(marker+" "))
 				}
 			}
-			rows[i] = strings.TrimRight(cut, " ") + "…"
 		}
 		return strings.Join(rows, "\n")
 	}
@@ -304,9 +391,11 @@ func (g toolGroup) withPendingSearches() toolGroup {
 	}
 	for _, c := range g.pendingWeb {
 		g.add(c, "", "completed", "", nil)
-	}
-	if len(g.rows) == 1 && strings.HasPrefix(g.rows[0], "Searched ") {
-		g.rows[0] = "Searching " + strings.TrimPrefix(g.rows[0], "Searched ")
+		index := g.webQueries[c.HostedName+"\x00"+c.Arguments].index
+		search := g.webRows[index]
+		search.status = "started"
+		g.webRows[index] = search
+		g.rows[index] = search.render(false, false, "", 0)
 	}
 	return g
 }
