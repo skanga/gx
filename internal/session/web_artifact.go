@@ -101,6 +101,11 @@ func (s *Session) copySessionArtifacts(root, source string, state *snapshot) (bo
 	if err != nil {
 		return false, err
 	}
+	replays, err := s.copyShellReplays(root, state)
+	if err != nil {
+		return false, err
+	}
+	complete = complete && replays
 	dir, err := sessionSubdir(root, source, "blobs", false)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
