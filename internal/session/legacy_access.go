@@ -34,7 +34,7 @@ func (e *LegacyWriteError) Error() string {
 	}
 	path := "'" + strings.ReplaceAll(e.dir, "'", "'\\''") + "'"
 	if home := os.Getenv("GX_HOME"); home != "" {
-		if root, err := filepath.Abs(home); err == nil && filepath.Join(root, "sessions", id) == e.dir {
+		if root, err := profileDir(home); err == nil && filepath.Join(root, "sessions", id) == e.dir {
 			path = `"$GX_HOME"/sessions/` + id
 		}
 	}

@@ -12836,6 +12836,9 @@ try:
     host.send(b"Delegate within the first instance.")
     host.expect(b"Session continued.")
     host.expect(b"Session continued.")
+    # Both replies can be visible before the parent releases its turn.
+    # A direct child prompt needs the parent scheduler to have settled.
+    host.expect(b"\x1b]7501;state=done:app=gx\x1b\\")
     host.send(b"/agents")
     host.expect(b"Agents 3")
     os.write(host.fd, b"reviewer")

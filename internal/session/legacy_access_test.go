@@ -76,3 +76,22 @@ func TestLegacyWritableMember(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyWriteHintWithAliasedAncestor(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	requireOK(t, err)
+	alias := filepath.Join(t.TempDir(), "alias")
+	requireOK(t, os.Symlink(base, alias))
+	home := filepath.Join(alias, "parent", "profile")
+	requireOK(t, os.MkdirAll(home, 0700))
+	t.Setenv("GX_HOME", home)
+	dir := filepath.Join(base, "parent", "profile", "sessions", "LegacyWritable")
+	hint := (&LegacyWriteError{dir: dir}).Error()
+	if !strings.Contains(hint, `chmod -R go-w "$GX_HOME"/sessions/LegacyWritable`) {
+		t.Fatal(hint)
+	}
+	t.Setenv("GX_HOME", t.TempDir())
+	if strings.Contains((&LegacyWriteError{dir: dir}).Error(), "$GX_HOME") {
+		t.Fatal("suggested changing permissions in a different profile")
+	}
+}
