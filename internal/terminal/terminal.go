@@ -523,6 +523,7 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		prefix = "Allow? "
 	}
 	isDraft := prefix == "gx> "
+	permission := ""
 	if isDraft && t.Model != "" && t.Agent != nil && t.Agent.Session != nil {
 		label := strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) {
@@ -535,6 +536,14 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 		}
 		if t.hasFastIndicator() || t.ultrafastMode() {
 			label += " · ⚡︎"
+		}
+		mode := t.Agent.PermissionMode()
+		if mode == "full-access" {
+			mode = "full access"
+		}
+		if mode != "" && uniseg.StringWidth(mode+" · "+label+"  "+prefix)+12 < width {
+			permission = mode
+			label = mode + " · " + label
 		}
 		decorated := label + "  " + prefix
 		if uniseg.StringWidth(decorated)+12 < width {
@@ -633,6 +642,9 @@ func (t *Terminal) drawComposer(prefix string, c *composer, picker *sessionPicke
 	displayPrefix := prefix
 	if isDraft && strings.HasSuffix(prefix, "⚡︎  gx> ") && t.ultrafastMode() && t.colorEnabled() {
 		displayPrefix = strings.TrimSuffix(prefix, "⚡︎  gx> ") + "\x1b[38;2;255;204;0m⚡︎\x1b[0m  gx> "
+	}
+	if permission != "" && permission != "ask" && t.colorEnabled() && strings.HasPrefix(displayPrefix, permission+" · ") {
+		displayPrefix = palette.Paint("permission_auto", permission) + displayPrefix[len(permission):]
 	}
 	if wrapped && width >= 3 {
 		rail := palette.Paint("hint", "┃") + " "
@@ -5980,12 +5992,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if statusOffset >= 0 {
 				switch ev.key {
-				case up, down:
-					delta := 1
-					if ev.key == up {
-						delta = -1
-					}
-					statusOffset = drawStatus(statusOffset + delta)
+				case up, down, pageUp, pageDown:
+					statusOffset = drawStatus(statusOffset + verticalDelta(ev.key, ev.pageRows))
 				case 3, 27, '\n', '\r':
 					statusOffset = -1
 					usage.close()

@@ -3,7 +3,6 @@ package terminal
 import (
 	"cmp"
 	"fmt"
-	"gx/internal/profile"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -11,7 +10,9 @@ import (
 
 	"github.com/rivo/uniseg"
 
+	"gx/internal/profile"
 	"gx/internal/provider"
+	"gx/internal/syntax"
 )
 
 type statusField struct{ label, value string }
@@ -129,6 +130,79 @@ func statusRows(fields []statusField, width int) []string {
 	return rows
 }
 
+// statusBreak prefers a word boundary, then a path separator, then the
+// last complete grapheme. Consume the whole space run at a soft break.
+func statusBreak(text string, width int) (string, string) {
+	g := uniseg.NewGraphemes(text)
+	space, slash, end := -1, 0, 0
+	for g.Next() {
+		start, next := g.Positions()
+		width -= g.Width()
+		if width < 0 {
+			switch {
+			case start == 0:
+				end = next
+			case space > 0:
+				end = space
+				if trimmed := strings.TrimRight(text[:space], " "); trimmed != "" {
+					end = len(trimmed)
+				}
+			case slash > 0:
+				end = slash
+			}
+			return text[:end], strings.TrimLeft(text[end:], " ")
+		}
+		switch g.Str() {
+		case " ":
+			space = start
+		case "/", "\\":
+			slash = next
+		}
+		end = next
+	}
+	return text, ""
+}
+
+func statusPanelRows(fields []statusField, width int, palette syntax.Palette) []string {
+	longest := 0
+	for _, field := range fields {
+		longest = max(longest, uniseg.StringWidth(field.label))
+	}
+	column := 2 + longest + 4
+	if width-column < 24 {
+		column -= 2
+	}
+	// Stack the label above its value when there isn't room for two columns.
+	stacked := width-column < 2
+	if stacked {
+		column = min(2, max(0, width-2))
+	}
+	var rows []string
+	for _, field := range fields {
+		value := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return '�'
+			}
+			return r
+		}, field.value)
+		label := "  " + field.label
+		if stacked {
+			rows = append(rows, palette.Paint("system_notice_label", resumeCell(field.label, width)))
+			label = ""
+		}
+		for {
+			part, rest := statusBreak(value, width-column)
+			padding := strings.Repeat(" ", column-uniseg.StringWidth(label))
+			rows = append(rows, palette.Paint("system_notice_label", label)+padding+palette.Paint("dim", resumeCell(part, width-column)))
+			if rest == "" {
+				break
+			}
+			label, value = "", rest
+		}
+	}
+	return rows
+}
+
 // Keep the cursor at the first panel row so streaming output can erase
 // the panel, write complete transcript lines, then repaint it below them.
 func (t *Terminal) drawStatus(fields []statusField, offset int) int {
@@ -136,16 +210,26 @@ func (t *Terminal) drawStatus(fields []statusField, offset int) int {
 	if err != nil || width < 2 || height < 4 {
 		width, height = 80, 24
 	}
-	rows := statusRows(fields, width)
-	count := min(len(rows), max(1, height-5))
+	var palette syntax.Palette
+	if t.colorEnabled() {
+		palette = t.currentPalette(true)
+	}
+	rows := statusPanelRows(fields, width, palette)
+	budget := max(1, height-10)
+	header := min(2, budget-1)
+	count := min(len(rows), budget-header)
 	offset = max(0, min(offset, len(rows)-count))
-	lines := append([]string{"Status"}, rows[offset:offset+count]...)
+	lines := make([]string, header)
+	if header > 0 {
+		lines[0] = palette.Paint("selected_completion", resumeCell("Status", width))
+	}
+	lines = append(lines, rows[offset:offset+count]...)
 	hint := "esc close"
 	if count < len(rows) {
 		hint = "↑↓ scroll     esc close"
 	}
 	if uniseg.StringWidth(hint) <= width {
-		lines = append(lines, hint)
+		lines = append(lines, palette.Paint("dim", hint))
 	}
 	t.drawPanelAt(lines, 0, 0, width, height)
 	return offset

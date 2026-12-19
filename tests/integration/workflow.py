@@ -3381,12 +3381,12 @@ class Terminal:
 
     def status(self, turns, saved):
         self.send(b"/status")
-        self.expect(b"Status\r\n")
-        panel = self.expect(b"esc close")
-        match = re.search(rb"Session  ([A-Za-z0-9_][A-Za-z0-9_-]{11}) .*? (saved|not saved yet)\r\n", panel)
+        self.expect(b"Status")
+        panel = re.sub(rb"\x1b\[[0-9;]*m", b"", self.expect(b"esc close"))
+        match = re.search(rb"Session +([A-Za-z0-9_][A-Za-z0-9_-]{11}) .*? (saved|not saved yet)\r\n", panel)
         assert match and match[2] == (b"saved" if saved else b"not saved yet"), panel
-        assert b"Turns  " + str(turns).encode() + b"\r\n" in panel, panel
-        assert b"Auth  API key" in panel and b"Permissions  " in panel, panel
+        assert re.search(rb"Turns +" + str(turns).encode() + rb"\r\n", panel), panel
+        assert re.search(rb"Auth +API key", panel) and b"Permissions  " in panel, panel
         os.write(self.fd, b"\x1b")
         # A resize may replay an earlier prompt above the still-open panel.
         self.expect(b"\r\x1b[J")
@@ -3967,8 +3967,8 @@ for protocol, crash, ask in [
         fresh.send(b"/status")
         fresh.expect(b"Session")
         fresh.expect(b"esc close")
-        os.write(fresh.fd, b"\x1b[B" * 16)
-        fresh.expect(b"Build  ")
+        os.write(fresh.fd, b"\x1b[B" * 40)
+        fresh.expect(b"Build")
         os.write(fresh.fd, b"\x1b")
         fresh.expect(b"gx> ")
         fresh.close()
@@ -6866,7 +6866,7 @@ t.close(terminate=True)
 # seconds disarms it, and a Ctrl-C used to dismiss a panel does not count.
 t = Terminal()
 t.send(b"/status")
-t.expect(b"Session  ")
+t.expect(b"  Session")
 os.write(t.fd, b"\x03")
 t.expect(b"gx> ")
 os.write(t.fd, b"\x03")
@@ -8494,15 +8494,18 @@ requests.clear()
 
 # The emulator reports the caret's absolute row when gx queries it. Input
 # typed before that reply must reach the composer after the click.
-t = Terminal(extra_env={"GX_HOME": str(tmp / "pointer-profile")})
+pointer_prompt = "auto · fixture  gx> "
+t = Terminal(extra_env={"GX_HOME": str(tmp / "pointer-profile"), "NO_COLOR":"1"},
+             first_output=pointer_prompt.encode())
 steps = ["Click one.", "Click two.", "Click three.", "Click four."]
 try:
     os.write(t.fd, b"alpha\x1b[97;9u")
     t.expect(b"gx> ")
-    # With the fixture model, the single-line prefix is "fixture  gx> ".
-    os.write(t.fd, b"\x1b[<0;16;9M\x1b[<32;18;9M\x1b[<0;18;9mX")
+    # Click after "al" using one-based terminal cell coordinates.
+    col = len(pointer_prompt) + 3
+    os.write(t.fd, f"\x1b[<0;{col};9M\x1b[<32;{col+2};9M\x1b[<0;{col+2};9mX".encode())
     t.expect(b"\x1b[6n")
-    os.write(t.fd, b"\x1b[9;19R\r")
+    os.write(t.fd, f"\x1b[9;{col+3}R\r".encode())
     t.expect(b"Click one.")
     assert requests[-1]["messages"][-1]["content"] == "alXpha"
     t.expect(b"gx> ")
@@ -8933,10 +8936,21 @@ finally:
 menu_home = tmp / "approval-prompt-theme"
 (menu_home / "themes").mkdir(parents=True)
 (menu_home / "themes" / "prompt.json").write_text(json.dumps({"colors":{
+    "permission_auto":"#456789","system_notice_label":"#224466",
     "diff_added_marker":"#987654","diff_added":"#456789",
     "tag":"#123456","dim":"#6789ab","selected_completion":"#abcdef","user_card_marker":"#4060a0"}}))
 prompt_env = {"GX_HOME":str(menu_home),"GX_THEME":"prompt","NO_COLOR":"",
               "COLORTERM":"truecolor","TERM":"xterm-256color"}
+t = Terminal(extra_env=prompt_env, first_output=b"\x1b[38;2;69;103;137mauto\x1b[39m")
+t.expect(" · fixture  gx> ".encode())
+t.send(b"/status")
+t.expect(b"\x1b[38;2;171;205;239mStatus\x1b[39m")
+t.expect(b"\x1b[38;2;34;68;102m  Permissions\x1b[39m")
+t.expect(b"\x1b[38;2;103;137;171mauto\x1b[39m")
+t.expect(b"esc close")
+os.write(t.fd,b"\x1b")
+t.expect(b"gx> ")
+t.close()
 t = Terminal(flags=("--ask",),extra_env=prompt_env)
 for filename, keys, allowed in (("default-approved.txt", b"\r", True),
                                 ("arrow-denied.txt", b"\x1b[C\x1b[C\r", False),
@@ -12055,7 +12069,7 @@ def check_shortcut_routes():
         os.write(t.fd, b"\x1b[23~")
         t.expect(b"Reasoning effort: high")
         t.expect(b"gx> pending draft")
-        for chord, panel in [(b"\x1b[20~", b"Status\r\n"), (b"\x1b[21~", b"Usage: ")]:
+        for chord, panel in [(b"\x1b[20~", b"  Session"), (b"\x1b[21~", b"Usage: ")]:
             os.write(t.fd, chord)
             t.expect(panel)
             os.write(t.fd, b"\x1b")
@@ -16778,7 +16792,7 @@ try:
     os.write(t.fd, b"\x1b")
     # A redraw can repeat the prompt while the notice is still visible.
     # Wait for Escape to produce a frame containing only the prompt.
-    t.expect(b"\r\x1b[Jfixture  gx> ")
+    t.expect("\r\x1b[Jauto · fixture  gx> ".encode())
 finally:
     write_notes.set()
     release.set()
@@ -17007,7 +17021,7 @@ for replies, message in [
     t.expect(b"gx> ")
     assert not summary_replies
     os.write(t.fd, b"\x1b")
-    t.expect(b"\r\x1b[Jazure/gpt-5.4-mini  gx> ")
+    t.expect("\r\x1b[Jauto · azure/gpt-5.4-mini  gx> ".encode())
 held, release = threading.Event(), threading.Event()
 write_notes = threading.Event()
 prior_notices = t.output.count(b"saved thinking")
@@ -17029,7 +17043,7 @@ try:
     os.write(t.fd, b"kept draft")
     t.expect(b"gx> kept draft")
     os.write(t.fd, b"\x1b")
-    t.expect(b"\r\x1b[Jazure/gpt-5.4-mini  gx> kept draft")
+    t.expect("\r\x1b[Jauto · azure/gpt-5.4-mini  gx> kept draft".encode())
     assert b"esc again to clear" not in t.output
 finally:
     write_notes.set()
@@ -18905,7 +18919,7 @@ try:
 finally:
     login_probe_release.set()
 t.send(b"/status")
-t.expect(b"Status\r\n")
+t.expect(b"  Session")
 t.close(terminate=True)
 assert private_code not in t.output
 assert all(private_code not in path.read_bytes() for path in login_home.rglob("*") if path.is_file())
