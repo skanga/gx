@@ -7,8 +7,8 @@ export { encodeXtermKeyEvent, xtermAdapter } from './xterm.mjs';
 export type GxWasmSource = string | URL | BufferSource | Response | WebAssembly.Module |
   Promise<BufferSource | Response | WebAssembly.Module>;
 
-import type { GxCredentialOptions } from './engine-types.mjs';
-export interface GxWasmOptions extends GxCredentialOptions {
+import type { GxCredentialOptions, GxGatewayOptions } from './engine-types.mjs';
+export interface GxWasmOptions extends GxCredentialOptions, GxGatewayOptions {
   wasm: GxWasmSource;
   workspace: string;
   stateDir: string;

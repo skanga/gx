@@ -1,3 +1,4 @@
+import { engineOptions } from './provider-fetch.mjs';
 import { utf8 } from './bytes.mjs';
 import { modelChoice, normalizeInstructions } from './model-choice.mjs';
 import { normalizeObserve } from './observation.mjs';
@@ -7,6 +8,7 @@ import { gxHarness } from './gx-harness.mjs';
 import { createDurableAgentFactory, memory } from './durable.mjs';
 
 export async function createGxEngine(options) {
+  options = engineOptions(options);
   const observer = normalizeObserve(options);
   options = {...options, [credentialSession]: {}};
   const choice = modelChoice(options);

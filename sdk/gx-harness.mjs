@@ -1,3 +1,4 @@
+import { gatewayOptions } from './gateway-fetch.mjs';
 import { credentialMemory, createCredentialMemory } from './subscription.mjs';
 import { modelChoice } from './model-choice.mjs';
 import { durableEngine, durableSessionId } from './shared-engine.mjs';
@@ -43,6 +44,7 @@ export function gxHarness(createEngine, normalizeInstructions) {
     for (const key of ['env', 'persistence', 'checkpointAfterBytes', 'sessionId', 'journalRecords', 'journalSnapshot', 'inputsDurable', 'toolContext']) {
       if (Object.hasOwn(options, key)) throw new TypeError('createGxAgent() does not accept ' + key);
     }
+    options = gatewayOptions(options);
     if (options.credentials) options[credentialMemory] = createCredentialMemory();
     const rerunnable = new Set();
     for (const tool of hostTools(options.tools).descriptors) {

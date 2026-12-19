@@ -1,4 +1,4 @@
-import { gatewayFetch } from './gateway-fetch.mjs';
+import { gatewayFetch, gatewayOptions } from './gateway-fetch.mjs';
 import { codexSubscription } from './chatgpt.mjs';
 import { googleApiKeySpec } from './google.mjs';
 import { grokSubscription } from './grok.mjs';
@@ -6,9 +6,15 @@ import { createSubscriptionAuthorizer, credentialMemory } from './subscription.m
 import { customProviderDefinition, customProviderSpec } from './custom-provider.mjs';
 import { credentialSession, durableSessionId } from './shared-engine.mjs';
 
+export function engineOptions(options) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('createGxEngine() options must be an object');
+  if (Object.hasOwn(options, 'env')) throw new TypeError('createGxEngine() does not accept env. Pass apiKey and model directly');
+  return gatewayOptions(options);
+}
+
 // Credentials stay at the fetch boundary, outside the Go configuration.
 export function providerFetch(options) {
-  const { credentials, onCredentials, refreshLock, ...core } = options;
+  const { credentials, onCredentials, refreshLock, ...core } = gatewayOptions(options);
   const { provider } = core;
   const google = provider === 'google';
   const subscription = provider === 'codex' || provider === 'grok';

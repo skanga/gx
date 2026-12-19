@@ -15,7 +15,15 @@ export interface GxCredentialOptions {
   refreshLock?(request: CredentialRequest, refresh: () => Promise<void>): void | Promise<void>;
 }
 
-export type GxCoreOptions = ModelOptions & GxCredentialOptions & {
+type GatewayEntry = { readonly id: string; readonly [key: string]: unknown };
+export interface GxGatewayOptions {
+  /** Answer Gateway model discovery locally. */
+  modelCatalog?: readonly GatewayEntry[] | { readonly data: readonly GatewayEntry[] };
+  /** Trusted Gateway generation endpoint or explicit loopback HTTP URL. */
+  gatewayChatUrl?: string;
+}
+
+export type GxCoreOptions = ModelOptions & GxCredentialOptions & GxGatewayOptions & {
   workspace: string;
   stateDir: string;
   provider?: 'chat' | 'gateway' | 'codex' | 'google' | 'grok' | Parameters<typeof import('./custom-provider.mjs').customProviderDefinition>[0];

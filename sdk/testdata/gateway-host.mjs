@@ -87,6 +87,25 @@ export async function checkGatewayHost(options) {
     assert.equal(posts, 1);
   } finally { await engine.close(); }
 
+  // A supplied catalog answers the core locally, including when the JSON
+  // is larger than the native addon's configuration frame.
+  const entries = [{id, type:'language', tags:['reasoning'], description:'x'.repeat(1100000),
+    reasoning_options:[{type:'effort', values:['low','medium','high']}]}];
+  for (const modelCatalog of [entries, {data:entries}]) {
+    const calls = [];
+    const url = 'http://127.0.0.1:8787/chat';
+    const before = events.length;
+    const result = await prompt({model:{id,effort:'high'}, modelCatalog, gatewayChatUrl:url,
+      fetch(endpoint, init) {
+        calls.push([endpoint, init.method, init.headers.get('authorization')]);
+        return base.fetch('https://ai-gateway.vercel.sh/v4/ai/language-model', init);
+      }});
+    assert.equal(result.text, 'ok');
+    assert.deepEqual(calls, [[url, 'POST', 'Bearer ' + apiKey]]);
+    assert.equal(bodies.at(-1).reasoning, 'high');
+    assert.deepEqual(events.slice(before).filter(e => e.type === 'transport.start').map(e => e.endpoint), [url]);
+  }
+
   await checkSteering(options);
   await checkProviderSearch(options);
   await checkSignedReplay(options);

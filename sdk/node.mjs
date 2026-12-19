@@ -7,7 +7,7 @@ import { gxHarness } from './gx-harness.mjs';
 import { connectEngine } from './node-engine.mjs';
 import { closeSync } from 'node:fs';
 import { credentialSession } from './shared-engine.mjs';
-import { providerFetch } from './provider-fetch.mjs';
+import { providerFetch, engineOptions } from './provider-fetch.mjs';
 import { serveFetch } from './node-fetch.mjs';
 import { loadAddon, resolveBackend } from './node-backend.mjs';
 import { Duplex } from 'node:stream';
@@ -126,7 +126,8 @@ async function wasmEngine(options, wasm) {
 }
 
 /** Start or reopen a local gx session and stream its prompt events. */
-export async function createGxEngine({ backend, nativeAddon, wasm, ...options }) {
+export async function createGxEngine(input) {
+  const { backend, nativeAddon, wasm, ...options } = engineOptions(input);
   const selected = await resolveBackend('agent', { backend, nativeAddon, wasm });
   if (selected.info.backend === 'wasm') return wasmEngine(options, selected.implementation);
   const nativeOptions = { ...options, nativeAddon:selected.implementation, [credentialSession]:{} };

@@ -411,8 +411,18 @@ An optional `credentials({ provider, sessionId })` callback returns
 completions URL. Omit the callback for an anonymous local endpoint.
 
 For Vercel AI Gateway, set `provider: 'gateway'` and supply `apiKey`.
-The SDK sends catalog and generation requests through the host's `fetch`
-to fixed Gateway endpoints. It ignores CLI logins and rejects `baseURL`.
+The SDK uses the host's `fetch` and ignores CLI logins. It rejects `baseURL`.
+To skip catalog requests, supply `modelCatalog` as an array of model entries
+or `{ data: entries }`. Each entry needs a nonempty string `id`. The catalog
+can contain up to 10,000 entries and 4 MiB of serialized JSON.
+
+For a local test server, use `gatewayChatUrl: 'http://127.0.0.1:8787/chat'`
+with a test key. The SDK sends the bearer key to this address. Only generation
+requests use the override. The SDK accepts the canonical v3 and v4 Gateway
+generation URLs or loopback HTTP with an explicit nondefault port. It rejects
+URL credentials, fragments and redirects. Supplying either Gateway option
+selects Gateway when `provider` is omitted.
+
 Use `onEvent` to monitor request attempts, responses, stream activity,
 errors and retries. Select a model with `model: { id, effort: 'high' }`
 or request `ultrafast: true` on a supported OpenAI model. The SDK warns
