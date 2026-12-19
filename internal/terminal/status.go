@@ -186,14 +186,21 @@ func statusPanelRows(fields []statusField, width int, palette syntax.Palette) []
 			return r
 		}, field.value)
 		label := "  " + field.label
-		if stacked {
+		valueColumn := column
+		if field.label == "" {
+			valueColumn = min(6, max(0, width-2))
+			label = ""
+			if valueColumn >= 2 {
+				label = strings.Repeat(" ", valueColumn-2) + "• "
+			}
+		} else if stacked {
 			rows = append(rows, palette.Paint("system_notice_label", resumeCell(field.label, width)))
 			label = ""
 		}
 		for {
-			part, rest := statusBreak(value, width-column)
-			padding := strings.Repeat(" ", column-uniseg.StringWidth(label))
-			rows = append(rows, palette.Paint("system_notice_label", label)+padding+palette.Paint("dim", resumeCell(part, width-column)))
+			part, rest := statusBreak(value, width-valueColumn)
+			padding := strings.Repeat(" ", valueColumn-uniseg.StringWidth(label))
+			rows = append(rows, palette.Paint("system_notice_label", label)+padding+palette.Paint("dim", resumeCell(part, width-valueColumn)))
 			if rest == "" {
 				break
 			}
@@ -205,7 +212,7 @@ func statusPanelRows(fields []statusField, width int, palette syntax.Palette) []
 
 // Keep the cursor at the first panel row so streaming output can erase
 // the panel, write complete transcript lines, then repaint it below them.
-func (t *Terminal) drawStatus(fields []statusField, offset int) int {
+func (t *Terminal) drawStatus(title string, fields []statusField, offset int) int {
 	width, height, err := t.size()
 	if err != nil || width < 2 || height < 4 {
 		width, height = 80, 24
@@ -221,7 +228,7 @@ func (t *Terminal) drawStatus(fields []statusField, offset int) int {
 	offset = max(0, min(offset, len(rows)-count))
 	lines := make([]string, header)
 	if header > 0 {
-		lines[0] = palette.Paint("selected_completion", resumeCell("Status", width))
+		lines[0] = palette.Paint("selected_completion", resumeCell(title, width))
 	}
 	lines = append(lines, rows[offset:offset+count]...)
 	hint := "esc close"

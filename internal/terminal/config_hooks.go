@@ -284,7 +284,9 @@ func (t *Terminal) changePermissionMode(selected string, change permissionChange
 		}
 		if change.announce {
 			text := "Permission mode: " + selected
-			if change.save {
+			if t.raw && change.save {
+				text = "* permissions: mode set to " + selected
+			} else if change.save {
 				text += " (saved)"
 			}
 			t.print(text + "\n")

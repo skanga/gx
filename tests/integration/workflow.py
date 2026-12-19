@@ -200,6 +200,7 @@ release_midline = threading.Event()
 release_argument_frame = threading.Event()
 release_ask_reply = threading.Event()
 release_copy_reply = threading.Event()
+release_permission_write = threading.Event()
 effort_catalog_started = threading.Event()
 release_effort_catalog = threading.Event()
 effort_catalog_requests = []
@@ -1770,6 +1771,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     any(m.get("content") in ("Read the resize fixture.", "Read the sample.") for m in request["messages"])):
                 release_ask_reply.wait(15)
             answer = copy_fixture if prompt == "Show copy fixture." else "Session continued."
+            if prompt == "Write the permissions panel fixture.":
+                release_permission_write.wait(15)
             if prompt == "Hold the next copy reply.":
                 release_copy_reply.wait(15)
                 answer = copy_fixture.replace(")\r\n", ")\r\n// new\r\n") + "\nNew reply."
@@ -3378,6 +3381,16 @@ class Terminal:
         snapshot = json.loads(record.read_bytes())
         title = snapshot.get("Title") or snapshot["Summary"]["title"]
         self.expect(("* session resumed: " + title).encode())
+
+    def permissions(self):
+        self.send(b"/permissions")
+        self.expect(b"Permissions")
+        panel = re.sub(rb"\x1b\[[0-9;]*m", b"", self.expect(b"esc close"))
+        for label in (b"Mode", b"Configured rules", b"Session grants", b"Saved rules", b"Change mode", b"Remember", b"Revoke"):
+            assert label in panel, panel
+        os.write(self.fd, b"\x1b")
+        self.expect(b"gx> ")
+        return panel
 
     def status(self, turns, saved):
         self.send(b"/status")
@@ -8499,6 +8512,32 @@ assert review["attempts"][0]["http_status"] == 503 and all(a["elapsed_ms"] >= 0 
 steps = []
 requests.clear()
 
+# An approval interrupts the permissions panel, then the updated grants return.
+steps = [("write_file", {"path": "permissions-panel-note.txt", "content": "hi\n"}), "WROTE_NOTE"]
+t = Terminal(extra_env={"GX_HOME": str(tmp / "panel-profile"), "GX_MODE": "ask", "NO_COLOR": "1"})
+try:
+    t.send(b"Write the permissions panel fixture.")
+    t.wait_for(lambda: len(requests) > 0, "held write")
+    t.send(b"/permissions")
+    t.expect(b"Permissions")
+    assert re.search(rb"Session grants +none", t.expect(b"esc close"))
+finally:
+    release_permission_write.set()
+t.expect(b"1  Apply once")
+os.write(t.fd, b"2\r")
+t.expect(b"WROTE_NOTE")
+# A streaming repaint can reuse the frame from before the grant was recorded.
+last_grant = "grep → **".encode()
+panel = t.expect(last_grant).rsplit(b"Permissions", 1)[-1] + last_grant
+assert re.search(rb"Session grants +4", panel), panel
+for tool in ("edit", "read", "glob", "grep"):
+    assert (tool + " → **").encode() in panel, panel
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
+t.close()
+steps = []
+requests.clear()
+
 # The emulator reports the caret's absolute row when gx queries it. Input
 # typed before that reply must reach the composer after the click.
 pointer_prompt = "auto · fixture  gx> "
@@ -9102,7 +9141,7 @@ t.expect(b"gx> draft survives")
 os.write(t.fd, b"\x1b[Z")
 t.expect(b"A hook check is still running")
 (mode_home / "release").touch()
-t.expect(b"Permission mode: auto (saved)")
+t.expect(b"* permissions: mode set to auto")
 t.expect(b"gx> draft survives")
 assert (mode_home / "permission-mode").read_text().strip() == "auto"
 (mode_home / "deny").touch()
@@ -10541,15 +10580,14 @@ t.expect("❯ ask".encode())
 os.write(t.fd, b"\x1b[B\t")
 t.expect(b"gx> /permissions auto")
 os.write(t.fd, b"\r")
-t.expect(b"Permission mode: auto (saved)")
+t.expect(b"* permissions: mode set to auto")
 # Tab advances through scoped rule arguments without saving a rule.
 os.write(t.fd, b"/allowl\twor\tad\tto\twri\t")
 t.expect(b"gx> /allowlist workspace add tool write_file")
 os.write(t.fd, b"\r")
-t.expect(b"workspace persistent allow rules:")
-t.expect(b"edit: workspace")
+t.expect(b'added tool edit: "*" (scope=workspace)')
 os.write(t.fd, b"/allowlist workspace rem\tto\twri\r")
-t.expect(b"workspace persistent allow rules: (none)")
+t.expect(b'removed tool edit: "*" (scope=workspace)')
 t.close()
 assert not requests
 
@@ -11926,12 +11964,10 @@ for arrow, mode in [(b"D",b"ask"), (b"D",b"full access"), (b"C",b"ask")]:
     t.expect(b"> Permission mode         "+mode)
 os.write(t.fd,b"\x1b")
 t.expect(b"gx> ")
-t.send(b"/permissions")
-t.expect(b"Permission mode: ask")
+assert re.search(rb"Mode +ask\r\n", t.permissions())
 t.close(terminate=True)
 t = Terminal(extra_env=mode_env)
-t.send(b"/permissions")
-t.expect(b"Permission mode: ask")
+assert re.search(rb"Mode +ask\r\n", t.permissions())
 t.close(terminate=True)
 
 # Interface settings apply immediately and survive a new process.
@@ -17656,7 +17692,7 @@ t.close(terminate=True)
 t = Terminal()
 for rule in ("deny mcp_fixture_*", "allow mcp_fixture_fetch mcp_fixture_fetch"):
     t.send(("/allowlist workspace add mcp " + rule).encode())
-    t.expect(b"workspace persistent allow rules:")
+    t.expect(b"* allowlist: added mcp ")
     t.expect(b"gx> ")
 t.close()
 for mode in ("--ask", "--yolo"):
@@ -17713,9 +17749,7 @@ for mode in ("full-access", "auto", "full-access"):
         t.send(b"/permissions remember deny mcp_fixture_list {}")
         t.expect(b"could not prepare that exact permission action without executing it")
         t.expect(b"gx> ")
-        t.send(b"/permissions")
-        t.expect(b"Saved rules: 0")
-        t.expect(b"gx> ")
+        assert re.search(rb"Saved rules +none", t.permissions())
         assert "tools/call" not in wire.read_text().splitlines()
 t.close()
 profile_settings.write_bytes(saved_profile)
@@ -17723,7 +17757,7 @@ profile_settings.write_bytes(saved_profile)
 t = Terminal()
 for rule in ("deny mcp_fixture_*", "allow mcp_fixture_fetch mcp_fixture_fetch"):
     t.send(("/allowlist workspace remove mcp " + rule).encode())
-    t.expect(b"workspace persistent allow rules:")
+    t.expect(b"* allowlist: removed mcp ")
     t.expect(b"gx> ")
 t.close()
 
@@ -17734,7 +17768,7 @@ outside = subprocess.run([binary,"mcp","call","list","fixture"], capture_output=
 assert outside.returncode == 3 and not outside.stdout
 t = Terminal()
 t.send(b"/allowlist workspace add mcp deny mcp_fixture_list")
-t.expect(b"workspace persistent allow rules:")
+t.expect(b"* allowlist: added mcp ")
 t.expect(b"gx> ")
 t.close()
 for mode in ("--ask", "--yolo"):
@@ -17760,7 +17794,7 @@ for mode in ("--ask", "--yolo"):
     assert "tools/call" not in wire.read_text()
 t = Terminal()
 t.send(b"/allowlist workspace remove mcp deny mcp_fixture_list")
-t.expect(b"workspace persistent allow rules:")
+t.expect(b"* allowlist: removed mcp ")
 t.expect(b"gx> ")
 t.close()
 
@@ -17794,7 +17828,7 @@ for decision in ("yes","no","rule"):
     if decision == "rule":
         t = Terminal()
         t.send(b"/allowlist workspace add mcp deny mcp_fixture_echo")
-        t.expect(b"workspace persistent allow rules:")
+        t.expect(b"* allowlist: added mcp ")
         t.expect(b"gx> ")
         t.close()
     wire.write_text("")
@@ -17821,7 +17855,7 @@ for decision in ("yes","no","rule"):
         assert "tools/call" not in wire.read_text()
 t = Terminal()
 t.send(b"/allowlist workspace remove mcp deny mcp_fixture_echo")
-t.expect(b"workspace persistent allow rules:")
+t.expect(b"* allowlist: removed mcp ")
 t.expect(b"gx> ")
 t.close()
 requests.clear()
@@ -19792,7 +19826,7 @@ for decision, install in (("allow", install_first), ("deny", install_second)):
     t.expect(f"Remember {decision} for this saved session".encode())
     t.expect(b"#" + install[1]["skill"].encode())
     t.send(b"y")
-    t.expect(b"Saved-session permission rule updated.")
+    t.expect(b"* permissions: saved-session permission rule updated")
 t.close()
 requests.clear()
 steps = [install_first, install_second]
@@ -19806,9 +19840,9 @@ assert not (skill_approval_home / "skills/fallback-workflow").exists()
 # Rule changes have a confirmation picker. Cancel keeps the deny, while
 # confirming revocation removes just the allow after the next restart.
 for rule_id, keys, expected in [(2, b"\x1b[B\r", b"Permission change cancelled."),
-                                (1, b"\r", b"Saved-session permission rule updated.")]:
+                                (1, b"\r", b"* permissions: saved-session permission rule updated")]:
     t.send(f"/permissions revoke {rule_id}".encode())
-    t.expect(b"Revoke saved-session permission rule")
+    t.expect(b"Revoke this saved-session permission rule?")
     t.expect("❯ [1] Confirm".encode())
     t.expect(b"[2] Cancel")
     os.write(t.fd, keys)

@@ -2490,6 +2490,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	}
 	statusOffset := -1
 	var statusFields []statusField
+	statusTitle := "Status"
+	suspendedPermissions := -1
 	var helpMenu *commandHelp
 	var browser *mcpMenu
 	var inspecting *mcp.ServerCompletion
@@ -2537,7 +2539,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.drawUsage(&usage)
 			return 0
 		}
-		return t.drawStatus(statusFields, offset)
+		fields := statusFields
+		if statusTitle == "Permissions" {
+			fields = t.permissionFields(statusFields)
+		}
+		return t.drawStatus(statusTitle, fields, offset)
 	}
 
 	var directChildID string
@@ -3759,6 +3765,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				clipboardKeys = make(chan inputEvent, cap(clipboardKeys))
 			}
 			t.hide()
+			if statusOffset >= 0 && statusTitle == "Permissions" && settingsMenu == nil && helpMenu == nil && browser == nil && !usage.open {
+				suspendedPermissions = statusOffset
+			}
 			statusOffset = -1
 			settingsMenu = nil
 			helpMenu = nil
@@ -3805,6 +3814,12 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			t.draw(prefix, &input)
 			continue
+		}
+		if waiting == nil && suspendedPermissions >= 0 {
+			if pager == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
+				statusOffset = drawStatus(suspendedPermissions)
+			}
+			suspendedPermissions = -1
 		}
 		var questionDone <-chan struct{}
 		if waiting != nil {
@@ -5562,7 +5577,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			command, _ := action.(string)
 			effortShortcut := strings.HasPrefix(command, "/effort ")
 			_, modelPreset := action.(map[string]any)
-			turnShortcut := modelPreset || command == "/model" || effortShortcut || isSpeedCommand(command) || profile.ShortcutCommandRoute(command) == profile.ShortcutPreview || slices.Contains([]string{"/help", "/status", "/stats", "/usage", "/version"}, command)
+			turnShortcut := modelPreset || command == "/model" || effortShortcut || isSpeedCommand(command) || profile.ShortcutCommandRoute(command) == profile.ShortcutPreview || slices.Contains([]string{"/help", "/status", "/permissions", "/stats", "/usage", "/version"}, command)
 			canDispatch := client != nil && clipboard.result == nil && wireClipboard.timer == nil && (done == nil || workingTurn && turnShortcut)
 			if action != nil && composerFocused && canDispatch {
 				disarmExit()
@@ -6466,13 +6481,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				t.draw(prefix, &input)
 				continue
 			}
-			if waiting == nil && strings.TrimSpace(line) == "/status" {
+			if command := strings.TrimSpace(line); waiting == nil && (command == "/status" || t.raw && command == "/permissions") {
 				t.hide()
 				if !shortcutCommand {
 					input.clear()
 				}
 				if t.raw {
-					statusFields = t.statusFields()
+					if command == "/permissions" {
+						statusTitle, statusFields = "Permissions", t.configuredPermissionFields()
+					} else {
+						statusTitle, statusFields = "Status", t.statusFields()
+					}
 					statusOffset = drawStatus(0)
 				} else {
 					t.print("Status\n" + strings.Join(statusRows(t.statusFields(), 80), "\n") + "\n")

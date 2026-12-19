@@ -34,8 +34,8 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			return errors.New(permissionUsage)
 		}
 		change, err = s.PrepareRevokeRule(id)
-		title = fmt.Sprintf("Revoke saved-session permission rule %d?", id)
-		explanation = "Remove this rule from the saved session."
+		title = "Revoke this saved-session permission rule?"
+		explanation = fmt.Sprintf("Remove rule %d from the saved session.", id)
 	} else {
 		decision, args := nextWord(rest)
 		decision = strings.ToLower(decision)
@@ -150,6 +150,6 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 	if err := change.Apply(); err != nil {
 		return err
 	}
-	t.print("Saved-session permission rule updated.\n")
+	t.print("* permissions: saved-session permission rule updated\n")
 	return nil
 }
