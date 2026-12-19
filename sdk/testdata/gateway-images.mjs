@@ -58,22 +58,28 @@ export async function checkGatewayImages(host) {
     assert.ok(parts.some(p => p.type === 'text' && p.text.includes('remember this image')));
   }
   // Vision alone is sufficient for a host tool's image, too.
-  async function loadImages(images) {
+  function scriptedTools(tools, input) {
     bodies.length = 0;
-    const toolEngine = await createGxEngine({...options, modelCatalog,
-      tools:[{name:'load_image', description:'Load an image', inputSchema:{type:'object'},
-        execute:() => ({type:'libfx.tool-result', text:'host image', images})}],
+    return {...options, modelCatalog,
+      tools:tools.map(tool => ({description:tool.name, inputSchema:{type:'object'}, ...tool})),
       fetch(url, init) {
-        if (bodies.length || init.method !== 'POST') return options.fetch(url, init);
+        const tool = tools[bodies.length];
+        if (!tool || init.method !== 'POST') return options.fetch(url, init);
         bodies.push(JSON.parse(new TextDecoder().decode(init.body)));
         const events = [
-          {type:'tool-call', toolCallId:'pic', toolName:'load_image', input:'{}'},
+          {type:'tool-call', toolCallId:tool.name, toolName:tool.name, input:JSON.stringify(input)},
           {type:'finish', finishReason:{unified:'tool-calls',raw:'tool_use'}, usage:{inputTokens:{total:3},outputTokens:{total:1}}},
         ];
         return new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join('') + 'data: [DONE]\n\n',
           {headers:{'content-type':'text/event-stream'}});
       },
-    });
+    };
+  }
+  function toolSession(name, input, execute) {
+    return createGxEngine(scriptedTools([{name, execute}], input));
+  }
+  async function loadImages(images) {
+    const toolEngine = await toolSession('load_image', {}, () => ({type:'libfx.tool-result', text:'host image', images}));
     try {
       assert.equal((await toolEngine.prompt('load the image').result).stopReason, 'end_turn');
       assert.equal(bodies.length, 2);
@@ -98,6 +104,78 @@ export async function checkGatewayImages(host) {
   }
   for (const ref of refs) assert.ok(JSON.stringify(recovered.prompt).includes(ref));
   assert.match(JSON.stringify(rejected.prompt), /typed tool result exceeds the result limit/);
+
+  // A host can provide a smaller copy while retaining the original reference.
+  const sourceRef = 'host:tool-original';
+  const calls = [];
+  const recovery = scriptedTools(['load_image', 'prepare_image'].map(name => ({
+    name,
+    execute(input, {signal}) {
+      calls.push({name, input, aborted:signal.aborted});
+      const original = {type:'image', mimeType:image.mimeType, sourceRef};
+      return {type:'libfx.tool-result', text:name, images:[name === 'load_image' ? original : {...image, sourceRef}]};
+    },
+  })), {sourceRef});
+  const loading = await createGxEngine(recovery);
+  let saved;
+  try {
+    assert.equal((await loading.prompt('load and inspect the host image').result).stopReason, 'end_turn');
+    assert.equal(bodies.length, 3);
+    saved = await loading.checkpoint();
+  } finally { await loading.close(); }
+  const resumed = await createGxEngine({...recovery, checkpoint:saved});
+  try {
+    assert.equal((await resumed.prompt('use the saved image refs').result).stopReason, 'end_turn');
+  } finally { await resumed.close(); }
+  assert.equal(bodies.length, 4);
+  assert.deepEqual(calls, ['load_image', 'prepare_image'].map(name => ({name, input:{sourceRef}, aborted:false})));
+  assert.deepEqual(bodies[0].tools.map(t => t.name).sort(), ['load_image', 'prepare_image']);
+  for (const [index, {prompt}] of bodies.entries()) {
+    if (!index) continue;
+    assert.match(JSON.stringify(prompt), /not sent/);
+    assert.ok(JSON.stringify(prompt).includes(sourceRef));
+    const files = prompt.flatMap(m => m.content).filter(p => p.type === 'file');
+    assert.deepEqual(files, index === 1 ? [] : [{type:'file',mediaType:image.mimeType,data:{type:'data',data}}]);
+  }
+
+  for (const cancel of [false, true]) {
+    const sourceRef = cancel ? 'host:cancel-recovery' : 'host:failed-recovery';
+    const started = Promise.withResolvers();
+    const late = Promise.withResolvers();
+    const session = await toolSession('prepare_image', {sourceRef}, (input, {signal}) => {
+      started.resolve({input, signal});
+      if (cancel) return late.promise;
+      throw new Error('host preparation failed');
+    });
+    try {
+      const turn = session.prompt([{type:'image', mimeType:image.mimeType, sourceRef}]);
+      const {input, signal} = await Promise.race([started.promise, turn.result.then(() => assert.fail('tool never started'))]);
+      assert.deepEqual(input, {sourceRef});
+      if (cancel) {
+        turn.cancel();
+        assert.equal(signal.aborted, true);
+        assert.equal((await turn.result).stopReason, 'cancelled');
+        late.resolve({type:'libfx.tool-result', text:'late image', images:[{...image, sourceRef}]});
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(bodies.length, 1);
+        assert.equal((await session.prompt('usable after cancellation').result).stopReason, 'end_turn');
+      } else {
+        assert.equal((await turn.result).stopReason, 'end_turn');
+      }
+      assert.equal(bodies.length, 2);
+      for (const body of bodies) {
+        assert.ok(!body.prompt.flatMap(m => m.content).some(p => p.type === 'file'));
+        assert.ok(!body.tools.some(t => t.name === 'vision'));
+        const feedback = JSON.stringify(body.prompt);
+        assert.doesNotMatch(feedback, /late image/);
+        if (!cancel || body === bodies[0]) {
+          assert.match(feedback, /not sent/);
+          assert.ok(feedback.includes(sourceRef));
+        }
+      }
+      if (!cancel) assert.match(JSON.stringify(bodies[1].prompt), /host preparation failed/);
+    } finally { await session.close(); }
+  }
 
   bodies.length = 0;
   await checkImageHistory({...options, modelCatalog}, bodies);
