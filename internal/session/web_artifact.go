@@ -65,12 +65,9 @@ func (s *Session) WriteWebArtifact(mimeType string, data []byte) (handle, path s
 func (s *Session) WebArtifactPath(handle string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	digest, _, _ := strings.Cut(strings.TrimPrefix(handle, "artifact-"), ".")
-	if !webArtifactName.MatchString(handle) {
-		digest = s.state.MovedWebArtifacts[handle]
-		if !validFXWebHandle(handle) || !validArtifactDigest(digest) {
-			return "", errors.New("InvalidArtifactHandle")
-		}
+	digest := s.state.webDigest(handle)
+	if digest == "" {
+		return "", errors.New("InvalidArtifactHandle")
 	}
 	dir, err := s.webArtifactDir()
 	if err != nil {
@@ -82,4 +79,85 @@ func (s *Session) WebArtifactPath(handle string) (string, error) {
 		return "", err
 	}
 	return path, f.Close()
+}
+
+func (state *snapshot) webDigest(handle string) string {
+	if webArtifactName.MatchString(handle) {
+		digest, _, _ := strings.Cut(strings.TrimPrefix(handle, "artifact-"), ".")
+		return digest
+	}
+	if digest := state.MovedWebArtifacts[handle]; validFXWebHandle(handle) && validArtifactDigest(digest) {
+		return digest
+	}
+	return ""
+}
+
+var savedWebHandle = regexp.MustCompile(`<artifact_handle>(artifact-[a-zA-Z0-9.-]{1,160})</artifact_handle>`)
+
+// Copy session downloads independently of the source journal. As in fx,
+// the session folder may contain downloads absent from a shortened transcript.
+func (s *Session) copySessionArtifacts(root, source string, state *snapshot) (bool, error) {
+	complete, err := s.copyToolImages(root, source, state.Messages)
+	if err != nil {
+		return false, err
+	}
+	dir, err := sessionSubdir(root, source, "blobs", false)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	copied := map[string]bool{}
+	if err == nil {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			digest := entry.Name()
+			if !validArtifactDigest(digest) {
+				continue
+			}
+			if !entry.Type().IsRegular() {
+				complete = false
+				continue
+			}
+			data, err := readFXBlob(filepath.Dir(dir), digest, 50<<20)
+			if err != nil {
+				complete = false
+				continue
+			}
+			dst, err := s.webArtifactDir()
+			if err != nil {
+				return false, err
+			}
+			if _, err = saveContentFileAt(filepath.Join(dst, digest), data, sha256.Sum256(data), 0400); err != nil {
+				return false, err
+			}
+			copied[digest] = true
+		}
+	}
+	aliases := state.MovedWebArtifacts
+	state.MovedWebArtifacts = nil
+	for name, digest := range aliases {
+		if !validFXWebHandle(name) || webArtifactName.MatchString(name) || !copied[digest] {
+			complete = false
+			continue
+		}
+		if state.MovedWebArtifacts == nil {
+			state.MovedWebArtifacts = make(map[string]string)
+		}
+		state.MovedWebArtifacts[name] = digest
+	}
+	for _, op := range state.Operations {
+		if op.Call.Name != "web_fetch" {
+			continue
+		}
+		// Ignore handle-like text in untrusted fetched content.
+		metadata, _, _ := strings.Cut(op.Result, "<content>")
+		for _, match := range savedWebHandle.FindAllStringSubmatch(metadata, -1) {
+			if !copied[state.webDigest(match[1])] {
+				complete = false
+			}
+		}
+	}
+	return complete, nil
 }

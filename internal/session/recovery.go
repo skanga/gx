@@ -111,6 +111,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	state.ChildOrder = nil
 	state.ClosedChildren = nil
 	state.UserClosedChildren = nil
+	state.preserveShellOwners(id)
 	state.rebindForkSeals(nil)
 	state.Summary = nil
 	state.Language = ""
@@ -121,7 +122,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 		return result, err
 	}
 	defer dst.Close()
-	filesComplete, err := dst.copyToolImages(root, id, state.Messages)
+	filesComplete, err := dst.copySessionArtifacts(root, id, &state)
 	if err != nil {
 		return result, err
 	}
@@ -196,6 +197,13 @@ func recoverySnapshot(data []byte, rules *recoveryPermissions) (snapshot, bool, 
 		}
 		seen[name] = true
 		switch name {
+		case "MovedWebArtifacts":
+			var raw json.RawMessage
+			if err = d.Decode(&raw); err == nil {
+				if json.Unmarshal(raw, &s.MovedWebArtifacts) != nil {
+					s.MovedWebArtifacts = nil
+				}
+			}
 		case "PermissionHistory":
 			err = d.Decode(&rules.history)
 		case "CommandPermissions":

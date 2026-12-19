@@ -212,7 +212,7 @@ func copyForkPrefix(sourceRoot, dstRoot, sourceID string, state snapshot, end in
 	state.Interrupted = len(state.TurnSeals) > 0 && state.TurnSeals[len(state.TurnSeals)-1].Interrupted
 	state.Repository = fork.state.Repository
 	state.Workspace = ""
-	complete, err := fork.copyToolImages(sourceRoot, sourceID, state.Messages)
+	complete, err := fork.copySessionArtifacts(sourceRoot, sourceID, &state)
 	if err != nil {
 		fork.Close()
 		return nil, false, err
@@ -382,13 +382,22 @@ func (state *snapshot) trimForkHistory(sourceID string, end int) {
 	var ops []Operation
 	for _, op := range state.Operations {
 		if included[op.Call.ID] {
-			if op.Call.Name == "shell" && op.ShellOwner == "" {
-				op.ShellOwner = sourceID
-			}
 			ops = append(ops, op)
 		}
 	}
 	state.Operations = ops
+	state.preserveShellOwners(sourceID)
+}
+
+// Older snapshots implicitly assigned terminals to the session itself.
+// Make that ownership explicit before sealing a copy under a new ID.
+func (state *snapshot) preserveShellOwners(sourceID string) {
+	for i := range state.Operations {
+		op := &state.Operations[i]
+		if op.Call.Name == "shell" && op.ShellOwner == "" {
+			op.ShellOwner = sourceID
+		}
+	}
 }
 
 func (state *snapshot) rebindForkSeals(remapped map[string]string) {
