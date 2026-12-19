@@ -118,18 +118,7 @@ func (f fxFamily) restoreReports(state *snapshot, source, parent string) error {
 			}
 			idle = !c.open && !c.closed && report.Cause != "user_close" && !strings.HasPrefix(string(text), "profile_unavailable")
 		}
-		report.Output = r.output(evidence[id][r.key.Work], string(text))
-		if !utf8.ValidString(report.Output) || strings.IndexByte(report.Output, 0) >= 0 {
-			report.Output = fmt.Sprintf("binary or non-utf8 tool output omitted (%d bytes)", len(report.Output))
-		}
-		if uint64(len(report.Output)) > limit {
-			marker := fmt.Sprintf("\n... [tool result truncated for subagent: original %d bytes; cap is %d bytes]\n", len(report.Output), limit)
-			n := int(limit) - len(marker)
-			for !utf8.RuneStart(report.Output[n]) {
-				n--
-			}
-			report.Output = report.Output[:n] + marker
-		}
+		report.Output = LimitChildOutput(r.output(evidence[id][r.key.Work], string(text)), limit)
 		state.ChildReports = append(state.ChildReports, report.Message(idle))
 	}
 	return nil

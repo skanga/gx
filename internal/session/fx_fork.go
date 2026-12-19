@@ -179,7 +179,7 @@ func (v fxJournalView) finishFork(dst *Session, state *snapshot, family fxFamily
 	state.Children, state.ChildOrder = nil, nil
 	remapped := make(map[string]string)
 	if root {
-		for _, c := range family.children {
+		for _, c := range family.addressed().children {
 			if c.closed || c.outcome == "lost" {
 				continue
 			}

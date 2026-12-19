@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gx/internal/jsonwire"
@@ -138,6 +139,39 @@ func (f *fxFamily) observe(r fxRecord) error {
 		}
 	}
 	return nil
+}
+
+// addressed preserves fx's newest binding, even for a closed child. Give
+// shadowed live children stable handles without changing journal replay.
+func (f fxFamily) addressed() fxFamily {
+	newest := make(map[string]fxChild)
+	for _, c := range f.children {
+		if c.seq > newest[c.name].seq {
+			newest[c.name] = c
+		}
+	}
+	if len(newest) == len(f.children) {
+		return f
+	}
+	f.children = slices.Clone(f.children)
+	next := make(map[string]int)
+	for i, c := range f.children {
+		if c.closed || c.name == "" || newest[c.name].id == c.id {
+			continue
+		}
+		for n := max(2, next[c.name]); ; n++ {
+			suffix := fmt.Sprintf("-%d", n)
+			alias := c.name[:min(len(c.name), 64-len(suffix))] + suffix
+			if _, taken := newest[alias]; taken {
+				continue
+			}
+			next[c.name] = n + 1
+			newest[alias] = c
+			f.children[i].name = alias
+			break
+		}
+	}
+	return f
 }
 
 func (f *fxFamily) named(parent, name string) (string, error) {
@@ -328,6 +362,7 @@ func (f fxFamily) restoreChildren(parent *Session, state *snapshot, source strin
 			return err
 		}
 	}
+	f = f.addressed()
 	f.setRoster(state)
 	newest := make(map[string]fxChild)
 	for _, c := range f.children {
@@ -344,10 +379,6 @@ func (f fxFamily) restoreChildren(parent *Session, state *snapshot, source strin
 		}
 		if c.name == "" {
 			continue
-		}
-		// fx addresses resolve to the newest child now known by each name.
-		if newest[c.name].id != c.id && !c.closed {
-			return fmt.Errorf("gx cannot yet restore overlapping fx subagents named %q", c.name)
 		}
 		if !validID(c.id) || parent.childDepth >= maxChildDepth {
 			return ErrInvalidSessionFormat

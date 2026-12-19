@@ -171,7 +171,7 @@ func (s *Session) importFXJournal(repo string, view fxJournalView, summary Summa
 			if err := roster.observe(r); err != nil {
 				return err
 			}
-			roster.setRoster(&state)
+			roster.addressed().setRoster(&state)
 			return nil
 		case "compacted":
 			return nil

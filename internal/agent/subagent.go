@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"gx/internal/mcp"
 	"gx/internal/model"
@@ -327,7 +326,7 @@ func (c *askChild) saveQuitReport(parent *session.Session, name string) error {
 		return err
 	}
 	output := evidence.EndedOutput("gx quit before it finished.", "What it had written")
-	return parent.QuitListedChild(name, child.CurrentChildWork(), limitChildOutput(output, c.agent.Workspace.MaxToolResultBytes), unread)
+	return parent.QuitListedChild(name, child.CurrentChildWork(), session.LimitChildOutput(output, c.agent.Workspace.MaxToolResultBytes), unread)
 }
 
 // Pending update checkpoints and user recovery choices both belong to the
@@ -409,7 +408,7 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 							result = "interrupted"
 							reason = evidence.EndedOutput("gx stopped before the report was saved.", "What it had written")
 						}
-						report := work.TurnReport(starter, result, limitChildOutput(reason, a.Workspace.MaxToolResultBytes))
+						report := work.TurnReport(starter, result, session.LimitChildOutput(reason, a.Workspace.MaxToolResultBytes))
 						if _, err := a.Session.FinishChildBatch(task, report, waiting); err != nil {
 							return nil, errors.Join(err, child.Close())
 						}
@@ -484,7 +483,7 @@ func (a *Agent) recoverChildTasks() ([]session.ChildTask, error) {
 				return nil, err
 			}
 		}
-		report := work.TurnReport(starter, outcome, limitChildOutput(output, a.Workspace.MaxToolResultBytes))
+		report := work.TurnReport(starter, outcome, session.LimitChildOutput(output, a.Workspace.MaxToolResultBytes))
 		if task.RecoveredChildren && outcome == "lost" {
 			report = session.ChildReport{}
 		}
@@ -1010,7 +1009,7 @@ func (a *Agent) pendingTurnReporter(task session.ChildTask, save func(string, in
 		if last.Role != "assistant" || len(last.Calls) != 0 {
 			return nil
 		}
-		text := a.Session.CurrentChildWork().TurnReport(turnStarter(task, msgs), "completed", limitChildOutput(model.JoinedReply(msgs, len(msgs)-1), a.Workspace.MaxToolResultBytes)).Message(false)
+		text := a.Session.CurrentChildWork().TurnReport(turnStarter(task, msgs), "completed", session.LimitChildOutput(model.JoinedReply(msgs, len(msgs)-1), a.Workspace.MaxToolResultBytes)).Message(false)
 		if text != "" {
 			if err := save(text, len(msgs)); err != nil {
 				return err
@@ -1351,7 +1350,7 @@ func (a *Agent) endOneChild(name string, end childEnd) (string, string) {
 			for _, task := range a.Session.PendingChildTasks() {
 				if task.ChildID == child.agent.Session.ID() {
 					evidence := child.agent.Session.ChildTaskEvidence(task.WorkID)
-					output = limitChildOutput(evidence.EndedOutput(reason, "What it had written"), child.agent.Workspace.MaxToolResultBytes)
+					output = session.LimitChildOutput(evidence.EndedOutput(reason, "What it had written"), child.agent.Workspace.MaxToolResultBytes)
 					break
 				}
 			}
@@ -2173,21 +2172,7 @@ func finishChildTurn(child *Agent, task session.ChildTask, prompt string, start 
 	if saveErr := child.Session.SetChildWork(prompt, outcome); saveErr != nil {
 		return session.ChildReport{}, saveErr
 	}
-	return child.Session.CurrentChildWork().TurnReport(turnStarter(task, msgs), outcome, limitChildOutput(output, child.Workspace.MaxToolResultBytes)), nil
-}
-
-func limitChildOutput(output string, limit uint64) string {
-	if limit == 0 {
-		limit = profile.DefaultToolBytes
-	}
-	if uint64(len(output)) > limit {
-		end := int(limit)
-		for end > 0 && !utf8.RuneStart(output[end]) {
-			end--
-		}
-		output = output[:end] + "…"
-	}
-	return output
+	return child.Session.CurrentChildWork().TurnReport(turnStarter(task, msgs), outcome, session.LimitChildOutput(output, child.Workspace.MaxToolResultBytes)), nil
 }
 
 type childApproval struct {

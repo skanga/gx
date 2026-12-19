@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"gx/internal/model"
@@ -255,5 +256,81 @@ func TestResumeFXUnfinishedChildren(t *testing.T) {
 	defer s.Close()
 	if len(s.PendingChildReports()) != 0 || len(s.state.ChildTasks) != 0 {
 		t.Fatal("repeated after reopen")
+	}
+}
+
+func TestResumeOverlappingFXChildren(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	write := fxFamilyFixture(t, root, repo)
+	ids := []string{"ReviewKid001", "ReviewKid002", "ReviewKid003"}
+	var records []string
+	for i, name := range []string{"review", "review-2", "review"} {
+		id := ids[i]
+		records = append(records, fmt.Sprintf(`"kind":"child_spawned","child":%q,"work_id":%q,"data":{"agent":%q,"fingerprint":"0123456789abcdef","purpose":"Check parser","profile":"main","report":"every_turn"}`, id, id, name), fmt.Sprintf(`"kind":"child_finished","child":%q,"work_id":%q,"outcome":"ok","data":{"report":true}`, id, id))
+		write(id, "child", `,"parent":"FamilyRoot01"`)
+	}
+	records = append(records, `"kind":"turn_started","turn":1`, `"kind":"item","turn":1,"type":"user","data":{"text":"check","images":[]}`, `"kind":"item","turn":1,"type":"assistant","data":{"text":"done"}`, `"kind":"item","turn":1,"type":"turn_end","data":{"files":[]}`, `"kind":"turn_committed","turn":1`)
+	write("FamilyRoot01", "root", "", records...)
+	names := []string{"review-3", "review-2", "review"}
+	fork, err := ForkID(root, repo, "FamilyRoot01")
+	requireOK(t, err)
+	copySession, err := OpenStoredID(root, repo, fork.ForkID)
+	requireOK(t, err)
+	requireOK(t, copySession.Close())
+	if !slices.Equal(copySession.OpenChildNames(), names) {
+		t.Fatal(copySession.OpenChildNames())
+	}
+	s, err := OpenStoredID(root, repo, "FamilyRoot01")
+	requireOK(t, err)
+	requireOK(t, s.Close())
+	requireOK(t, os.RemoveAll(filepath.Join(root, "sessions", "v2")))
+	s, err = OpenStoredID(root, repo, "FamilyRoot01")
+	requireOK(t, err)
+	defer s.Close()
+
+	reports := s.PendingChildReports()
+	if !slices.Equal(s.OpenChildNames(), names) || len(reports) != 3 {
+		t.Fatalf("%v %v", s.OpenChildNames(), reports)
+	}
+	for i, name := range names {
+		c, err := s.OpenChild(name)
+		requireOK(t, err)
+		requireOK(t, c.Close())
+		var report ChildReport
+		requireOK(t, json.Unmarshal([]byte(strings.TrimPrefix(reports[i], childReportHeader)), &report))
+		if c.ID() != ids[i] || report.Agent != name || report.ChildID != ids[i] {
+			t.Fatalf("%s: %s %+v", name, c.ID(), report)
+		}
+	}
+}
+
+func TestFXClosedNameKeepsNewestBinding(t *testing.T) {
+	name := strings.Repeat("x", 64)
+	f := fxFamily{children: []fxChild{{name: name, id: "first", seq: 1}, {name: name, id: "last", seq: 2, closed: true}}}
+	alias := name[:62] + "-2"
+	addressed := f.addressed()
+	for key, want := range map[string]string{name: "last", alias: "first"} {
+		got, err := addressed.named("root", key)
+		if err != nil || got != want || !ValidChildName(key) {
+			t.Fatalf("%s: %s %v", key, got, err)
+		}
+	}
+	if f.children[0].name != name {
+		t.Fatal("changed replay state")
+	}
+}
+
+func TestChildOutputBudget(t *testing.T) {
+	for _, input := range []string{"a\x00b", "a\xffb"} {
+		if got := LimitChildOutput(input, 0); got != "binary or non-utf8 tool output omitted (3 bytes)" {
+			t.Fatal(got)
+		}
+	}
+	input := strings.Repeat("界", 100)
+	for limit := uint64(1); limit <= 301; limit++ {
+		got := LimitChildOutput(input, limit)
+		if uint64(len(got)) > limit || strings.ContainsRune(got, '�') || limit >= 300 && got != input || limit >= 128 && limit < 300 && !strings.Contains(got, "original 300 bytes") {
+			t.Fatalf("%d %q", limit, got)
+		}
 	}
 }

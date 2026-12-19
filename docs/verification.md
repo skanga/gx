@@ -194,3 +194,11 @@ Twenty warm runs per executable on the same Linux amd64 WSL2 host, after one dis
 | fx | 1.19 ms | 1.20 ms | 308.53 ms | 17.88 MiB | 17,497,128 bytes |
 
 The 2 ms target is within reach for gx help on this host. Keep it as a measurement target pending repeated results on a stable CI runner. Reproduce with `python3 benchmarks/startup.py /path/to/gx /path/to/fx` on Linux.
+
+## Subagents and multi-agent workflows
+
+Run `go test -race -count=1 ./internal/agent ./internal/session ./internal/terminal` to check concurrent delegation, nested replies, approvals, interruption, agent selection and recovery. The selected sibling scenario in `tests/integration/workflow.py` holds one child's shell open while another answers, then checks that each model request uses its own conversation.
+
+`TestResumeOverlappingFXChildren` forks an fx journal and separately resumes it, removes the fixture's original journals, and reopens the saved gx family. It checks child IDs and pending report senders when two reviewers share a name and a third already owns the first available suffix. Original journal inspection follows fx name lookup. In writable copies, the most recent spawn or finish keeps the original name, including a closed binding. Older live conversations receive available suffixes starting at `-2`, in creation order.
+
+`TestChildOutputBudget` checks UTF-8 boundaries, binary output and truncation notices against the byte budget shared by live and restored reports.

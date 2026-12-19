@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"gx/internal/model"
+	"gx/internal/profile"
 )
 
 // ChildWork describes a child's original task and its last settled work.
@@ -568,4 +570,26 @@ func (s *Session) ChildTaskEvidence(id string) ChildTurnEvidence {
 
 func (s snapshot) hasPendingForegroundWork() bool {
 	return len(s.ChildTasks) > 0 || len(s.ChildReports) > 0 || len(s.PendingPrompts) > 0
+}
+
+// LimitChildOutput applies the same byte budget to live and recovered reports.
+func LimitChildOutput(output string, limit uint64) string {
+	if limit == 0 {
+		limit = profile.DefaultToolBytes
+	}
+	if !utf8.ValidString(output) || strings.IndexByte(output, 0) >= 0 {
+		output = fmt.Sprintf("binary or non-utf8 tool output omitted (%d bytes)", len(output))
+	}
+	if uint64(len(output)) <= limit {
+		return output
+	}
+	marker := fmt.Sprintf("\n... [tool result truncated for subagent: original %d bytes; cap is %d bytes]\n", len(output), limit)
+	if uint64(len(marker)) > limit {
+		marker = "..."[:min(limit, 3)]
+	}
+	n := int(limit) - len(marker)
+	for n > 0 && !utf8.RuneStart(output[n]) {
+		n--
+	}
+	return output[:n] + marker
 }
