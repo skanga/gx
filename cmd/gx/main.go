@@ -466,7 +466,7 @@ Options:
 		return nil
 	}
 	if verb == "help" && subcommand == "doctor" || verb == "doctor" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(doctorUsage + "\nCheck local configuration, sessions, tools and MCP connections. Add --deep to verify saved transcripts and --fix to remove old orphaned session folders.")
+		fmt.Println(doctorHelp)
 		return nil
 	}
 	if verb == "permissions" {
@@ -837,6 +837,19 @@ Options:
 		*protocol = "gateway"
 	}
 
+	if isAsk || workflow || verb == "status" || verb == "models" {
+		warning, err := applyGatewayOverride()
+		if err != nil {
+			return err
+		}
+		if warning != "" {
+			prefix := "gx:"
+			if isAsk || workflow {
+				prefix = "gx ask:"
+			}
+			fmt.Fprintln(os.Stderr, prefix, "warning:", warning)
+		}
+	}
 	client := newClient(*protocol)
 	if verb == "doctor" {
 		return runDoctor(func(ctx context.Context) error {
@@ -948,6 +961,10 @@ Options:
 			return missing
 		}
 	}
+	originWarning, err := applyGatewayOverride()
+	if err != nil {
+		return err
+	}
 	openInstance := func(launch launchOptions, agentName, resumeID string, programResume *terminal.ProgramResume, initialProfile profile.AgentProfile) (*terminal.Terminal, error) {
 		client := newClient(*protocol)
 		client.Model = launchDefaults.Model
@@ -956,6 +973,10 @@ Options:
 			return nil, err
 		}
 		warnings := append(settingsWarnings(storage), w.SettingsWarnings...)
+		if originWarning != "" {
+			warnings = append(warnings, "warning: "+originWarning)
+			originWarning = ""
+		}
 		if runtime.GOOS == "windows" || !interactive {
 			for _, warning := range warnings {
 				fmt.Fprintln(os.Stderr, "gx:", warning)

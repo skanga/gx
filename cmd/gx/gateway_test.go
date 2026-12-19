@@ -528,3 +528,41 @@ func TestAskGatewayOriginWarning(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayWarningSurfaces(t *testing.T) {
+	const raw = "https://user:password@example.com/v1?token=secret"
+	const warning = "GX_GATEWAY_BASE_URL=https://[redacted]@example.com/v1?[redacted] is ignored: it is not an http:// address"
+	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"doctor", "--json"}, {"models", "--json"}, {}} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+			cmd.Dir = t.TempDir()
+			cmd.Stdin = strings.NewReader("/quit\n")
+			cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_TEST_DEFAULT_GATEWAY=1", "GX_PROVIDER=gateway", "GX_MODEL=fixture", "GX_GATEWAY_BASE_URL="+raw, "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_CREDITS={}", "GX_TEST_SKIP_ONBOARDING=1")
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			all := string(out) + stderr.String()
+			if strings.Contains(all, "user:password") || strings.Contains(all, "token=secret") || strings.Count(all, "GX_GATEWAY_BASE_URL=") != 1 {
+				t.Fatalf("unexpected output %.500s", all)
+			}
+			if len(args) == 2 && !json.Valid(out) {
+				t.Fatalf("invalid JSON %.300s", out)
+			}
+			if len(args) > 0 && args[0] == "doctor" {
+				var report diagnosis
+				if json.Unmarshal(out, &report) != nil || report.Warnings < 1 {
+					t.Fatal("missing doctor warning")
+				}
+				for _, check := range report.Checks {
+					if check.Name == "env" && check.Status == "warn" && strings.HasPrefix(check.Detail, warning) && strings.Contains(check.Fix, "unset") {
+						return
+					}
+				}
+				t.Fatal("missing environment check or fix")
+			}
+			if err != nil || !strings.Contains(stderr.String(), "gx: warning: "+warning) {
+				t.Fatalf("%v: %.400s", err, all)
+			}
+		})
+	}
+}

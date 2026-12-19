@@ -721,16 +721,6 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 			return o.inputFailure(1, "SessionError", err.Error())
 		}
 	}
-	// All Gateway clients in this CLI request (including catalog and credits)
-	// must see the same origin. Never pass a refused URL on to a child.
-	if client.Protocol == "gateway" {
-		if warning := gateway.OriginWarning(); warning != "" {
-			if err := os.Unsetenv("GX_GATEWAY_BASE_URL"); err != nil {
-				return fail(1, "ConfigError", err)
-			}
-			fmt.Fprintln(os.Stderr, "gx ask: warning:", warning)
-		}
-	}
 	client.Routing = w.Routing.With(client.Routing)
 	runEffort := cmp.Or(effort, o.overrides.effort)
 	if fast == nil {

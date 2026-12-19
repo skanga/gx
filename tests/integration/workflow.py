@@ -12215,6 +12215,22 @@ def check_shortcut_routes():
         stream_interrupted.set()
         t.close(terminate=True)
 
+    # A rejected Gateway override must be visible before the first prompt,
+    # including when the user starts on a different connection.
+    t = Terminal(extra_env={"GX_HOME": str(tmp / "gateway-warning"),
+                            "GX_PROVIDER": "chat",
+                            "GX_GATEWAY_BASE_URL": "https://user:secret@example.com/v1?token=private"})
+    try:
+        assert t.output.count(b"GX_GATEWAY_BASE_URL=") == 1, t.output
+        assert b"[redacted]@example.com/v1?[redacted]" in t.output, t.output
+        assert b"user:secret" not in t.output and b"token=private" not in t.output
+        os.write(t.fd, b"\x0f")
+        t.expect(b"GX_GATEWAY_BASE_URL=")
+        os.write(t.fd, b"\x1b")
+        t.expect(b"gx> ")
+    finally:
+        t.close()
+
     state = tmp / "shortcut-reload"
     state.mkdir()
     path = state / "settings.json"

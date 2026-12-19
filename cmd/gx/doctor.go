@@ -26,6 +26,18 @@ const doctorTimeout = 5 * time.Second
 
 const doctorUsage = "gx doctor [--json] [--fix] [--deep]"
 
+const doctorHelp = `gx doctor
+
+Check the local setup and suggest fixes for problems
+
+Usage:
+  ` + doctorUsage + `
+
+Options:
+  --json  Print the checks and suggested fixes as JSON
+  --fix   Remove old terminal and session-files folders whose session is gone
+  --deep  Check saved session files without the usual time limit`
+
 type doctorCheck struct {
 	Group  string `json:"-"`
 	Name   string `json:"name"`
@@ -274,6 +286,13 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	d.add("", "workspace", "ok", "using workspace "+d.Workspace, "")
 	d.checkInstall()
 	d.checkSettings(storage, cwd, configErr)
+	warning, err := applyGatewayOverride()
+	if err != nil {
+		return err
+	}
+	if warning != "" {
+		d.add("Config", "env", "warn", warning, "set GX_GATEWAY_BASE_URL to a loopback http:// address with a port, or unset it")
+	}
 	d.checkEnvironment()
 	if issue := shortcutDiagnostic(storage); issue != "" {
 		file := configSettingsPath(storage)

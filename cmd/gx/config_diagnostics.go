@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"gx/internal/gateway"
 	"gx/internal/jsonwire"
 	"gx/internal/profile"
 	"gx/schemas"
@@ -76,6 +77,18 @@ func projectSettingFix(key, file string) string {
 		return "move " + key + " from " + file + " to the profile settings.json"
 	}
 	return ""
+}
+
+// Apply the fallback once at CLI startup, before any catalog, credits or
+// conversation requests. Subsequent instances inherit the resolved environment.
+func applyGatewayOverride() (string, error) {
+	warning := gateway.OriginWarning()
+	if warning != "" {
+		if err := os.Unsetenv("GX_GATEWAY_BASE_URL"); err != nil {
+			return "", err
+		}
+	}
+	return warning, nil
 }
 
 func warnSettings(prefix, storage string) {

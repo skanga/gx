@@ -2175,7 +2175,15 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.print(tape.notice + "\n")
 		}
 	}
-	if count := len(t.ConfigWarnings); count != 0 {
+	hiddenIssues := 0
+	for _, issue := range t.ConfigWarnings {
+		if strings.HasPrefix(issue, "warning: ") {
+			t.print(issue + "\n")
+		} else {
+			hiddenIssues++
+		}
+	}
+	if count := hiddenIssues; count != 0 {
 		noun := "configuration issue"
 		if count != 1 {
 			noun += "s"

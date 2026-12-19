@@ -659,3 +659,14 @@ func TestDoctorApprovalShellWords(t *testing.T) {
 		t.Fatal("server was not removed")
 	}
 }
+
+func TestDoctorHelp(t *testing.T) {
+	for _, args := range [][]string{{"doctor", "--help"}, {"doctor", "-h"}, {"help", "doctor"}} {
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir())
+		out, err := cmd.CombinedOutput()
+		if err != nil || string(out) != doctorHelp+"\n" {
+			t.Fatalf("%v: %v %s", args, err, out)
+		}
+	}
+}
