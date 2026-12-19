@@ -92,3 +92,16 @@ func TestInstallLocalMod(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestManifestRejectsAmbiguousNestedDefinitions(t *testing.T) {
+	for _, field := range []string{
+		`"providers":{"demo":{"url":"first","url":"second"}}`,
+		`"mcp":{"demo":{"command":"first","\u0063ommand":"second"}}`,
+		`"mcp":{"a":{},"a":{}}`,
+		`"description":"\ud800"`,
+	} {
+		if validModManifest("fixture", []byte(`{"name":"fixture","version":"1",`+field+"}")) {
+			t.Errorf("accepted %s", field)
+		}
+	}
+}

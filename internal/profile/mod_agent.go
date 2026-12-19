@@ -1,7 +1,6 @@
 package profile
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +12,9 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"gx/internal/filelock"
+	"gx/internal/jsonwire"
 	"gx/internal/safepath"
 )
 
@@ -287,32 +286,15 @@ func readModManifest(dir string) ([]byte, error) {
 }
 
 func validModManifest(name string, data []byte) bool {
-	if len(data) > 64<<10 || !utf8.Valid(data) || !json.Valid(data) {
+	if len(data) > 64<<10 || !modName.MatchString(name) || !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 10000) {
 		return false
 	}
-	// encoding/json keeps the last duplicate. The mod format rejects duplicates.
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	if tok, _ := decoder.Token(); tok != json.Delim('{') {
+	// Check exact field names after validating all nested keys.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
 		return false
 	}
-	seen := make(map[string]bool)
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return false
-		}
-		k, ok := token.(string)
-		if !ok {
-			return false
-		}
-		if seen[k] {
-			return false
-		}
-		seen[k] = true
-		var v json.RawMessage
-		if decoder.Decode(&v) != nil {
-			return false
-		}
+	for k, v := range fields {
 		switch k {
 		case "name", "description", "version":
 			var s string
@@ -344,7 +326,7 @@ func validModManifest(name string, data []byte) bool {
 			return false
 		}
 	}
-	return seen["name"] && seen["version"]
+	return fields["name"] != nil && fields["version"] != nil
 }
 
 // SetModEnabled moves an installed entry between its enabled and disabled names.

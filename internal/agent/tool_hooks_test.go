@@ -84,12 +84,13 @@ func TestReadFileLifecycleHooks(t *testing.T) {
 				t.Fatal(err)
 			}
 			var payload struct {
+				Turn     uint64            `json:"fx_turn_id"`
 				Event    string            `json:"hook_event_name"`
 				ID       string            `json:"tool_use_id"`
 				Response string            `json:"tool_response"`
 				Input    map[string]string `json:"tool_input"`
 			}
-			if err := json.Unmarshal(post, &payload); err != nil || payload.Event != "PostToolUse" || payload.ID != "check" || payload.Input["path"] != "other.mod" || !strings.Contains(payload.Response, "module rewritten") {
+			if err := json.Unmarshal(post, &payload); err != nil || payload.Turn == 0 || payload.Event != "PostToolUse" || payload.ID != "check" || payload.Input["path"] != "other.mod" || !strings.Contains(payload.Response, "module rewritten") {
 				t.Fatal(string(post), err)
 			}
 			if ops[0].FullFileView || ops[0].Result != "hook replacement" {

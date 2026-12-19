@@ -2,6 +2,16 @@
 
 The reference is the local fx checkout at `f920bc0ea428`, built with Zig 0.17.1. Running its own `zig-out/bin/fx status --json` in a disposable Git repository with an empty profile reported that revision, permission mode `auto`, missing authentication and zero history. Its first terminal screen offered provider sign-in. Its version was 0.0.19. The disposable Go fixture initially reported `Add(2, 3) = -1, want 5`.
 
+## MCP, hooks and extensions
+
+Run `go test -count=1 ./internal/mcp ./internal/hooks ./internal/profile ./internal/netdiag ./internal/agent ./cmd/gx ./sdk` and `node --test sdk/mcp.test.mjs sdk/skills.test.mjs`. The MCP, hook, profile, network diagnostics and agent packages also support `go test -race`.
+
+- The OAuth callback fixture exercises a resource metadata challenge with an explicit HTTPS default port. Resource matching still checks scheme, host, effective port and path boundaries.
+- Two attached clients share one real stdio subprocess in `TestOwnerPipeSharesProcess`. The socket variant exercises the listener and its idle shutdown where the OS permits binding. The Linux sandbox denied binding, and the Windows CLI and MCP tests were cross-compiled only.
+- The result preview test checks JSON validity, the byte budget, UTF-8, escaped characters, tool errors and a handle derived from the complete stored result.
+- Turn hooks retain the turn ID through a failed model request and its retry. Subagent hooks identify the child with its gx session ID. Hooks outside a turn omit the turn ID.
+- Extension manifests reject duplicate keys at any depth, including escaped equivalents, and malformed Unicode. Installation and update tests cover reviewed versions.
+
 ## Model providers and authentication
 
 Run `go test -count=1 ./internal/provider ./internal/gateway ./internal/googleauth ./internal/netdiag ./internal/terminal ./cmd/gx ./sdk`. The first four packages also run under `go test -race`.

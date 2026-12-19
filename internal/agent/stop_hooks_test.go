@@ -113,11 +113,17 @@ func TestStopHookContinuation(t *testing.T) {
 				}
 				for i, line := range lines {
 					var ev struct {
+						Turn   uint64 `json:"fx_turn_id"`
+						Agent  string `json:"agent_id"`
 						Event  string `json:"hook_event_name"`
 						Active *bool  `json:"stop_hook_active"`
 						Last   string `json:"last_assistant_message"`
 					}
-					if err := json.Unmarshal([]byte(line), &ev); err != nil || ev.Event != tc.event || ev.Active == nil || *ev.Active != (i > 0) || ev.Last != fmt.Sprintf("answer %d", i+1) {
+					wantAgent := ""
+					if tc.event == "SubagentStop" {
+						wantAgent = a.Session.ID()
+					}
+					if err := json.Unmarshal([]byte(line), &ev); err != nil || ev.Turn == 0 || ev.Agent != wantAgent || ev.Event != tc.event || ev.Active == nil || *ev.Active != (i > 0) || ev.Last != fmt.Sprintf("answer %d", i+1) {
 						t.Fatal(line, err)
 					}
 				}
@@ -196,10 +202,17 @@ func TestModelRequestHooksAndStopFailure(t *testing.T) {
 			if len(lines) != len(want) {
 				t.Fatal(lines)
 			}
+			var firstTurn any
 			for i, line := range lines {
 				var ev map[string]any
 				if json.Unmarshal([]byte(line), &ev) != nil || ev["hook_event_name"] != want[i] {
 					t.Fatal(i, line)
+				}
+				if i == 0 {
+					firstTurn = ev["fx_turn_id"]
+				}
+				if firstTurn == nil || ev["fx_turn_id"] != firstTurn {
+					t.Fatalf("inconsistent hook turn IDs: %v", lines)
 				}
 				if i < 4 && ev["model"] != "fixture-model" {
 					t.Fatal(ev)

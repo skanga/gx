@@ -67,6 +67,12 @@ func projectToolOutput(history []model.Message, limit uint64) {
 					m.Content = m.Content[:start] + reduced
 					continue
 				}
+				if !toolOutputFits(name, m.Content, limit) {
+					if preview, ok := mcp.ModelPreview(m.Content[start:], name, session.ResultHandle(stored), limit-uint64(start)); ok {
+						m.Content = m.Content[:start] + preview
+						continue
+					}
+				}
 			}
 		}
 		if name == "shell" {

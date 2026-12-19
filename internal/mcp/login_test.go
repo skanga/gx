@@ -102,7 +102,11 @@ func testLoginThroughCallbackAndRestore(t *testing.T, mode string) {
 				break
 			}
 			status = 401
-			headers.Set("WWW-Authenticate", `Bearer resource_metadata="/resource-info", scope="read"`)
+			metadata := "/resource-info"
+			if mode == "browser" {
+				metadata = "https://mcp.example:443/resource-info"
+			}
+			headers.Set("WWW-Authenticate", `Bearer resource_metadata="`+metadata+`", scope="read"`)
 		case "/resource-info":
 			response = map[string]any{"resource": resource, "authorization_servers": []string{issuer}}
 		case "/.well-known/oauth-authorization-server":
@@ -350,5 +354,26 @@ func TestFreshLoginRetainsCallbackInput(t *testing.T) {
 	}
 	if r.LoginReadLine == nil {
 		t.Fatal("first refresh discarded the callback input")
+	}
+}
+
+func TestResourceOriginAndPath(t *testing.T) {
+	for _, tc := range []struct {
+		server, resource string
+		want             bool
+	}{
+		{"https://x.com:443/a/mcp", "https://X.com/a/", true},
+		{"https://x.com/mcp", "https://x.com:443", true},
+		{"http://[::1]:80/mcp", "http://[::1]/", true},
+		{"https://x.com/mcp", "https://x.com/mc", false},
+		{"https://x.com/mcp", "https://x.com:8443/mcp", false},
+		{"https://x.com/mcp", "http://x.com/mcp", false},
+		{"https://x.com/mcp", "https://other.com/mcp", false},
+		{"https://x.com/mcp", "https://user@x.com/mcp", false},
+	} {
+		u, err := url.Parse(tc.server)
+		if err != nil || resourceMatches(u, tc.resource) != tc.want {
+			t.Errorf("%s vs %s want %t", tc.server, tc.resource, tc.want)
+		}
 	}
 }

@@ -144,3 +144,60 @@ func matchesStructuredValue(d *json.Decoder, expected any) bool {
 		return tok == expected
 	}
 }
+
+// ModelPreview keeps an oversized MCP result readable as JSON. The caller
+// retains the complete result in the session behind the supplied handle.
+func ModelPreview(text, name, handle string, limit uint64) (string, bool) {
+	raw, suffix, _ := strings.Cut(text, "\n")
+	if suffix != "" && suffix != errToolReported.Error() {
+		return "", false
+	}
+	var saved struct {
+		Server, Tool string
+		Result       struct {
+			Content []struct{ Type, Text string }
+			IsError bool
+		}
+	}
+	if json.Unmarshal([]byte(raw), &saved) != nil || saved.Server == "" || saved.Tool != name || saved.Result.Content == nil {
+		return "", false
+	}
+	item := map[string]string{"type": "text", "text": ""}
+	result := map[string]any{"content": []any{item}, "truncated": true, "original_bytes": len(raw), "cap_bytes": limit, "tool_result_handle": handle, "isError": saved.Result.IsError || suffix != ""}
+	envelope := map[string]any{"server": saved.Server, "tool": name, "result": result}
+	empty, _ := json.Marshal(envelope)
+	if uint64(len(empty)) > limit {
+		return "", false
+	}
+	budget := int(min(4096, limit-uint64(len(empty))))
+	var out strings.Builder
+blocks:
+	for _, part := range saved.Result.Content {
+		if part.Type != "text" || part.Text == "" {
+			continue
+		}
+		if out.Len() > 0 {
+			if budget < 2 {
+				break
+			}
+			out.WriteByte('\n')
+			budget -= 2
+		}
+		for _, r := range part.Text {
+			cost := jsonRuneBytes(r)
+			// encoding/json also escapes HTML-sensitive bytes and line separators.
+			switch r {
+			case '<', '>', '&', '\u2028', '\u2029':
+				cost = 6
+			}
+			if cost > budget {
+				break blocks
+			}
+			out.WriteRune(r)
+			budget -= cost
+		}
+	}
+	item["text"] = out.String()
+	preview, _ := json.Marshal(envelope)
+	return string(preview), true
+}

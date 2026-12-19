@@ -100,6 +100,12 @@ func WithPosition(ctx context.Context, turn, step uint64, child bool) context.Co
 	return context.WithValue(ctx, positionKey{}, position{turn, step, child})
 }
 
+// TurnID returns the current turn number, or zero outside a turn.
+func TurnID(ctx context.Context) uint64 {
+	pos, _ := ctx.Value(positionKey{}).(position)
+	return pos.turn
+}
+
 func NewCall(ctx context.Context, start time.Time, kind string, child bool) NetworkCall {
 	pos, _ := ctx.Value(positionKey{}).(position)
 	source := "parent"

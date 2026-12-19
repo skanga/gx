@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,9 +58,28 @@ func loginJSON(ctx context.Context, method, address string, body io.Reader, out 
 
 func endpointOrigin(u *url.URL) string { return u.Scheme + "://" + u.Host }
 
+// OAuth metadata may spell out a default port even when the configured
+// server omits it. Keep URLs intact for requests and issuer comparisons.
+func sameLoginOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) int {
+		if u.Port() != "" {
+			n, err := strconv.ParseUint(u.Port(), 10, 16)
+			if err != nil {
+				return -1
+			}
+			return int(n)
+		}
+		if u.Scheme == "https" {
+			return 443
+		}
+		return 80
+	}
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+}
+
 func resourceMatches(endpoint *url.URL, raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || validateEndpoint(raw) != nil || !strings.EqualFold(endpointOrigin(endpoint), endpointOrigin(u)) {
+	if err != nil || validateEndpoint(raw) != nil || !sameLoginOrigin(endpoint, u) {
 		return false
 	}
 	path := strings.TrimRight(endpoint.EscapedPath(), "/")
@@ -98,7 +118,7 @@ func discoverLogin(ctx context.Context, s Server, probe *http.Response) (issuerM
 			scopes = strings.Fields(params["scope"])
 			if v := params["resource_metadata"]; v != "" {
 				u, err := endpoint.Parse(v)
-				if err == nil && strings.EqualFold(endpointOrigin(u), endpointOrigin(endpoint)) && validateEndpoint(u.String()) == nil {
+				if err == nil && sameLoginOrigin(endpoint, u) && validateEndpoint(u.String()) == nil {
 					candidates = append(candidates, u.String())
 				}
 			}

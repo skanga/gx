@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"gx/internal/gateway"
+	"gx/internal/netdiag"
 	"gx/internal/profile"
 )
 
@@ -96,6 +97,12 @@ func Dispatch(ctx context.Context, root, cwd string, ev Event, sample bool) (Out
 	payload := map[string]any{"session_id": nil, "transcript_path": nil, "cwd": list.Workspace, "permission_mode": ev.Mode, "hook_event_name": event, "fx_surface": ev.Surface}
 	if ev.SessionID != "" {
 		payload["session_id"] = ev.SessionID
+		if ev.Surface == "subagent" {
+			payload["agent_id"] = ev.SessionID
+		}
+	}
+	if turn := netdiag.TurnID(ctx); turn != 0 {
+		payload["fx_turn_id"] = turn
 	}
 	if ev.TranscriptPath != "" {
 		payload["transcript_path"] = ev.TranscriptPath
