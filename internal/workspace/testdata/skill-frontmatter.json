@@ -1,0 +1,158 @@
+[
+  {
+    "label": "no header",
+    "source": "plain body",
+    "name": "fallback",
+    "description": ""
+  },
+  {
+    "label": "quoted",
+    "source": "---\r\nname: 'quoted'\r\ndescription: \"one line\"\r\n---\r\n",
+    "name": "quoted",
+    "description": "one line"
+  },
+  {
+    "label": "fold",
+    "source": "---\nname: fold\ndescription: >\n  first line\n  second line\n\n  next paragraph\n\n---\nBody",
+    "name": "fold",
+    "description": "first line second line\n\nnext paragraph\n"
+  },
+  {
+    "label": "strip",
+    "source": "---\ndescription: >-\n  first\n    extra indent\nname: strip\n---\nBody",
+    "name": "strip",
+    "description": "first   extra indent"
+  },
+  {
+    "label": "literal",
+    "source": "---\nname: literal\ndescription: |\n  first\n  second\n\n\n---\nBody",
+    "name": "literal",
+    "description": "first\nsecond\n"
+  },
+  {
+    "label": "plain paragraphs",
+    "source": "---\nname: plain\ndescription: first\n    second\n\n  third\n---\nBody",
+    "name": "plain",
+    "description": "first second\nthird"
+  },
+  {
+    "label": "URL fragment",
+    "source": "---\nname: plain\ndescription:\n  See https://example.com/a#b\n  and use it. # comment\nlicense: MIT\n---\nBody",
+    "name": "plain",
+    "description": "See https://example.com/a#b and use it."
+  },
+  {
+    "label": "comment before content",
+    "source": "---\nname: plain\ndescription: # note\n# another\tcomment\n  first\n  - second\n  [third]\n---\nBody",
+    "name": "plain",
+    "description": "first - second [third]"
+  },
+  {
+    "label": "empty folded",
+    "source": "---\nname: empty\ndescription: >\n\n---\nBody",
+    "name": "empty",
+    "description": ""
+  },
+  {
+    "label": "leading blank",
+    "source": "---\nname: blank\ndescription: |\n\n  one\n \n  two\n---\nBody",
+    "name": "blank",
+    "description": "\none\n\ntwo\n"
+  },
+  {
+    "label": "nested fields",
+    "source": "---\nmetadata:\n  name: nested\n  description: ignore\nname: real\n---\nBody",
+    "name": "real",
+    "description": ""
+  },
+  {
+    "label": "unknown line",
+    "source": "---\nname\nname: real\n---\nBody",
+    "name": "real",
+    "description": ""
+  },
+  {
+    "label": "quoted continuation",
+    "source": "---\nname: q\ndescription: 'quoted'\n  more\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "continued name",
+    "source": "---\nname: n\n  more\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "shallow indent",
+    "source": "---\nname: n\ndescription: >\n   first\n  second\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "tabbed indent",
+    "source": "---\nname: n\ndescription: >\n\tvalue\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "duplicate field",
+    "source": "---\nname: n\ndescription:\n  first\ndescription: again\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "plain mapping",
+    "source": "---\nname: n\ndescription: first\n  nested: value\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "plain sequence",
+    "source": "---\nname: n\ndescription:\n  - nested\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "text after comment",
+    "source": "---\nname: n\ndescription: first\n  second # removed\n  third\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "invalid block style",
+    "source": "---\nname: n\ndescription: |-\n  not supported\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "unrecognized key after plain",
+    "source": "---\nname: n\ndescription:\n  first\nunindented\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "unterminated quote",
+    "source": "---\nname: \"broken\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "path as name",
+    "source": "---\nname: ../no\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "tab in folded line",
+    "source": "---\nname: n\ndescription: >\n  a\tb\n---\nBody",
+    "name": null,
+    "description": null
+  },
+  {
+    "label": "Unicode line separator in name",
+    "source": "---\nname: a\u0085b\n---\n",
+    "name": "a\u0085b",
+    "description": ""
+  }
+]

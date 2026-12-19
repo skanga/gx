@@ -10,6 +10,7 @@ import (
 // Keep the start and the most recent end of each undelivered output delta.
 // The tail is circular so many short writes after overflow stay inexpensive.
 type shellOutput struct {
+	limit      int
 	head, tail []byte
 	next       int
 	total      int64
@@ -18,7 +19,7 @@ type shellOutput struct {
 func (o *shellOutput) Write(p []byte) (int, error) {
 	n := len(p)
 	o.total += int64(n)
-	const half = outputLimit / 2
+	half := o.capacity() / 2
 	h := min(len(p), half-len(o.head))
 	o.head = append(o.head, p[:h]...)
 	p = p[h:]
@@ -38,9 +39,16 @@ func (o *shellOutput) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+func (o *shellOutput) capacity() int {
+	if o.limit == 0 {
+		return outputLimit
+	}
+	return o.limit
+}
+
 func (o *shellOutput) text() string {
 	tail := string(o.tail[o.next:]) + string(o.tail[:o.next])
-	if o.total <= outputLimit {
+	if o.total <= int64(o.capacity()) {
 		return string(o.head) + tail
 	}
 	head := o.head

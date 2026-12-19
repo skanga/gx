@@ -1,11 +1,11 @@
 package workspace
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"syscall"
 
+	"golang.org/x/sys/windows"
 	"gx/internal/subprocess"
 )
 
@@ -17,4 +17,11 @@ func configureProcess(cmd *exec.Cmd) {
 	}
 }
 
-func terminateShell(*os.Process) error { return errors.New("use process-tree cancellation on Windows") }
+// configureProcess starts the child as a console process group. CTRL_BREAK
+// lets the sandbox helper cancel its remote command within the grace period.
+func terminateShell(p *os.Process) error {
+	if p == nil || p.Pid <= 0 {
+		return os.ErrProcessDone
+	}
+	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(p.Pid))
+}

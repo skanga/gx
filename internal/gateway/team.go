@@ -26,6 +26,10 @@ func CurrentTeam() TeamLookup {
 	if err != nil {
 		return TeamLookup{}
 	}
+	return teamLookup(origin, auth)
+}
+
+func teamLookup(origin string, auth RequestAuth) TeamLookup {
 	t := TeamLookup{origin: origin, key: auth.Key, loginID: auth.loginID, team: auth.Team}
 	kind, subject := "oidc", ""
 	if auth.Source != "Vercel OIDC" {

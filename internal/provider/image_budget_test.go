@@ -36,6 +36,14 @@ func TestImageSizeRejectionLearnsLimitForModel(t *testing.T) {
 			}}}
 			c := Client{Protocol: protocol, Model: "small", BaseURL: "http://fixture", APIKey: "fixture"}
 			c.HTTP = localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					if protocol == "chat" {
+						io.WriteString(w, `{"data":[{"id":"small","input_modalities":["image"]},{"id":"other","input_modalities":["image"]}]}`)
+					} else {
+						io.WriteString(w, `{"models":[{"slug":"small","visibility":"list","supported_in_api":true,"input_modalities":["image"]},{"slug":"other","visibility":"list","supported_in_api":true,"input_modalities":["image"]},{"slug":"gpt-5.6-luna","visibility":"list","supported_in_api":true}]}`)
+					}
+					return
+				}
 				body, _ := io.ReadAll(r.Body)
 				var req map[string]any
 				if err := json.Unmarshal(body, &req); err != nil {
@@ -60,8 +68,13 @@ func TestImageSizeRejectionLearnsLimitForModel(t *testing.T) {
 			}))
 			for _, name := range []string{"small", "small", "other"} {
 				c.Model = name
-				if _, err := c.Turn(context.Background(), history, nil, nil); err != nil {
+				admissions := 0
+				ctx := model.WithModelEvents(context.Background(), model.ModelEvents{Admitted: func() { admissions++ }})
+				if _, err := c.Turn(ctx, history, nil, nil); err != nil {
 					t.Fatal(err)
+				}
+				if admissions != 1 {
+					t.Fatalf("saw %d admissions for one logical call", admissions)
 				}
 			}
 			if !slices.Equal(counts, []int{3, 2, 1, 1, 3}) {
@@ -102,7 +115,7 @@ func TestImageBudgetMeasuresSerializedEnvelope(t *testing.T) {
 	data := strings.Repeat("A", 1024)
 	h := []model.Message{{Role: "user", Content: strings.Repeat("x", 1000), Images: []model.Image{{ID: 1, Base64: data}, {ID: 2, Base64: data}}}}
 	build := func(view []model.Message) ([]byte, error) {
-		request, err := requestBody(false, "fixture", "", view, nil)
+		request, err := (&Client{Protocol: "chat"}).requestBody("fixture", "", view, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -157,9 +170,9 @@ func TestReportedUsageCalibratesSameImagesAfterResume(t *testing.T) {
 			httpClient := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/models" {
 					if protocol == "chat" {
-						io.WriteString(w, `{"data":[{"id":"fixture","context_window":10000}]}`)
+						io.WriteString(w, `{"data":[{"id":"fixture","context_window":10000,"input_modalities":["text","image"]}]}`)
 					} else {
-						io.WriteString(w, `{"models":[{"slug":"fixture","supported_in_api":true,"visibility":"list","context_window":10000},{"slug":"gpt-5.6-luna","supported_in_api":true,"visibility":"list"}]}`)
+						io.WriteString(w, `{"models":[{"slug":"fixture","supported_in_api":true,"visibility":"list","context_window":10000,"input_modalities":["text","image"]},{"slug":"gpt-5.6-luna","supported_in_api":true,"visibility":"list"}]}`)
 					}
 					return
 				}
@@ -222,14 +235,27 @@ func TestNativeAttachmentRequestLimits(t *testing.T) {
 			im.Base64 += strings.Repeat("A", tc.encoded-len(im.Base64))
 		}
 		h := []model.Message{{Role: "user", Content: "inspect", Images: []model.Image{im}}, {Role: "tool", Images: make([]model.Image, tc.count-1)}}
-		view := projectRequestImages(h, nil)
+		view := projectRequestImages(h)
 		if (len(view[0].Images) == 0) != tc.withheld || tc.withheld && !strings.Contains(view[0].Content, "/saved/original") || h[0].Images[0].Base64 != im.Base64 || h[0].Content != "inspect" {
 			t.Fatalf("count=%d width=%d bytes=%d withheld=%v", tc.count, tc.width, len(im.Base64), tc.withheld)
 		}
 	}
 	h := []model.Message{{Role: "user", Images: []model.Image{{MediaType: "image/png", Base64: "iVBORw0KGgo="}, {MediaType: "image/png", Base64: pngFrame(1, 1, 65)}}}}
-	view := projectRequestImages(h, nil)
+	view := projectRequestImages(h)
 	if len(view[0].Images) != 1 || view[0].Images[0].Base64 != h[0].Images[1].Base64 || !strings.Contains(view[0].Content, "dimensions could not be verified") {
 		t.Fatal("unknown dimensions must withhold only that image")
+	}
+}
+
+func TestHostImageRecoveryNotice(t *testing.T) {
+	image := model.Image{ID: 7, MediaType: "image/png", SourceRef: `host:"screen"`}
+	history := []model.Message{{Role: "user", Images: []model.Image{image}}, {Role: "tool", Images: []model.Image{image}}}
+	view := projectRequestImages(history)
+	for i, prefix := range []string{"[Image #7 not sent: only a host source reference was supplied.", "[Image not sent: only a host source reference was supplied;"} {
+		if len(view[i].Images) != 0 || !strings.HasPrefix(view[i].Content, prefix) ||
+			!strings.Contains(view[i].Content, `Host source reference: "host:\"screen\""`) ||
+			!strings.Contains(view[i].Content, "8000 pixels per side") {
+			t.Fatal(view[i])
+		}
 	}
 }

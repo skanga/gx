@@ -1,6 +1,7 @@
 package permissions
 
 import (
+	"context"
 	"crypto/sha256"
 	"io"
 
@@ -13,9 +14,11 @@ const maxUnavailableReviews = 64
 
 // Turn keeps permission decisions that fx preserves until the next user turn.
 type Turn struct {
-	holds       map[[sha256.Size]byte]string
-	declines    map[[sha256.Size]byte]string
-	unavailable int
+	// ReviewSkipped reports an automatic review that could not start, before any fallback prompt.
+	ReviewSkipped func(context.Context, model.Call, string)
+	holds         map[[sha256.Size]byte]HeldReview
+	declines      map[[sha256.Size]byte]string
+	unavailable   int
 }
 
 func reviewIdentity(call model.Call) [sha256.Size]byte {
@@ -29,27 +32,34 @@ func reviewIdentity(call model.Call) [sha256.Size]byte {
 	return key
 }
 
+type HeldReview struct {
+	Result, Rationale                string
+	RationaleBytes, RationaleOmitted int
+}
+
 // Preserved runs after action preparation, before consulting grants and rules.
-func (t *Turn) Preserved(mode string, a *workspace.Action) string {
+func (t *Turn) Preserved(mode string, a *workspace.Action) HeldReview {
 	if len(t.declines) > 0 {
 		if key, ok := a.ExternalMutationIdentity(); ok {
 			if result := t.declines[key]; result != "" {
-				return result
+				return HeldReview{Result: result}
 			}
 		}
 	}
 	if mode == "auto" && len(t.holds) > 0 {
 		return t.holds[reviewIdentity(a.Call)]
 	}
-	return ""
+	return HeldReview{}
 }
 
-func (t *Turn) hold(a *workspace.Action, result string) string {
+func (t *Turn) hold(a *workspace.Action, result, rationale string) string {
 	if len(t.holds) < maxReviewHolds {
 		if t.holds == nil {
-			t.holds = make(map[[sha256.Size]byte]string)
+			t.holds = make(map[[sha256.Size]byte]HeldReview)
 		}
-		t.holds[reviewIdentity(a.Call)] = result
+		held := HeldReview{Result: result}
+		held.Rationale, held.RationaleBytes, held.RationaleOmitted = model.ReviewTracePayload(rationale, 1024)
+		t.holds[reviewIdentity(a.Call)] = held
 	}
 	return result
 }

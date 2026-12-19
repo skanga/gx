@@ -90,7 +90,36 @@ func parseClipboardPacket(raw string) (p clipboardPacket) {
 	return p
 }
 
+// A paste listing and its eventual payload must belong to the same field.
+// An answer or approval amendment takes focus over a login or picker.
+type pasteTarget struct {
+	child   *composer
+	answer  *composer
+	picker  *sessionPicker
+	login   *loginInput
+	blocked bool
+}
+
+func focusedPasteTarget(q *question, picker *sessionPicker, login *loginInput, blocked bool) pasteTarget {
+	if q != nil {
+		if b := q.batch; b != nil && !b.choicesOnly && b.selected[b.current] == len(b.entries[b.current].Options) {
+			return pasteTarget{answer: &b.drafts[b.current]}
+		}
+		if q.batch == nil && q.approval != nil {
+			if draft := q.approval.feedbackDraft(); draft != nil {
+				return pasteTarget{answer: draft}
+			}
+		}
+		return pasteTarget{blocked: true}
+	}
+	if picker != nil && picker.forkQuestion > 0 {
+		return pasteTarget{blocked: true}
+	}
+	return pasteTarget{picker: picker, login: login, blocked: blocked}
+}
+
 type terminalClipboardRead struct {
+	target       pasteTarget
 	timer        *time.Timer
 	timeout      <-chan time.Time
 	awaitingMode bool
@@ -151,6 +180,17 @@ func (r *terminalClipboardRead) expire() string {
 	}
 	r.abandon()
 	return notice
+}
+
+func (r *terminalClipboardRead) receiveAt(ev clipboardWireEvent, target pasteTarget) clipboardResult {
+	if r.timer != nil && !r.discarding && r.target != target {
+		r.abandon()
+	}
+	result := r.receive(ev)
+	if r.offer != nil {
+		r.target = target
+	}
+	return result
 }
 
 func (r *terminalClipboardRead) receive(ev clipboardWireEvent) clipboardResult {
@@ -421,4 +461,20 @@ func discardClipboardSuffix(reader *bufio.Reader) error {
 		}
 	}
 	return nil
+}
+
+// Clipboard read requests can contain an opaque password supplied by the
+// terminal. Deliver them to the foreground device outside visual recordings.
+func (t *Terminal) writeClipboardControl(request string) error {
+	if t.instance == nil || t.instance.host.tape == nil {
+		return t.writeControl(request)
+	}
+	h := t.instance.host
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.active != t.instance || h.menu {
+		return nil
+	}
+	_, err := h.file.WriteString(request)
+	return err
 }

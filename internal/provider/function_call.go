@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -27,7 +28,7 @@ func functionCall(id, name, raw string, maxDepth int) model.Call {
 			reason["suggestion"] = "Reissue the complete call with valid JSON arguments."
 		}
 		reason["details"] = details
-	case !validJSONWithinDepth(raw, maxDepth):
+	case !jsonwire.ValidWithinDepth(raw, maxDepth):
 		reason["details"] = object{"failure": "rejected_value", "received_bytes": len(raw)}
 		reason["message"] = "Tool arguments repeated an object key or contained an unsupported value."
 		reason["suggestion"] = "Reissue the call with each object key used once and values matching the tool schema."

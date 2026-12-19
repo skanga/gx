@@ -31,6 +31,7 @@ type MarkdownStream struct {
 	previous      rune
 	fence         string
 	fenceIndent   int
+	closedFence   bool
 	quote         string
 	ordered       []orderedIndent
 	code          syntax.Painter
@@ -158,6 +159,19 @@ func fenceRun(s string) string {
 	return s[:n]
 }
 
+// A stream may stop immediately after a closing fence, before its newline.
+func (m *MarkdownStream) hasCompletedFence() bool {
+	if m.closedFence || m.fence == "" {
+		return m.closedFence
+	}
+	line := strings.TrimLeft(m.pending.String()[m.start:], " \t")
+	return m.closesFence(line, fenceRun(line))
+}
+
+func (m *MarkdownStream) closesFence(line, run string) bool {
+	return strings.HasPrefix(run, m.fence) && strings.TrimSpace(line[len(run):]) == ""
+}
+
 func (m *MarkdownStream) line(hasNewline bool) {
 	line := m.pending.String()[m.start:]
 	m.pending.Reset()
@@ -175,7 +189,8 @@ func (m *MarkdownStream) line(hasNewline bool) {
 	m.flushTable()
 	switch {
 	case m.fence != "":
-		if strings.HasPrefix(run, m.fence) && strings.TrimSpace(trim[len(run):]) == "" {
+		if m.closesFence(trim, run) {
+			m.closedFence = true
 			m.closeFence()
 			return
 		}
@@ -253,6 +268,7 @@ func (m *MarkdownStream) Finish() {
 	m.closeFence()
 	m.flushTable()
 	m.prose, m.partial, m.fence = false, false, ""
+	m.closedFence = false
 	m.quote = ""
 	m.ordered = nil
 	m.previous = 0

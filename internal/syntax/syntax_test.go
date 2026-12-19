@@ -136,3 +136,20 @@ func TestEditorThemeScopePrecedence(t *testing.T) {
 		t.Fatal("invalid type accepted")
 	}
 }
+
+func TestAgentStyleUsesOnlyConfiguredColors(t *testing.T) {
+	p, ok := ParsePalette([]byte(`{"colors":{"agent_2":"#123456","agent_5":{"fg":"#fedcba","bold":true}}}`), true)
+	if !ok {
+		t.Fatal("palette")
+	}
+	for _, tc := range []struct{ name, slot string }{{"main", "agent_2"}, {"scout", "agent_5"}, {"tester", "agent_2"}, {"", ""}} {
+		want, end := p.Style(tc.slot, "", "")
+		got, close := p.AgentStyle(tc.name)
+		if got != want || close != end || tc.name != "" && got == "" {
+			t.Fatalf("%q: %q %q, want %q %q", tc.name, got, close, want, end)
+		}
+	}
+	if open, close := Builtin(false).AgentStyle("scout"); open != "" || close != "" {
+		t.Fatalf("unexpected style %q %q", open, close)
+	}
+}

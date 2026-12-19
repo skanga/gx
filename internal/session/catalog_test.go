@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -43,5 +44,32 @@ func TestLegacySavedPageIsReadOnlyAndResumesTimestampTies(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(dir, p.Sessions[0].ID+".json"))
 	if err != nil || string(data) != string(legacy) {
 		t.Fatal("listing changed legacy snapshot", err)
+	}
+}
+
+func TestPickerCancellationBetweenNativeAndLegacyRows(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	s, err := Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Append(model.Message{Role: "user", Content: "saved prompt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	seen := false
+	rows, err := PickerSummaries(ctx, root, repo, func(first []Summary) {
+		if len(first) != 1 || first[0].ID != s.ID() {
+			t.Fatal(first)
+		}
+		seen = true
+		cancel()
+	})
+	if !seen || err != context.Canceled || len(rows) != 0 {
+		t.Fatalf("published %v, final %v, err %v", seen, rows, err)
 	}
 }

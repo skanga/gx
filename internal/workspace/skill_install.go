@@ -72,7 +72,7 @@ func (w *Workspace) installSkillPack(ctx context.Context, src, source, filter st
 		if !validSkillDirectoryName(base) || dir != src && strings.HasPrefix(base, ".") {
 			return nil
 		}
-		name, _, id := w.skillMetadata(path, base)
+		name, _, _, id, _ := w.skillMetadata(path, base)
 		if name == "" || filter != "" && filter != name && filter != base {
 			return nil
 		}
@@ -168,7 +168,7 @@ func (w *Workspace) installDirectory(ctx context.Context, src, store, base, name
 		return err
 	}
 	current, err := os.Lstat(filepath.Join(src, "SKILL.md"))
-	stagedName, _, _ := w.skillMetadata(filepath.Join(stage, "SKILL.md"), base)
+	stagedName, _, _, _, _ := w.skillMetadata(filepath.Join(stage, "SKILL.md"), base)
 	if err != nil || !os.SameFile(expected, current) || expected.Size() != current.Size() || !expected.ModTime().Equal(current.ModTime()) || stagedName != name {
 		return errors.New("skill metadata changed during installation")
 	}

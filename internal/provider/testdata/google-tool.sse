@@ -1,0 +1,25 @@
+event: interaction.created
+data: {"event_type":"interaction.created","interaction":{"id":"int_1","status":"in_progress","object":"interaction","model":"gemini-4-hydrogen"}}
+
+event: step.start
+data: {"event_type":"step.start","index":0,"step":{"type":"thought"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"sig-step-0"}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":0}
+
+event: step.start
+data: {"event_type":"step.start","index":1,"step":{"type":"function_call","id":"call_1","name":"lookup","arguments":{"key":"alpha"}}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":1}
+
+event: interaction.completed
+data: {"event_type":"interaction.completed","interaction":{"id":"int_1","status":"requires_action","usage":{"total_input_tokens":20,"total_output_tokens":9}}}
+
+event: done
+data: [DONE]
+
+: end of fixture

@@ -1,0 +1,60 @@
+{
+  "entries": [
+    {
+      "id": "R1",
+      "text": "R1 keep the test"
+    },
+    {
+      "id": "F1",
+      "text": "F1 old"
+    },
+    {
+      "id": "F2",
+      "text": "F2 new; replaces F1"
+    }
+  ],
+  "used": [
+    {
+      "kind": "skill",
+      "name": "review",
+      "first_tool": 1
+    },
+    {
+      "kind": "mcp",
+      "name": "mcp_read",
+      "calls": 2,
+      "first_tool": 2,
+      "last_tool": 3
+    }
+  ],
+  "earlier": "Earlier work",
+  "turns": [
+    {
+      "number": 2,
+      "users": [
+        "First",
+        "Second"
+      ],
+      "work": "In between",
+      "final": "Done",
+      "first_tool": 1,
+      "last_tool": 3
+    }
+  ],
+  "open": {
+    "users": [
+      "Update"
+    ],
+    "work": "Review",
+    "tools": [
+      {
+        "number": 4,
+        "line": "read",
+        "why": "checked [check: line]"
+      }
+    ]
+  },
+  "turn_count": 2,
+  "tool_count": 4,
+  "ledger_count": 1
+}

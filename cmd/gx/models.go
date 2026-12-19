@@ -6,39 +6,51 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
+	"os"
 
 	"gx/internal/gateway"
 	"gx/internal/profile"
 	"gx/internal/provider"
 )
 
-func listModels(ctx context.Context, client *provider.Client, connections []profile.ModProvider, args []string, out io.Writer) error {
-	if len(args) > 0 && args[0] == "ls" {
-		args = args[1:]
+const modelsUsage = "gx models [ls] [--json]"
+const modelsHelp = `gx models
+
+List available models
+
+Usage:
+  ` + modelsUsage + `
+
+Commands:
+  ls  List available models (default)
+
+Options:
+  --json  Emit machine-readable JSON instead of text`
+
+func listModels(ctx context.Context, storage string, client *provider.Client, connections []profile.ModProvider, asJSON bool, out io.Writer) error {
+	if err := client.CheckStartupModel(storage); err != nil {
+		return err
 	}
-	asJSON := false
-	for _, arg := range args {
-		switch arg {
-		case "--help", "-h":
-			_, err := fmt.Fprintln(out, "gx models [ls] [--json]")
-			return err
-		case "--json":
-			asJSON = true
-		default:
-			if strings.HasPrefix(arg, "-") {
-				return unknownFlag(arg, strings.Fields(completionFlags["models"]))
-			}
-			return fmt.Errorf("unexpected models argument %q", arg)
-		}
-	}
-	warnProjectSettings("gx:")
+	warnSettings("gx:", storage)
 	var ids []string
 	var details any
 	var rows []provider.CatalogModel
 	var err error
 	notice := ""
 	hidden := client.Connection != nil
+	catalogName := client.Protocol
+	if client.Connection != nil {
+		catalogName = "configured provider"
+	} else {
+		switch client.Protocol {
+		case "codex":
+			catalogName = "Codex subscription"
+		case "grok":
+			catalogName = "Grok subscription"
+		case "google":
+			catalogName = "Google"
+		}
+	}
 	if client.Protocol == "gateway" {
 		var catalog gateway.Catalog
 		catalog, err = gateway.FetchCatalog(ctx)
@@ -52,26 +64,61 @@ func listModels(ctx context.Context, client *provider.Client, connections []prof
 		notice = catalog.PublicNotice
 		hidden = notice != ""
 	} else {
-		rows, err = client.Models(ctx)
+		if client.Connection != nil {
+			var warning string
+			rows, warning, err = client.ListConfiguredModels(ctx)
+			if warning != "" {
+				fmt.Fprintln(os.Stderr, "gx models:", warning)
+			}
+			notice = provider.ConfiguredModelsExplanation
+		} else if client.Protocol == "google" {
+			rows, hidden, err = client.ListGoogleModels(ctx)
+			if hidden {
+				notice = gateway.PublicCatalogNotice
+			}
+		} else if client.Protocol == "codex" {
+			rows, err = client.ListCodexModels(ctx)
+		} else {
+			rows, err = client.Models(ctx)
+		}
 		ids = make([]string, len(rows))
 		for i, m := range rows {
 			ids[i] = m.ID
-			if client.Connection != nil {
+			if client.Connection == nil && (client.Protocol == "codex" || client.Protocol == "grok") {
+				rows[i].Source = catalogName
+				rows[i].Capabilities = nil
+			} else if client.Connection != nil {
 				rows[i].Capabilities = nil
 			}
 		}
 		details = rows
+		if client.Protocol == "google" && client.Connection == nil {
+			type googleModel struct {
+				gateway.CatalogEntry
+				Source string `json:"source"`
+			}
+			models := make([]googleModel, len(rows))
+			for i, row := range rows {
+				rows[i].Source = catalogName
+				models[i] = googleModel{CatalogEntry: gateway.CatalogEntry{ID: row.ID, Name: row.DisplayName, Efforts: row.Efforts, Fast: row.Fast, Ultrafast: row.Ultrafast}, Source: catalogName}
+			}
+			details = models
+		}
 	}
 	if err != nil {
-		if !asJSON {
-			return err
-		}
-		code := "ModelCatalogUnavailable"
+		code, message := "ModelCatalogUnavailable", err.Error()
 		var failure gateway.CatalogError
 		if errors.As(err, &failure) {
 			code = string(failure)
+			if client.Protocol != "gateway" && client.Connection == nil {
+				message = failure.Message("the model provider")
+			}
 		}
-		if err := json.NewEncoder(out).Encode(map[string]string{"kind": "models", "error": err.Error(), "code": code}); err != nil {
+		if !asJSON {
+			fmt.Fprintln(os.Stderr, "gx models:", message)
+			return errReported
+		}
+		if err := json.NewEncoder(out).Encode(map[string]string{"kind": "models", "error": message, "code": code}); err != nil {
 			return err
 		}
 		return errReported
@@ -108,7 +155,7 @@ func listModels(ctx context.Context, client *provider.Client, connections []prof
 		return json.NewEncoder(out).Encode(snapshot)
 	}
 	if len(ids) == 0 {
-		_, err = fmt.Fprintf(out, "[models] no models returned by %s\n", client.Protocol)
+		_, err = fmt.Fprintf(out, "[models] no models returned by %s\n", catalogName)
 	} else {
 		_, err = fmt.Fprintf(out, "[models] %d available\n", len(ids))
 	}

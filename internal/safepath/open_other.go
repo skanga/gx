@@ -11,7 +11,10 @@ import (
 // Verify the opened identity and the canonical path on either side of open.
 func Open(path string, directory bool) (*os.File, error) {
 	canonical, err := filepath.EvalSymlinks(path)
-	if err != nil || canonical != path {
+	if err != nil {
+		return nil, err
+	}
+	if canonical != path {
 		return nil, errors.New("file location changed")
 	}
 	before, err := os.Lstat(path)

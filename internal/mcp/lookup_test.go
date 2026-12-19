@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"gx/internal/model"
+
 	"encoding/json"
 	"strings"
 	"testing"
@@ -9,7 +11,7 @@ import (
 func TestShellLookupHelpTypesAndTerminalText(t *testing.T) {
 	m := Match{
 		Name:        "mcp_fixture_find",
-		Description: modelScalar("Find <items>.\n\nServer instructions: a\x1bb\u0085c.\v"),
+		Description: model.ContextScalar("Find <items>.\n\nServer instructions: a\x1bb\u0085c.\v"),
 		Arguments:   json.RawMessage(`{"type":"object","required":["team"],"properties":{"team":{"type":"string","description":"Team key"},"labels":{"type":"array","items":{"type":["string","number"]}},"filter":{"type":"object","required":["id"],"properties":{"id":{"type":"integer"},"done":{"type":"boolean"}}},"sort":{"enum":["new","old"]},"odd key":{"const":null}}}`),
 	}
 	want := "mcp_fixture_find\nFind <items>.\n\nServer instructions: a\\x1bb\\u{0085}c.\n\nArguments, as one JSON object:\n" +

@@ -16,7 +16,7 @@ const Env = "GX_MCP_LOOKUP_V1"
 // Detached jobs can hold 64 accepted requests before clients wait in the transport.
 const pendingRequests = 64
 const maxRequest = 32 << 10
-const outside = "gx mcp call works only in a running command started by gx's shell tool."
+const outside = "no running gx shell call to reach. It works only in a command that gx's shell tool runs, until that command ends."
 
 type Reply struct {
 	Text string

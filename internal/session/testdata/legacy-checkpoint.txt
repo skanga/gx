@@ -1,0 +1,45 @@
+<compacted_conversation>
+This is the earlier part of this conversation, compacted. The user's messages and the assistant's final replies shown here are exact. What the assistant did in between is summarized, and each tool call has a line saying what it was and what it showed.
+
+Earlier compactions are saved whole as L1, with their exact messages, notes and entries; open one with read_tool_result when the work needs it. In short:
+Earlier work
+
+Turn 2
+User 2:
+First
+
+User 2, added while the assistant worked:
+Second
+
+Assistant 2, in between:
+In between
+
+Tools: T1–T3
+
+Assistant 2, final reply:
+Done
+
+Turn in progress, whose first user message follows this:
+User, added while the assistant worked:
+Update
+
+Assistant, in between so far:
+Review
+
+Its tools so far:
+  T4 read: checked [check: line]
+
+Rules of the session:
+R1 keep the test
+
+Facts of the session:
+F1 old (replaced by F2)
+F2 new; replaces F1
+
+Skills and MCP tools used:
+- skill review: 1 call, T1
+- MCP tool mcp_read: 2 calls, first T2, last T3
+
+A note or entry marked [check: ...] says something code could not confirm in the saved turns and tool calls; confirm it there before relying on it.
+Saved word for word: turns M1–M2, tool calls T1–T4 and earlier compaction L1. Search them by text, or open one by its ID (like M2, T4 or L1), with read_tool_result.
+</compacted_conversation>

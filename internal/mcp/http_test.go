@@ -120,7 +120,7 @@ func TestCallResultEnvelope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := formatCallResult(m, result)
+		got, err := formatCallResult(m, result, nil)
 		want := tc.want
 		if want != "" {
 			want = `{"server":"demo","tool":"mcp_demo_probe","result":` + want + "}"
@@ -293,7 +293,7 @@ func TestCatalogCursorRestartKeepsLastGoodList(t *testing.T) {
 }
 
 func TestLegacyHTTPQuestionLifecycle(t *testing.T) {
-	for _, scenario := range []string{"server-cancel", "user-cancel", "reply-refused", "headless"} {
+	for _, scenario := range []string{"server-cancel", "user-cancel", "reply-refused", "headless", "unsafe-url", "malformed-url"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
@@ -350,7 +350,16 @@ func TestLegacyHTTPQuestionLifecycle(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			event(`{"jsonrpc":"2.0","method":"elicitation/create","id":"q","params":{"message":"Choose","requestedSchema":{"type":"object","properties":{"a":{"type":"boolean"}}}}}`)
+			switch scenario {
+			case "unsafe-url", "malformed-url":
+				destination := "http://example.test/private"
+				if scenario == "malformed-url" {
+					destination = "https://[]/private"
+				}
+				event(fmt.Sprintf(`{"jsonrpc":"2.0","method":"elicitation/create","id":"q","params":{"message":"Open","mode":"url","elicitationId":"private","url":%q}}`, destination))
+			default:
+				event(`{"jsonrpc":"2.0","method":"elicitation/create","id":"q","params":{"message":"Choose","requestedSchema":{"type":"object","properties":{"a":{"type":"boolean"}}}}}`)
+			}
 			if scenario == "server-cancel" {
 				select {
 				case <-openQuestion:
@@ -376,6 +385,25 @@ func TestLegacyHTTPQuestionLifecycle(t *testing.T) {
 				case <-closedQuestion:
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
+				}
+			case "unsafe-url", "malformed-url":
+				select {
+				case <-openQuestion:
+					t.Fatal("opened a refused question")
+				default:
+				}
+				if string(reply["id"]) != `"q"` {
+					t.Fatal("wrong question ID", reply)
+				}
+				if scenario == "unsafe-url" {
+					if string(reply["result"]) != `{"action":"decline"}` || reply["error"] != nil {
+						t.Fatalf("unsafe URL response: %s", reply)
+					}
+				} else {
+					var failure responseError
+					if json.Unmarshal(reply["error"], &failure) != nil || failure.Code != -32602 || reply["result"] != nil {
+						t.Fatalf("malformed URL response: %s", reply)
+					}
 				}
 			case "headless":
 				var failure responseError
@@ -415,6 +443,12 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 		decisions              []string
 		retry                  bool
 	}{
+		{"editor server completion", "2025-11-25", strings.Replace(target, "elicitationId", `elicitation\u0049d`, 1), []string{"accept"}, true},
+		{"editor session expired", "2025-11-25", target, []string{"accept"}, false},
+		{"editor interrupt", "2025-11-25", target, []string{"accept"}, false},
+		{"editor decline", "2025-11-25", target, []string{"decline"}, false},
+		{"editor repeated ID", "2025-11-25", target + "," + target, nil, false},
+		{"editor form only", "2025-11-25", target, nil, false},
 		{"confirmed", "2025-11-25", target, []string{"accept", "accept"}, true},
 		{"cancel after opening", "2025-11-25", target, []string{"accept", "cancel"}, false},
 		{"headless", "2025-11-25", target, nil, false},
@@ -422,14 +456,34 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 		{"invalid second URL", "2025-11-25", target + `,{"mode":"url","message":"Authorize","url":"file:///tmp/private","elicitationId":"id2"}`, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
 			c := openHTTP(ctx, &Server{endpoint: "http://localhost/mcp"})
 			defer c.close()
+			if strings.HasPrefix(tc.name, "editor") {
+				c.editorInput = EditorURL
+			}
+			if tc.name == "editor form only" {
+				c.editorInput = EditorForm
+			}
 			c.version = tc.version
 			c.http.version = tc.version
+			if tc.name == "editor session expired" {
+				c.http.session = "test-session"
+			}
 			calls, questions := 0, 0
 			firstID := ""
 			c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodDelete {
+					return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
+				}
+				if r.Method == http.MethodGet {
+					if tc.name == "editor session expired" {
+						return &http.Response{StatusCode: 404, Header: http.Header{}, Body: http.NoBody}, nil
+					}
+					body := "data: " + `{"jsonrpc":"2.0","method":"notifications/elicitation/complete","params":{"elicitationId":"id1"}}` + "\n\n"
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				}
 				defer r.Body.Close()
 				var request struct {
 					ID     json.RawMessage
@@ -455,6 +509,7 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 				body := `{"jsonrpc":"2.0","id":` + string(request.ID) + "," + payload + "}"
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})
+			published := 0
 			var ask Confirmation
 			if tc.name != "headless" {
 				ask = func(ctx context.Context, server string, f Form) (FormAnswer, error) {
@@ -463,12 +518,25 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 					}
 					answer := tc.decisions[questions]
 					questions++
-					return FormAnswer{Action: answer}, nil
+					if tc.name == "editor server completion" || tc.name == "editor session expired" {
+						c.http.legacyListenOnce(ctx, c.rpcClient, "", func(string) {})
+						if published != 0 {
+							t.Fatal("completion preceded consent")
+						}
+					}
+					if tc.name == "editor interrupt" {
+						cancel()
+					}
+					return FormAnswer{Action: answer, OnComplete: func() { published++ }}, nil
 				}
 			}
 			_, err := c.callTool(ctx, Match{Server: "s", wireName: "tool"}, json.RawMessage(`{"x":1}`), ask)
 			var rpc *responseError
 			switch {
+			case tc.name == "editor interrupt":
+				if !errors.Is(err, context.Canceled) || calls != 1 {
+					t.Fatalf("interrupt: %v, %d calls", err, calls)
+				}
 			case tc.retry:
 				if err != nil || calls != 2 {
 					t.Fatalf("retry: %v, %d calls", err, calls)
@@ -477,6 +545,9 @@ func TestLegacyHTTPURLRequired(t *testing.T) {
 				if !errors.As(err, &rpc) || rpc.Code != -32042 {
 					t.Fatalf("expected original failure, got %v", err)
 				}
+			}
+			if (tc.name == "editor server completion" && published != 1) || (tc.name != "editor server completion" && published != 0) {
+				t.Fatalf("published %d notices", published)
 			}
 			if questions != len(tc.decisions) {
 				t.Fatalf("got %d prompts", questions)
@@ -747,13 +818,13 @@ func TestModernHTTPInterruptedCommandKeepsOtherRequestsAlive(t *testing.T) {
 	if _, err := runtime.Refresh(ctx, storage, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	defer runtime.Close()
 	started := make(chan string, 2)
 	release := make(chan struct{})
 
 	var discoveries atomic.Int32
 	transport := http.DefaultTransport
 	defer func() { http.DefaultTransport = transport }()
+	defer runtime.Close() // Join the subscription listener before restoring its transport.
 	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		var msg struct {
 			ID     int
@@ -862,5 +933,233 @@ func TestHTTPMessageLimit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Keep the stream open until the handler returns or the HTTP request is cancelled.
+func fixtureEventStream(r *http.Request, write func(io.Writer)) *http.Response {
+	reader, writer := io.Pipe()
+	stop := context.AfterFunc(r.Context(), func() { reader.CloseWithError(r.Context().Err()) })
+	go func() { defer stop(); defer writer.Close(); write(writer) }()
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}
+}
+
+func TestRefusedHTTPEventsAreScopedToTheirExchange(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	ready := make(chan struct{})
+	release := make(chan struct{})
+	c := openHTTP(ctx, &Server{endpoint: "http://localhost/mcp"})
+	defer c.close()
+	c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var msg struct{ ID int }
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			return nil, err
+		}
+		return fixtureEventStream(r, func(w io.Writer) {
+			event := func(data string) { fmt.Fprintf(w, "data: %s\n\n", data) }
+			switch msg.ID {
+			case 1:
+				event("unreadable")
+				event(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":1}}`)
+				close(ready)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+				event(`{"jsonrpc":"2.0","id":"1","result":{"kept":true}}`)
+			case 2:
+				event(`{"id":1,"result":`)
+				event(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":2,"progress":3}}`)
+				event("unreadable")
+				event(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":2,"progress":3}}`)
+				<-r.Context().Done()
+			case 3:
+				event(`{"jsonrpc":"2.0","id":3,"result":`)
+				<-r.Context().Done()
+			}
+		}), nil
+	})
+	c.modern = true
+	c.refusedGrace = 100 * time.Millisecond
+	call := func() error {
+		result, err := c.call("tools/call", map[string]any{"name": "slow", "arguments": json.RawMessage(`{}`)})
+		if err == nil && string(result["kept"]) != "true" {
+			return fmt.Errorf("unexpected result %v", result)
+		}
+		return err
+	}
+	first := make(chan error, 1)
+	go func() { first <- call() }()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	err := call()
+	close(release)
+	if !errors.Is(err, malformedRound) {
+		t.Fatalf("stale progress after malformed event: %v", err)
+	}
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	var rpc *responseError
+	if err := call(); !errors.As(err, &rpc) || rpc.Code != -32600 || !strings.Contains(rpc.Message, "invalid reply") {
+		t.Fatalf("named malformed event: %v", err)
+	}
+}
+
+func TestLegacyHTTPRefusalSurvivesResume(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	var calls, resumes, cancels atomic.Int32
+	c := openHTTP(ctx, &Server{endpoint: "http://localhost/mcp"})
+	defer c.close()
+	c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "GET" {
+			resumes.Add(1)
+			if r.Header.Get("Last-Event-ID") != "bad-event" {
+				t.Error(r.Header)
+			}
+			return fixtureEventStream(r, func(io.Writer) { <-r.Context().Done() }), nil
+		}
+		var msg struct {
+			Method string
+			Params struct{ RequestID int }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			return nil, err
+		}
+		switch msg.Method {
+		case "tools/call":
+			calls.Add(1)
+			return fixtureEventStream(r, func(w io.Writer) { io.WriteString(w, "id: bad-event\nretry: 0\ndata: unreadable\n\n") }), nil
+		case "notifications/cancelled":
+			if msg.Params.RequestID != 1 {
+				t.Error(msg)
+			}
+			cancels.Add(1)
+			return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", msg.Method)
+		}
+	})
+	c.http.version = "2025-06-18"
+	c.refusedGrace = 100 * time.Millisecond
+	_, err := c.call("tools/call", map[string]any{"name": "slow", "arguments": json.RawMessage(`{}`)})
+	if !errors.Is(err, malformedRound) || calls.Load() != 1 || resumes.Load() != 1 || cancels.Load() != 1 {
+		t.Fatalf("err %v, calls %d, resumes %d, cancellations %d", err, calls.Load(), resumes.Load(), cancels.Load())
+	}
+}
+
+func TestMalformedHTTPBodyEndsCallAndConnectionRemainsUsable(t *testing.T) {
+	c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+	defer c.close()
+	c.modern = true
+	responses := []string{"not JSON", `{"jsonrpc":"2.0","id":2,"result":[]}`, `{"jsonrpc":"2.0","id":3,"result":{}}`}
+	c.http.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		raw := responses[0]
+		responses = responses[1:]
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(raw))}, nil
+	})
+	for i := 0; i < 3; i++ {
+		_, err := c.call("tools/call", map[string]any{"name": "echo", "arguments": json.RawMessage(`{}`)})
+		if i < 2 && !errors.Is(err, malformedRound) || i == 2 && err != nil {
+			t.Fatalf("call %d: %v", i+1, err)
+		}
+	}
+}
+
+func TestHTTPToolListDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		status          int
+		typ, body, want string
+	}{
+		{200, "text/event-stream", `{"id":1,"jsonrpc":"2.0","result":{},"resul\u0074":{}}`, errDuplicate.Error()},
+		{200, "text/event-stream", `{"id":1,"jsonrpc":"2.0","result":`, errListUnreadable.Error()},
+		{200, "text/event-stream", `{"id":1,"jsonrpc":"2.0","error":{"code":-32600,"message":"invalid reply"}}`, "the server answered the list with an error"},
+		{200, "application/json", `{"id":1,"jsonrpc":"2.0","result":{"tools":null}}`, `"tools" is not a list`},
+		{200, "application/json", "broken", errListUnreadable.Error()},
+		{200, "text/plain", "private", "the list is not valid JSON"},
+		{403, "text/plain", "private", "the server answered the list with HTTP 403"},
+		{429, "text/plain", "private", "the server answered the list with HTTP 429, which is temporary"},
+		{500, "text/plain", "private", "the server answered the list with HTTP 500"},
+		{503, "text/plain", "private", "the server answered the list with HTTP 503, which is temporary"},
+	} {
+		c := openHTTP(context.Background(), &Server{endpoint: "http://localhost/mcp"})
+		c.modern = true
+		c.http.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+			body := tc.body
+			if tc.typ == "text/event-stream" {
+				body = "data: " + body + "\n\n"
+			}
+			return &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Type": {tc.typ}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		err := c.list(&Server{})
+		c.close()
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%d %s %q: got %v, want %s", tc.status, tc.typ, tc.body, err, tc.want)
+		}
+	}
+}
+
+func TestLegacyHTTPCompletionAfterEditorTool(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c := openHTTP(ctx, &Server{endpoint: "http://localhost/mcp"})
+	defer c.close()
+	c.version = "2025-11-25"
+	c.http.version = c.version
+	c.editorInput = EditorURL
+	accepted := make(chan struct{})
+	published := 0
+	c.http.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "GET" {
+			var events strings.Builder
+			for _, id := range []string{"unknown", "consent", "consent"} {
+				fmt.Fprintf(&events, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/elicitation/complete\",\"params\":{\"elicitationId\":%q}}\n\n", id)
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(events.String()))}, nil
+		}
+		defer r.Body.Close()
+		var msg map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			return nil, err
+		}
+		if msg["method"] == nil {
+			if string(msg["id"]) != "9001" || string(msg["result"]) != `{"action":"accept"}` {
+				return nil, fmt.Errorf("unexpected consent response %v", msg)
+			}
+			close(accepted)
+			return &http.Response{StatusCode: 202, Header: http.Header{}, Body: http.NoBody}, nil
+		}
+		reader, writer := io.Pipe()
+		go func() {
+			defer writer.Close()
+			fmt.Fprint(writer, "data: "+`{"jsonrpc":"2.0","id":9001,"method":"elicitation/create","params":{"mode":"url","message":"Approve","elicitationId":"consent","url":"https://example.test/consent"}}`+"\n\n")
+			select {
+			case <-accepted:
+			case <-r.Context().Done():
+				return
+			}
+			fmt.Fprintf(writer, "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[]}}\n\n", msg["id"])
+		}()
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: reader}, nil
+	})
+	ask := func(ctx context.Context, server string, form Form) (FormAnswer, error) {
+		if form.Browser == nil || form.Browser.id != "consent" {
+			return FormAnswer{}, errors.New("missing consent request")
+		}
+		return FormAnswer{Action: "accept", OnComplete: func() { published++ }}, nil
+	}
+	_, err := c.legacyTool(ctx, "fixture", map[string]any{"name": "echo"}, ask)
+	if err != nil || published != 0 {
+		t.Fatalf("tool returned %v with %d completions", err, published)
+	}
+	c.http.legacyListenOnce(ctx, c.rpcClient, "", func(string) {})
+	if published != 1 {
+		t.Fatalf("received %d completions", published)
 	}
 }

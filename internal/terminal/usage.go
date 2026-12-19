@@ -2,36 +2,35 @@ package terminal
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
-	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 	"gx/internal/gateway"
 	"gx/internal/provider"
+	"gx/internal/syntax"
 )
 
 var usagePeriods = [...]string{"today", "7d", "month"}
 
 type usagePanel struct {
-	open, detail    bool
-	index, selected int
-	query           string
-	report          gateway.UsageReport
-	identity        [32]byte
-	started         time.Time
-	reply           <-chan gateway.UsageReport
-	cancel          context.CancelFunc
-	timer           *time.Timer
-	tick            <-chan time.Time
+	highlight              int
+	open, detail           bool
+	index, selected, first int
+	query                  composer
+	report                 gateway.UsageReport
+	identity               [32]byte
+	started                time.Time
+	reply                  <-chan gateway.UsageReport
+	cancel                 context.CancelFunc
+	timer                  *time.Timer
+	tick                   <-chan time.Time
 }
 
 func (p *usagePanel) close() {
 	p.open, p.detail = false, false
-	p.query, p.selected = "", 0
+	p.query, p.selected, p.first = composer{}, 0, 0
 	if p.cancel != nil {
 		p.cancel()
 		p.cancel = nil
@@ -58,7 +57,7 @@ func (p *usagePanel) refresh(ctx context.Context, c *provider.Client, force bool
 	}
 	now := time.Now()
 	if !p.started.IsZero() && now.UTC().Format(time.DateOnly) != p.started.UTC().Format(time.DateOnly) {
-		p.report = gateway.UsageReport{}
+		p.report = p.report.DashboardSnapshot(gateway.UsageReport{}, now)
 		force = true
 	}
 	if force || p.started.IsZero() || now.Before(p.started) || now.Sub(p.started) >= time.Minute {
@@ -83,45 +82,91 @@ func (p *usagePanel) refresh(ctx context.Context, c *provider.Client, force bool
 	p.timer = time.NewTimer(max(time.Millisecond, time.Until(p.started.Add(15*time.Minute))))
 	p.tick = p.timer.C
 }
-func usageMatch(name, query string) bool {
-	r := []rune(strings.ToLower(query))
-	i := 0
-	for _, v := range strings.ToLower(name) {
-		if i == len(r) {
-			break
-		}
-		if v == r[i] {
-			i++
-		}
+
+func (p *usagePanel) models(r gateway.UsageReport) []gateway.ModelUsage {
+	var matches menuFilter[gateway.ModelUsage]
+	query := string(p.query.text)
+	for _, m := range r.Models {
+		matches.add(m, query, 1, m.Model)
 	}
-	return i == len(r)
+	return matches.rows
 }
 
-type usageRow struct {
-	gateway.ModelUsage
-	share *gateway.CodexShare
-}
-
-func (p *usagePanel) models(r gateway.UsageReport) []usageRow {
-	var rows []usageRow
-	if r.Codex != nil {
-		for _, m := range r.Codex.ModelShares(r.Period, time.Now()) {
-			if usageMatch(m.Model+" "+m.Speed, p.query) {
-				rows = append(rows, usageRow{gateway.ModelUsage{Model: m.Model}, &m})
+// Keep the selected model through a refresh even when spend reorders
+// the rows. Codex has no selection and retains its scroll position.
+func (p *usagePanel) replace(report gateway.UsageReport) {
+	period := usagePeriods[p.index]
+	old := p.models(p.report.ForPeriod(period))
+	p.report = report
+	if report.Codex != nil {
+		p.detail = false
+		return
+	}
+	rows := p.models(report.ForPeriod(period))
+	if p.selected < len(old) {
+		for i, m := range rows {
+			if m.Model == old[p.selected].Model {
+				p.selected = i
+				return
 			}
 		}
+	}
+	p.selected = min(p.selected, max(0, len(rows)-1))
+	p.detail = false
+}
+
+func (p *usagePanel) editQuery(ev inputEvent) {
+	before := string(p.query.text)
+	if ev.pasted {
+		text := strings.Map(func(r rune) rune {
+			if unicode.IsPrint(r) {
+				return r
+			}
+			return -1
+		}, ev.line)
+		p.query.insertAtSelection([]rune(text), nil)
 	} else {
-		for _, m := range r.Models {
-			if usageMatch(m.Model, p.query) {
-				rows = append(rows, usageRow{ModelUsage: m})
+		p.query.edit(ev.key)
+	}
+	if string(p.query.text) != before {
+		p.selected, p.first, p.detail = 0, 0, false
+	}
+}
+
+func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
+	if ev.pasted {
+		p.editQuery(ev)
+		return false, false
+	}
+	switch ev.key {
+	case 4:
+		if len(p.query.text) == 0 {
+			return true, false
+		}
+		p.editQuery(ev)
+	case 3:
+		if len(p.query.text) == 0 {
+			return true, false
+		}
+		if p.report.Codex != nil {
+			p.query, p.first = composer{}, 0
+			return false, false
+		}
+		// Keep the same model selected when the filter is cleared.
+		report := p.report.ForPeriod(usagePeriods[p.index])
+		filtered := p.models(report)
+		index := p.selected
+		p.query, p.selected, p.first = composer{}, 0, 0
+		if index >= 0 && index < len(filtered) {
+			target := filtered[index]
+			for i, row := range p.models(report) {
+				if row.Model == target.Model {
+					p.selected = i
+					break
+				}
 			}
 		}
-	}
-	return rows
-}
-func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
-	switch ev.key {
-	case 3, 27:
+	case 27:
 		if p.detail {
 			p.detail = false
 		} else {
@@ -129,171 +174,98 @@ func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
 		}
 	case 18:
 		return false, true
-	case '\t':
-		p.index = (p.index + 1) % 3
-		p.selected = 0
-		p.detail = false
-	case down:
-		p.selected++
-	case up:
-		p.selected = max(0, p.selected-1)
+	case '\t', backTab, right, left:
+		if len(p.query.text) != 0 && (ev.key == left || ev.key == right) {
+			p.editQuery(ev)
+			return false, false
+		}
+		if p.detail || p.report.Source == "grok" {
+			return false, false
+		}
+		delta := 1
+		if ev.key == left || ev.key == backTab {
+			delta = -1
+		}
+		p.index = (p.index + delta + len(usagePeriods)) % len(usagePeriods)
+		p.selected, p.first = 0, 0
+	case down, selectDown, pageDown, selectPageDown:
+		if p.report.Codex != nil {
+			p.first++
+		} else {
+			p.selected++
+		}
+	case up, selectUp, pageUp, selectPageUp:
+		if p.report.Codex != nil {
+			p.first = max(0, p.first-1)
+		} else {
+			p.selected = max(0, p.selected-1)
+		}
 	case '\r', '\n':
-		p.detail = len(p.models(p.report.ForPeriod(usagePeriods[p.index]))) > 0
-	case 8, 127:
-		if !p.detail && p.query != "" {
-			_, n := utf8.DecodeLastRuneInString(p.query)
-			p.query = p.query[:len(p.query)-n]
-			p.selected = 0
-		}
+		p.detail = p.report.Codex == nil && len(p.models(p.report.ForPeriod(usagePeriods[p.index]))) > 0
 	default:
-		if !p.detail && ev.key >= 32 && ev.key <= utf8.MaxRune && unicode.IsPrint(rune(ev.key)) && len(p.query) < 256 {
-			p.query += string(rune(ev.key))
-			p.selected = 0
-		}
+		p.editQuery(ev)
 	}
 	return false, false
 }
-func (p *usagePanel) lines(width, height int) []string {
+func (p *usagePanel) rows(width, height int) ([]string, int, int) {
+	p.highlight = -1
 	period := usagePeriods[p.index]
 	r := p.report.ForPeriod(period)
-	rows := p.models(r)
-	p.selected = max(0, min(p.selected, len(rows)-1))
-	tabs := usagePeriods
-	tabs[p.index] = "[" + period + "]"
-	label := gateway.SafeLine(r.Label)
-	if r.Source == "chatgpt" {
-		label = "codex (ChatGPT)"
-		if r.Codex != nil && r.Codex.Profile != nil && r.Codex.Profile.Name != nil {
-			label += ", " + gateway.SafeLine(*r.Codex.Profile.Name)
-		}
-	}
 	if p.reply != nil {
-		if r.Status == "fetching" {
-			label += " · updating…"
-		} else {
-			label += " · fetching"
-		}
-	} else if r.Fetched != nil {
-		age := time.Since(time.UnixMilli(*r.Fetched))
-		if age >= 0 && age < time.Minute {
-			label += " · updated just now"
-		} else {
-			label += " · updated " + time.UnixMilli(*r.Fetched).Local().Format("15:04 MST")
-		}
+		r.Status = "fetching"
 	}
-	lines := []string{fmt.Sprintf("Usage %d  %s     %s", len(rows), strings.Join(tabs[:], "  "), label)}
-	if !p.detail {
-		lines = append(lines, usageSummary(r)...)
+	if !usageHasData(r) {
+		return p.usageMessage(r, width, height, time.Now())
 	}
-	if r.Status == "fetching" && !r.HasPeriod(period) {
-		lines = append(lines, "fetching "+period+" usage…")
+	if r.Source == "grok" {
+		return p.grokRows(width, height, time.Now())
 	}
-	if p.query != "" {
-		lines = append(lines, "┃ "+p.query)
+	if r.Source == "chatgpt" {
+		return p.codexRows(width, height, time.Now())
 	}
-	if p.detail && len(rows) > 0 {
-		m := rows[p.selected]
-		v := m.Totals
-		lines = append(lines, fmt.Sprintf("model %d of %d", p.selected+1, len(rows)), gateway.SafeLine(m.Model))
-		if m.share != nil {
-			lines = append(lines, fmt.Sprintf("%s · %.1f%% of usage", gateway.SafeLine(m.share.Speed), m.share.Percent))
-		} else {
-			lines = append(lines, fmt.Sprintf("spend $%.4f    requests %d", v.Spend, v.Requests), fmt.Sprintf("input %d    output %d", v.Input, v.Output), fmt.Sprintf("cache read %d    cache write %d    reasoning %d", v.Read, v.Write, v.Reasoning))
-			lines = append(lines, "perf     cache hit   p90 ttft   tok/s   errors")
-			for _, period := range usagePeriods {
-				perf := r.Performance(period, m.Model)
-				lines = append(lines, fmt.Sprintf("%-7s  %8s  %8s  %6s  %6s", period, usageAverage(perf.Hit, perf.Requests, "%"), usageAverage(perf.TTFT, perf.TTFTRequests, "ms"), usageAverage(perf.TPS, perf.TPSRequests, ""), usageAverage(perf.Errors, perf.Requests, "%")))
-			}
+	return p.gatewayRows(r, width, height, time.Now())
+}
+
+func (p *usagePanel) paint(lines []string, color bool, palette syntax.Palette) {
+	if p.highlight > 0 && p.highlight < len(lines)-1 {
+		line := lines[p.highlight]
+		if color {
+			lines[p.highlight] = palette.Paint("selected_completion", line)
 		}
-	} else if len(rows) > 0 {
-		lines = append(lines, "  model")
-		count := min(len(rows), min(10, max(1, height-len(lines)-4)))
-		start := max(0, p.selected-count+1)
-		for i, m := range rows[start : start+count] {
-			marker := "  "
-			if start+i == p.selected {
-				marker = "> "
-			}
-			if m.share != nil {
-				lines = append(lines, fmt.Sprintf("%s%s  %s  %.1f%%", marker, gateway.SafeLine(m.Model), gateway.SafeLine(m.share.Speed), m.share.Percent))
-			} else {
-				lines = append(lines, fmt.Sprintf("%s%s  $%.4f  %d requests", marker, gateway.SafeLine(m.Model), m.Totals.Spend, m.Totals.Requests))
-			}
-		}
-		if len(rows) > count {
-			lines = append(lines, fmt.Sprintf("%d more", len(rows)-count))
+		if lines[p.highlight] == line && strings.HasPrefix(line, "  ") {
+			lines[p.highlight] = "> " + line[2:]
 		}
 	}
-	help := "↑↓ navigate     tab period     enter detail     ctrl+r refresh     esc close"
-	if width < 75 {
-		help = "↑↓ move  tab period  enter detail  ctrl+r  esc"
-	}
-	if p.detail {
-		help = "↑↓ navigate     ctrl+r refresh     esc back"
-	}
-	lines = append(lines[:min(len(lines), max(1, height-3))], help)
-	clipPanelLines(lines, width-1)
-	return lines
 }
 
 func clipPanelLines(lines []string, width int) {
 	for i, line := range lines {
-		g := uniseg.NewGraphemes(line)
-		cells, end := 0, 0
-		for g.Next() {
-			cells += g.Width()
-			if cells > width {
-				break
-			}
-			_, end = g.Positions()
-		}
-		lines[i] = line[:end]
+		lines[i] = clipPanelText(line, width)
 	}
 }
-func usageSummary(r gateway.UsageReport) []string {
-	var lines []string
-	if r.Source == "chatgpt" || r.Status == "failed" || r.Status == "unavailable" {
-		for _, line := range strings.Split(strings.TrimSpace(r.Text()), "\n")[1:] {
-			if strings.HasPrefix(line, "By model") || strings.HasPrefix(line, "- ") && r.Source != "chatgpt" {
-				break
-			}
-			if strings.HasPrefix(line, "Share by model") {
-				continue
-			}
-			if line != "" {
-				lines = append(lines, line)
-			}
-		}
-	} else if r.Status != "" {
-		lines = append(lines, "period       spend     requests     tokens")
-		for _, name := range usagePeriods {
-			if r.Status == "fetching" && !r.HasPeriod(name) {
-				lines = append(lines, fmt.Sprintf("%-7s   -          -     -", name))
-				continue
-			}
-			v := r.ForPeriod(name).Totals
-			lines = append(lines, fmt.Sprintf("%-7s   $%-10.4f %d     %d", name, v.Spend, v.Requests, v.Total))
-		}
-		if r.Budget != nil {
-			lines = append(lines, fmt.Sprintf("Budget  $%.2f of $%.2f", r.Budget.Spent, r.Budget.Limit))
+
+// Clip at a grapheme boundary so wide characters do not move the next column.
+func clipPanelText(line string, width int) string {
+	if strings.Contains(line, "\x1b]8;") {
+		return clipStyledRow(line, width)
+	}
+	g := uniseg.NewGraphemes(line)
+	for g.Next() {
+		width -= g.Width()
+		if width < 0 {
+			start, _ := g.Positions()
+			return line[:start]
 		}
 	}
-	return lines
-}
-func usageAverage(sum float64, count uint64, suffix string) string {
-	if count == 0 {
-		return "-"
-	}
-	value := sum / float64(count)
-	if suffix == "%" {
-		value = min(100, value)
-	}
-	return fmt.Sprintf("%.1f%s", value, suffix)
+	return line
 }
 func (t *Terminal) drawUsage(p *usagePanel) {
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
 	}
-	t.drawPanelAt(p.lines(w, h), 0, 0, w, h)
+	lines, row, col := p.rows(w, h)
+	color := t.colorEnabled()
+	p.paint(lines, color, t.currentPalette(color))
+	t.drawPanelAt(lines, row, col, w, h)
 }

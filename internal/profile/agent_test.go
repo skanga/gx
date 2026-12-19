@@ -3,6 +3,7 @@ package profile
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -70,8 +71,27 @@ func TestAgentModClashAndPrecedence(t *testing.T) {
 		}
 	}
 	write(filepath.Join(repo, ".gx", "agents", "review", "profile.json"), `{"description":"project","model":"local"}`)
+	checkListing := func(want string) {
+		t.Helper()
+		rows, limited := AgentCompletions(home, repo)
+		if limited {
+			t.Fatal("unexpected scan limit")
+		}
+		for _, row := range rows {
+			if row.Name == "review" {
+				if want == "" || row.Model != want {
+					t.Fatalf("unexpected completion %+v, want %q", row, want)
+				}
+				return
+			}
+		}
+		if want != "" {
+			t.Fatalf("missing review completion for %q", want)
+		}
+	}
 	check := func(model string) {
 		t.Helper()
+		checkListing(model)
 		p, err := LoadAgent(home, repo, "review")
 		if err != nil || p.Model != model || p.Mode != "" {
 			t.Fatal(p, err)
@@ -85,6 +105,7 @@ func TestAgentModClashAndPrecedence(t *testing.T) {
 	if _, err := LoadAgent(home, repo, "review"); err == nil || !strings.Contains(err.Error(), "multiple mods (alpha, beta)") {
 		t.Fatal(err)
 	}
+	checkListing("")
 	path := filepath.Join(home, "agents", "review", "profile.json")
 	write(path, `{"description":"home","model":"home"}`)
 	check("home")
@@ -108,5 +129,80 @@ func TestAgentModClashAndPrecedence(t *testing.T) {
 	}
 	if _, err := LoadAgent(home, repo, "review"); err == nil {
 		t.Fatal("loaded an escaping prompt")
+	}
+	checkListing("beta") // Suggestions only need the settings file.
+}
+
+func TestAgentCompletionLimits(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	dir := filepath.Join(home, "agents")
+	if err := os.MkdirAll(filepath.Join(dir, "large"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "large", "profile.json"), make([]byte, (64<<10)+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		rows, limited := AgentCompletions(home, repo)
+		if !limited || len(rows) != 2 || rows[0].Name != "agent" || rows[1].Name != "main" {
+			t.Fatalf("limited=%v rows=%v", limited, rows)
+		}
+	}
+	check()
+	if err := os.RemoveAll(filepath.Join(dir, "large")); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 129; i++ {
+		if err := os.Mkdir(filepath.Join(dir, strconv.Itoa(i)), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+}
+
+func TestMissingAgentListsChoices(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	for _, dir := range []string{filepath.Join(home, "agents", "tester"), filepath.Join(repo, ".gx", "agents", "reviewer")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "profile.json"), []byte(`{"description":"test"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := LoadAgent(home, repo, "missing")
+	if err == nil || err.Error() != "no profile named 'missing'. Profiles: agent, main, reviewer, tester" {
+		t.Fatal(err)
+	}
+}
+
+func TestProfilePermissionAliases(t *testing.T) {
+	for raw, want := range map[string]string{"yolo": "full-access", "Full access": "full-access", "ASK": "ask", "Auto": "auto"} {
+		data := []byte(`{"description":"probe","permission_mode":"` + raw + `"}`)
+		p, err := parseAgentSettings("probe", data, false, false)
+		if err != nil || p.Mode != want {
+			t.Errorf("%s: mode %q, error %v", raw, p.Mode, err)
+		}
+		p, err = parseAgentSettings("probe", data, true, false)
+		if err != nil || p.Mode != "" {
+			t.Errorf("project %s: mode %q, error %v", raw, p.Mode, err)
+		}
+	}
+}
+
+func TestProfileValidationOrder(t *testing.T) {
+	for data, want := range map[string]string{
+		`{"description":"a","description":"b"}`:  "profile.json is not valid JSON",
+		`[]`:                                     "profile.json must be a JSON object",
+		`{"permission_mode":"bad","tools":null}`: "unknown permission_mode 'bad'",
+		`{"tools":[""],"permission_mode":"bad"}`: "tools must be a list of names",
+		`{"effort":"bad!"}`:                      "unknown effort 'bad!'",
+		`{"prompt":"bad"}`:                       "prompt must be 'append' or 'replace'",
+	} {
+		_, err := parseAgentSettings("probe", []byte(data), false, false)
+		if err == nil || err.Error() != "profile 'probe': "+want {
+			t.Errorf("%s: got %v, want %s", data, err, want)
+		}
 	}
 }

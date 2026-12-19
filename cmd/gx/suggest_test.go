@@ -21,9 +21,12 @@ func TestTypoCLI(t *testing.T) {
 		{[]string{"continue"}, "unknown command continue (did you mean --continue?)"},
 		{[]string{"--verison"}, "unknown flag --verison (did you mean --version?)"},
 		{[]string{"fix it", "--providre=chat"}, "unknown flag --providre (did you mean --provider?)"},
+		{[]string{"ask", "--model"}, "--model needs a value"},
+		{[]string{"ask", "--effort", "bad!"}, "invalid value for --effort: bad!"},
+		{[]string{"ask", "--provider-order", ","}, "invalid value for --provider-order: ,"},
 		{[]string{"ask", "--streem-events", "hello"}, "unknown flag --streem-events (did you mean --stream-events?)"},
 		{[]string{"session", "--jsno"}, "unknown flag --jsno (did you mean --json?)"},
-		{[]string{"completion", "bsh"}, "unknown shell bsh (did you mean bash?)"},
+		{[]string{"completion", "bsh"}, "unknown shell bsh; choose bash, zsh, or fish"},
 		{[]string{"--print=hello"}, "use gx ask to run one request and exit"},
 	} {
 		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, tc.args...)...)
@@ -31,8 +34,14 @@ func TestTypoCLI(t *testing.T) {
 		output, err := cmd.CombinedOutput()
 		var exit *exec.ExitError
 		want := "gx: " + tc.want + "\n"
-		if tc.args[0] == "ask" {
-			want = "gx ask: " + tc.want + "\nusage: gx ask [options] [--] <prompt>\n"
+		if strings.HasPrefix(tc.want, "unknown flag") && tc.args[0] != "ask" && tc.args[0] != "session" {
+			want += globalLaunchUsage + "\n"
+		} else if tc.args[0] == "ask" {
+			want = "gx ask: " + tc.want + "\nusage: " + askUsage + "\n"
+		} else if tc.args[0] == "completion" {
+			want = "gx completion: " + tc.want + "\nusage: " + completionUsage + "\n"
+		} else if tc.args[0] == "session" {
+			want = "gx session: " + tc.want + "\nusage: " + sessionUsage + "\n"
 		}
 		if !errors.As(err, &exit) || exit.ExitCode() != 2 || string(output) != want {
 			t.Fatalf("%q: %v %q", tc.args, err, output)

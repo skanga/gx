@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/agent"
 	"gx/internal/model"
+	"gx/internal/syntax"
 )
 
 func TestPendingImages(t *testing.T) {
@@ -127,5 +129,73 @@ func TestImageCommandPasteIsOneEdit(t *testing.T) {
 		if string(c.text) != tc.draft || len(c.draftImages()) != 0 {
 			t.Fatal("undo lost the original draft")
 		}
+	}
+}
+
+func TestRecoveredPromptRestoresDraftAndBindsImageOnce(t *testing.T) {
+	var c composer
+	c.remember("earlier entry")
+	c.setDraft("my draft")
+	c.edit(up)
+	c.appendRecoveredPrompt(model.Message{Content: "look [Image #9] literal [Image #9]", Images: []model.Image{{ID: 9, Name: "one"}, {ID: 10, Name: "two"}}})
+	c.appendRecoveredPrompt(model.Message{Content: "next"})
+	text, images := c.projectDraft(nil)
+	if text != "my draft\n\nlook [Image #1] literal [Image #9] [Image #2]\n\nnext" || len(images) != 2 || images[0].Name != "one" || images[1].Name != "two" {
+		t.Fatalf("%q %+v", text, images)
+	}
+}
+
+func TestImageCommandNotices(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "bad.png"), []byte("plain"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	term := Terminal{Repo: root}
+	for cmd, want := range map[string]string{"/image missing.png": "image file not found", "/img bad.png": "unsupported image type", "/image .": "failed to attach image: NotRegularFile", "/images other": "no pending images"} {
+		if got := term.imageCommand(cmd, &term.images); got != want || len(term.images) > 0 {
+			t.Errorf("%s: %q, want %q", cmd, got, want)
+		}
+	}
+}
+
+func TestImageLinksInDraftAndTranscript(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(root, "\\") {
+		t.Skip("file links require slash paths")
+	}
+	path := filepath.Join(root, "photo #1.png")
+	if err := os.WriteFile(path, []byte("image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	im := model.Image{ID: 1, LocalPath: path}
+	var c composer
+	c.set("[Image 1] ")
+	c.insertImage(&im)
+	draft := c.draftLiteral(0, len(c.text))
+	if !strings.HasPrefix(draft, "[Image 1] \x1b]8;;file://") || !strings.HasSuffix(draft, "/photo%20%231.png\x1b\\[Image 1]"+closeBlockLink) || blockWidth(draft) != 19 {
+		t.Fatalf("draft %q", draft)
+	}
+	list := agentList{selected: "child", drafts: map[string]*composer{"child": &c}}
+	footer := list.footer(24, 32, agent.ActivityNote{}, false)
+	clipPanelLines(footer, 32)
+	if got := footer[len(footer)-1]; got != "> "+draft {
+		t.Fatalf("child draft %q", got)
+	}
+	if got := clipPanelText(draft, 13); blockWidth(got) != 13 || !strings.HasSuffix(got, "[Im"+closeBlockLink) {
+		t.Fatalf("clipped link %q", got)
+	}
+	labels := imageLabels([]model.Image{{ID: 1, Name: path}})
+	render := func() string { return userPromptText("[Image #2] [Image #1]", nil, labels, syntax.Palette{}, "") }
+	if got := render(); got != "[Image #2] "+strings.TrimPrefix(draft, "[Image 1] ") {
+		t.Fatalf("resume %q", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := render(); got != "[Image #2] [Image 1]" {
+		t.Fatalf("missing %q", got)
 	}
 }

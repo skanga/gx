@@ -20,7 +20,7 @@ func (a *Agent) repeatOf(action *workspace.Action) string {
 		if op.RepeatOf != "" {
 			resolved[op.RepeatOf] = true
 		}
-		if op.Status != "uncertain" || resolved[op.Call.ID] {
+		if op.Status != "uncertain" || resolved[op.Call.ID] || op.Call.ID == action.Call.ID {
 			continue
 		}
 		if repeatedAction(a.Workspace.Root, op, action) {
@@ -76,7 +76,7 @@ func repeatedAction(root string, op session.Operation, action *workspace.Action)
 func (a *Agent) EndedTerminals() []string {
 	running := map[string]bool{}
 	for _, op := range a.Session.Operations() {
-		if op.Call.Name != "shell" || op.Status != "completed" || (op.ShellOwner != "" && op.ShellOwner != a.Session.ID()) {
+		if !op.HasShellResult() || (op.ShellOwner != "" && op.ShellOwner != a.Session.ID()) {
 			continue
 		}
 		var result struct {

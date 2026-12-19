@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"gx/internal/gateway"
@@ -21,8 +23,22 @@ type gatewayTeam struct {
 	credential [sha256.Size]byte
 }
 
+type gatewayPassState struct {
+	mu           sync.Mutex
+	denied       atomic.Pointer[gatewayTeam]
+	observations uint64
+	profile      string
+}
+
+func (client *Client) passState() *gatewayPassState {
+	if client.sharedPass != nil {
+		return client.sharedPass
+	}
+	return &client.localPass
+}
+
 func (client *Client) teamHasNoPass() bool {
-	team := client.noTokenPass.Load()
+	team := client.passState().denied.Load()
 	return team != nil && team.connection == client.ConnectionID() && team.credential == client.catalogCredential()
 }
 
@@ -43,32 +59,39 @@ func (c *Client) passCoversPair(primary, side string) bool {
 
 // Model replies and denials are newer evidence than a credits lookup already in flight.
 func (client *Client) observeGatewayPass(team gatewayTeam, active bool) {
-	client.gatewayMu.Lock()
-	defer client.gatewayMu.Unlock()
+	state := client.passState()
+	state.mu.Lock()
+	defer state.mu.Unlock()
 	if team.credential != client.catalogCredential() || team.connection != client.ConnectionID() {
 		return
 	}
-	client.gatewayObservations++
+	state.observations++
 	if active {
-		client.noTokenPass.Store(nil)
+		client.passState().denied.Store(nil)
 	} else {
-		client.noTokenPass.Store(&team)
+		client.passState().denied.Store(&team)
 	}
-	if client.gatewayProfile != "" {
-		_ = profile.SaveTokenPass(client.gatewayProfile, gateway.CurrentTeam().ID, active)
+	if state.profile != "" {
+		_ = profile.SaveTokenPass(state.profile, gateway.CurrentTeam().ID, active)
 	}
 }
 
-// GatewayStartModel refreshes the team's answer. A chosen model takes
-// precedence. Only a new session without a model waits for an unknown answer.
-// Cancel ctx before waiting for the background lookup at shutdown.
-func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen string, save bool) (string, bool) {
+// GatewayStartup shares one team lookup across editor requests. Its wait
+// allowance begins at initialization, even if the editor opens a session later.
+type GatewayStartup struct {
+	state    *gatewayPassState
+	team     gatewayTeam
+	deadline time.Time
+	done     <-chan struct{}
+	answer   func([]CatalogModel) (bool, bool)
+}
+
+func (check *GatewayStartup) Begin(ctx context.Context, client *Client, storage string, save bool) {
 	if gateway.Credential() == "" {
-		if chosen != "" {
-			return chosen, false
-		}
-		return GatewayDefaultModel, false
+		return
 	}
+	state := client.passState()
+	check.state = state
 	lookup := gateway.CurrentTeam()
 	team := gatewayTeam{client.ConnectionID(), client.catalogCredential()}
 	remember := func(active bool) {
@@ -79,15 +102,16 @@ func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen str
 	active, known := profile.TokenPass(storage, lookup.ID)
 	// Credits can settle while the catalog is loading. Serialize the two
 	// publications so a catalog mark never overwrites the team's direct answer.
-	client.gatewayMu.Lock()
-	revision := client.gatewayObservations
+	state.mu.Lock()
+	revision := state.observations
 	if save {
-		client.gatewayProfile = storage
+		state.profile = storage
 	} else {
-		client.gatewayProfile = ""
+		state.profile = ""
 	}
-	client.gatewayMu.Unlock()
+	state.mu.Unlock()
 	var answered, fresh bool
+	deadline := time.Now().Add(2 * time.Second)
 	done := make(chan struct{})
 	client.gatewayChecks.Add(1)
 	go func() {
@@ -97,53 +121,83 @@ func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen str
 		if err != nil || credits.TokenPass == nil && !credits.NoTokenPass {
 			return
 		}
-		client.gatewayMu.Lock()
-		defer client.gatewayMu.Unlock()
-		if revision != client.gatewayObservations {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		if revision != state.observations {
 			return
 		}
 		fresh, answered = credits.TokenPass != nil, true
 		if fresh {
-			client.noTokenPass.Store(nil)
+			client.passState().denied.Store(nil)
 		} else {
-			client.noTokenPass.Store(&team)
+			client.passState().denied.Store(&team)
 		}
 		remember(fresh)
 	}()
-	if chosen != "" {
-		return chosen, false
+	check.team, check.done, check.deadline = team, done, deadline
+	check.answer = func(rows []CatalogModel) (bool, bool) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		if revision != state.observations {
+			return !client.teamHasNoPass(), true
+		}
+		if answered {
+			return fresh, true
+		}
+		if !active {
+			for _, row := range rows {
+				if row.Capabilities != nil && row.TokenPass {
+					active, known = true, true
+					remember(true)
+					break
+				}
+			}
+		}
+		return active, known
 	}
+}
+
+// Attach shares the startup lookup with a newly created editor client for the same team.
+func (check *GatewayStartup) Attach(client *Client) {
+	if check.state == nil || client == nil || client.Protocol != "gateway" || client.Connection != nil || client.passState() == check.state {
+		return
+	}
+	if check.team.connection == client.ConnectionID() && check.team.credential == client.catalogCredential() {
+		client.sharedPass = check.state
+	}
+}
+
+func (check *GatewayStartup) Wait() {
+	if check != nil && check.done != nil {
+		<-check.done
+	}
+}
+
+// EditorModel consumes the catalog already loaded for the editor's options.
+func (check *GatewayStartup) EditorModel(ctx context.Context, client *Client, rows []CatalogModel) (string, bool) {
+	if check == nil || check.answer == nil || check.team.connection != client.ConnectionID() || check.team.credential != client.catalogCredential() {
+		return GatewayDefaultModel, false
+	}
+	return check.resolve(ctx, rows, nil)
+}
+
+func (check *GatewayStartup) resolve(ctx context.Context, rows []CatalogModel, fetch *Client) (string, bool) {
+	active, known := check.answer(rows)
 	if !known {
-		timer := time.NewTimer(2 * time.Second)
+		timer := time.NewTimer(time.Until(check.deadline))
 		defer timer.Stop()
 		select {
-		case <-done:
+		case <-check.done:
 		case <-ctx.Done():
 			return GatewayDefaultModel, false
 		case <-timer.C:
 		}
-		client.gatewayMu.Lock()
-		active, known = fresh, answered
-		client.gatewayMu.Unlock()
-		if !known && ctx.Err() == nil {
+		active, known = check.answer(nil)
+		if !known && fetch != nil && ctx.Err() == nil {
 			catalogCtx, stop := context.WithTimeout(ctx, 2*time.Second)
 			defer stop()
-			rows, _ := client.Models(catalogCtx)
-			client.gatewayMu.Lock()
-			if revision != client.gatewayObservations {
-				active = !client.teamHasNoPass()
-			} else if answered {
-				active = fresh
-			} else {
-				for _, m := range rows {
-					if m.Capabilities != nil && m.TokenPass {
-						active = true
-						remember(true)
-						break
-					}
-				}
-			}
-			client.gatewayMu.Unlock()
+			catalog, _ := fetch.Models(catalogCtx)
+			active, _ = check.answer(catalog)
 		}
 	}
 	if active {
@@ -152,37 +206,89 @@ func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen str
 	return GatewayDefaultModel, false
 }
 
+// GatewayStartModel refreshes the team's answer. A chosen model takes
+// precedence. Only a new session without a model waits for an unknown answer.
+// Cancel ctx before waiting for the background lookup at shutdown.
+func (client *Client) GatewayStartModel(ctx context.Context, storage, chosen string, save bool) (string, bool) {
+	var check GatewayStartup
+	check.Begin(ctx, client, storage, save)
+	if chosen != "" {
+		return chosen, false
+	}
+	if check.answer == nil {
+		return GatewayDefaultModel, false
+	}
+	return check.resolve(ctx, nil, client)
+}
+
 func (client *Client) WaitGatewayCheck() { client.gatewayChecks.Wait() }
 
 // TrackGatewayProfile saves Token Pass observations for the active team.
 func (client *Client) TrackGatewayProfile(storage string) {
 	if client.Protocol == "gateway" {
-		client.gatewayMu.Lock()
-		client.gatewayProfile = storage
-		client.gatewayMu.Unlock()
+		state := client.passState()
+		state.mu.Lock()
+		state.profile = storage
+		state.mu.Unlock()
 	}
 }
 
-// PrepareSelection authenticates and resolves a usable model before changing any preferences.
-func (client *Client) PrepareSelection(ctx context.Context, storage string, reuse bool, present func(string)) (string, bool, error) {
+// ApplyVercelSelection installs the chosen team and carries its credits result
+// into model discovery on this client.
+func (client *Client) ApplyVercelSelection(ctx context.Context, storage string, selection gateway.VercelActivation) error {
+	connection := client.ConnectionID()
+	if err := selection.Save(ctx, storage, connection); err != nil {
+		return err
+	}
+	auth := gateway.LocalRequestAuth()
+	if selection.DeniesPassFor(auth) {
+		client.passState().denied.Store(&gatewayTeam{connection, auth.Fingerprint()})
+	}
+	client.TrackGatewayProfile(storage)
+	return nil
+}
+
+// PrepareGatewaySource checks the selected account before changing the active credential.
+func (client *Client) PrepareGatewaySource(ctx context.Context, storage, source string) (string, error) {
+	saved, err := profile.Model(storage, client.ConnectionID())
+	if err != nil {
+		return "", err
+	}
+	client.TrackGatewayProfile(storage)
+	return gateway.ModelForSource(ctx, source, saved)
+}
+
+// PrepareSelection authenticates and resolves a usable model before changing preferences.
+// Supplying the launch default permits reusing a saved model on the active provider.
+func (client *Client) PrepareSelection(ctx context.Context, storage, defaultProvider string, login func(context.Context) error) (string, bool, error) {
 	client.TrackGatewayProfile(storage)
 	connection := client.ConnectionID()
 	saved, err := profile.Model(storage, connection)
 	if err != nil {
 		return "", false, err
 	}
-	active, err := profile.SelectedProvider(storage)
-	if err != nil {
-		return "", false, err
+	already := false
+	if defaultProvider != "" && saved != "" {
+		active, err := profile.SelectedProvider(storage)
+		if err != nil {
+			return "", false, err
+		}
+		if active == "" {
+			active = defaultProvider
+		}
+		already = active == client.Protocol
 	}
 	err = client.CheckSelectionAuth(ctx)
-	if errors.Is(err, ErrLoginRequired) {
-		err = client.Login(ctx, present)
+	if login != nil && (errors.Is(err, ErrLoginRequired) || errors.Is(err, gateway.ErrGrokLoginRequired)) {
+		if err = login(ctx); err == nil {
+			err = client.CheckSelectionAuth(ctx)
+		}
+		already = false
 	}
 	if err != nil {
 		return "", false, err
 	}
-	if reuse && active == client.Protocol && saved != "" {
+	if already {
 		return saved, true, nil
 	}
 	catalog, err := client.Models(ctx)

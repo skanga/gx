@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -48,21 +49,70 @@ func (e *ToolProtocolError) Diagnostic() string {
 	return e.message + "; data=" + e.data
 }
 
-func boundErrorData(raw json.RawMessage) string {
-	const limit = 8 << 10
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return ""
+const errorDataLimit = 8 << 10
+
+// The host writes floats in decimal. A six-byte number like 5e-324 can
+// expand to 326 bytes. Count the whole result but retain only its prefix.
+func compactErrorData(raw json.RawMessage) ([]byte, int) {
+	data, err := compactServerJSON(raw, 128, false)
+	if err != nil || string(data) == "null" {
+		return nil, 0
 	}
-	if len(raw) <= 2*limit {
-		if exceedsDepth(string(raw), 128) {
-			return ""
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var objects []map[string]bool
+	head := make([]byte, 0, min(len(data), errorDataLimit))
+	total, last := 0, 0
+	emit := func(part []byte) {
+		total += len(part)
+		head = append(head, part[:min(len(part), errorDataLimit-len(head))]...)
+	}
+	var scratch [330]byte
+	for int(dec.InputOffset()) < len(data) {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, 0
 		}
-		var compact bytes.Buffer
-		if err := json.Compact(&compact, raw); err != nil {
-			return ""
+		end := int(dec.InputOffset())
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{':
+				objects = append(objects, map[string]bool{})
+			case '}':
+				objects = objects[:len(objects)-1]
+			}
+		case string:
+			if end < len(data) && data[end] == ':' {
+				keys := objects[len(objects)-1]
+				if keys[v] {
+					return nil, 0
+				}
+				keys[v] = true
+			}
+		case json.Number:
+			if !strings.ContainsAny(string(v), ".eE") {
+				continue
+			}
+			f, err := v.Float64()
+			if err != nil {
+				continue
+			} // fx preserves numbers outside finite float range.
+			emit(data[last : end-len(v)])
+			emit(strconv.AppendFloat(scratch[:0], f, 'f', -1, 64))
+			last = end
 		}
-		raw = compact.Bytes()
-		if len(raw) <= limit {
+	}
+	emit(data[last:])
+	return head, total
+}
+
+func boundErrorData(raw json.RawMessage) string {
+	const limit = errorDataLimit
+	total := len(raw)
+	if total <= 2*limit {
+		raw, total = compactErrorData(raw)
+		if total <= limit {
 			return string(raw)
 		}
 	}
@@ -70,9 +120,12 @@ func boundErrorData(raw json.RawMessage) string {
 	// The marker is outside the prefix budget.
 	var out strings.Builder
 	out.WriteByte('"')
-	for pos := 0; pos < len(raw); {
+	for pos := 0; pos < len(raw) && out.Len()+1 < limit; {
 		r, n := utf8.DecodeRune(raw[pos:])
 		if r == utf8.RuneError && n == 1 {
+			if total > len(raw) && !utf8.FullRune(raw[pos:]) {
+				break
+			}
 			return ""
 		}
 		var escape string
@@ -109,11 +162,11 @@ func boundErrorData(raw json.RawMessage) string {
 		}
 		pos += n
 	}
-	fmt.Fprintf(&out, ` ... [data truncated: %d bytes, cap is %d]"`, len(raw), limit)
+	fmt.Fprintf(&out, ` ... [data truncated: %d bytes, cap is %d]"`, total, limit)
 	return out.String()
 }
 
-var goArgumentError = regexp.MustCompile(`validating /properties/([^:\n]+): [^\n]*?has type "([^"\n]+)", want (?:"([^"\n]+)"|(\[[^\]\n]+\])|([^\s,;]+))`)
+var goArgumentError = regexp.MustCompile(`validating /properties/([^\n]+?): [^\n]*?has type "([^"\n]+)"[^\n]*?, want [ \t]*(?:"([^"\n]+)"|(\[[^\]\n]*\])|([^"\[\s,;][^\s,;]*))`)
 
 func argumentType(name string) string {
 	switch name {
@@ -140,36 +193,25 @@ func rejectedArguments(message string) string {
 	if len(causes) == 0 {
 		open, close := strings.IndexByte(message, '['), strings.LastIndexByte(message, ']')
 		if open >= 0 && close > open && !exceedsDepth(message[open:close+1], 128) {
-			var issues []json.RawMessage
-			if json.Unmarshal([]byte(message[open:close+1]), &issues) == nil {
-				for _, raw := range issues {
-					var issue struct {
-						Expected, Received string
-						Path               []json.RawMessage
-					}
-					if json.Unmarshal(raw, &issue) != nil || issue.Expected == "" {
-						continue
-					}
-					var path strings.Builder
-					for _, part := range issue.Path {
-						var name string
-						var index int64
-						if len(part) > 0 && part[0] == '"' && json.Unmarshal(part, &name) == nil {
-							if path.Len() > 0 {
-								path.WriteByte('.')
-							}
-							path.WriteString(name)
-						} else if len(part) > 0 && (part[0] == '-' || part[0] >= '0' && part[0] <= '9') && json.Unmarshal(part, &index) == nil {
-							fmt.Fprintf(&path, "[%d]", index)
-						}
-					}
-					if path.Len() == 0 {
-						path.WriteString("the arguments object")
-					}
-					add(path.String(), issue.Received, issue.Expected)
-					if len(causes) == 4 {
+			data := []byte(message[open : close+1])
+			// Validate the tail even when we stop reading after four causes.
+			if json.Valid(data) {
+				dec := json.NewDecoder(bytes.NewReader(data))
+				dec.UseNumber()
+				_, _ = dec.Token()
+				for len(causes) < 4 && dec.More() {
+					var entry any
+					if dec.Decode(&entry) != nil {
 						break
 					}
+					issue, _ := entry.(map[string]any)
+					expected, _ := issue["expected"].(string)
+					if expected == "" {
+						continue
+					}
+					received, _ := issue["received"].(string)
+					parts, _ := issue["path"].([]any)
+					add(issuePath(parts), received, expected)
 				}
 			}
 		}
@@ -180,14 +222,28 @@ func rejectedArguments(message string) string {
 	if len(causes) > 3 {
 		causes[3] = "and more"
 	}
-	cause := CommandDiagnostic(model.RedactDiagnostic("arguments rejected: " + strings.Join(causes, "; ")))
-	cause = strings.ReplaceAll(cause, "\n", " ")
-	if len(cause) > 240 {
-		cut := 237
-		for !utf8.RuneStart(cause[cut]) {
-			cut--
+	cause := model.RedactDiagnostic("arguments rejected: " + strings.Join(causes, "; "))
+	fields := strings.FieldsFunc(cause, func(r rune) bool { return r == ' ' || r >= '\t' && r <= '\r' })
+	return model.SafeCallText(strings.Join(fields, " "), 240)
+}
+
+func issuePath(parts []any) string {
+	var path strings.Builder
+	for _, part := range parts {
+		switch v := part.(type) {
+		case string:
+			if path.Len() > 0 {
+				path.WriteByte('.')
+			}
+			path.WriteString(v)
+		case json.Number:
+			if index, err := v.Int64(); err == nil {
+				fmt.Fprintf(&path, "[%d]", index)
+			}
 		}
-		cause = cause[:cut] + "..."
 	}
-	return cause
+	if path.Len() == 0 {
+		return "the arguments object"
+	}
+	return path.String()
 }

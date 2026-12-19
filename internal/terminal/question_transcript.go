@@ -6,16 +6,16 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/syntax"
-
-	"github.com/charmbracelet/x/term"
 )
 
+const stoppedQuestionRow = "● Couldn't ask you · gx stopped"
+
 func (t *Terminal) showQuestionResult(status, result string) bool {
-	if status != "completed" {
+	if status != "completed" && status != "cancelled" {
 		return false
 	}
 	color := t.colorEnabled()
-	if result == model.QuestionCancelled {
+	if status == "cancelled" || result == model.QuestionCancelled {
 		mark := "▪"
 		if color {
 			mark = "\x1b[31m▪\x1b[0m"
@@ -29,13 +29,15 @@ func (t *Terminal) showQuestionResult(status, result string) bool {
 	}
 	width := 80
 	if t.raw {
-		if w, _, err := term.GetSize(t.fd); err == nil && w > 0 {
+		if w, _, err := t.size(); err == nil && w > 0 {
 			width = w
 		}
 	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	palette := t.currentPalette(color)
 	layout := func(w int) string { return questionTranscript(batch, w, color, t.displayPalette(palette)) }
-	t.printWithLayout(layout(width), layout)
+	t.printWithLayoutLocked(layout(width), layout)
 	return true
 }
 

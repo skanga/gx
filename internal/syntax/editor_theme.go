@@ -81,10 +81,25 @@ func editorPaletteSlots(root map[string]any) (map[string]any, bool) {
 		}
 	}
 	workbench := map[string]any{}
+	selection := map[string]any{}
+	for _, key := range []string{"editor.foreground", "foreground"} {
+		if c, ok := editorColor(colors[key], bg); ok {
+			selection["fg"] = c.hex()
+			break
+		}
+	}
+	if c, ok := editorColor(colors["editor.lineHighlightBackground"], bg); ok {
+		selection["bg"] = c.hex()
+	}
+	if len(selection) > 0 {
+		workbench["approval_button_inactive"] = selection
+	}
 	for _, slot := range []struct {
 		name    string
 		sources []string
 	}{
+		{"diff_added_word", []string{"diffEditor.insertedTextBackground", "diffEditor.insertedLineBackground"}},
+		{"diff_removed_word", []string{"diffEditor.removedTextBackground", "diffEditor.removedLineBackground"}},
 		{"diff_added_marker", []string{"editorGutter.addedBackground", "terminal.ansiGreen"}},
 		{"diff_removed_marker", []string{"editorGutter.deletedBackground", "terminal.ansiRed"}},
 		{"link", []string{"textLink.foreground"}},
@@ -92,6 +107,8 @@ func editorPaletteSlots(root map[string]any) (map[string]any, bool) {
 		{"tag", []string{"editor.foreground", "foreground"}},
 		{"dim", []string{"editorLineNumber.foreground", "editor.foreground", "foreground"}},
 		{"selected_completion", []string{"editor.foreground", "foreground"}},
+		{"user_card_accent", []string{"editor.foreground", "foreground"}},
+		{"user_card_marker", []string{"editor.foreground", "foreground"}},
 		{"hint", []string{"editor.foreground", "foreground"}},
 		{"statusline", []string{"statusBar.foreground", "editor.foreground", "foreground"}},
 		{"tool_stdout", []string{"terminal.foreground", "editor.foreground", "foreground"}},
@@ -100,7 +117,9 @@ func editorPaletteSlots(root map[string]any) (map[string]any, bool) {
 	} {
 		for _, key := range slot.sources {
 			if c, ok := editorColor(colors[key], bg); ok {
-				if slot.name == "selected_completion" || slot.name == "tag" {
+				if slot.name == "diff_added_word" || slot.name == "diff_removed_word" {
+					workbench[slot.name] = map[string]any{"bg": c.hex()}
+				} else if slot.name == "selected_completion" || slot.name == "tag" {
 					workbench[slot.name] = map[string]any{"fg": c.hex(), "bold": true}
 				} else {
 					workbench[slot.name] = c.hex()

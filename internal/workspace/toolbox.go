@@ -17,6 +17,58 @@ import (
 	"gx/internal/retrieval"
 )
 
+// ToolboxActivity describes a lookup or MCP call for the terminal and ask views.
+// Key identifies the lookup independently of its printable label.
+type ToolboxActivity struct {
+	Kind, Key, Verb, Subject string
+}
+
+func DescribeToolboxActivity(call model.Call, status, result string) (ToolboxActivity, bool) {
+	if strings.HasPrefix(call.Name, "mcp_") {
+		verb := "Couldn't use"
+		switch status {
+		case "started":
+			verb = "Using"
+		case "completed":
+			verb = "Used"
+		case "denied":
+			verb = "Didn't use"
+		case "cancelled", "interrupted":
+			verb = "Cancelled using"
+		}
+		return ToolboxActivity{"mcp", call.Name, verb, MCPSubject(call, result)}, true
+	}
+	if call.Name != "toolbox" {
+		return ToolboxActivity{}, false
+	}
+	var args struct {
+		Open, Kind, Server string
+		Search             *string
+	}
+	if json.Unmarshal([]byte(call.Arguments), &args) != nil {
+		return ToolboxActivity{}, false
+	}
+	if args.Search != nil {
+		verb := "Searched toolbox"
+		if status == "started" {
+			verb = "Searching toolbox"
+		}
+		return ToolboxActivity{"toolbox search", args.Server + ":" + *args.Search, verb, *args.Search}, true
+	}
+	if args.Open == "" {
+		return ToolboxActivity{}, false
+	}
+	kind := "tool open"
+	if args.Kind == "skill" || (args.Kind == "" && (filepath.IsAbs(args.Open) || strings.HasPrefix(args.Open, "skill:") || IsSkillContent(result))) {
+		kind = "skill open"
+	}
+	verb := "Opened"
+	if status == "started" {
+		verb = "Opening"
+	}
+	return ToolboxActivity{kind, args.Open, verb, args.Open}, true
+}
+
 type toolboxSearch struct {
 	cursor string
 	query  string
@@ -65,8 +117,13 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 	if strings.TrimSpace(target) == "" && (action != "search" || stringsArg["server"] == "") {
 		return nil, fmt.Errorf("toolbox %s needs a target", action)
 	}
-	if skills == nil {
-		skills = w.SkillCatalog()
+	// An opaque location refers to the menu originally shown to the model.
+	// A name refers to the inventory when the call is made.
+	refresh := action == "open" && !advertisedSkillLocation(target, skills) && !filepath.IsAbs(target) && (stringsArg["kind"] == "" || stringsArg["kind"] == "skill")
+	if skills == nil || refresh {
+		var release func()
+		skills, _, release = w.DiscoverSkillsPinned()
+		defer release()
 	}
 	if action == "search" {
 		if !w.AllowsAgentTool("capability_search") {
@@ -94,7 +151,7 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 		if movableTool(target) {
 			return nil, errors.New("toolbox run arguments must be an object")
 		}
-		return nil, fmt.Errorf("no tool named %q in toolbox", target)
+		return nil, model.ToolNotInToolbox(target)
 	}
 	if kind := stringsArg["kind"]; kind != "" && kind != "skill" && kind != "tool" && kind != "mcp_server" {
 		return nil, fmt.Errorf("no %s named %q in the toolbox menu", kind, target)
@@ -127,6 +184,13 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 		}
 		if args["resource"] != nil || args["offset"] != nil {
 			return nil, errors.New("resource and offset apply to skill files")
+		}
+		if !w.MCP.HasServer(target) && w.MCP.HiddenTool != nil && w.MCP.HiddenTool(target) {
+			subject := "Nothing"
+			if kind == "tool" {
+				subject = "No tool"
+			}
+			return nil, fmt.Errorf("%s named %s is in the toolbox menu. Use toolbox search to find it.", subject, model.ContextScalar(target))
 		}
 		return &Action{Call: call, Target: target, Routine: true, workspace: w, mcpOpen: target}, nil
 	}
@@ -162,11 +226,16 @@ func (w *Workspace) prepareToolbox(call model.Call, skills []Skill) (*Action, er
 			inner["name"] = matches[0].Name
 		}
 	default:
-		var paths []string
-		for _, s := range matches {
-			paths = append(paths, s.modelLocation())
+		summary := matches[0].discoveryNotice
+		budget := w.MaxToolResultBytes
+		if summary != "" {
+			budget -= min(budget, uint64(len(discoveryMarker)))
 		}
-		return nil, fmt.Errorf("ambiguous skill name %q; select one of %s", target, strings.Join(paths, ", "))
+		err := ambiguousSkillError(target, matches, budget)
+		if summary != "" {
+			_, err = w.attachSkillWarning(summary, w.MaxToolResultBytes, "", err)
+		}
+		return nil, err
 	}
 	if v := args["offset"]; v != nil {
 		inner["offset"] = v

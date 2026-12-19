@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"gx/internal/model"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,30 +30,6 @@ func utf8Prefix[S ~string | ~[]byte](s S, limit int) S {
 	return s[:limit]
 }
 
-// Model-facing description fields occupy one scalar in fx's context format.
-func modelScalar(s string) string {
-	var b strings.Builder
-	for _, c := range s {
-		switch c {
-		case '&':
-			b.WriteString("&amp;")
-		case '<':
-			b.WriteString("&lt;")
-		case '>':
-			b.WriteString("&gt;")
-		case '"':
-			b.WriteString("&quot;")
-		default:
-			if c < 32 || c == 127 || c == 0x85 || c == 0x2028 || c == 0x2029 {
-				fmt.Fprintf(&b, "&#x%02x;", c)
-			} else {
-				b.WriteRune(c)
-			}
-		}
-	}
-	return b.String()
-}
-
 // Selected returns the description exposed alongside a selected argument schema.
 func (r *Runtime) Selected(m Match) Match {
 	desc := m.fullDescription
@@ -60,7 +38,7 @@ func (r *Runtime) Selected(m Match) Match {
 	}
 	c := r.connections[m.Server]
 	if c == nil || c.instructions == nil {
-		m.Description = modelScalar(desc)
+		m.Description = model.ContextScalar(desc)
 		return m
 	}
 	limit, source := r.limit("mcp_server_instructions_bytes", defaultInstructionBytes)
@@ -73,7 +51,7 @@ func (r *Runtime) Selected(m Match) Match {
 		}
 		marker = fmt.Sprintf("\n<context_limit name=\"mcp_server_instructions_bytes\" action=\"truncated\" observed_bytes=\"%d\" effective_bytes=\"%d\" source=\"%s\" override=\"--context-limit mcp_server_instructions_bytes=BYTES|off\" />", len(text), limit, source)
 	}
-	m.Description = modelScalar(strings.TrimRight(desc, " \t\r\n\v\f")) + "\n\nServer instructions: " + modelScalar(prefix) + marker
+	m.Description = model.ContextScalar(strings.TrimRight(desc, " \t\r\n\v\f")) + "\n\nServer instructions: " + model.ContextScalar(prefix) + marker
 	return m
 }
 

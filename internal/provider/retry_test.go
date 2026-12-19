@@ -3,14 +3,41 @@ package provider
 import (
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/iotest"
 	"time"
 
 	"gx/internal/model"
 )
+
+func TestTransportErrorsExposeSafeCodes(t *testing.T) {
+	for _, tc := range []struct {
+		err         error
+		code, cause string
+	}{
+		{os.NewSyscallError("socket", syscall.EPERM), "Unexpected", "dropped"},
+		{os.NewSyscallError("connect", syscall.EACCES), "AccessDenied", ""},
+		{syscall.ECONNREFUSED, "ConnectionRefused", "offline"},
+		{&net.DNSError{IsNotFound: true}, "UnknownHostName", "offline"},
+		{syscall.ECONNRESET, "ConnectionResetByPeer", "dropped"},
+	} {
+		err := connectionFailure(&url.Error{Op: "Post", URL: "https://example.invalid/private-token", Err: tc.err})
+		var transport TransportError
+		var retry *model.RetryFailure
+		if !errors.As(err, &transport) || transport.Code != tc.code || strings.Contains(err.Error(), "private-token") || !errors.Is(err, errProviderConnection) {
+			t.Fatalf("error = %v, code = %q, want %q", err, transport.Code, tc.code)
+		}
+		if errors.As(err, &retry) != (tc.cause != "") || retry != nil && retry.Cause != tc.cause {
+			t.Fatalf("%s: retry = %+v", tc.code, retry)
+		}
+	}
+}
 
 func TestHTTPRecoveryClassification(t *testing.T) {
 	for _, tc := range []struct {

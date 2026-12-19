@@ -5,12 +5,27 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+
+	"gx/internal/model"
 )
 
+type forkChild struct {
+	Name, ID string
+	Working  bool `json:",omitempty"`
+}
+
 type turnSeal struct {
-	End         int
-	Digest      string
-	Interrupted bool `json:",omitempty"`
+	// The catalog counts each editor continuation. Inspection joins the
+	// interrupted segments into one logical turn.
+	EditorContinuations uint8 `json:",omitempty"`
+	// fx writes a changed language after committing the turn. Forks stop
+	// at the commit and inherit the preference in effect at that boundary.
+	ForkLanguage string      `json:",omitempty"`
+	FinishedAt   int64       `json:",omitempty"`
+	Children     []forkChild `json:",omitempty"`
+	End          int
+	Digest       string
+	Interrupted  bool `json:",omitempty"`
 }
 
 // Hash messages and their tool ledger together, including edits and full
@@ -22,6 +37,10 @@ func (s snapshot) turnDigest(start int, seal turnSeal, ops map[string]Operation)
 	encoder.Encode(start)
 	encoder.Encode(seal.End)
 	encoder.Encode(seal.Interrupted)
+	if seal.FinishedAt != 0 {
+		encoder.Encode(seal.FinishedAt)
+		encoder.Encode(seal.Children)
+	}
 	for _, m := range s.Messages[start:seal.End] {
 		encoder.Encode(m)
 		if m.Role == "tool" {
@@ -41,6 +60,16 @@ func (s snapshot) operationIndex() map[string]Operation {
 		ops[op.Call.ID] = op
 	}
 	return ops
+}
+
+func (s snapshot) forkRoster() []forkChild {
+	var roster []forkChild
+	for _, name := range orderedChildren(s.Children, s.ChildOrder) {
+		id := s.Children[name]
+		working := slices.ContainsFunc(s.ChildTasks, func(t ChildTask) bool { return t.ChildID == id })
+		roster = append(roster, forkChild{Name: name, ID: id, Working: working})
+	}
+	return roster
 }
 
 func (s *snapshot) sealFinishedTurns() {
@@ -64,7 +93,8 @@ func (s *snapshot) sealFinishedTurns() {
 			ops = s.operationIndex()
 			s.TurnSeals = slices.Clip(s.TurnSeals)
 		}
-		item := turnSeal{End: end, Interrupted: interrupted}
+		item := turnSeal{End: end, Interrupted: interrupted, FinishedAt: s.ActiveAt, ForkLanguage: s.Language}
+		item.Children = s.forkRoster()
 		item.Digest = s.turnDigest(start, item, ops)
 		s.TurnSeals = append(s.TurnSeals, item)
 		start = end
@@ -74,7 +104,7 @@ func (s *snapshot) sealFinishedTurns() {
 		if m.Role == "user" && i > start {
 			seal(i, true)
 		}
-		if m.Role == "assistant" && len(m.Calls) == 0 && m.OutputCut == nil {
+		if m.EndsTurn() {
 			seal(i+1, false)
 		}
 	}
@@ -105,4 +135,43 @@ func (s *snapshot) trimSeals(end int) {
 			return
 		}
 	}
+}
+
+// EditorTranscript returns the history and each interrupted turn's final
+// status at the same revision. The key is the last message of the turn.
+func (s *Session) EditorTranscript() ([]model.Message, []Operation, map[int]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	notices := make(map[int]string)
+	end := s.state.visitInterruptedTurns(func(last int, status string) { notices[last] = status })
+	if s.state.stoppedBeforeFinish() && end < len(s.state.Messages) {
+		notices[len(s.state.Messages)-1] = "gx stopped before this turn finished"
+	}
+	return s.cloneMessages(), s.cloneOperations(), notices
+}
+
+// The saved turn boundary also identifies a cancellation before the first reply.
+// Annotate only display copies so provider history and journal digests stay stable.
+func (s snapshot) markTranscriptInterruptions(messages []model.Message) {
+	s.visitInterruptedTurns(func(last int, status string) { messages[last].TranscriptInterruption = status })
+}
+
+func (s snapshot) visitInterruptedTurns(visit func(last int, status string)) int {
+	start := 0
+	for _, seal := range s.TurnSeals {
+		if seal.End <= start || seal.End > len(s.Messages) {
+			break
+		}
+		if seal.Interrupted {
+			status := "Cancelled"
+			last := &s.Messages[seal.End-1]
+			details := s.Messages[start].InterruptionDetails
+			if (details != nil && details.TerminalReason == "failed") || (last.TurnSummary != nil && last.TurnSummary.Failed) {
+				status = "Failed"
+			}
+			visit(seal.End-1, status)
+		}
+		start = seal.End
+	}
+	return start
 }

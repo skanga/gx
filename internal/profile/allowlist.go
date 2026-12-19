@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +19,24 @@ type Rule struct {
 	Permission string `json:"permission"`
 	Pattern    string `json:"pattern"`
 	Action     string `json:"action"`
+}
+
+// WebFetchDomainPattern returns the exact domain identity used by web_fetch.
+func WebFetchDomainPattern(raw string) (string, bool) {
+	host := strings.TrimSuffix(strings.TrimPrefix(raw, "domain:"), ".")
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		ip, err := netip.ParseAddr(host[1 : len(host)-1])
+		if err != nil || !ip.Is6() || ip.Zone() != "" || host != strings.ToLower(host) {
+			return "", false
+		}
+	} else {
+		for _, label := range strings.Split(host, ".") {
+			if label == "" || strings.Trim(label, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != "" {
+				return "", false
+			}
+		}
+	}
+	return "domain:" + strings.ToLower(host), true
 }
 
 type ruleFile struct {
@@ -47,13 +66,20 @@ func readRuleFile(root string) (ruleFile, error) {
 }
 
 func Rules(root, repo, scope string) ([]Rule, error) {
+	rules, _, err := legacyRuleScope(root, repo, scope)
+	return rules, err
+}
+
+func legacyRuleScope(root, repo, scope string) ([]Rule, string, error) {
 	file, err := readRuleFile(root)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	local := file.Workspaces[repo]
+	local := file.Workspaces[WorkspaceKey(file.Workspaces, repo)]
+	origin := "global"
 	rules := file.Global
 	if scope == "workspace" || (scope == "effective" && len(local) > 0) {
+		origin = "workspace"
 		rules = local
 	}
 	for _, r := range rules {
@@ -62,16 +88,16 @@ func Rules(root, repo, scope string) ([]Rule, error) {
 		}
 		valid := false
 		switch r.Permission {
-		case "bash":
+		case "bash", "url", "web_fetch":
 			valid = r.Pattern != ""
-		case "read", "edit", "glob", "grep", "skill":
+		case "read", "edit", "glob", "grep", "skill", "terminal", "shell", "toolbox", "subagent", "web_search", "read_tool_result", "vision", "monitor", "ask_user_question":
 			valid = r.Pattern == "*"
 		}
 		if !valid || r.Action != "allow" {
-			return nil, fmt.Errorf("unsupported permission rule in %s", RulesFile)
+			return nil, "", fmt.Errorf("unsupported permission rule in %s", RulesFile)
 		}
 	}
-	return rules, nil
+	return rules, origin, nil
 }
 
 // Serialize the read-modify-replace so concurrent clients cannot lose a rule.
@@ -90,6 +116,7 @@ func UpdateRules(root, repo, scope string, edit func([]Rule) []Rule) error {
 	}
 	prev := file.Global
 	if scope == "workspace" {
+		repo = WorkspaceKey(file.Workspaces, repo)
 		prev = file.Workspaces[repo]
 	}
 	next := edit(slices.Clone(prev))

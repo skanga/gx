@@ -32,7 +32,7 @@ func TestChatReasoningProjection(t *testing.T) {
 		binding, name string
 		size          int
 	}{{"binding", "model", 1}, {"other", "model", 0}, {"binding", "other", 0}} {
-		body, err := requestBody(false, tc.name, tc.binding, []model.Message{msg}, nil)
+		body, err := (&Client{Protocol: "chat"}).requestBody(tc.name, tc.binding, []model.Message{msg}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -49,7 +49,7 @@ func TestChatReasoningProjection(t *testing.T) {
 		}
 	}
 	msg.Calls = []model.Call{{ID: "different", Name: "read_file", Arguments: "{}"}}
-	body, err := requestBody(false, "model", "binding", []model.Message{msg}, nil)
+	body, err := (&Client{Protocol: "chat"}).requestBody("model", "binding", []model.Message{msg}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestChatRejectsMalformedSavedReasoning(t *testing.T) {
 		`{"reasoning":[],"_tool_call_ids":[]}`, `{"reasoning":null,"reasoning":null,"_tool_call_ids":[]}`,
 		`{"reasoning_details":[null],"_tool_call_ids":[]}`, `{"reasoning":"text","_tool_call_ids":["orphan"]}`} {
 		m := model.Message{Role: "assistant", Chat: &model.ChatReplay{Parts: parts, Binding: "b", Model: "m"}}
-		if _, err := requestBody(false, "m", "b", []model.Message{m}, nil); err == nil {
+		if _, err := (&Client{Protocol: "chat"}).requestBody("m", "b", []model.Message{m}, nil); err == nil {
 			t.Fatal("accepted", parts)
 		}
 	}

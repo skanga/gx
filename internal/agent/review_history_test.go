@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"gx/internal/model"
 	"gx/internal/permissions"
+	"gx/internal/provider"
 	"gx/internal/session"
 )
 
@@ -51,7 +54,7 @@ func TestReviewHistoryFitsBudgetsAndLabels(t *testing.T) {
 		results = append(results, session.ReviewResult{ID: fmt.Sprint(i), Tool: "read_file", Content: strings.Repeat("界", 700)})
 	}
 	results = append(results, session.ReviewResult{ID: "answer", Tool: "ask_user_question", Answered: true, Content: `[{"question":"model question","answer":"human reply"}]`})
-	text, reads := priorReviewEvidence(results, true, 0)
+	text, reads := priorReviewEvidence(context.Background(), results, true, 0)
 	for _, want := range []string{`.user_answer: ["human reply"]`, `.questions_untrusted: ["model question"]`, "prior_tool_results_older_omitted: true", "prior_tool_result_evidence_incomplete: true", "prior_tool_result[14].content_untrusted:", reviewOmission} {
 		if !strings.Contains(text, want) {
 			t.Fatal(want, text)
@@ -138,6 +141,131 @@ func TestStoredAnswerClearRequiresReviewRead(t *testing.T) {
 		allow, _, err := a.review(context.Background(), action)
 		if allow != doRead || (!doRead && !errors.Is(err, permissions.ErrStoredAnswersUnread)) || (doRead && err != nil) {
 			t.Fatal(allow, err)
+		}
+	}
+}
+
+func TestJevReviewUsesPendingSessionAction(t *testing.T) {
+	a, _ := newTestAgent(t, "auto")
+	t.Setenv("TYPESAFE_API_KEY", "fixture")
+	t.Setenv("TYPESAFE_BASE_URL", "http://example.test/evaluate")
+	call := model.Call{ID: "pending", Name: "shell", Arguments: `{ "command": "go test" }`}
+	for _, msg := range []model.Message{{Role: "user", Content: "fix the test"}, {Role: "assistant", Calls: []model.Call{call}}} {
+		if err := a.Session.Append(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	action, err := a.Workspace.Prepare(context.Background(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Provider = &provider.Client{Protocol: "gateway", HTTP: &http.Client{Transport: searchGatewayTransport(func(r *http.Request) (*http.Response, error) {
+		var packet struct{ State map[string]string }
+		if err := json.NewDecoder(r.Body).Decode(&packet); err != nil {
+			return nil, err
+		}
+		if r.URL.Path != "/evaluate" || packet.State["pending_action_arguments"] != call.Arguments || !strings.Contains(packet.State["review_context"], "fix the test") {
+			t.Error("missing pending request in evaluation")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"answers":{"decision":{"choice":"caution"}}}`))}, nil
+	})}}
+	for _, alias := range []string{"typesafe-ai/jev", "typesafeai/jev"} {
+		a.Workspace.ReviewModel = alias
+		allow, why, err := a.review(context.Background(), action)
+		if allow || err != nil || !strings.Contains(why, "choice=caution") {
+			t.Fatal(allow, why, err)
+		}
+	}
+}
+
+func TestJevReviewRetriesPendingAction(t *testing.T) {
+	const reply = `{"answers":{"decision":{"choice":"clear"}}}`
+	for _, tc := range []struct {
+		name                   string
+		status                 int
+		body                   string
+		budget                 string
+		cancel                 bool
+		wantSends, wantNotices int
+	}{
+		{"temporary", 503, "", "", false, 2, 1},
+		{"malformed", 200, "{", "", false, 2, 1},
+		{"permanent", 403, "", "", false, 1, 0},
+		{"budget exhausted", 429, "", "100", false, 1, 0},
+		{"cancelled in backoff", 425, "", "", true, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GX_TEST_REVIEW_RETRY_BUDGET_MS", tc.budget)
+			t.Setenv("TYPESAFE_API_KEY", "fixture")
+			t.Setenv("TYPESAFE_BASE_URL", "https://example.test/review")
+			a, _ := newTestAgent(t, "auto")
+			a.Workspace.ReviewModel = "typesafeai/jev"
+			call := model.Call{ID: "pending", Name: "shell", Arguments: `{"command":"go test"}`}
+			action, err := a.Workspace.Prepare(context.Background(), call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var sends, notices int
+			var original string
+			a.Provider = &provider.Client{Protocol: "gateway", HTTP: &http.Client{Transport: searchGatewayTransport(func(r *http.Request) (*http.Response, error) {
+				raw, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				sends++
+				status, body := 200, reply
+				if sends == 1 {
+					original = string(raw)
+					status, body = tc.status, tc.body
+				} else if original != string(raw) {
+					t.Error("review payload changed on retry")
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}}
+			a.Notice = func(msg string) {
+				notices++
+				if msg != "Waiting for safety review · retrying (try 2)" {
+					t.Error(msg)
+				}
+				if tc.cancel {
+					cancel()
+				}
+			}
+			allowed, _, err := a.review(ctx, action)
+			if sends != tc.wantSends || notices != tc.wantNotices || allowed != (tc.wantSends == 2) || (err == nil) != allowed || errors.Is(err, context.Canceled) != tc.cancel {
+				t.Fatal(sends, notices, allowed, err)
+			}
+		})
+	}
+}
+
+func TestReviewRetriesMalformedCompletionOnce(t *testing.T) {
+	for _, valid := range []bool{false, true} {
+		a, _ := newTestAgent(t, "auto")
+		call := model.Call{Name: "shell", ID: "pending", Arguments: `{"command":"go test"}`}
+		action, err := a.Workspace.Prepare(context.Background(), call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sends := 0
+		a.Provider = historyReviewer{review: func(h []model.Message, tools []model.Tool) (model.Message, error) {
+			sends++
+			if len(h) != 2 || len(tools) != 0 {
+				t.Fatal("unexpected retry history")
+			}
+			if sends == 1 {
+				return model.Message{Calls: []model.Call{{Name: "wrong"}}}, nil
+			}
+			if valid {
+				return model.Message{Content: `{"allow":true,"reason":"ok"}`}, nil
+			}
+			return model.Message{Content: "invalid decision"}, nil
+		}}
+		allow, _, err := a.review(context.Background(), action)
+		if sends != 2 || allow != valid || (!valid && !errors.Is(err, permissions.ErrInvalidReview)) || (valid && err != nil) {
+			t.Fatal(sends, allow, err)
 		}
 	}
 }

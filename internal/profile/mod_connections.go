@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -32,6 +34,8 @@ type ConnectionTimeouts struct {
 }
 
 type ModProvider struct {
+	declaredBaseURL string
+
 	ModName     string             `json:"-"`
 	Timeouts    ConnectionTimeouts `json:"-"`
 	ToolChoice  string             `json:"-"`
@@ -50,6 +54,16 @@ type ModProvider struct {
 	Command  []string  `json:"command"`
 	Sends    []ModSend `json:"sends"`
 }
+
+// DeclaredEndpoint reports the configured path. Requests and saved connection
+// fingerprints use BaseURL, which gx has historically trimmed of trailing slashes.
+func (p ModProvider) DeclaredEndpoint() string {
+	if p.declaredBaseURL != "" {
+		return strings.TrimSuffix(p.declaredBaseURL, "/")
+	}
+	return p.BaseURL
+}
+
 type ModHeader struct {
 	Name string  `json:"name"`
 	Env  *string `json:"env"`
@@ -117,7 +131,54 @@ var headerName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$")
 var modEnv = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 var providerID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
+var connectionHostLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+var connectionURLPath = regexp.MustCompile(`^(/[0-9A-Za-z/._~!$&'()*+,;=:@%-]*)?$`)
+
+// Check the original authority and path before the HTTP client normalizes them.
+func validConnectionURL(raw string, u *url.URL) bool {
+	if len(raw) > 2048 || u.User != nil || strings.ContainsAny(raw, "?#") || u.Host == "" {
+		return false
+	}
+	_, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return false
+	}
+	authority, path, _ := strings.Cut(rest, "/")
+	if authority != u.Host || !connectionURLPath.MatchString("/"+path) || strings.IndexFunc(u.Path, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+		return false
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(authority, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return false
+		}
+		host = "[" + host + "]"
+	} else {
+		if len(host) > 253 {
+			return false
+		}
+		for _, label := range strings.Split(host, ".") {
+			if !connectionHostLabel.MatchString(label) {
+				return false
+			}
+		}
+	}
+	if authority == host {
+		return true
+	}
+	port := u.Port()
+	number, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && number != 0 && len(port) <= 5 && authority == host+":"+port
+}
+
 func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
+	return parseProviderDefinitions(raw, dir, nil)
+}
+
+// Saved settings can predate a built-in provider name. Warn and skip that
+// entry while retaining its siblings. Mod and SDK definitions reject it.
+func parseProviderDefinitions(raw json.RawMessage, dir string, settingsWarnings *[]string) ([]ModProvider, *string) {
 	empty := []ModProvider{}
 	result := empty
 	members, err := modMembers(raw)
@@ -126,6 +187,10 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 		return empty, &msg
 	}
 	for _, m := range members {
+		if settingsWarnings != nil && strings.EqualFold(m.name, "google") {
+			*settingsWarnings = append(*settingsWarnings, "providers."+m.name+": google is now gx's own provider; rename this connection to keep using it")
+			continue
+		}
 		var cfg struct {
 			ToolChoice  string          `json:"tool_choice_mode"`
 			FetchModels bool            `json:"fetch_models"`
@@ -186,13 +251,13 @@ func modProviders(raw json.RawMessage, dir string) ([]ModProvider, *string) {
 			return fail(".base_url", "this field is required; add it")
 		}
 		u, err := url.Parse(cfg.BaseURL)
-		if err != nil || u.Hostname() == "" || u.Scheme != "https" && u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		if err != nil || u.Scheme != "https" && u.Scheme != "http" || !validConnectionURL(cfg.BaseURL, u) {
 			return fail(".base_url", "base_url is an http or https URL with no user, query, or fragment")
 		}
-		if u.Scheme == "http" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname()) {
+		if u.Scheme == "http" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, strings.ToLower(u.Hostname())) {
 			return fail(".base_url", "base_url uses https, or http only for localhost, 127.0.0.1, or [::1]")
 		}
-		p := ModProvider{WorkingDir: dir, Name: m.name, Protocol: cfg.Protocol, BaseURL: strings.TrimRight(cfg.BaseURL, "/"), Sends: []ModSend{}}
+		p := ModProvider{declaredBaseURL: cfg.BaseURL, WorkingDir: dir, Name: m.name, Protocol: cfg.Protocol, BaseURL: strings.TrimRight(cfg.BaseURL, "/"), Sends: []ModSend{}}
 		if cfg.ToolChoice != "" && cfg.ToolChoice != "send" && cfg.ToolChoice != "omit" {
 			return fail(".tool_choice_mode", "expected send or omit")
 		}
@@ -374,7 +439,7 @@ func modServers(raw json.RawMessage) []ModServer {
 			}
 		case "http", "sse", "streamable-http":
 			u, err := url.Parse(cfg.URL)
-			if err != nil || u.User != nil || u.Fragment != "" || strings.ContainsAny(cfg.URL, " \t\r\n") || u.Hostname() == "" || u.Scheme != "https" && !(u.Scheme == "http" && slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname())) {
+			if err != nil || u.User != nil || u.Fragment != "" || strings.ContainsAny(cfg.URL, " \t\r\n") || u.Hostname() == "" || u.Scheme != "https" && !(u.Scheme == "http" && slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, strings.ToLower(u.Hostname()))) {
 				return empty
 			}
 			s.Transport = cfg.Type
@@ -440,13 +505,18 @@ func modServers(raw json.RawMessage) []ModServer {
 }
 
 // ProviderConnections snapshots profile and enabled mod definitions at launch.
-func ProviderConnections(storage string) ([]ModProvider, []string, func()) {
+func ProviderConnections(storage string) ([]ModProvider, []string, func(), error) {
 	var settings struct{ Providers json.RawMessage }
-	data, _ := SettingsJSON(storage)
-	_ = json.Unmarshal(data, &settings)
-	connections, problem := modProviders(settings.Providers, "")
+	data, settingsErr := SettingsJSON(storage)
+	if settingsErr != nil {
+		settingsErr = errors.New("could not load settings")
+	} else if len(data) > 0 {
+		settingsErr = json.Unmarshal(data, &settings)
+	}
 	var notes []string
+	connections, problem := parseProviderDefinitions(settings.Providers, "", &notes)
 	if problem != nil {
+		settingsErr = fmt.Errorf("%s: %s", filepath.Join(storage, SettingsFile), *problem)
 		notes = append(notes, *problem)
 	}
 	fromSettings := make(map[string]bool)
@@ -487,5 +557,24 @@ func ProviderConnections(storage string) ([]ModProvider, []string, func()) {
 			connections = append(connections, item.connection)
 		}
 	}
-	return connections, notes, release
+	return connections, notes, release, settingsErr
+}
+
+// ParseSDKProvider reads the settings-style definition produced by the host SDK.
+// Credentials belong to the host. Embedded definitions cannot select a local
+// credential command, environment header, or remote model catalog.
+func ParseSDKProvider(raw json.RawMessage) (*ModProvider, error) {
+	providers, problem := modProviders(raw, "")
+	if problem != nil {
+		return nil, errors.New(*problem)
+	}
+	if len(providers) != 1 {
+		return nil, errors.New("expected one custom SDK provider")
+	}
+	p := &providers[0]
+	if p.Protocol != "openai-chat-completions" || len(p.Command) != 0 || len(p.Sends) != 0 || p.FetchModels {
+		return nil, errors.New("custom SDK providers require a chat endpoint and host-managed credentials")
+	}
+	p.BaseURL = p.DeclaredEndpoint()
+	return p, nil
 }

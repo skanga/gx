@@ -187,7 +187,7 @@ func publishMod(ctx context.Context, storage, source string, old *installedVersi
 	}
 	err = os.Symlink(filepath.Join(".store", folder), link)
 	if err == nil && old != nil {
-		err = os.Rename(link, live)
+		err = replaceModLink(link, live)
 		if err != nil {
 			os.Remove(link)
 		}

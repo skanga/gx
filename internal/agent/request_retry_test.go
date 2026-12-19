@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"gx/internal/model"
+	"gx/internal/provider"
 	"gx/internal/session"
 )
 
@@ -153,7 +156,10 @@ func TestResumeWaitsForContentFilterChoice(t *testing.T) {
 		attempts++
 		return model.Message{}, &model.RetryFailure{Cause: "content_filter", Label: "Blocked by the content filter", Err: errors.New("blocked")}
 	})
-	a.ContinueFiltered = func(ctx context.Context) error { cancel(ErrSessionClosing); return ctx.Err() }
+	a.ContinueAfterFailure = func(ctx context.Context, _ string, _ session.RequestRetry) error {
+		cancel(ErrSessionClosing)
+		return ctx.Err()
+	}
 	if err := a.Run(ctx, "hello"); !errors.Is(err, context.Canceled) || attempts != 4 || !a.Session.RequestRetry().AwaitFilterChoice {
 		t.Fatal(attempts, err, a.Session.RequestRetry())
 	}
@@ -167,7 +173,7 @@ func TestResumeWaitsForContentFilterChoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	continued := false
-	a.ContinueFiltered = func(context.Context) error { continued = true; return nil }
+	a.ContinueAfterFailure = func(context.Context, string, session.RequestRetry) error { continued = true; return nil }
 	a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
 		if !continued {
 			t.Fatal("sent before user continued")
@@ -176,5 +182,163 @@ func TestResumeWaitsForContentFilterChoice(t *testing.T) {
 	})
 	if err := a.ResumeRequest(context.Background()); err != nil || !continued {
 		t.Fatal(continued, err)
+	}
+}
+
+func TestEditorRecoveryAttemptsAndCountdown(t *testing.T) {
+	a, _ := newTestAgent(t, "ask")
+	a.HookSurface = "acp"
+	if err := a.Session.BeginTurn(model.Message{Role: "user", Content: "check"}, "system", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Session.SaveRequestRetry(session.RequestRetry{Attempt: 1, Cause: "offline", Offline: 1}, false); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var got []model.RetryStatus
+	a.RetryStatus = func(status model.RetryStatus) {
+		if status.State != "" {
+			got = append(got, status)
+		}
+		if len(got) == 3 {
+			cancel()
+		}
+	}
+	_, err := a.requestWithRetry(ctx, false, nil, func(_ context.Context, attempt requestAttempt) (model.Message, error) {
+		if attempt.number != 2 {
+			t.Fatalf("unexpected request number %d", attempt.number)
+		}
+		return model.Message{}, &model.RetryFailure{Cause: "offline", Label: "Offline", Err: errors.New("offline")}
+	})
+	want := []model.RetryStatus{
+		{State: "retrying", Attempt: 1, Message: "Resuming the interrupted request · attempt 2"},
+		{State: "waiting", Attempt: 1, Cause: "offline", Message: "Offline · next try in 2s"},
+		{State: "waiting", Attempt: 1, Cause: "offline", Message: "Offline · next try in 1s"},
+	}
+	if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(got, want) || a.Session.RequestRetry().Attempt != 2 {
+		t.Fatal(err, got, a.Session.RequestRetry())
+	}
+}
+
+func retryResponsesClient(wire string) *provider.Client {
+	return &provider.Client{Protocol: "codex", Model: "fixture", BaseURL: "http://fixture", APIKey: "synthetic", HTTP: &http.Client{Transport: searchGatewayTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(wire))}, nil
+	})}}
+}
+
+func TestReassignedResponsesCallSettlesOriginalStart(t *testing.T) {
+
+	history := []model.Message{
+		{Role: "assistant", Calls: []model.Call{{ID: "one", Name: "read_file", Arguments: `{"path":"old"}`}}},
+		{Role: "tool", ToolCallID: "one", Content: "old contents"},
+		{Role: "user", Content: "read another file"},
+	}
+	const start = `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"one","name":"read_file"}}
+
+data: {"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"path\":\"new\"}"}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"one","name":"read_file","arguments":"{\"path\":\"new\"}"}}
+
+`
+	const complete = `data: {"type":"response.completed","response":{"status":"completed"}}
+
+`
+	const cutoff = `data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc2","call_id":"lost","name":"read_file"}}
+
+data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"path\":\"lost.txt\","}
+
+data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+
+`
+	for _, tc := range []struct {
+		name, end string
+		err       error
+		notice    string
+	}{
+		{"recovered", complete, nil, "lost Connection interrupted before lost.txt ran"},
+		{"cutoff", cutoff, model.ErrOutputLimit, "lost Cut off at the output limit before lost.txt ran"},
+		{"duplicate", strings.Replace(cutoff, `"call_id":"lost"`, `"call_id":"one"`, 1), model.ErrOutputLimit, "gx_call_2 Cut off at the output limit before lost.txt ran"},
+		{"missing", strings.Replace(cutoff, `"call_id":"lost",`, "", 1), model.ErrOutputLimit, "gx_call_2 Cut off at the output limit before lost.txt ran"},
+		{"reserved", strings.Replace(cutoff, `"call_id":"lost"`, `"call_id":"gx_call_1"`, 1), model.ErrOutputLimit, "gx_call_2 Cut off at the output limit before lost.txt ran"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := newTestAgent(t, "full-access")
+			wire := start + tc.end
+			client := retryResponsesClient(wire)
+			var notices []string
+			a.UnexecutedTool = func(id, name, reason string) { notices = append(notices, id+" "+reason) }
+			msg, err := a.requestWithRetry(context.Background(), false, nil, func(ctx context.Context, _ requestAttempt) (model.Message, error) {
+				if tc.end == complete {
+					model.ProvisionalToolFrom(ctx)("lost", "read_file", "lost.txt")
+				}
+				return client.Turn(ctx, history, nil, nil)
+			})
+			if !errors.Is(err, tc.err) || len(msg.Calls) != 1 || msg.Calls[0].ID != "gx_call_1" {
+				t.Fatal(err, msg.Calls)
+			}
+			if !reflect.DeepEqual(notices, []string{tc.notice}) {
+				t.Fatal(notices)
+			}
+		})
+	}
+}
+
+func TestCutoffKeepsUnfinishedReadBeforeAcceptedDuplicate(t *testing.T) {
+	a, _ := newTestAgent(t, "full-access")
+	const wire = `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"dup","name":"read_file","arguments":"{\"path\":\"partial.txt\","}}
+
+data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"dup","name":"read_file","arguments":"{\"path\":\"ready.txt\"}"}}
+
+data: {"type":"response.output_item.added","output_index":2,"item":{"type":"function_call","call_id":"last","name":"read_file","arguments":"{\"path\":\"last.txt\","}}
+
+data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+
+`
+	client := retryResponsesClient(wire)
+	var notices []string
+	a.UnexecutedTool = func(id, name, reason string) { notices = append(notices, reason) }
+	msg, err := a.requestWithRetry(context.Background(), false, nil, func(ctx context.Context, _ requestAttempt) (model.Message, error) {
+		return client.Turn(ctx, []model.Message{{Role: "user", Content: "read files"}}, nil, nil)
+	})
+	if !errors.Is(err, model.ErrOutputLimit) || len(msg.Calls) != 1 || msg.Calls[0].Arguments != `{"path":"ready.txt"}` {
+		t.Fatal(err, msg.Calls)
+	}
+	if !reflect.DeepEqual(notices, []string{"Cut off at the output limit before last.txt ran", "Cut off at the output limit before partial.txt ran"}) {
+		t.Fatal(notices)
+	}
+}
+
+func TestRefusedLoginRetryRequiresInteractiveHost(t *testing.T) {
+	for _, interactive := range []bool{false, true} {
+		a, _ := newTestAgent(t, "auto")
+		var output strings.Builder
+		a.Print = func(text string) { output.WriteString(text) }
+		if interactive {
+			a.ContinueAfterFailure = func(context.Context, string, session.RequestRetry) error {
+				t.Fatal("unexpected sign-in picker")
+				return nil
+			}
+		} else {
+			a.ContinueAfterFailure = nil
+		}
+		calls := 0
+		denied := errors.New("HTTP 401")
+		a.Provider = turnFunc(func(context.Context, []model.Message, []model.Tool, func(string)) (model.Message, error) {
+			calls++
+			if calls <= 2 {
+				return model.Message{}, &model.RetryFailure{Cause: "login_refused", Notice: "team recovery guidance", Label: "Gateway refused the login", After: time.Millisecond, Err: denied}
+			}
+			return model.Message{Role: "assistant", Content: "done"}, nil
+		})
+		err := a.Run(context.Background(), "hi")
+		notices := strings.Count(output.String(), "team recovery guidance")
+		if interactive {
+			if err != nil || calls != 3 || notices != 1 {
+				t.Fatal(err, calls, output.String())
+			}
+		} else if !errors.Is(err, denied) || calls != 1 || notices != 0 {
+			t.Fatal(err, calls, output.String())
+		}
 	}
 }

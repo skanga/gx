@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -121,7 +122,13 @@ func (s *Session) SearchArchive(phrases []string) (string, error) {
 	var docs []savedDoc
 	df := make([]int, len(q.terms))
 	total := 0
+	records := fxArchiveRecords(state)
 	add := func(kind byte, number int, text string) {
+		id := fmt.Sprintf("%c%d", kind, number)
+		if original, ok := records[id]; ok {
+			text = original
+			delete(records, id)
+		}
 		title, body, _ := strings.Cut(text, "\n")
 		d := savedDoc{kind: kind, number: number, title: title, body: body, counts: make([]int, len(df)), phrases: make([]bool, len(phrases))}
 		d.count(title, 3, q)
@@ -134,11 +141,17 @@ func (s *Session) SearchArchive(phrases []string) (string, error) {
 		total += d.length
 		docs = append(docs, d)
 	}
-	visitTranscriptRecords(state, 0, 0, add)
-	if n := len(state.Checkpoints); n > 0 && state.Checkpoints[n-1].Folded {
+	if n := len(state.Checkpoints); n > 0 && state.Checkpoints[n-1].FX == nil {
+		visitTranscriptRecords(state, 0, 0, add)
+	}
+	if n := len(state.Checkpoints); n > 0 && state.Checkpoints[n-1].FX == nil && state.Checkpoints[n-1].Folded {
 		for i := 1; i < n; i++ {
 			add('L', i, fmt.Sprintf("L%d earlier compaction\n%s", i, ledgerText(state, i-1)))
 		}
+	}
+	for id, text := range records {
+		number, _ := strconv.Atoi(id[1:])
+		add(id[0], number, text)
 	}
 	weights := make([]float64, len(df))
 	for i, n := range df {
