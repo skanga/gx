@@ -611,3 +611,24 @@ func TestRefusedRotatedGatewayLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayFinishUltrafast(t *testing.T) {
+	const alias = `"provider_metadata":{"gateway":{"serviceTier":"ultrafast"}}`
+	for _, tc := range []struct {
+		fields string
+		served bool
+	}{
+		{alias, true},
+		{`"providerMetadata":{"gateway":{"serviceTier":"ultrafast"}}`, true},
+		{`"providerMetadata":null,` + alias, false},
+		{`"providerMetadata":{"gateway":{"serviceTier":"priority"}},` + alias, false},
+		{`"providerMetadata":{"gateway":{"ServiceTier":"ultrafast"}}`, false},
+		{`"providerMetadata":{"openai":{"serviceTier":"ultrafast"}}`, false},
+	} {
+		wire := "data: " + `{"type":"finish","finishReason":{"unified":"stop"},` + tc.fields + "}\n\n"
+		msg, err := readGatewayReply(strings.NewReader(wire), nil, "fixture")
+		if err != nil || msg.UltrafastServed != tc.served {
+			t.Fatal(tc.fields, msg.UltrafastServed, err)
+		}
+	}
+}

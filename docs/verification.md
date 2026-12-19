@@ -26,6 +26,8 @@ Run `go test -count=1 ./internal/provider ./internal/gateway ./internal/googleau
 
 The local fx cases cover Gateway schema errors with direct and nested paths, Grok host authentication, and Gemini error limits. gx caps `gateway_schema` at 160 bytes and `request_shape` at 512 bytes. It omits unknown field names and type labels to avoid recording free-form values. The request summary includes at most 12 prompt entries. Gemini error hints are ignored for invalid JSON, bodies larger than 8 KiB and nesting beyond 32 levels.
 
+The Codex refresh fixture interrupts a turn after the issuer receives its request. The next turn must reuse the rotated credentials without another exchange. The exchange has a 30-second timeout. Token tests exercise omitted fields, explicit invalid values, duplicate keys and account ID limits. Gateway accepts `provider_metadata` only when `providerMetadata` is absent and checks the exact `gateway.serviceTier` value. Codex profile counts accept decimal numbers and truncate fractions. Grok skips missing product names and rejects explicit null names and null rows.
+
 The opt-in tool test in `tests/live` supports Chat, Codex, Gateway, Google and Grok. This pass used scripted providers. It did not test live account entitlements, service tier delivery or billing data.
 
 ## Interactive terminal
@@ -190,6 +192,11 @@ A Windows console fixture started a provider in its own process group, sent a co
 The hosted Ubuntu suite passed the editor MCP input tests using a shared server process. It covered accepting, declining, and canceling editor input and continued processing the MCP exchange. [Ubuntu verification run](https://github.com/skanga/gx/actions/runs/48127031259/job/147692707170)
 
 ## Live provider checks
+
+With a configured account and `GX_MODEL` set, run `GX_LIVE_TEST=gateway go test -count=1 -v ./tests/live`. Substitute `chat`, `codex`, `google` or `grok` as needed. The test sends two model requests using a synthetic tool and may incur charges.
+
+- Add `GX_LIVE_ULTRAFAST=1` for a supported Gateway `openai/` model to require confirmation on both responses.
+- Add `GX_LIVE_USAGE=1` for Gateway, Codex or Grok to check that today's usage report is ready and has a fetch timestamp. This follows normal cache behavior and may request account data. It does not compare totals with invoices.
 
 On 2026-12-05 the user ran the Linux gx binary in WSL with the Codex provider, model `gpt-6-astra`, and ask mode. The model requested `read_file` for `go.mod`, gx displayed the resolved path and waited for approval, and the model returned the correct module name, `gx`, after the read. This manually verifies an authenticated subscription turn.
 

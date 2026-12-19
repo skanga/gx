@@ -721,10 +721,7 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 				msg.Gateway = &model.GatewayReplay{Model: name, Parts: parts, Continue: len(novel) > 0 && reason == "tool-calls"}
 			}
 			msg.ServedBy = gatewayServedBy(event.ProviderMetadata)
-			var tier struct{ Gateway struct{ ServiceTier string } }
-			if json.Unmarshal(event.ProviderMetadata, &tier) == nil {
-				msg.UltrafastServed = tier.Gateway.ServiceTier == "ultrafast"
-			}
+			msg.UltrafastServed = gatewayUltrafastServed(data)
 			in, out := event.Usage.InputTokens, event.Usage.OutputTokens
 			for _, count := range []*int64{in.Total, in.CacheRead, in.CacheWrite, out.Total, out.Reasoning} {
 				if count != nil && *count < 0 {
@@ -782,6 +779,22 @@ func readGatewaySearchReply(ctx context.Context, body io.Reader, emit func(strin
 			}
 		}
 	}
+}
+
+// Only a finish frame's Gateway receipt confirms delivery. A requested
+// tier or an upstream model's metadata cannot confirm the Gateway route.
+func gatewayUltrafastServed(frame string) bool {
+	var root, metadata, receipt map[string]json.RawMessage
+	if json.Unmarshal([]byte(frame), &root) != nil {
+		return false
+	}
+	raw, ok := root["providerMetadata"]
+	if !ok {
+		raw = root["provider_metadata"]
+	}
+	var tier string
+	return json.Unmarshal(raw, &metadata) == nil && json.Unmarshal(metadata["gateway"], &receipt) == nil &&
+		json.Unmarshal(receipt["serviceTier"], &tier) == nil && tier == "ultrafast"
 }
 
 func gatewayServedBy(data json.RawMessage) string {

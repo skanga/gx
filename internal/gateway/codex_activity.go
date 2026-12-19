@@ -59,6 +59,19 @@ func shortUsageText(s string) *string {
 	}
 	return &s
 }
+
+// Codex profile counts may arrive as decimal or exponent-form JSON numbers.
+type profileCount uint64
+
+func (n *profileCount) UnmarshalJSON(data []byte) error {
+	var v float64
+	if json.Unmarshal(data, &v) != nil || v < 0 || v > 1e17 {
+		return errUsageResponse
+	}
+	*n = profileCount(v)
+	return nil
+}
+
 func parseCodexProfile(body []byte) *CodexProfile {
 	var wire struct {
 		Profile struct {
@@ -69,18 +82,18 @@ func parseCodexProfile(body []byte) *CodexProfile {
 			Date string `json:"stats_as_of"`
 		}
 		Stats *struct {
-			Lifetime      *uint64  `json:"lifetime_tokens"`
-			Peak          *uint64  `json:"peak_daily_tokens"`
-			Longest       *uint64  `json:"longest_running_turn_sec"`
-			Streak        *uint64  `json:"current_streak_days"`
-			Best          *uint64  `json:"longest_streak_days"`
-			Chats         *uint64  `json:"total_threads"`
-			Fast          *float64 `json:"fast_mode_usage_percentage"`
-			Reasoning     string   `json:"most_used_reasoning_effort"`
-			ReasonPercent *float64 `json:"most_used_reasoning_effort_percentage"`
+			Lifetime      *profileCount `json:"lifetime_tokens"`
+			Peak          *profileCount `json:"peak_daily_tokens"`
+			Longest       *profileCount `json:"longest_running_turn_sec"`
+			Streak        *profileCount `json:"current_streak_days"`
+			Best          *profileCount `json:"longest_streak_days"`
+			Chats         *profileCount `json:"total_threads"`
+			Fast          *float64      `json:"fast_mode_usage_percentage"`
+			Reasoning     string        `json:"most_used_reasoning_effort"`
+			ReasonPercent *float64      `json:"most_used_reasoning_effort_percentage"`
 			Buckets       []struct {
 				Date   string `json:"start_date"`
-				Tokens uint64
+				Tokens profileCount
 			} `json:"daily_usage_buckets"`
 		}
 	}
@@ -93,21 +106,16 @@ func parseCodexProfile(body []byte) *CodexProfile {
 			return nil
 		}
 	}
-	for _, v := range []*uint64{s.Lifetime, s.Peak, s.Longest, s.Streak, s.Best, s.Chats} {
-		if v != nil && *v > 1e17 {
-			return nil
-		}
-	}
-	p := &CodexProfile{Name: shortUsageText(wire.Profile.Display), AsOf: dayNumber(wire.Metadata.Date), Lifetime: s.Lifetime, Peak: s.Peak, Longest: s.Longest, Streak: s.Streak, Best: s.Best, Chats: s.Chats, Fast: s.Fast, Reasoning: shortUsageText(s.Reasoning), ReasonPercent: s.ReasonPercent, Days: []activityDay{}}
+	p := &CodexProfile{Name: shortUsageText(wire.Profile.Display), AsOf: dayNumber(wire.Metadata.Date), Lifetime: (*uint64)(s.Lifetime), Peak: (*uint64)(s.Peak), Longest: (*uint64)(s.Longest), Streak: (*uint64)(s.Streak), Best: (*uint64)(s.Best), Chats: (*uint64)(s.Chats), Fast: s.Fast, Reasoning: shortUsageText(s.Reasoning), ReasonPercent: s.ReasonPercent, Days: []activityDay{}}
 	if p.Name == nil {
 		p.Name = shortUsageText(wire.Profile.Username)
 	}
 	for _, b := range s.Buckets {
 		d := dayNumber(b.Date)
-		if d == nil || b.Tokens > 1e17 {
+		if d == nil {
 			return nil
 		}
-		p.Days = append(p.Days, activityDay{*d, b.Tokens})
+		p.Days = append(p.Days, activityDay{*d, uint64(b.Tokens)})
 	}
 	sort.SliceStable(p.Days, func(i, j int) bool { return p.Days[i].Day < p.Days[j].Day })
 	p.Days = p.Days[max(0, len(p.Days)-62):]

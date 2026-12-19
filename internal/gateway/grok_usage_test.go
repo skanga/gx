@@ -17,3 +17,12 @@ func TestGrokMonthlyAndEmptyBilling(t *testing.T) {
 		}
 	}
 }
+
+func TestGrokProductMissingAndNull(t *testing.T) {
+	for _, row := range []string{"null", `{"product":null}`, `{"product":1}`, "{}"} {
+		_, err := parseGrokBilling([]byte(`{"config":{"productUsage":[` + row + `]}}`))
+		if (err == nil) != (row == "{}") {
+			t.Fatal(row, err)
+		}
+	}
+}

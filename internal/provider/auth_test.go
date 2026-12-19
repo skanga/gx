@@ -361,3 +361,55 @@ func TestDoctorCodexDoesNotRotateLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexInterruptedRefreshPersistsRotation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var exchanges atomic.Int32
+	client := localServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		exchanges.Add(1)
+		cancel()
+		if r.Context().Err() != nil {
+			t.Error("refresh canceled after dispatch")
+		}
+		fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"next","expires_in":3600}`, syntheticToken(2))
+	}))
+	c := Client{Protocol: "codex", issuer: "http://issuer", AuthPath: filepath.Join(t.TempDir(), "auth.json"), HTTP: client}
+	if err := c.save(credentials{AccessToken: syntheticToken(1), RefreshToken: "first", AccountID: "fixture-account"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.access(ctx, ""); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	got, err := c.access(context.Background(), "")
+	if err != nil || got.RefreshToken != "next" || got.AccessToken != syntheticToken(2) || exchanges.Load() != 1 {
+		t.Fatal("rotation lost", err)
+	}
+}
+
+func TestCodexTokenOptionalFields(t *testing.T) {
+	exp := time.Now().Add(time.Hour).Unix()
+	claims := fmt.Sprintf(`{"exp":%d,"https://api.openai.com/auth":{"chatgpt_account_id":"fixture-account"}}`, exp)
+	jwt := "f." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".f"
+	prev := credentials{AccountID: "fixture-account", RefreshToken: "first"}
+	decode := func(extra string) (credentials, error) {
+		return decodeCodexToken([]byte(fmt.Sprintf(`{"access_token":%q%s}`, jwt, extra)), prev)
+	}
+	got, err := decode("")
+	if err != nil || got.ExpiresAt.Unix() != exp || got.RefreshToken != "first" {
+		t.Fatal("missing fallback", err)
+	}
+	for _, extra := range []string{`,"refresh_token":null`, `,"refresh_token":""`, `,"expires_in":0`, `,"expires_in":null`, `,"expires_in":-1`, `,"expires_in":9223372036854775807`, `,"expires_in":1,"expires_in":3600`, `,"refresh_token":"\ud800"`} {
+		if _, err := decode(extra); err == nil {
+			t.Errorf("accepted %s", extra)
+		}
+	}
+	for _, id := range []string{"", "a b", "a\n", "é", strings.Repeat("a", 1025)} {
+		if validCodexAccount(id) {
+			t.Error("accepted invalid account")
+		}
+	}
+	if !validCodexAccount(strings.Repeat("~", 1024)) {
+		t.Error("rejected maximum account")
+	}
+}

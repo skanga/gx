@@ -70,8 +70,8 @@ func parseGrokBilling(raw []byte) (*GrokUsage, error) {
 			CurrentPeriod                                                 *struct{ Type, End string }
 			BillingPeriodEnd                                              string
 			MonthlyLimit, Used, PrepaidBalance, OnDemandUsed, OnDemandCap *grokCents
-			ProductUsage                                                  []struct {
-				Product      *string
+			ProductUsage                                                  []*struct {
+				Product      json.RawMessage
 				UsagePercent float64
 			}
 		}
@@ -123,10 +123,17 @@ func parseGrokBilling(raw []byte) (*GrokUsage, error) {
 		u.Reset = &ms
 	}
 	for _, p := range c.ProductUsage {
+		if p == nil {
+			return nil, errUsageResponse
+		}
 		if p.Product == nil {
 			continue
 		}
-		name := strings.TrimPrefix(*p.Product, "PRODUCT_")
+		var product *string
+		if json.Unmarshal(p.Product, &product) != nil || product == nil {
+			return nil, errUsageResponse
+		}
+		name := strings.TrimPrefix(*product, "PRODUCT_")
 		if name == "" || name == "UNSPECIFIED" || len(name) > 64 {
 			continue
 		}

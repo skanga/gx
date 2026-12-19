@@ -38,3 +38,15 @@ func TestCodexProfileBucketsAndBreakdown(t *testing.T) {
 		t.Fatal("negative usage accepted")
 	}
 }
+
+func TestCodexProfileNumericCounts(t *testing.T) {
+	p := parseCodexProfile([]byte(`{"stats":{"lifetime_tokens":2.5e3,"total_threads":null,"daily_usage_buckets":[{"start_date":"2026-01-01","tokens":3.9}]}}`))
+	if p == nil || p.Lifetime == nil || *p.Lifetime != 2500 || p.Chats != nil || len(p.Days) != 1 || p.Days[0].Tokens != 3 {
+		t.Fatal(p)
+	}
+	for _, v := range []string{"-0.1", "1e18", "1e400", `"123"`} {
+		if parseCodexProfile([]byte(`{"stats":{"total_threads":`+v+`}}`)) != nil {
+			t.Error(v)
+		}
+	}
+}

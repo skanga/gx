@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/jsonwire"
 	"gx/internal/safepath"
 )
 
@@ -233,6 +234,18 @@ func (a AuthStatus) String() string {
 	return strings.Join(parts, " · ")
 }
 
+func validCodexAccount(account string) bool {
+	if len(account) == 0 || len(account) > 1024 {
+		return false
+	}
+	for i := range len(account) {
+		if account[i] < 0x21 || account[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Client) load() (credentials, error) {
 	var cred credentials
 	if c.AuthPath == "" {
@@ -271,13 +284,16 @@ func (c *Client) load() (credentials, error) {
 	if err != nil {
 		return cred, err
 	}
-	if len(data) > 1<<20 || json.Unmarshal(data, &cred) != nil || cred.AccessToken == "" || cred.RefreshToken == "" || cred.AccountID == "" {
+	if len(data) > 1<<20 || !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 32) || json.Unmarshal(data, &cred) != nil || cred.AccessToken == "" || cred.RefreshToken == "" || !validCodexAccount(cred.AccountID) {
 		return credentials{}, errors.New("invalid Codex credential file")
 	}
 	return cred, nil
 }
 
 func (c *Client) save(cred credentials) error {
+	if !validCodexAccount(cred.AccountID) {
+		return errors.New("invalid Codex account claim")
+	}
 	file, err := os.CreateTemp(filepath.Dir(c.AuthPath), ".gx-auth-*")
 	if err != nil {
 		return err
@@ -315,7 +331,12 @@ func (c *Client) access(ctx context.Context, rejected string) (credentials, erro
 		return cred, nil
 	}
 	body, _ := json.Marshal(object{"grant_type": "refresh_token", "client_id": clientID, "refresh_token": cred.RefreshToken})
-	rotated, err := c.token(ctx, "application/json", string(body), cred)
+	if err := ctx.Err(); err != nil {
+		return credentials{}, err
+	}
+	// Once sent, a refresh can consume the old token even if the turn is
+	// interrupted. Finish the bounded exchange and save under the same lock.
+	rotated, err := c.token(context.WithoutCancel(ctx), "application/json", string(body), cred)
 	if err != nil {
 		if errors.Is(err, errRefreshRejected) {
 			if removeErr := os.Remove(c.AuthPath); removeErr != nil {
@@ -326,6 +347,9 @@ func (c *Client) access(ctx context.Context, rejected string) (credentials, erro
 		return credentials{}, err
 	}
 	if err = c.save(rotated); err != nil {
+		return credentials{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return credentials{}, err
 	}
 	return rotated, nil
@@ -359,42 +383,67 @@ func (c *Client) token(ctx context.Context, contentType, body string, previous c
 		}
 		return zero, fmt.Errorf("Codex token exchange returned HTTP %d", resp.StatusCode)
 	}
-	var tok struct {
-		Access  string `json:"access_token"`
-		Refresh string `json:"refresh_token"`
-		Expires int64  `json:"expires_in"`
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil {
+		return zero, errors.New("Codex token response interrupted")
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tok) != nil {
-		return zero, errors.New("invalid Codex token response")
+	defer clear(data)
+	return decodeCodexToken(data, previous)
+}
+
+func decodeCodexToken(data []byte, previous credentials) (credentials, error) {
+	var zero credentials
+	invalid := errors.New("invalid Codex token response")
+	if previous.RefreshToken != "" {
+		invalid = errRefreshRejected
 	}
-	parts := strings.Split(tok.Access, ".")
+	var fields map[string]json.RawMessage
+	if len(data) > 1<<20 || !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 32) || json.Unmarshal(data, &fields) != nil {
+		return zero, errors.New("malformed Codex token response")
+	}
+	var access string
+	if json.Unmarshal(fields["access_token"], &access) != nil || access == "" {
+		return zero, invalid
+	}
+	refresh := previous.RefreshToken
+	if raw, ok := fields["refresh_token"]; ok {
+		var value string
+		if json.Unmarshal(raw, &value) != nil || value == "" {
+			return zero, invalid
+		}
+		refresh = value
+	}
+	parts := strings.Split(access, ".")
 	if len(parts) != 3 {
-		return zero, errors.New("invalid Codex access token")
+		return zero, invalid
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	defer clear(raw)
 	var claims struct {
 		Auth struct {
 			Account string `json:"chatgpt_account_id"`
 		} `json:"https://api.openai.com/auth"`
 		Exp int64 `json:"exp"`
 	}
-	if err != nil || json.Unmarshal(raw, &claims) != nil || claims.Auth.Account == "" || strings.ContainsAny(claims.Auth.Account, "\r\n") {
-		return zero, errors.New("invalid Codex account claim")
+	if err != nil || !jsonwire.Valid(raw) || !jsonwire.ValidWithinDepth(string(raw), 32) || json.Unmarshal(raw, &claims) != nil || !validCodexAccount(claims.Auth.Account) {
+		return zero, invalid
 	}
 	if previous.AccountID != "" && previous.AccountID != claims.Auth.Account {
-		return zero, errors.New("Codex account changed during refresh")
+		return zero, fmt.Errorf("Codex account changed during refresh: %w", errRefreshRejected)
 	}
+	now := time.Now()
 	expiry := time.Unix(claims.Exp, 0)
-	if tok.Expires > 0 && tok.Expires < 1<<32 {
-		expiry = time.Now().Add(time.Duration(tok.Expires) * time.Second)
+	if lifetime, ok := fields["expires_in"]; ok {
+		var seconds int64
+		if json.Unmarshal(lifetime, &seconds) != nil || seconds <= 0 || seconds >= (1<<32) {
+			return zero, invalid
+		}
+		expiry = now.Add(time.Duration(seconds) * time.Second)
 	}
-	if tok.Refresh == "" {
-		tok.Refresh = previous.RefreshToken
+	if refresh == "" || !expiry.After(now) || expiry.Year() > 9999 {
+		return zero, invalid
 	}
-	if tok.Refresh == "" || !expiry.After(time.Now()) {
-		return zero, errors.New("incomplete or expired Codex credentials")
-	}
-	return credentials{AccessToken: tok.Access, RefreshToken: tok.Refresh, AccountID: claims.Auth.Account, ExpiresAt: expiry}, nil
+	return credentials{AccessToken: access, RefreshToken: refresh, AccountID: claims.Auth.Account, ExpiresAt: expiry}, nil
 }
 
 func randomSecret() (string, error) {
