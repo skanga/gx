@@ -29,8 +29,18 @@ func TestExplicitResumeThenQuitPreservesLatestActivity(t *testing.T) {
 		}
 		return s.ID()
 	}
+	// Activity timestamps can tie. Browse whichever session is actually older.
 	first := conversation("first 👩‍💻")
-	second := conversation("second")
+	second := conversation("second 👩‍💻")
+	latest, err := session.LatestSummary(root, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	title := "first 👩‍💻"
+	if latest.ID == first {
+		first, second = second, first
+		title = "second 👩‍💻"
+	}
 	placeholder, err := session.Open(root, repo, false)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +54,7 @@ func TestExplicitResumeThenQuitPreservesLatestActivity(t *testing.T) {
 	if quit, _ := term.command("/resume " + first); quit || term.Agent.Session.ID() != first {
 		t.Fatal("did not switch sessions")
 	}
-	if !strings.HasPrefix(output.String(), "\x1b[0m\x1b[2J\x1b[3J\x1b[H* session resumed: first 👩‍💻\r\n") {
+	if !strings.HasPrefix(output.String(), "\x1b[0m\x1b[2J\x1b[3J\x1b[H* session resumed: "+title+"\r\n") {
 		t.Fatalf("old scrollback was not cleared before replay: %q", output.String())
 	}
 	if quit, _ := term.command("/quit"); !quit {

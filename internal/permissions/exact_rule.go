@@ -130,9 +130,6 @@ func (key ExactKey) Supported() bool {
 	if key.Canonical == "" || len(key.Canonical) > 4096 {
 		return false
 	}
-	if key.Kind == "command" {
-		return true
-	}
 	data := key.Canonical
 	next := func() string {
 		if len(data) < 8 {
@@ -151,6 +148,11 @@ func (key ExactKey) Supported() bool {
 	}
 	version, tool := next(), next()
 	switch key.Kind {
+	case "command":
+		cwd, execution, targetOS := next(), next(), next()
+		return version == "fx-permission-state-v2" && tool != "" && cwd != "" &&
+			(execution == "foreground" || execution == "background" || execution == "tty") &&
+			targetOS != "" && data == ""
 	case "structured_tool":
 		if version == "gx-mcp-permission-v1" {
 			return strings.HasPrefix(tool, "mcp_") && next() != "" && next() == "target" && len(next()) == 64 && data == ""

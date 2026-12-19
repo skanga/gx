@@ -235,6 +235,28 @@ while True: time.sleep(0.05)
             return subprocess.Popen([binary, *args], cwd=repo, env=env,
                                     stdin=cin, stdout=cout, stderr=cout)
 
+        if not sandbox:
+            shared = tmp / "shared space"
+            shared.mkdir()
+            process = launch("--instances", "2")
+            try:
+                console.expect("gx 1/2", process)
+                console.line("/workspace add ../shared space")
+                console.expect("saved_changed=true runtime_changed=true", process)
+                console.line("/launch")
+                console.expect("gx 3/3", process)
+                console.line("/workspace list")
+                console.expect("saved=true", process, after="gx 3/3")
+                console.line("/workspace clear")
+                console.expect("additional directories: (none)", process)
+                console.line("/quit")
+                assert process.wait(timeout=10) == 0
+                assert console.modes() == before
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+
         process = launch()
         handle = None
         try:
