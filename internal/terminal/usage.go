@@ -95,25 +95,12 @@ func usageMatch(name string, r []rune) bool {
 	return i == len(r)
 }
 
-type usageRow struct {
-	gateway.ModelUsage
-	share *gateway.CodexShare
-}
-
-func (p *usagePanel) models(r gateway.UsageReport) []usageRow {
-	var rows []usageRow
+func (p *usagePanel) models(r gateway.UsageReport) []gateway.ModelUsage {
+	var rows []gateway.ModelUsage
 	query := []rune(strings.ToLower(string(p.query.text)))
-	if r.Codex != nil {
-		for _, m := range r.Codex.ModelShares(r.Period, time.Now()) {
-			if usageMatch(m.Model, query) {
-				rows = append(rows, usageRow{gateway.ModelUsage{Model: m.Model}, &m})
-			}
-		}
-	} else {
-		for _, m := range r.Models {
-			if usageMatch(m.Model, query) {
-				rows = append(rows, usageRow{ModelUsage: m})
-			}
+	for _, m := range r.Models {
+		if usageMatch(m.Model, query) {
+			rows = append(rows, m)
 		}
 	}
 	return rows
@@ -240,17 +227,14 @@ func (p *usagePanel) rows(width, height int) ([]string, int, int) {
 	if r.Source == "grok" {
 		return p.grokRows(width, height, time.Now())
 	}
+	if r.Source == "chatgpt" {
+		return p.codexRows(width, height, time.Now())
+	}
 	rows := p.models(r)
 	p.selected = max(0, min(p.selected, len(rows)-1))
 	tabs := usagePeriods
 	tabs[p.index] = "[" + period + "]"
 	label := gateway.SafeLine(r.Label)
-	if r.Source == "chatgpt" {
-		label = "codex (ChatGPT)"
-		if r.Codex != nil && r.Codex.Profile != nil && r.Codex.Profile.Name != nil {
-			label += ", " + gateway.SafeLine(*r.Codex.Profile.Name)
-		}
-	}
 	if p.reply != nil {
 		if r.Status == "fetching" {
 			label += " · updating…"
@@ -293,45 +277,21 @@ func (p *usagePanel) rows(width, height int) ([]string, int, int) {
 		lines = append(lines, "  model")
 		count := min(len(rows), min(10, max(1, height-len(lines)-4)))
 		p.first = min(p.first, len(rows)-count)
-		if r.Codex == nil {
-			p.first = min(p.selected, max(p.first, p.selected-count+1))
-		}
-		start := p.first
-		for i, m := range rows[start : start+count] {
+		p.first = min(p.selected, max(p.first, p.selected-count+1))
+		for i, m := range rows[p.first : p.first+count] {
 			marker := "  "
-			if m.share == nil && start+i == p.selected {
+			if p.first+i == p.selected {
 				marker = "> "
 			}
-			if m.share != nil {
-				lines = append(lines, fmt.Sprintf("%s%s  %s  %.1f%%", marker, gateway.SafeLine(m.Model), gateway.SafeLine(m.share.Speed), m.share.Percent))
-			} else {
-				lines = append(lines, fmt.Sprintf("%s%s  $%.4f  %d requests", marker, gateway.SafeLine(m.Model), m.Totals.Spend, m.Totals.Requests))
-			}
+			lines = append(lines, fmt.Sprintf("%s%s  $%.4f  %d requests", marker, gateway.SafeLine(m.Model), m.Totals.Spend, m.Totals.Requests))
 		}
 		if len(rows) > count {
-			if r.Codex == nil {
-				lines = append(lines, fmt.Sprintf("%d more", len(rows)-count))
-			} else {
-				arrow := "↓"
-				if start+count == len(rows) {
-					arrow = "↑"
-				}
-				var rest float64
-				for i, m := range rows {
-					if i < start || i >= start+count {
-						rest += m.share.Percent
-					}
-				}
-				lines = append(lines, fmt.Sprintf("%s %d more  %.1f%%", arrow, len(rows)-count, rest))
-			}
+			lines = append(lines, fmt.Sprintf("%d more", len(rows)-count))
 		}
 	}
 	help := "↑↓ navigate     tab period     enter detail     ctrl+r refresh     esc close"
 	if width < 75 {
 		help = "↑↓ move  tab period  enter detail  ctrl+r  esc"
-	}
-	if r.Codex != nil {
-		help = "↑↓ scroll  tab period  ctrl+r refresh  esc close"
 	}
 	if p.detail {
 		help = "↑↓ navigate     ctrl+r refresh     esc back"
@@ -367,9 +327,9 @@ func clipPanelText(line string, width int) string {
 }
 func usageSummary(r gateway.UsageReport) []string {
 	var lines []string
-	if r.Source == "chatgpt" || r.Status == "failed" && !r.HasRows("today") && !r.HasRows("7d") && !r.HasRows("month") || r.Status == "unavailable" {
+	if r.Status == "failed" && !r.HasRows("today") && !r.HasRows("7d") && !r.HasRows("month") || r.Status == "unavailable" {
 		for _, line := range strings.Split(strings.TrimSpace(r.Text()), "\n")[1:] {
-			if strings.HasPrefix(line, "By model") || strings.HasPrefix(line, "- ") && r.Source != "chatgpt" {
+			if strings.HasPrefix(line, "By model") || strings.HasPrefix(line, "- ") {
 				break
 			}
 			if strings.HasPrefix(line, "Share by model") {

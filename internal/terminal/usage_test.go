@@ -19,12 +19,12 @@ func TestCodexUsagePanelSearchAndEscape(t *testing.T) {
 	u.Breakdown.Days[0].Day = now
 	p := usagePanel{index: 2, report: gateway.UsageReport{Source: "chatgpt", Status: "ready", Codex: &u}}
 	view := func() string { lines, _, _ := p.rows(80, 24); return strings.Join(lines, "\n") }
-	if s := view(); !strings.Contains(s, "Usage 2  today  7d  [month]") || !strings.Contains(s, "one  fast  70.0%") {
+	if s := view(); !strings.Contains(s, "Usage 2  today  7d  [month]") || !strings.Contains(s, "one       fast      70.0%") {
 		t.Fatal(s)
 	}
 	p.input(inputEvent{key: 't'})
 	p.input(inputEvent{key: 'w'})
-	if s := view(); !strings.Contains(s, "Usage 1") || !strings.Contains(s, "two  standard  30.0%") {
+	if s := view(); !strings.Contains(s, "Usage 1") || !strings.Contains(s, "two       standard  30.0%") {
 		t.Fatal(s)
 	}
 	p.input(inputEvent{key: '\r'})
@@ -144,10 +144,14 @@ func TestCodexUsageScrollsShares(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := usagePanel{index: 2, report: gateway.UsageReport{Source: "chatgpt", Status: "ready", Codex: &u}}
+	tall, _, _ := p.rows(80, 40)
+	if strings.Contains(strings.Join(tall, "\n"), "more") || !strings.HasPrefix(tall[14], "l ") {
+		t.Fatal(tall)
+	}
 	check := func(first int, arrow string) {
 		t.Helper()
-		lines, _, _ := p.rows(80, 40)
-		if p.first != first || !strings.Contains(strings.Join(lines, "\n"), arrow+" 2 more  16.7%") {
+		lines, _, _ := p.rows(80, 20)
+		if p.first != first || !strings.Contains(strings.Join(strings.Fields(strings.Join(lines, "\n")), " "), arrow+" 2 more 16.7%") {
 			t.Fatal(lines)
 		}
 	}

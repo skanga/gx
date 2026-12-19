@@ -173,8 +173,8 @@ func FetchCodexUsage(ctx context.Context, period, token, account string, progres
 		r.Codex = cache.Usage
 		at := cache.At
 		r.Fetched = &at
-		progress.snapshot(r)
 	}
+	progress.snapshot(r)
 	body, reason := accountUsageGet(ctx, whamOrigin+"/usage", RequestAuth{Key: token}, "ChatGPT-Account-ID", account, 256<<10)
 	if reason != "" {
 		return r.problem("failed", reason)
@@ -217,6 +217,31 @@ func FetchCodexUsage(ctx context.Context, period, token, account string, progres
 	return r
 }
 
+func (r UsageReport) CodexFailure() string {
+	if r.Reason == nil {
+		return ""
+	}
+	msg := map[string]string{"network": "couldn't reach ChatGPT", "refused": "ChatGPT refused this sign-in", "not_available": "usage isn't available for this plan", "rate_limited": "rate limited, try again shortly", "server": "ChatGPT error", "bad_response": "unexpected ChatGPT response", "cache": "couldn't save the usage cache"}
+	return msg[*r.Reason]
+}
+
+func (u *CodexUsage) CreditLabel() string {
+	credit := "-"
+	if c := u.Credits; c != nil {
+		switch {
+		case c.Unlimited:
+			credit = "unlimited"
+		case c.Balance != nil:
+			credit = SafeLine(*c.Balance)
+		case c.Has:
+			credit = "yes"
+		default:
+			credit = "none"
+		}
+	}
+	return credit
+}
+
 func (r UsageReport) codexText() string {
 	var b strings.Builder
 	b.WriteString("Codex usage from ChatGPT")
@@ -228,8 +253,7 @@ func (r UsageReport) codexText() string {
 	}
 	b.WriteByte('\n')
 	if r.Reason != nil {
-		msg := map[string]string{"network": "couldn't reach ChatGPT", "refused": "ChatGPT refused this sign-in", "not_available": "usage isn't available for this plan", "rate_limited": "rate limited, try again shortly", "server": "ChatGPT error", "bad_response": "unexpected ChatGPT response", "cache": "couldn't save the usage cache"}
-		fmt.Fprintf(&b, "Refresh failed: %s.\n", msg[*r.Reason])
+		fmt.Fprintf(&b, "Refresh failed: %s.\n", r.CodexFailure())
 	}
 	u := r.Codex
 	if u == nil {
@@ -251,19 +275,7 @@ func (r UsageReport) codexText() string {
 		}
 		u.Breakdown.text(&b, r.Period, first, today)
 	}
-	credit := "-"
-	if c := u.Credits; c != nil {
-		switch {
-		case c.Unlimited:
-			credit = "unlimited"
-		case c.Balance != nil:
-			credit = SafeLine(*c.Balance)
-		case c.Has:
-			credit = "yes"
-		default:
-			credit = "none"
-		}
-	}
+	credit := u.CreditLabel()
 	spend := "not reached"
 	if u.SpendLimitReached {
 		spend = "reached"

@@ -177,8 +177,13 @@ func countText(v *uint64) string {
 	return strconv.FormatUint(*v, 10)
 }
 func (p *CodexProfile) tokens(first, last int64) string {
+	return countText(p.PeriodTokens(first, last))
+}
+
+// PeriodTokens returns nil when the profile does not cover the requested UTC days.
+func (p *CodexProfile) PeriodTokens(first, last int64) *uint64 {
 	if len(p.Days) == 0 || p.AsOf != nil && *p.AsOf < first {
-		return "-"
+		return nil
 	}
 	var sum uint64
 	for _, d := range p.Days {
@@ -186,7 +191,7 @@ func (p *CodexProfile) tokens(first, last int64) string {
 			sum = addCount(sum, d.Tokens)
 		}
 	}
-	return countText(&sum)
+	return &sum
 }
 
 func (p *CodexProfile) text(b *strings.Builder, today, month int64) {
@@ -283,22 +288,38 @@ type CodexShare struct {
 }
 
 func (u *CodexUsage) ModelShares(period string, now time.Time) []CodexShare {
+	models, _ := u.ActivityShares(period, now)
+	return models
+}
+
+// ActivityShares returns the model and surface distributions for a UTC
+// period. The dashboard uses "all" to keep column positions across periods.
+func (u *CodexUsage) ActivityShares(period string, now time.Time) ([]CodexShare, []CodexShare) {
 	if u.Breakdown == nil {
-		return nil
+		return nil, nil
 	}
 	now = now.UTC()
 	last := now.Unix() / 86400
 	first := last - int64(now.Day()) + 1
 	switch period {
+	case "all":
+		first = -1 << 63
 	case "today":
 		first = last
 	case "7d":
 		first = last - 6
 	}
-	values, _ := u.Breakdown.totals(first, last)
+	models, surfaces := u.Breakdown.totals(first, last)
+	return sortedShares(models), sortedShares(surfaces)
+}
+
+func sortedShares(values map[shareKey]float64) []CodexShare {
 	var total float64
 	for _, v := range values {
 		total += v
+	}
+	if total <= 0 {
+		return nil
 	}
 	rows := make([]CodexShare, 0, len(values))
 	for k, v := range values {
