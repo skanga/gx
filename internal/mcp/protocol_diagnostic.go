@@ -113,7 +113,7 @@ func boundErrorData(raw json.RawMessage) string {
 	return out.String()
 }
 
-var goArgumentError = regexp.MustCompile(`validating /properties/([^:\n]+): [^\n]*?has type "([^"\n]+)", want (?:"([^"\n]+)"|(\[[^\]\n]+\])|([^\s,;]+))`)
+var goArgumentError = regexp.MustCompile(`validating /properties/([^\n]+?): [^\n]*?has type "([^"\n]+)"[^\n]*?, want [ \t]*(?:"([^"\n]+)"|(\[[^\]\n]*\])|([^"\[\s,;][^\s,;]*))`)
 
 func argumentType(name string) string {
 	switch name {
@@ -140,36 +140,25 @@ func rejectedArguments(message string) string {
 	if len(causes) == 0 {
 		open, close := strings.IndexByte(message, '['), strings.LastIndexByte(message, ']')
 		if open >= 0 && close > open && !exceedsDepth(message[open:close+1], 128) {
-			var issues []json.RawMessage
-			if json.Unmarshal([]byte(message[open:close+1]), &issues) == nil {
-				for _, raw := range issues {
-					var issue struct {
-						Expected, Received string
-						Path               []json.RawMessage
-					}
-					if json.Unmarshal(raw, &issue) != nil || issue.Expected == "" {
-						continue
-					}
-					var path strings.Builder
-					for _, part := range issue.Path {
-						var name string
-						var index int64
-						if len(part) > 0 && part[0] == '"' && json.Unmarshal(part, &name) == nil {
-							if path.Len() > 0 {
-								path.WriteByte('.')
-							}
-							path.WriteString(name)
-						} else if len(part) > 0 && (part[0] == '-' || part[0] >= '0' && part[0] <= '9') && json.Unmarshal(part, &index) == nil {
-							fmt.Fprintf(&path, "[%d]", index)
-						}
-					}
-					if path.Len() == 0 {
-						path.WriteString("the arguments object")
-					}
-					add(path.String(), issue.Received, issue.Expected)
-					if len(causes) == 4 {
+			data := []byte(message[open : close+1])
+			// Validate the tail even when we stop reading after four causes.
+			if json.Valid(data) {
+				dec := json.NewDecoder(bytes.NewReader(data))
+				dec.UseNumber()
+				_, _ = dec.Token()
+				for len(causes) < 4 && dec.More() {
+					var entry any
+					if dec.Decode(&entry) != nil {
 						break
 					}
+					issue, _ := entry.(map[string]any)
+					expected, _ := issue["expected"].(string)
+					if expected == "" {
+						continue
+					}
+					received, _ := issue["received"].(string)
+					parts, _ := issue["path"].([]any)
+					add(issuePath(parts), received, expected)
 				}
 			}
 		}
@@ -180,14 +169,28 @@ func rejectedArguments(message string) string {
 	if len(causes) > 3 {
 		causes[3] = "and more"
 	}
-	cause := CommandDiagnostic(model.RedactDiagnostic("arguments rejected: " + strings.Join(causes, "; ")))
-	cause = strings.ReplaceAll(cause, "\n", " ")
-	if len(cause) > 240 {
-		cut := 237
-		for !utf8.RuneStart(cause[cut]) {
-			cut--
+	cause := model.RedactDiagnostic("arguments rejected: " + strings.Join(causes, "; "))
+	fields := strings.FieldsFunc(cause, func(r rune) bool { return r == ' ' || r >= '\t' && r <= '\r' })
+	return model.SafeCallText(strings.Join(fields, " "), 240)
+}
+
+func issuePath(parts []any) string {
+	var path strings.Builder
+	for _, part := range parts {
+		switch v := part.(type) {
+		case string:
+			if path.Len() > 0 {
+				path.WriteByte('.')
+			}
+			path.WriteString(v)
+		case json.Number:
+			if index, err := v.Int64(); err == nil {
+				fmt.Fprintf(&path, "[%d]", index)
+			}
 		}
-		cause = cause[:cut] + "..."
 	}
-	return cause
+	if path.Len() == 0 {
+		return "the arguments object"
+	}
+	return path.String()
 }
