@@ -31,7 +31,7 @@ import (
 )
 
 type Options struct {
-	StartupWarning      string // Sent once, on the first successful session open, if notices were negotiated.
+	StartupWarnings     []string // Sent once, on the first successful session open, if notices were negotiated.
 	GatewayStartup      *provider.GatewayStartup
 	ReadCheckpointImage func(string) ([]byte, error)
 	LogFile             *string
@@ -279,13 +279,14 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		}
 		// The editor needs the session ID from the response before a notice
 		// can be associated with the new session.
-		warning := s.opts.StartupWarning
-		s.opts.StartupWarning = ""
-		if warning != "" && s.notices {
-			if err := s.update(s.active.a.Session.ID(), object{"sessionUpdate": "notice", "severity": "warning", "title": warning}); err != nil {
-				return err
+		if s.notices {
+			for _, warning := range s.opts.StartupWarnings {
+				if err := s.update(s.active.a.Session.ID(), object{"sessionUpdate": "notice", "severity": "warning", "title": warning}); err != nil {
+					return err
+				}
 			}
 		}
+		s.opts.StartupWarnings = nil
 	}
 }
 

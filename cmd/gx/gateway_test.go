@@ -506,7 +506,7 @@ func TestAskGatewayOriginWarning(t *testing.T) {
 	} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "ask", "--provider", "gateway", "--model", "fixture", "--json", "--no-save", "Say hello.")
 		cmd.Dir = t.TempDir()
-		cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL="+tc.raw, "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_CREDITS={}", "GX_TEST_FINAL_REPLY=hello")
+		cmd.Env = append(os.Environ(), "https_proxy=socks5://proxy.test:1080", "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_GATEWAY_BASE_URL="+tc.raw, "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_CREDITS={}", "GX_TEST_FINAL_REPLY=hello")
 		if tc.raw != "http://localhost:8196" {
 			cmd.Env = append(cmd.Env, "GX_TEST_DEFAULT_GATEWAY=1")
 		}
@@ -516,6 +516,9 @@ func TestAskGatewayOriginWarning(t *testing.T) {
 		var result askResult
 		if err != nil || json.Unmarshal(out, &result) != nil || result.Final != "hello" {
 			t.Fatalf("%q: %v %s %s", tc.raw, err, out, stderr.String())
+		}
+		if strings.Count(stderr.String(), "gx ask: warning: https_proxy names a socks5 proxy") != 1 {
+			t.Fatal(stderr.String())
 		}
 		var warnings []string
 		for _, line := range strings.Split(stderr.String(), "\n") {
@@ -537,11 +540,14 @@ func TestGatewayWarningSurfaces(t *testing.T) {
 			cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
 			cmd.Dir = t.TempDir()
 			cmd.Stdin = strings.NewReader("/quit\n")
-			cmd.Env = append(os.Environ(), "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_TEST_DEFAULT_GATEWAY=1", "GX_PROVIDER=gateway", "GX_MODEL=fixture", "GX_GATEWAY_BASE_URL="+raw, "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_CREDITS={}", "GX_TEST_SKIP_ONBOARDING=1")
+			cmd.Env = append(os.Environ(), "https_proxy=socks5://proxy-user:proxy-secret@proxy.test:1080", "GX_HOME="+t.TempDir(), "GX_ASK_CHILD=1", "GX_GATEWAY_TURN_FIXTURE=1", "GX_TEST_DEFAULT_GATEWAY=1", "GX_PROVIDER=gateway", "GX_MODEL=fixture", "GX_GATEWAY_BASE_URL="+raw, "AI_GATEWAY_API_KEY=own-key", "VERCEL_OIDC_TOKEN=", "GX_TEST_CREDITS={}", "GX_TEST_SKIP_ONBOARDING=1")
 			var stderr strings.Builder
 			cmd.Stderr = &stderr
 			out, err := cmd.Output()
 			all := string(out) + stderr.String()
+			if strings.Contains(all, "proxy-secret") || strings.Count(all, "https_proxy names a socks5 proxy") != 1 || strings.Index(all, "https_proxy names") > strings.Index(all, "GX_GATEWAY_BASE_URL=") {
+				t.Fatal("expected a single redacted proxy warning before the Gateway warning")
+			}
 			if strings.Contains(all, "user:password") || strings.Contains(all, "token=secret") || strings.Count(all, "GX_GATEWAY_BASE_URL=") != 1 {
 				t.Fatalf("unexpected output %.500s", all)
 			}

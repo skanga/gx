@@ -258,7 +258,7 @@ func (d *diagnosis) checkEnvironment() {
 	}
 }
 
-func doctor(parent context.Context, storage, mode string, c *provider.Client, configErr error, args []string, out io.Writer) error {
+func doctor(parent context.Context, storage, mode string, c *provider.Client, configErr error, args []string, out io.Writer, proxyWarning string) error {
 	progress := newDoctorProgress(slices.Contains(args, "--json"))
 	defer progress.clear()
 	cwd, err := canonicalLaunchDirectory()
@@ -286,6 +286,9 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	d.add("", "workspace", "ok", "using workspace "+d.Workspace, "")
 	d.checkInstall()
 	d.checkSettings(storage, cwd, configErr)
+	if proxyWarning != "" {
+		d.add("Config", "env", "warn", proxyWarning, "set the proxy variable to an http:// proxy URL, or unset it")
+	}
 	warning, err := applyGatewayOverride()
 	if err != nil {
 		return err

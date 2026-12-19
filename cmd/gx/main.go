@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"gx/internal/gateway"
 	"gx/internal/mcp"
 	"gx/internal/model"
+	"gx/internal/netproxy"
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/replay"
@@ -139,6 +141,14 @@ func prepareProfileHome(path string) error {
 }
 
 func run() error {
+	// Only CLI startup owns the process transport. Leave injected transports
+	// and the address-pinned web fetcher alone.
+	proxies, proxyWarning := netproxy.Read(os.Getenv)
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport := base.Clone()
+		transport.Proxy = proxies.Proxy
+		http.DefaultTransport = transport
+	}
 	resumeToken := os.Getenv("OSC7577_TOKEN")
 	programResume := terminal.TakeProgramResume()
 	if programResume == nil {
@@ -838,11 +848,11 @@ Options:
 	}
 
 	if isAsk || workflow || verb == "status" || verb == "models" {
-		warning, err := applyGatewayOverride()
+		warnings, err := networkWarnings(proxyWarning)
 		if err != nil {
 			return err
 		}
-		if warning != "" {
+		for _, warning := range warnings {
 			prefix := "gx:"
 			if isAsk || workflow {
 				prefix = "gx ask:"
@@ -853,7 +863,7 @@ Options:
 	client := newClient(*protocol)
 	if verb == "doctor" {
 		return runDoctor(func(ctx context.Context) error {
-			return doctor(ctx, storage, *mode, client, configErr, command[1:], os.Stdout)
+			return doctor(ctx, storage, *mode, client, configErr, command[1:], os.Stdout, proxyWarning)
 		})
 	}
 	if verb == "status" {
@@ -884,7 +894,7 @@ Options:
 	if verb == "acp" {
 		editor.modelOverride = modelFlag || *modelName != ""
 		opts := editorOptions(storage, *mode, modeOverride, effort, fast, ultra, *protocol, explicitProvider, names, newClient, editor)
-		opts.StartupWarning, err = applyGatewayOverride()
+		opts.StartupWarnings, err = networkWarnings(proxyWarning)
 		if err != nil {
 			return err
 		}
@@ -965,7 +975,7 @@ Options:
 			return missing
 		}
 	}
-	originWarning, err := applyGatewayOverride()
+	startupWarnings, err := networkWarnings(proxyWarning)
 	if err != nil {
 		return err
 	}
@@ -977,10 +987,10 @@ Options:
 			return nil, err
 		}
 		warnings := append(settingsWarnings(storage), w.SettingsWarnings...)
-		if originWarning != "" {
-			warnings = append(warnings, "warning: "+originWarning)
-			originWarning = ""
+		for _, warning := range startupWarnings {
+			warnings = append(warnings, "warning: "+warning)
 		}
+		startupWarnings = nil
 		if runtime.GOOS == "windows" || !interactive {
 			for _, warning := range warnings {
 				fmt.Fprintln(os.Stderr, "gx:", warning)

@@ -55,12 +55,13 @@ func TestEditorGatewayWarning(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "acp", "--provider", "chat", "--model", "fixture")
 			cmd.Dir = repo
 			cmd.Stdin = &in
-			cmd.Env = append(os.Environ(), "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_API_KEY=fixture", "GX_BASE_URL=http://localhost:8196", "GX_GATEWAY_BASE_URL=https://user:private@example.com/v1?key=secret")
+			cmd.Env = append(os.Environ(), "https_proxy=socks5://private:secret@proxy.test:1080", "GX_HOME="+home, "GX_ASK_CHILD=1", "GX_API_KEY=fixture", "GX_BASE_URL=http://localhost:8196", "GX_GATEWAY_BASE_URL=https://user:private@example.com/v1?key=secret")
 			output, err := cmd.CombinedOutput()
 			if err != nil || bytes.Contains(output, []byte("private")) || bytes.Contains(output, []byte("key=secret")) {
 				t.Fatalf("unexpected editor output, err=%v", err)
 			}
 			var noticeID string
+			notices := 0
 			var replies int
 			commandsSent := false
 			for _, line := range bytes.Split(bytes.TrimSpace(output), []byte("\n")) {
@@ -88,19 +89,31 @@ func TestEditorGatewayWarning(t *testing.T) {
 				if msg.Params.Update.SessionUpdate == "available_commands_update" {
 					commandsSent = true
 				}
-				if !bytes.Contains(line, []byte("GX_GATEWAY_BASE_URL=")) {
+				proxy := bytes.Contains(line, []byte("https_proxy names a socks5 proxy"))
+				if !proxy && !bytes.Contains(line, []byte("GX_GATEWAY_BASE_URL=")) {
 					continue
 				}
 				if replies != 3 || !commandsSent {
 					t.Fatalf("notice out of order after %d replies, commands sent %v", replies, commandsSent)
 				}
 				u := msg.Params.Update
-				if !tc.notices || noticeID != "" || msg.Params.SessionID == "" || u.SessionUpdate != "notice" || u.Severity != "warning" || !strings.HasPrefix(u.Title, "GX_GATEWAY_BASE_URL=https://[redacted]@example.com/v1?[redacted] is ignored:") {
+				if !tc.notices || msg.Params.SessionID == "" || u.SessionUpdate != "notice" || u.Severity != "warning" {
 					t.Fatal(string(line))
 				}
-				noticeID = msg.Params.SessionID
+				if proxy {
+					if notices != 0 || !strings.HasPrefix(u.Title, "https_proxy names a socks5 proxy") {
+						t.Fatal(string(line))
+					}
+					notices++
+					noticeID = msg.Params.SessionID
+					continue
+				}
+				if notices != 1 || msg.Params.SessionID != noticeID || !strings.HasPrefix(u.Title, "GX_GATEWAY_BASE_URL=https://[redacted]@example.com/v1?[redacted] is ignored:") {
+					t.Fatal(string(line))
+				}
+				notices++
 			}
-			if replies != 4 || tc.notices && noticeID != first["sessionId"] {
+			if replies != 4 || tc.notices && (notices != 2 || noticeID != first["sessionId"]) {
 				t.Fatalf("replies %d, notice session %q, first %v", replies, noticeID, first)
 			}
 		})

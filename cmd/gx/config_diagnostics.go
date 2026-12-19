@@ -79,6 +79,18 @@ func projectSettingFix(key, file string) string {
 	return ""
 }
 
+func networkWarnings(proxyWarning string) ([]string, error) {
+	var warnings []string
+	if proxyWarning != "" {
+		warnings = append(warnings, proxyWarning)
+	}
+	origin, err := applyGatewayOverride()
+	if origin != "" {
+		warnings = append(warnings, origin)
+	}
+	return warnings, err
+}
+
 // Apply the fallback once at CLI startup, before any catalog, credits or
 // conversation requests. Subsequent instances inherit the resolved environment.
 func applyGatewayOverride() (string, error) {
