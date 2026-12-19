@@ -371,7 +371,7 @@ func configModelUnavailable(root string) bool {
 		name = selected
 	}
 	switch name {
-	case "", "gateway", "chat":
+	case "", "gateway", "chat", "copilot":
 		return false
 	case "google":
 		return !profile.ProfileExperimentEnabled(root, "google")

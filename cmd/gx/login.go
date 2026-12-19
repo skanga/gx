@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -127,7 +128,7 @@ func gatewayLogin(command []string, storage string, activate func(context.Contex
 			if !profile.ProfileExperimentEnabled(storage, "google") {
 				return true, reportLoginUsage("usage: " + usage)
 			}
-		case "vercel", "codex", "grok":
+		case "vercel", "codex", "grok", "copilot":
 		default:
 			return true, reportLoginUsage("usage: " + usage)
 		}
@@ -142,7 +143,7 @@ func gatewayLogin(command []string, storage string, activate func(context.Contex
 		if len(options.words) == 0 && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
 			ctx, stop := askContext()
 			defer stop()
-			names := profile.OfferedProviders(storage, []string{"gateway", "google", "codex", "grok"})
+			names := profile.OfferedProviders(storage, []string{"gateway", "google", "codex", "grok", "copilot"})
 			names[0] = "vercel"
 			i, err := pickLoginKeys(ctx, "Select a provider to sign in to:", names, 0)
 			if errors.Is(err, errLoginSelectionCancelled) {
@@ -169,6 +170,19 @@ func gatewayLogin(command []string, storage string, activate func(context.Contex
 			fmt.Fprintln(os.Stderr, warning)
 		}
 		return true, err
+	}
+	if name == "copilot" {
+		if verb == "logout" {
+			return true, errors.New("run /logout inside GitHub Copilot CLI to sign out of its shared account")
+		}
+		ctx, stop := askContext()
+		defer stop()
+		cmd := exec.CommandContext(ctx, "copilot", "login")
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return true, fmt.Errorf("GitHub Copilot CLI login failed: %w", err)
+		}
+		return true, activate(ctx, "copilot")
 	}
 	if name == "codex" {
 		return false, nil

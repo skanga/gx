@@ -108,6 +108,8 @@ func (s *server) configOptions(ctx context.Context, v *active) (object, []object
 		switch id {
 		case "gateway":
 			name = "Vercel AI Gateway"
+		case "copilot":
+			name = "GitHub Copilot"
 		case "codex":
 			name = "Codex subscription"
 		case "google":
@@ -378,7 +380,7 @@ func (s *server) selectRoute(ctx context.Context, v *active, key, value string) 
 		} else {
 			selected = catalog[0].ID
 		}
-	} else if target.Connection == nil && (target.Protocol == "codex" || target.Protocol == "grok" || target.Protocol == "google") {
+	} else if target.Connection == nil && (target.Protocol == "codex" || target.Protocol == "copilot" || target.Protocol == "grok" || target.Protocol == "google") {
 		s.refreshCatalog(ctx, v, target)
 		catalog = v.catalog
 		if !slices.ContainsFunc(catalog, func(row provider.CatalogModel) bool { return row.ID == value }) {

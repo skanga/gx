@@ -519,6 +519,12 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		}
 	}
 	history = model.WithholdDroppedImages(history)
+	if c.copilot() {
+		if ultra {
+			return model.Message{}, ErrUltrafastUnavailable
+		}
+		return c.copilotTurn(ctx, history, tools, emit, name, format)
+	}
 	title := purpose == titleRequest
 	var zero model.Message
 	var passTeam gatewayTeam
@@ -1071,6 +1077,9 @@ func (c *Client) responses() bool {
 }
 
 func (c *Client) baseURL() string {
+	if c.copilot() {
+		return "copilot-cli://stdio"
+	}
 	if c.Connection != nil {
 		return c.Connection.BaseURL
 	}

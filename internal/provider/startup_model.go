@@ -70,6 +70,8 @@ func (c *Client) MissingCredentialHelp(storage string) string {
 		return c.configuredAuthStatus().Help
 	}
 	switch c.Protocol {
+	case "copilot":
+		return c.LocalAuth().Help
 	case "codex":
 		if c.APIKey == "" && c.LocalAuth().Source == "missing" {
 			return "gx needs a Codex subscription login for this model. Run gx login codex."

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -148,6 +149,12 @@ type AuthStatus struct {
 
 // LocalAuth reports the configured credential source without refreshing it.
 func (c *Client) LocalAuth() AuthStatus {
+	if c.copilot() {
+		if _, err := exec.LookPath("copilot"); err != nil {
+			return AuthStatus{Source: "missing", Help: copilotInstall}
+		}
+		return AuthStatus{Source: "GitHub Copilot CLI"}
+	}
 	if c.HostCredentials {
 		return AuthStatus{Source: "host"}
 	}

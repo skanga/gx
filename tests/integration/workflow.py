@@ -13227,6 +13227,33 @@ for protocol in ("chat", "codex", "local"):
         host.close(resume_id=sid)
 protocol = "chat"
 
+# Exercise GitHub Copilot without a developer account or a network connection.
+copilot_root = tmp / "copilot-cli"
+copilot_root.mkdir()
+copilot_bin = copilot_root / "copilot"
+shutil.copyfile(root / "tests/integration/testdata/copilot.py", copilot_bin)
+copilot_bin.chmod(0o700)
+(copilot_root / "sample.txt").write_text("sample result")
+copilot_env = {"PATH": str(copilot_root) + os.pathsep + os.environ["PATH"],
+               "GX_HOME": str(copilot_root / "state"), "GX_PROVIDER": "copilot", "GX_MODE": "ask"}
+copilot_cli = dict(cwd=copilot_root, env=dict(os.environ, **copilot_env), capture_output=True,
+                   timeout=15, text=True)
+failed = subprocess.run([binary, "models"], **copilot_cli)
+assert failed.returncode and "gx login copilot" in failed.stderr, failed
+subprocess.run([binary, "login", "copilot"], check=True, **copilot_cli)
+listed = subprocess.run([binary, "models", "--json"], check=True, **copilot_cli)
+assert json.loads(listed.stdout)["ids"] == ["auto", "fixture"]
+t = Terminal(flags=("--provider", "copilot"), workdir=copilot_root, extra_env=copilot_env)
+t.send(b"Use read_file to inspect sample.txt.")
+t.expect(b"sample.txt")
+t.expect(b"Allow? [y/N]")
+assert b"Copilot fixture complete." not in t.output
+t.send(b"y")
+t.expect(b"Copilot fixture complete.")
+t.expect(b"state=done:app=gx")
+t.close()
+
+
 t = Terminal()
 exchange(t, "First turn on chat.")
 os.write(t.fd, b"/login co\t")
@@ -13236,13 +13263,15 @@ os.write(t.fd, b"\x15")
 t.send(b"/login")
 t.expect(b"  1  vercel")
 t.expect(b"  3  grok")
-t.expect(b"Provider [4/4]> ")
+t.expect(b"  4  copilot")
+t.expect(b"Provider [5/5]> ")
 os.write(t.fd, b"\x03")
 t.expect(b"gx> ")
 t.send(b"/provider")
 t.expect(b"  1  vercel")
 t.expect(b"  3  grok")
-t.expect(b"Provider [4/4]> ")
+t.expect(b"  4  copilot")
+t.expect(b"Provider [5/5]> ")
 t.send(b"codex")
 t.expect(b"Provider: codex")
 t.expect(b"gx> ")
@@ -20532,7 +20561,7 @@ for google in (False, True):
         assert b"Gemini API key" not in t.output
         os.write(t.fd, b"\x1b")
     t.expect(b"gx> ")
-    expected = ["vercel"] + (["google"] if google else []) + ["codex", "grok", "chat", "local"]
+    expected = ["vercel"] + (["google"] if google else []) + ["codex", "grok", "copilot", "chat", "local"]
     for command in (b"/provider", b"/login"):
         t.send(command)
         for index, name in enumerate(expected, 1):

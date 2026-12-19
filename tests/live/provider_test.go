@@ -18,9 +18,9 @@ func TestAuthenticatedToolTurn(t *testing.T) {
 	switch protocol {
 	case "":
 		t.Skip("set GX_LIVE_TEST to a provider to authorize live model calls")
-	case "chat", "codex", "gateway", "google", "grok":
+	case "chat", "codex", "gateway", "google", "grok", "copilot":
 	default:
-		t.Fatal("GX_LIVE_TEST must be chat, codex, gateway, google or grok")
+		t.Fatal("GX_LIVE_TEST must be chat, codex, gateway, google, grok or copilot")
 	}
 	if os.Getenv("GX_MODEL") == "" {
 		t.Fatal("set GX_MODEL to the model to use for the live test")

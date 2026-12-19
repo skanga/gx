@@ -108,6 +108,8 @@ func providerCommandName(protocol string) string {
 		return "Codex"
 	case "google":
 		return "Google"
+	case "copilot":
+		return "GitHub Copilot"
 	case "grok":
 		return "Grok"
 	default:

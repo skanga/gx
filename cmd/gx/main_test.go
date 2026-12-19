@@ -68,7 +68,7 @@ func TestHelpOutput(t *testing.T) {
 				t.Fatalf("unexpected ask help: %s", out)
 			}
 		case "login", "logout":
-			if !bytes.Contains(out, []byte("ChatGPT subscription")) || !bytes.Contains(out, []byte("gx "+args[0]+" [vercel|google|codex|grok]")) {
+			if !bytes.Contains(out, []byte("ChatGPT subscription")) || !bytes.Contains(out, []byte(map[string]string{"login": loginUsage, "logout": logoutUsage}[args[0]])) {
 				t.Fatalf("unexpected sign-in help: %s", out)
 			}
 		case "workspace":

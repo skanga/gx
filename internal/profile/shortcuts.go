@@ -143,7 +143,7 @@ func validateShortcut(value any) (field, reason string, err error) {
 			}
 		}
 		provider, _ := v["provider"].(string)
-		if len(provider) != utf8.RuneCountInString(provider) || !slices.Contains([]string{"chat", "responses", "gateway", "codex", "google", "grok"}, strings.ToLower(provider)) {
+		if len(provider) != utf8.RuneCountInString(provider) || !slices.Contains([]string{"chat", "responses", "gateway", "codex", "google", "grok", "copilot"}, strings.ToLower(provider)) {
 			return "provider", "", errors.New("invalid shortcut provider")
 		}
 		id, _ := v["model"].(string)

@@ -44,7 +44,7 @@ The local fx cases cover Gateway schema errors with direct and nested paths, Gro
 
 The Codex refresh fixture interrupts a turn after the issuer receives its request. The next turn must reuse the rotated credentials without another exchange. The exchange has a 30-second timeout. Token tests exercise omitted fields, explicit invalid values, duplicate keys and account ID limits. Gateway accepts `provider_metadata` only when `providerMetadata` is absent and checks the exact `gateway.serviceTier` value. Codex profile counts accept decimal numbers and truncate fractions. Grok skips missing product names and rejects explicit null names and null rows.
 
-The opt-in tool test in `tests/live` supports Chat, Codex, Gateway, Google and Grok. This pass used scripted providers. It did not test live account entitlements, service tier delivery or billing data.
+The opt-in tool test in `tests/live` supports Chat, Codex, Copilot, Gateway, Google and Grok. This pass used scripted providers. It did not test live account entitlements, service tier delivery or billing data.
 
 ## Interactive terminal
 
@@ -213,7 +213,9 @@ The hosted Ubuntu suite passed the editor MCP input tests using a shared server 
 
 ## Live provider checks
 
-With a configured account and `GX_MODEL` set, run `GX_LIVE_TEST=gateway go test -count=1 -v ./tests/live`. Substitute `chat`, `codex`, `google` or `grok` as needed. The test sends two model requests using a synthetic tool and may incur charges.
+For GitHub Copilot, use `gx login copilot` and then `GX_LIVE_TEST=copilot GX_MODEL=auto go test -count=1 -v ./tests/live`. This uses the account managed by GitHub Copilot CLI. The offline terminal fixture uses a scripted CLI to check sign-in, catalog filtering, tool approval and continuation. The local CLI 1.0.129 handshake and tool inventory checks used no model calls. Authenticated subscription inference remains unverified.
+
+With a configured account and `GX_MODEL` set, run `GX_LIVE_TEST=gateway go test -count=1 -v ./tests/live`. Substitute `chat`, `codex`, `copilot`, `google` or `grok` as needed. The test sends two model requests using a synthetic tool and may incur charges.
 
 - Add `GX_LIVE_ULTRAFAST=1` for a supported Gateway `openai/` model to require confirmation on both responses.
 - Add `GX_LIVE_USAGE=1` for Gateway, Codex or Grok to check that today's usage report is ready and has a fetch timestamp. This follows normal cache behavior and may request account data. It does not compare totals with invoices.

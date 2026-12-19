@@ -126,6 +126,18 @@ For a Codex subscription, run `gx login codex`, open the displayed URL, and comp
 gx -provider codex -model "your-Codex-model"
 ```
 
+For a GitHub Copilot subscription, install [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli) on your PATH. gx uses the CLI's headless SDK protocol v4, tested locally with CLI 1.0.129. The CLI owns the login. If already signed in, skip the first command.
+
+```sh
+gx login copilot
+gx -provider copilot models
+gx -provider copilot -mode ask
+```
+
+Login selects Copilot for new sessions. Use `-model <id>` to override automatic routing or `/provider copilot` to switch an open session. To sign out of the shared account, run `/logout` inside GitHub Copilot CLI.
+
+The adapter supports text and gx tools. Each model step starts a separate CLI process in a temporary working directory and sends the conversation as a JSON transcript. Copilot receives the instructions, prompts and tool results. gx checks the enabled tools before sending the prompt and handles approvals and execution locally. Each step can count toward your subscription usage. Images, Copilot billing reports and provider-specific speed controls are unsupported.
+
 For Gemini, run `gx login google --api-key` to paste a key at a hidden prompt, then run `gx -provider google`. The `GEMINI_API_KEY` environment variable takes precedence over the saved key. Remove the saved key with `gx logout google` or `/logout google` in a session. The default model is `gemini-4-neon`. Use `gx -provider google models` to list available models.
 
 Builds configured with a Google Desktop OAuth client also support `gx login google`. gx opens the sign-in URL when a browser is available and also prints it. If the browser runs on a different machine, paste the full callback URL into the waiting terminal. Successful sign-in selects Google for subsequent sessions. By default, gx uses the saved Google AI Ultra plan first. Open `/provider` and select Google to sign in, paste a Gemini API key into a hidden field, or switch between saved credentials. In the composer, `/provider google plan` selects your plan and `/login google api-key` opens the hidden key field. Tab completes either method. Choosing the key saves that preference for future sessions. Choosing the plan restores the default. Use `gx logout google` to remove the local login and saved API key. Use `gx logout google --disconnect` to also revoke the Google grant. If Google is unreachable, gx retains the revocation for retry. gx refreshes the plan access token automatically. When the Google grant expires or is revoked, run `gx login google` again. Distributors can set the Go linker variables `gx/internal/googleauth.desktopClientID` and `gx/internal/googleauth.desktopClientSecret` for their own registered desktop app.

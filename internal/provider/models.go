@@ -236,6 +236,12 @@ func (c *Client) ListCodexModels(ctx context.Context) ([]CatalogModel, error) {
 }
 
 func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
+	if c.copilot() {
+		if c.HostCredentials {
+			return nil, errors.New("Copilot requires local GitHub Copilot CLI authentication")
+		}
+		return copilotModels(ctx)
+	}
 	if c.Protocol == "grok" {
 		var entries []gateway.CatalogEntry
 		var err error

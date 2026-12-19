@@ -24,7 +24,7 @@ func TestCompletionCLI(t *testing.T) {
 		words []string
 		want  string
 	}{
-		{[]string{"config", "get", "models."}, "models.chat\nmodels.codex\nmodels.gateway\nmodels.google\nmodels.grok\n"},
+		{[]string{"config", "get", "models."}, "models.chat\nmodels.codex\nmodels.copilot\nmodels.gateway\nmodels.google\nmodels.grok\n"},
 		{[]string{"config", "set", "models."}, ""},
 		{[]string{"config", "get", "provider"}, "provider\nprovider_order\nprovider_strict\nproviders\n"},
 		{[]string{"config", "set", "provider"}, "provider_strict\n"},
@@ -60,14 +60,14 @@ func TestCompletionCLI(t *testing.T) {
 		{[]string{"provider", "go"}, "google\n"},
 		{[]string{"logout", "google", "--dis"}, "--disconnect\n"},
 		{[]string{"login", "google", "--api"}, "--api-key\n"},
-		{[]string{"ask", "--provider=co"}, "--provider=codex\n"},
+		{[]string{"ask", "--provider=co"}, "--provider=codex\n--provider=copilot\n"},
 		{[]string{"ask", "--permission-mode", "f"}, "full-access\n"},
 		{[]string{"session", "fork", "last", "--j"}, "--json\n"},
 		{[]string{"sessions", "ls", "--li"}, "--limit\n--live\n"},
 		{[]string{"--", ""}, ""},
 		{[]string{"ask", "prompt", "--str"}, "--stream-events\n"},
 		{[]string{"pr", "draft context", "--cr"}, "--create\n"},
-		{[]string{"issue", "draft context", "--provider", "co"}, "codex\n"},
+		{[]string{"issue", "draft context", "--provider", "co"}, "codex\ncopilot\n"},
 		{[]string{"ask", "--", "prompt", "--str"}, ""},
 	} {
 		if got := invoke(append([]string{"--words"}, tc.words...)...); got != tc.want {
@@ -117,14 +117,14 @@ check 'list show add remove login logout approve reject call' mcp ''
 check 'ls convert' sessions ''
 check --global mcp add --g
 check 'today 7d month' usage --period ''
-check 'vercel google codex grok' login ''
+check 'vercel google codex grok copilot' login ''
 check 'bash zsh fish' completion ''
 check last -r ''
 check '' ask -- prompt --st
 check --stream-events ask 'quoted "prompt" *' --str
 check true config set session_titles t
-check codex ask --provider = co
-check --provider=codex ask --provider=co
+check 'codex copilot' ask --provider = co
+check '--provider=codex --provider=copilot' ask --provider=co
 check slack mcp add --env K = V sl
 check --stream-events --add-dir '/two words' ask --str
 `)
@@ -178,7 +178,7 @@ check --add-dir '/two words' ask --str
 				flag = "--no-config"
 			}
 			out, err := exec.Command(exe, flag, path).CombinedOutput()
-			if err != nil || string(out) != "$schema\n--provider=codex\n--stream-events\n" {
+			if err != nil || string(out) != "$schema\n--provider=codex\n--provider=copilot\n--stream-events\n" {
 				t.Fatalf("%s: %v", out, err)
 			}
 		})

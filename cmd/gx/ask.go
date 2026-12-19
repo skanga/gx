@@ -645,7 +645,7 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		if o.providerFlag {
 			code = 2
 		}
-		return o.inputFailure(code, "UnknownConfiguredProvider", fmt.Sprintf("unknown provider %s; expected chat, gateway, google, codex, grok, or a name under \"providers\" in $GX_HOME/settings.json", printableSetting(o.explicitProvider)))
+		return o.inputFailure(code, "UnknownConfiguredProvider", fmt.Sprintf("unknown provider %s; expected chat, gateway, google, codex, grok, copilot, or a name under \"providers\" in $GX_HOME/settings.json", printableSetting(o.explicitProvider)))
 	}
 	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
@@ -760,6 +760,9 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 		if err = s.SetEffort(w.DefaultEffort); err != nil {
 			return fail(1, "SessionError", err)
 		}
+	}
+	if client.Model == "" && client.Protocol == "copilot" && client.Connection == nil {
+		client.Model = "auto"
 	}
 	if client.Model == "" && client.Protocol == "google" && client.Connection == nil {
 		client.Model = provider.GoogleDefaultModel

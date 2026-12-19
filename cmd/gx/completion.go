@@ -107,12 +107,12 @@ Tab completes commands, flags, setting keys after gx config get, set, and unset,
 
 var completionCommands = map[string]string{
 	"":      "help ask pr issue acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace slack upgrade update",
-	"login": "vercel google codex grok", "logout": "vercel google codex grok",
+	"login": "vercel google codex grok copilot", "logout": "vercel google codex grok",
 	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
 	"hook": "list ls show trust untrust enable disable test log", "hooks": "list ls show trust untrust enable disable test log",
 	"mcp": "list show add remove login logout approve reject call", "mcp call": "list search help", "mcp add": "slack",
 	"config": "list get set unset schema",
-	"slack":  "install status refresh", "workspace": "list add remove clear", "provider": "chat codex gateway google grok", "completion": "bash zsh fish", "models": "ls", "sessions": "ls convert",
+	"slack":  "install status refresh", "workspace": "list add remove clear", "provider": "chat codex gateway google grok copilot", "completion": "bash zsh fish", "models": "ls", "sessions": "ls convert",
 	"session": "last resume fork recover", "session resume": "last", "session fork": "last",
 }
 
@@ -136,7 +136,7 @@ var completionFlags = map[string]string{
 var completionValues = map[string]string{
 	"profile": "", "instances": "", "env": "", "header": "", "log-file": "",
 	"context-limit": "", "tool-placement": "", "config": "", "provider-order": "", "add-dir": "", "base-url": "", "cursor": "", "effort": "", "id": "", "image": "", "input": "", "match": "", "limit": "", "model": "",
-	"channel": "stable dev", "period": "today 7d month", "mode": "ask auto full-access", "permission-mode": "ask auto full-access", "provider": "chat codex gateway google grok",
+	"channel": "stable dev", "period": "today 7d month", "mode": "ask auto full-access", "permission-mode": "ask auto full-access", "provider": "chat codex gateway google grok copilot",
 	"r": "last", "resume": "last", "system": "", "tail": "", "timeout": "",
 }
 
