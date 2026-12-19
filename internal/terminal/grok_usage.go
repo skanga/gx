@@ -117,17 +117,17 @@ func grokLimit(u *gateway.GrokUsage, now time.Time) []string {
 }
 
 func grokProducts(u *gateway.GrokUsage, text []rune) ([]string, int) {
-	query := []rune(strings.ToLower(string(text)))
+	var matches menuFilter[gateway.GrokProduct]
+	query := string(text)
 	n := len("product")
 	for _, m := range u.Products {
+		matches.add(m, query, 1, m.Name)
 		n = max(n, uniseg.StringWidth(gateway.SafeLine(m.Name)))
 	}
 	n = min(24, n)
 	products := []string{usageCell("product", n) + "     used"}
-	for _, m := range u.Products {
-		if usageMatch(m.Name, query) {
-			products = append(products, fmt.Sprintf("%s%8.1f%%", usageCell(gateway.SafeLine(m.Name), n), m.Used))
-		}
+	for _, m := range matches.rows {
+		products = append(products, fmt.Sprintf("%s%8.1f%%", usageCell(gateway.SafeLine(m.Name), n), m.Used))
 	}
 	count := len(products) - 1
 	if len(products) == 1 {

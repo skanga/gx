@@ -82,28 +82,14 @@ func (p *usagePanel) refresh(ctx context.Context, c *provider.Client, force bool
 	p.timer = time.NewTimer(max(time.Millisecond, time.Until(p.started.Add(15*time.Minute))))
 	p.tick = p.timer.C
 }
-func usageMatch(name string, r []rune) bool {
-	i := 0
-	for _, v := range strings.ToLower(name) {
-		if i == len(r) {
-			break
-		}
-		if v == r[i] {
-			i++
-		}
-	}
-	return i == len(r)
-}
 
 func (p *usagePanel) models(r gateway.UsageReport) []gateway.ModelUsage {
-	var rows []gateway.ModelUsage
-	query := []rune(strings.ToLower(string(p.query.text)))
+	var matches menuFilter[gateway.ModelUsage]
+	query := string(p.query.text)
 	for _, m := range r.Models {
-		if usageMatch(m.Model, query) {
-			rows = append(rows, m)
-		}
+		matches.add(m, query, 1, m.Model)
 	}
-	return rows
+	return matches.rows
 }
 
 // Keep the selected model through a refresh even when spend reorders

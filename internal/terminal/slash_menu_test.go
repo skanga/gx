@@ -786,3 +786,12 @@ func TestMCPConfiguredNamesInComposer(t *testing.T) {
 		}
 	}
 }
+
+func TestSlashSearchAcrossNameAndAlias(t *testing.T) {
+	var c composer
+	c.set("/cred bal")
+	c.slash.update(&c)
+	if len(c.slash.items) != 1 || c.slash.items[0].name != "/credits" {
+		t.Fatalf("matches: %v", c.slash.items)
+	}
+}

@@ -232,7 +232,7 @@ func (p *usagePanel) codexRows(width, height int, now time.Time) ([]string, int,
 		plan = codexPlan(u, width, now)
 		tokens, record, habits = codexProfileRows(u.Profile, now, width)
 		slots, n := 0, 8
-		var matches []gateway.CodexShare
+		var matches menuFilter[gateway.CodexShare]
 		empty := "No matching models"
 		if u.Breakdown != nil {
 			help = usageHint(width, "↑↓ navigate     tab period     ctrl+r refresh     esc close", "↑↓ move  tab period  ctrl+r  esc", "tab  ctrl+r  esc")
@@ -241,7 +241,7 @@ func (p *usagePanel) codexRows(width, height int, now time.Time) ([]string, int,
 				n = max(n, uniseg.StringWidth(gateway.SafeLine(m.Model)))
 			}
 			n = max(8, min(n, width-17))
-			query := []rune(strings.ToLower(string(p.query.text)))
+			query := string(p.query.text)
 			// Reserve the same model rows and surface columns in all periods.
 			for i, name := range usagePeriods {
 				shares, current := u.ActivityShares(name, now)
@@ -254,16 +254,14 @@ func (p *usagePanel) codexRows(width, height int, now time.Time) ([]string, int,
 					empty = "no Codex usage reported " + [...]string{"today", "in the last 7 days", "this month"}[i]
 				}
 				for _, m := range shares {
-					if usageMatch(m.Model, query) {
-						matches = append(matches, m)
-					}
+					matches.add(m, query, 1, m.Model)
 				}
 			}
 			tabs := usagePeriods
 			tabs[p.index] = "[" + period + "]"
-			title = fmt.Sprintf("Usage %d  %s", len(matches), strings.Join(tabs[:], "  "))
+			title = fmt.Sprintf("Usage %d  %s", len(matches.rows), strings.Join(tabs[:], "  "))
 			if len(title)+2+uniseg.StringWidth(status) > width {
-				title = fmt.Sprintf("Usage %d  [%s]", len(matches), period)
+				title = fmt.Sprintf("Usage %d  [%s]", len(matches.rows), period)
 			}
 		}
 		// Keep plan and reset windows visible before optional activity sections.
@@ -283,7 +281,7 @@ func (p *usagePanel) codexRows(width, height int, now time.Time) ([]string, int,
 				tokens = nil
 			}
 			if len(plan)+slots+4 <= available {
-				models = p.codexModels(matches, slots, n, empty)
+				models = p.codexModels(matches.rows, slots, n, empty)
 			}
 		}
 		if len(tokens)+len(plan)+2 > available {

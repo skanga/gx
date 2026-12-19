@@ -399,11 +399,11 @@ func (m *slashMenu) update(c *composer) {
 		if command.name == "/mods" && !c.mods {
 			continue
 		}
-		command.rank = modelMatch(command.name[1:], query[1:])
-		if alias := slashAliases[command.name]; alias != "" {
-			if score := modelMatch(alias[1:], query[1:]); score > command.rank {
-				command.name, command.rank = alias, score
-			}
+		alias := slashAliases[command.name]
+		command.rank = menuMatch(query, 2, command.name, alias)
+		// With two fields, odd scores identify matches on the alias.
+		if command.rank%2 == 1 {
+			command.name = alias
 		}
 		if command.rank > 0 {
 			m.items = append(m.items, command)

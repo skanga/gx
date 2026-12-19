@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -170,5 +171,34 @@ func TestCodexUsageScrollsShares(t *testing.T) {
 	lines, _, _ := p.rows(80, 40)
 	if p.first != 0 || !strings.HasPrefix(lines[0], "Usage 1 ") {
 		t.Fatal(lines)
+	}
+}
+
+func TestUsageSearchAcrossProviders(t *testing.T) {
+	var codex gateway.CodexUsage
+	data := fmt.Sprintf(`{"plan":"pro","limits":[],"breakdown":{"days":[{"day":%d,"models":[{"model":"gpt-4o","speed":"fast","value":2},{"model":"google","speed":"fast","value":1}],"surfaces":[]}]}}`, time.Now().Unix()/86400)
+	if err := json.Unmarshal([]byte(data), &codex); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []gateway.UsageReport{
+		{Source: "chatgpt", Codex: &codex},
+		{Source: "grok", Grok: &gateway.GrokUsage{Products: []gateway.GrokProduct{{Name: "gpt-4o"}, {Name: "google"}}}},
+		{Source: "ai_gateway", Period: "month", Models: []gateway.ModelUsage{{Model: "gpt-4o"}, {Model: "google"}}},
+	} {
+		r.Status = "ready"
+		for _, tc := range []struct {
+			q           string
+			gpt, google bool
+		}{
+			{"go", false, true}, {"GPT4", true, false}, {"4o gpt", true, false}, {"pto", false, false}, {"g", true, true},
+		} {
+			p := usagePanel{index: 2, report: r}
+			p.query.text = []rune(tc.q)
+			rows, _, _ := p.rows(100, 40)
+			got := strings.Join(rows, "\n")
+			if strings.Contains(got, "gpt-4o") != tc.gpt || strings.Contains(got, "google") != tc.google {
+				t.Errorf("%s query %q:\n%s", r.Source, tc.q, got)
+			}
+		}
 	}
 }
