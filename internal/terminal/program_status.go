@@ -21,13 +21,13 @@ const (
 	clearProgramStatus = programPrefix + "clear\x1b\\"
 )
 
-func permissionStatus(prompt agent.ApprovalPrompt) string {
+func (menu *approvalMenu) permissionStatus(label string) string {
 	var labels []string
-	for i, choice := range toolApprovalMenu(prompt).choices {
+	for i, choice := range menu.choices {
 		labels = append(labels, fmt.Sprintf("[%d] %s", i+1, choice.label))
 	}
 	choices := strings.Join(labels, " ")
-	message := statusLine(prompt.Label, 2048-1-len(choices))
+	message := statusLine(label, 2048-1-len(choices))
 	if message != "" {
 		message += " "
 	}

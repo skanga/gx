@@ -3750,7 +3750,7 @@ for protocol, crash, ask in [
     def approve_tool(name, command=None):
         if name == "edit_file":
             review = t.expect(b"Permission needed")
-            assert b"+       return a + b" in re.sub(rb"\x1b\[[0-9;]*m", b"", review), review
+            assert rb"4 + \x09return a + b" in re.sub(rb"\x1b\[[0-9;]*m", b"", review), review
             t.expect(b"Apply this change?")
             assert "return a - b" in (repo / "add.go").read_text()
         elif name == "shell":
@@ -5349,9 +5349,9 @@ for allow in (False, True):
     t.expect(b"direct-child-result")
     if not allow:
         os.write(t.fd, b"\x1b[5~")
-        t.expect(b"+child-review-060")
+        t.expect(b"61 + child-review-060")
         os.write(t.fd, b"y\r")
-        t.expect(b"+child-review-060")
+        t.expect(b"61 + child-review-060")
         assert len(requests) == 1 and not (repo / "direct-child-result").exists()
         os.write(t.fd, b"\x1b[6~")
         t.expect(b"Approval for reviewer")
@@ -8770,9 +8770,9 @@ try:
         t.expect(b"\x1b[?2026l")
         frame = t.output.rsplit(b"\x1b[2J",1)[1]
         plain = re.sub(rb"\x1b\[[0-9;]*m", b"", frame)
-        return int(re.search(rb"\+review-line-(\d+)", plain)[1])
+        return int(re.search(rb"\+ review-line-(\d+)", plain)[1])
     tail = first_review_row()
-    assert b"+review-line-079" in re.sub(rb"\x1b\[[0-9;]*m", b"", t.output.rsplit(b"\x1b[2J",1)[1])
+    assert b"80 + review-line-079" in re.sub(rb"\x1b\[[0-9;]*m", b"", t.output.rsplit(b"\x1b[2J",1)[1])
     os.write(t.fd,b"\x1b[<64;4;4M")
     assert first_review_row() == tail-3
     os.write(t.fd,b"\x1b[5~")
@@ -8802,13 +8802,18 @@ finally:
 command_target = repo / "command-review-count"
 script = "\n".join([f"# review-shell-{i:03}" for i in range(80)] +
                    ["echo ran >> command-review-count"])
+shell_theme = tmp / "shell-review-theme"
+(shell_theme / "themes").mkdir(parents=True)
+(shell_theme / "themes" / "command.json").write_text(json.dumps({"colors":{"divider":"#abcdef"}}))
 for approve in (False, True):
     requests.clear()
     steps = [("shell", {"command":script})]
-    t = Terminal(flags=("--ask",))
+    t = Terminal(flags=("--ask",),extra_env={"GX_HOME":str(shell_theme),"GX_THEME":"command",
+        "NO_COLOR":"","TERM":"xterm-256color","COLORTERM":"truecolor"})
     try:
         t.send(b"Review the long shell script.")
         t.expect(b"\x1b[?1049h")
+        t.expect(b"\x1b[38;2;171;205;239m"+"─".encode()*100+b"\x1b[39m")
         t.expect(b"Would you like to run the following command?")
         t.expect(b"  $ # review-shell-000")
         t.expect(b"Esc cancel")
@@ -8960,7 +8965,7 @@ for filename, keys, allowed in (("default-approved.txt", b"\r", True),
     steps = [("write_file", {"path":filename,"content":"confirmed"})]
     t.send(b"Write the fixture.")
     t.expect("\x1b[38;2;64;96;160m┃\x1b[39m \x1b[1mWrite the fixture.".encode())
-    t.expect(b"\x1b[38;2;152;118;84m+\x1b[39m\x1b[38;2;69;103;137mconfirmed")
+    t.expect(b"\x1b[38;2;152;118;84m1\x1b[39m \x1b[38;2;152;118;84m+\x1b[39m \x1b[38;2;69;103;137mconfirmed")
     t.expect(b"Apply this change?")
     t.expect("\x1b[38;2;18;52;86m❯ 1  Apply once".encode())
     t.expect(b"\x1b[38;2;103;137;171m  3  Don't apply")

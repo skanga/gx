@@ -72,6 +72,7 @@ var ErrStepLimit = errors.New("Agent step limit reached; continue with a follow-
 var ErrApprovalUnavailable = permissions.ErrApprovalUnavailable
 
 type FileApproval struct {
+	Edit *model.Edit `json:"-"`
 	session.EditSummary
 	Patch, Question string
 }
@@ -604,6 +605,7 @@ func (a *Agent) prompt(ctx context.Context, action *workspace.Action, reason str
 			review.Patch = "File already matches."
 			prompt.Text = fmt.Sprintf("%s\nTarget: %s", reason, action.Target)
 		} else {
+			review.Edit = action.Edit
 			review.Patch, review.EditSummary = session.FormatEditWithSummary(*action.Edit)
 			prompt.Text += "\n" + review.Patch
 		}

@@ -6,7 +6,7 @@ import (
 	"gx/internal/syntax"
 )
 
-type reviewStyles struct{ added, removed reviewStyle }
+type reviewStyles struct{ added, removed, context reviewStyle }
 
 type reviewStyle struct {
 	marker, markerEnd string
@@ -22,7 +22,10 @@ func fileReviewStyles(p syntax.Palette) reviewStyles {
 		s.word, s.wordEnd = p.Style(slot+"_word", "", "")
 		return s
 	}
-	return reviewStyles{style("diff_added"), style("diff_removed")}
+	neutral := reviewStyle{}
+	neutral.marker, neutral.markerEnd = p.Style("statusline", "", "")
+	neutral.line, neutral.lineEnd = p.Style("dim", "", "")
+	return reviewStyles{style("diff_added"), style("diff_removed"), neutral}
 }
 
 func (s reviewStyle) paint(patch string, start int, text string) string {
@@ -32,13 +35,18 @@ func (s reviewStyle) paint(patch string, start int, text string) string {
 	marker, body := text[:1], text[1:]
 	if s.word != "" {
 		if other, ok := pairedReviewLine(patch, start); ok {
-			lo, hi := reviewSpan(body, clean(other))
-			if lo < hi {
-				body = body[:lo] + s.word + body[lo:hi] + s.wordEnd + s.line + body[hi:]
-			}
+			body = s.highlight(body, clean(other))
 		}
 	}
 	return s.marker + marker + s.markerEnd + s.line + body + s.lineEnd
+}
+
+func (s reviewStyle) highlight(body, other string) string {
+	lo, hi := reviewSpan(body, other)
+	if lo >= hi {
+		return body
+	}
+	return body[:lo] + s.word + body[lo:hi] + s.wordEnd + s.line + body[hi:]
 }
 
 // Match adjacent runs of up to 16 removals and equally many additions,

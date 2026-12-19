@@ -91,12 +91,16 @@ func toolApprovalMenu(p agent.ApprovalPrompt) *approvalMenu {
 			operation = "Edit"
 		}
 		menu.review = &fileReview{
-			label:    fmt.Sprintf("%s · +%d  -%d · %s", operation, review.Added, review.Removed, clean(review.Path)),
-			reason:   clean(strings.TrimSuffix(p.Explanation, "\n"+review.Question)),
+			reason:   reviewText(strings.TrimSuffix(p.Explanation, "\n"+review.Question)),
 			patch:    review.Patch,
 			question: review.Question,
 			reveal:   p.RevealOnly,
 		}
+		added, removed := review.Added, review.Removed
+		if edit := review.Edit; edit != nil && edit.Before != edit.After {
+			added, removed = menu.review.setSource(*edit)
+		}
+		menu.review.label = fmt.Sprintf("%s · +%d  -%d · %s", operation, added, removed, reviewText(review.Path))
 	}
 	verb, refusal := "Apply", "Don't apply"
 	if p.RevealOnly {
@@ -279,6 +283,8 @@ func (m *approvalMenu) rows(width, height int, typed string, palette syntax.Pale
 // File approvals open at the end of the proposed diff. Distance from the
 // tail stays zero until the user scrolls, including when the window resizes.
 type fileReview struct {
+	runs                           []reviewRun
+	run, number                    int
 	label, reason, patch, question string
 	reveal                         bool
 	width, height, fromEnd         int
@@ -319,7 +325,12 @@ func (r *fileReview) loadRows(width, needed int, palette syntax.Palette) {
 		r.styles = styles
 		r.rows = nil
 		r.width, r.patchEnd, r.historyAt = width, len(strings.TrimSuffix(r.patch, "\n")), len(r.history)
-		r.hunkStart = strings.Index(r.patch, "\n@@ ")
+		if len(r.runs) > 0 {
+			r.run = len(r.runs) - 1
+			r.number = r.runs[r.run].last
+		} else {
+			r.hunkStart = strings.Index(r.patch, "\n@@ ")
+		}
 	}
 	for len(r.rows) < needed && (r.patchEnd >= 0 || r.historyAt > 0) {
 		var wrapped []string
@@ -328,16 +339,21 @@ func (r *fileReview) loadRows(width, needed int, palette syntax.Palette) {
 			start := strings.LastIndexByte(r.patch[:r.patchEnd], '\n') + 1
 			line := r.patch[start:r.patchEnd]
 			r.patchEnd = start - 1
-			changed = r.reveal || strings.HasPrefix(line, "Created empty file ") || (r.hunkStart >= 0 && start > r.hunkStart && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")))
-			text := clean(line)
-			if changed && r.hunkStart >= 0 && start > r.hunkStart && len(text) > 0 && (text[0] == '+' || text[0] == '-') {
-				style := styles.added
-				if text[0] == '-' {
-					style = styles.removed
+			if len(r.runs) > 0 {
+				changed = line[0] == '+' || line[0] == '-'
+				wrapped = r.numberedRows(start, line)
+			} else {
+				changed = r.reveal || strings.HasPrefix(line, "Created empty file ") || (r.hunkStart >= 0 && start > r.hunkStart && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")))
+				text := clean(line)
+				if changed && r.hunkStart >= 0 && start > r.hunkStart && len(text) > 0 && (text[0] == '+' || text[0] == '-') {
+					style := styles.added
+					if text[0] == '-' {
+						style = styles.removed
+					}
+					text = style.paint(r.patch, start, text)
 				}
-				text = style.paint(r.patch, start, text)
+				wrapped = wrapRows(text, width)
 			}
-			wrapped = wrapRows(text, width)
 		} else {
 			r.historyAt--
 			wrapped = r.history[r.historyAt].wrap(width, true)

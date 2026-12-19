@@ -156,11 +156,11 @@ func (t *Terminal) paintCommandReview(m *approvalMenu, w, h int, typed, title st
 	controls := m.rows(w, min(h, len(m.choices)), typed, palette)
 	var rows []string
 	if h >= 13 {
-		divider := strings.Repeat("─", w)
+		divider := palette.Paint("divider", strings.Repeat("─", w))
 		rows = []string{divider, clipPanelText(title+" · Choose one", w), clipPanelText(commandQuestion, w), clipPanelText(r.reason, w), ""}
 		controls = append(controls, "", divider)
 		hint := commandDecisionHint(w, len(m.choices), true, m.feedbackHint())
-		controls = append(controls, hint)
+		controls = append(controls, palette.Paint("dim", hint))
 	}
 	r.page = max(0, h-len(rows)-len(controls))
 	r.offset = min(max(0, r.offset), max(0, len(r.rows)-r.page))

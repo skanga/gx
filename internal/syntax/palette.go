@@ -269,7 +269,7 @@ func ParsePalette(data []byte, truecolor bool) (Palette, bool) {
 				return Palette{}, false
 			}
 			switch key {
-			case "permission_auto", "system_notice_label",
+			case "divider", "permission_auto", "system_notice_label",
 				"agent_1", "agent_2", "agent_3", "agent_4", "agent_5", "agent_6",
 				"approval_button_inactive", "diff_added", "diff_removed", "diff_added_word", "diff_removed_word", "user_card_accent", "user_card_marker", "dim", "tag", "selected_completion", "hint", "statusline", "tool_stdout", "tool_stderr", "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
 				p.styles[key] = open

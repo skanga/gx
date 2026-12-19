@@ -893,7 +893,8 @@ func (t *Terminal) hide() {
 }
 
 func (t *Terminal) confirm(ctx context.Context, prompt agent.ApprovalPrompt) (string, error) {
-	return t.awaitQuestion(question{ctx: ctx, agentName: prompt.AgentName, approval: toolApprovalMenu(prompt), text: prompt.Text, status: permissionStatus(prompt), response: make(chan string, 1)})
+	menu := toolApprovalMenu(prompt)
+	return t.awaitQuestion(question{ctx: ctx, agentName: prompt.AgentName, approval: menu, text: prompt.Text, status: menu.permissionStatus(prompt.Label), response: make(chan string, 1)})
 }
 
 func (t *Terminal) awaitQuestion(q question) (string, error) {
@@ -5408,7 +5409,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 						}
 						confirm := func(ctx context.Context, p agent.ApprovalPrompt) (string, error) {
 							p.AgentName = row.Name
-							return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: toolApprovalMenu(p), text: "Request from " + row.Name + "\n" + p.Text, status: permissionStatus(p), response: make(chan string, 1)})
+							menu := toolApprovalMenu(p)
+							return t.awaitQuestion(question{childID: row.ID, ctx: ctx, approval: menu, text: "Request from " + row.Name + "\n" + p.Text, status: menu.permissionStatus(p.Label), response: make(chan string, 1)})
 						}
 						if done != nil {
 							if err := t.Agent.SubmitChildPrompt(turnCtx, row, *submission, confirm); err != nil {
