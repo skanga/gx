@@ -62,7 +62,7 @@ type sessionPicker struct {
 	candidate                            provider.CatalogModel
 	effort                               string
 	childSpeed                           string
-	currentEffortIndex                   int
+	currentEffortIndex, effortFirst      int
 }
 
 func (t *Terminal) openResumePicker(allWorkspaces bool, loader *resumeCatalogLoader) *sessionPicker {
@@ -200,6 +200,20 @@ func (p *sessionPicker) filter(query string) {
 		if p.resumeLoader != nil {
 			p.resumeLoader.request(p)
 		}
+		return
+	}
+	if p.label == "Effort" {
+		p.effortFirst = 0
+		if strings.Trim(query, " \t\r\n") == "" {
+			p.items = p.all
+			p.selected = p.currentEffortIndex
+			return
+		}
+		var matches menuFilter[pickerItem]
+		for _, item := range p.all {
+			matches.add(item, query, 1, item.search)
+		}
+		p.items = matches.rows
 		return
 	}
 	if p.label == "Model" || p.label == "Skills" {
@@ -425,7 +439,10 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 			}
 			p.resumeFailure = ""
 			step := verticalDelta(ev.key, ev.pageRows)
-			if p.label == "Model" {
+			if p.label == "Effort" && len(p.items) > 0 {
+				n := len(p.items)
+				p.selected = (p.selected + step%n + n) % n
+			} else if p.label == "Model" {
 				p.selected = wrapSelection(p.selected, step, len(p.items))
 			} else if p.loadingMoreSessions() {
 				p.selected = max(0, min(len(p.items), p.selected+step))
@@ -469,7 +486,7 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 		return false, nil
 	}
 	if len(p.items) == 0 {
-		if p.label == "Resume" || p.label == "Skills" && !ev.submit {
+		if p.label == "Resume" || p.label == "Effort" || p.label == "Skills" && !ev.submit {
 			return false, nil
 		}
 		return false, errors.New("no matching entries")
@@ -653,7 +670,7 @@ func newEffortPicker(id string, levels []string, effort string) *sessionPicker {
 		if level == "auto" {
 			label = "default"
 		}
-		item := pickerItem{text: label, id: level, search: strings.ToLower(label)}
+		item := pickerItem{text: label, id: level, search: label}
 		if current == level {
 			p.selected, p.currentEffortIndex = i, i
 			item.text += "  current"

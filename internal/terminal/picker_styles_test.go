@@ -113,3 +113,76 @@ func TestEffortQueryAndShortViewport(t *testing.T) {
 		t.Fatalf("insert %q: %v", p.query, p.items)
 	}
 }
+
+func TestEffortPickerSearchAndNavigation(t *testing.T) {
+	p := newEffortPicker("acme/thinker", []string{"auto", "low", "medium", "high", "xhigh"}, "medium")
+	press := func(k key) {
+		t.Helper()
+		if apply, err := p.input(inputEvent{key: k}); apply || err != nil {
+			t.Fatalf("key %d applied=%v err=%v", k, apply, err)
+		}
+	}
+	check := func(count int, id string) {
+		t.Helper()
+		if len(p.items) != count || p.selected >= count || p.items[p.selected].id != id {
+			t.Fatalf("query %q selection %d in %v, want %s among %d", p.query, p.selected, p.items, id, count)
+		}
+	}
+	check(5, "medium")
+	press('h')
+	check(2, "high")
+	press(up)
+	check(2, "xhigh")
+	press(down)
+	check(2, "high")
+	press('g')
+	check(1, "high")
+	press('z')
+	press(down)
+	press('\r')
+	if len(p.items) != 0 || p.query != "hgz" {
+		t.Fatal(p.query, p.items)
+	}
+	press(21)
+	check(5, "medium")
+	p.filter(" def ")
+	check(1, "auto")
+	p.filter("  ")
+	check(5, "medium")
+}
+
+func TestEffortPickerPrefersLiteralMatches(t *testing.T) {
+	p := newEffortPicker("acme/thinker", []string{"auto", "high", "hg", "huge"}, "high")
+	p.filter("hg")
+	if len(p.items) != 1 || p.items[0].id != "hg" {
+		t.Fatal(p.items)
+	}
+}
+
+func TestEffortWindowKeepsVisibleRows(t *testing.T) {
+	p := newEffortPicker("acme/thinker", []string{"auto", "low", "medium", "high", "xhigh"}, "low")
+	draw := func(w, h int) []string { return p.stageRows(w, h, syntax.Palette{}) }
+	rows := draw(30, 14)
+	if len(rows) != 5 || rows[1] != "" || rows[3] != "❯ low      current" {
+		t.Fatal(rows)
+	}
+	p.selected = 4
+	draw(30, 14)
+	p.input(inputEvent{key: up})
+	rows = draw(30, 14)
+	if rows[2] != "  medium" || rows[3] != "❯ high" || rows[4] != "  xhigh" {
+		t.Fatal(rows)
+	}
+	p.filter("")
+	rows = draw(16, 14)
+	if rows[0] != "Effort 5  acm…er" || rows[3] != "❯ low" {
+		t.Fatal(rows)
+	}
+	if rows = draw(30, 10); len(rows) != 1 || rows[0] != "❯ low      current" {
+		t.Fatal(rows)
+	}
+	p.filter("zz")
+	if rows = draw(30, 11); len(rows) != 2 || rows[1] != "No levels found." {
+		t.Fatal(rows)
+	}
+}
