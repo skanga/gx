@@ -1,6 +1,9 @@
 package profile
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestMCPRuleOrder(t *testing.T) {
 	const alias = "mcp_fixture_read"
@@ -47,6 +50,58 @@ func TestBuiltinVisibilityByPermissionAndName(t *testing.T) {
 	for _, name := range []string{"write_file", "read_file", "web_fetch", "shell"} {
 		if rules.HidesBuiltin(name) {
 			t.Errorf("unexpectedly hid %s", name)
+		}
+	}
+}
+
+func TestWebFetchDecisionRequiresCanonicalTarget(t *testing.T) {
+	rules := PermissionRules{{"*", "*", "deny"}}
+	for _, target := range []string{"", "example.com", "domain:Example.com", "domain:example.com.", "domain:*.com", "domain:example.com:443"} {
+		if got := rules.WebFetchDecision(target); got != "" {
+			t.Errorf("decision for %q = %q", target, got)
+		}
+	}
+}
+
+func TestWebFetchDomainRuleOrder(t *testing.T) {
+	rules := PermissionRules{
+		{"*", "*", "deny"},
+		{"web_fetch", "domain:example.com", "allow"},
+		{"web_*", "domain:EXAMPLE.*.", "ask"},
+		{"web_fetch", "domain:*.com", "allow"},
+		{"web_fetch", "domain:EXAMPLE.COM", "allow"},
+		{"web_fetch", "domain:K.com", "deny"},
+	}
+	for target, want := range map[string]string{"domain:example.com": "ask", "domain:other.com": "deny"} {
+		if got := rules.WebFetchDecision(target); got != want {
+			t.Errorf("%q = %q, want %q", target, got, want)
+		}
+	}
+	if got := rules[5:].WebFetchDecision("domain:k.com"); got != "" {
+		t.Errorf("non-ASCII pattern matched ASCII host: %q", got)
+	}
+	if got := rules[:2].WebFetchDecision("domain:example.com"); got != "allow" {
+		t.Errorf("exact allow = %q", got)
+	}
+}
+
+func TestWebFetchPatternWarningBoundaries(t *testing.T) {
+	long := "domain:" + strings.Repeat("a", 253)
+	for _, tc := range []struct {
+		pattern, action string
+		valid           bool
+	}{
+		{long + ".", "deny", true},
+		{long + "a", "deny", false},
+		{"*", "allow", false},
+		{"*", "ask", true},
+		{"domain:EXAMPLE.*", "ask", true},
+		{"domain:Example.com", "allow", false},
+		{"example.com", "deny", false},
+		{"domain:example.com", "allow", true},
+	} {
+		if _, ok := WebFetchPattern(tc.pattern, tc.action); ok != tc.valid {
+			t.Errorf("%s %q valid = %t", tc.action, tc.pattern, ok)
 		}
 	}
 }

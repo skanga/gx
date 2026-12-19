@@ -50,27 +50,50 @@ func (rules PermissionRules) MatchingRule(tool, permission, target string) Rule 
 	return Rule{}
 }
 
+// WebFetchPattern validates stored web_fetch rules for both /allowlist and
+// matching. Only restrictive rules can use wildcards or a noncanonical host.
+func WebFetchPattern(pattern, action string) (string, bool) {
+	if action == "allow" {
+		canonical, ok := WebFetchDomainPattern(pattern)
+		return pattern, ok && canonical == pattern
+	}
+	if pattern == "*" {
+		return pattern, true
+	}
+	host, ok := strings.CutPrefix(pattern, "domain:")
+	if len(host) > 1 {
+		host = strings.TrimSuffix(host, ".")
+	}
+	if !ok || len(host) > 253 {
+		return "", false
+	}
+	// fx folds ASCII bytes only. Unicode lowercasing can change a hostname.
+	b := []byte(host)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return "domain:" + string(b), true
+}
+
 // WebFetchDecision restricts reusable allows to one canonical domain.
 func (rules PermissionRules) WebFetchDecision(target string) string {
+	if canonical, ok := WebFetchDomainPattern(target); !ok || canonical != target {
+		return ""
+	}
 	for i := len(rules) - 1; i >= 0; i-- {
 		r := rules[i]
 		if r.Action == "allow" {
 			if r.Permission == "web_fetch" && r.Pattern == target {
-				if canonical, ok := WebFetchDomainPattern(target); ok && canonical == target {
-					return "allow"
-				}
+				return "allow"
 			}
 			continue
 		}
 		if !matchPermission(r.Permission, "web_fetch") {
 			continue
 		}
-		if r.Pattern == "*" {
-			return r.Action
-		}
-		host, ok := strings.CutPrefix(r.Pattern, "domain:")
-		pattern := "domain:" + strings.ToLower(strings.TrimSuffix(host, "."))
-		if ok && len(pattern) <= 260 && matchPermission(pattern, target) {
+		if pattern, ok := WebFetchPattern(r.Pattern, r.Action); ok && matchPermission(pattern, target) {
 			return r.Action
 		}
 	}

@@ -46,14 +46,10 @@ func (t *Terminal) showAllowlist(scope string) error {
 	malformed := 0
 	for _, rule := range rules {
 		if rule.Permission == "web_fetch" {
-			if rule.Action == "allow" {
-				if canonical, ok := profile.WebFetchDomainPattern(rule.Pattern); !ok || canonical != rule.Pattern {
-					malformed++
-				} else {
-					domains = append(domains, rule.Pattern)
-				}
-			} else if rule.Pattern != "*" && (!strings.HasPrefix(rule.Pattern, "domain:") || len(strings.TrimSuffix(rule.Pattern, ".")) > 260) {
+			if _, ok := profile.WebFetchPattern(rule.Pattern, rule.Action); !ok {
 				malformed++
+			} else if rule.Action == "allow" {
+				domains = append(domains, rule.Pattern)
 			}
 			continue
 		}
