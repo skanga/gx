@@ -2,20 +2,20 @@ package terminal
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/rivo/uniseg"
 	"gx/internal/gateway"
-	"gx/internal/localtime"
 	"gx/internal/provider"
+	"gx/internal/syntax"
 )
 
 var usagePeriods = [...]string{"today", "7d", "month"}
 
 type usagePanel struct {
+	highlight              int
 	open, detail           bool
 	index, selected, first int
 	query                  composer
@@ -222,6 +222,7 @@ func (p *usagePanel) input(ev inputEvent) (close, refresh bool) {
 	return false, false
 }
 func (p *usagePanel) rows(width, height int) ([]string, int, int) {
+	p.highlight = -1
 	period := usagePeriods[p.index]
 	r := p.report.ForPeriod(period)
 	if r.Source == "grok" {
@@ -230,78 +231,19 @@ func (p *usagePanel) rows(width, height int) ([]string, int, int) {
 	if r.Source == "chatgpt" {
 		return p.codexRows(width, height, time.Now())
 	}
-	rows := p.models(r)
-	p.selected = max(0, min(p.selected, len(rows)-1))
-	tabs := usagePeriods
-	tabs[p.index] = "[" + period + "]"
-	label := gateway.SafeLine(r.Label)
-	if p.reply != nil {
-		if r.Status == "fetching" {
-			label += " · updating…"
-		} else {
-			label += " · fetching"
+	return p.gatewayRows(r, width, height, time.Now())
+}
+
+func (p *usagePanel) paint(lines []string, color bool, palette syntax.Palette) {
+	if p.highlight > 0 && p.highlight < len(lines)-1 {
+		line := lines[p.highlight]
+		if color {
+			lines[p.highlight] = palette.Paint("selected_completion", line)
 		}
-	} else if r.Fetched != nil {
-		age := time.Since(time.UnixMilli(*r.Fetched))
-		if age >= 0 && age < time.Minute {
-			label += " · updated just now"
-		} else {
-			label += " · updated " + localtime.Format(*r.Fetched, "15:04 MST")
+		if lines[p.highlight] == line && strings.HasPrefix(line, "  ") {
+			lines[p.highlight] = "> " + line[2:]
 		}
 	}
-	lines := []string{fmt.Sprintf("Usage %d  %s     %s", len(rows), strings.Join(tabs[:], "  "), label)}
-	if !p.detail {
-		lines = append(lines, usageSummary(r)...)
-	}
-	if r.Status == "fetching" && !r.HasPeriod(period) {
-		lines = append(lines, "fetching "+period+" usage…")
-	}
-	row, col := 0, 0
-	if len(p.query.text) != 0 {
-		q, back := p.query.viewport(max(0, width-3))
-		lines = lines[:min(len(lines), max(1, height-4))]
-		row, col = len(lines), 2+uniseg.StringWidth(q)-back
-		lines = append(lines, "┃ "+q)
-	}
-	if p.detail && len(rows) > 0 {
-		m := rows[p.selected]
-		v := m.Totals
-		lines = append(lines, fmt.Sprintf("model %d of %d", p.selected+1, len(rows)), gateway.SafeLine(m.Model))
-		lines = append(lines, fmt.Sprintf("spend $%.4f    requests %d", v.Spend, v.Requests), fmt.Sprintf("input %d    output %d", v.Input, v.Output), fmt.Sprintf("cache read %d    cache write %d    reasoning %d", v.Read, v.Write, v.Reasoning))
-		lines = append(lines, "perf     cache hit   p90 ttft   tok/s   errors")
-		for _, period := range usagePeriods {
-			perf := r.Performance(period, m.Model)
-			lines = append(lines, fmt.Sprintf("%-7s  %8s  %8s  %6s  %6s", period, usageAverage(perf.Hit, perf.Requests, "%"), usageAverage(perf.TTFT, perf.TTFTRequests, "ms"), usageAverage(perf.TPS, perf.TPSRequests, ""), usageAverage(perf.Errors, perf.Requests, "%")))
-		}
-	} else if len(rows) > 0 {
-		lines = append(lines, "  model")
-		count := min(len(rows), min(10, max(1, height-len(lines)-4)))
-		p.first = min(p.first, len(rows)-count)
-		p.first = min(p.selected, max(p.first, p.selected-count+1))
-		for i, m := range rows[p.first : p.first+count] {
-			marker := "  "
-			if p.first+i == p.selected {
-				marker = "> "
-			}
-			lines = append(lines, fmt.Sprintf("%s%s  $%.4f  %d requests", marker, gateway.SafeLine(m.Model), m.Totals.Spend, m.Totals.Requests))
-		}
-		if len(rows) > count {
-			lines = append(lines, fmt.Sprintf("%d more", len(rows)-count))
-		}
-	}
-	help := "↑↓ navigate     tab period     enter detail     ctrl+r refresh     esc close"
-	if width < 75 {
-		help = "↑↓ move  tab period  enter detail  ctrl+r  esc"
-	}
-	if p.detail {
-		help = "↑↓ navigate     ctrl+r refresh     esc back"
-	}
-	lines = append(lines[:min(len(lines), max(1, height-3))], help)
-	clipPanelLines(lines, width-1)
-	if row >= len(lines)-1 || width < 3 {
-		row, col = 0, 0
-	}
-	return lines, row, col
 }
 
 func clipPanelLines(lines []string, width int) {
@@ -325,56 +267,13 @@ func clipPanelText(line string, width int) string {
 	}
 	return line
 }
-func usageSummary(r gateway.UsageReport) []string {
-	var lines []string
-	if r.Status == "failed" && !r.HasRows("today") && !r.HasRows("7d") && !r.HasRows("month") || r.Status == "unavailable" {
-		for _, line := range strings.Split(strings.TrimSpace(r.Text()), "\n")[1:] {
-			if strings.HasPrefix(line, "By model") || strings.HasPrefix(line, "- ") {
-				break
-			}
-			if strings.HasPrefix(line, "Share by model") {
-				continue
-			}
-			if line != "" {
-				lines = append(lines, line)
-			}
-		}
-	} else if r.Status != "" {
-		if r.Status == "failed" && r.Reason != nil {
-			if parts := strings.SplitN(r.Text(), "\n", 3); len(parts) > 1 {
-				lines = append(lines, parts[1])
-			}
-		}
-		lines = append(lines, "period       spend     requests     tokens")
-		for _, name := range usagePeriods {
-			if !r.HasRows(name) {
-				lines = append(lines, fmt.Sprintf("%-7s   -          -     -", name))
-				continue
-			}
-			v := r.ForPeriod(name).Totals
-			lines = append(lines, fmt.Sprintf("%-7s   $%-10.4f %d     %d", name, v.Spend, v.Requests, v.Total))
-		}
-		if r.Budget != nil {
-			lines = append(lines, fmt.Sprintf("Budget  $%.2f of $%.2f", r.Budget.Spent, r.Budget.Limit))
-		}
-	}
-	return lines
-}
-func usageAverage(sum float64, count uint64, suffix string) string {
-	if count == 0 {
-		return "-"
-	}
-	value := sum / float64(count)
-	if suffix == "%" {
-		value = min(100, value)
-	}
-	return fmt.Sprintf("%.1f%s", value, suffix)
-}
 func (t *Terminal) drawUsage(p *usagePanel) {
 	w, h, err := t.size()
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
 	}
 	lines, row, col := p.rows(w, h)
+	color := t.colorEnabled()
+	p.paint(lines, color, t.currentPalette(color))
 	t.drawPanelAt(lines, row, col, w, h)
 }

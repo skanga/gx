@@ -16149,8 +16149,9 @@ if sys.platform.startswith("linux"):
     assert before in (2, 3)
     os.write(t.fd, b"pa\r")
     t.expect(b"model 1 of 1")
-    t.expect(b"input 20")
-    t.expect(b"225.0ms")
+    t.expect(b"tokens      input")
+    t.expect(b"7d             20")
+    t.expect(b"225ms")
     assert len(usage_queries) == before
     os.write(t.fd, b"\x12")
     t.expect(b"fetching")

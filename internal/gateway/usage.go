@@ -67,6 +67,16 @@ func addCount(a, b uint64) uint64 {
 	}
 	return a + b
 }
+
+// SumUsage aggregates a visible or hidden subset of dashboard models.
+func SumUsage(rows []ModelUsage) UsageTotals {
+	var sum UsageTotals
+	for _, m := range rows {
+		sum.add(m.Totals)
+	}
+	return sum
+}
+
 func (t *UsageTotals) add(v UsageTotals) {
 	t.Input = addCount(t.Input, v.Input)
 	t.Output = addCount(t.Output, v.Output)
