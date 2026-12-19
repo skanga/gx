@@ -31,6 +31,7 @@ import (
 )
 
 type Options struct {
+	StartupWarning      string // Sent once, on the first successful session open, if notices were negotiated.
 	GatewayStartup      *provider.GatewayStartup
 	ReadCheckpointImage func(string) ([]byte, error)
 	LogFile             *string
@@ -263,8 +264,25 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		if err := s.reply(p.ID, result, issue); err != nil {
 			return err
 		}
-		if p.Method == "session/new" && issue == nil {
+		if issue != nil {
+			continue
+		}
+		switch p.Method {
+		case "session/new":
 			if err := s.commands(); err != nil {
+				return err
+			}
+		case "session/load", "session/resume":
+			// These send available commands as part of replay.
+		default:
+			continue
+		}
+		// The editor needs the session ID from the response before a notice
+		// can be associated with the new session.
+		warning := s.opts.StartupWarning
+		s.opts.StartupWarning = ""
+		if warning != "" && s.notices {
+			if err := s.update(s.active.a.Session.ID(), object{"sessionUpdate": "notice", "severity": "warning", "title": warning}); err != nil {
 				return err
 			}
 		}

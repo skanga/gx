@@ -884,6 +884,10 @@ Options:
 	if verb == "acp" {
 		editor.modelOverride = modelFlag || *modelName != ""
 		opts := editorOptions(storage, *mode, modeOverride, effort, fast, ultra, *protocol, explicitProvider, names, newClient, editor)
+		opts.StartupWarning, err = applyGatewayOverride()
+		if err != nil {
+			return err
+		}
 		return acp.Serve(context.Background(), os.Stdin, os.Stdout, opts)
 	}
 	if isAsk || workflow {
