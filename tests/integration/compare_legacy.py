@@ -23,7 +23,7 @@ def prepare(source, profile):
             os.utime(path, ns=(timestamp, timestamp))
 
 
-def client(binary, workspace, profile):
+def client(binary, workspace, profile, *, allow_conversion_error=False):
     def call(*args):
         result = subprocess.run(
             [binary, *args, "--json"], cwd=workspace, timeout=30,
@@ -31,7 +31,8 @@ def client(binary, workspace, profile):
                  "GX_HOME": str(profile), "FX_AUTO_UPGRADE": "0", "GX_AUTO_UPGRADE": "0"},
             capture_output=True,
         )
-        if result.returncode and (args[0] != "session" or args[1] == "fork"):
+        expected_failure = allow_conversion_error and args == ("sessions", "convert")
+        if result.returncode and not expected_failure and (args[0] != "session" or args[1] == "fork"):
             result.check_returncode()
         # Child IDs can be hidden from direct lookup after family conversion.
         return result.returncode, json.loads(result.stdout + result.stderr)
@@ -238,6 +239,63 @@ def check_writable_members(fx, gx, fixtures, groups):
     print("writable legacy members passed")
 
 
+def check_pending_discovery(fx, gx):
+    with tempfile.TemporaryDirectory() as tmp:
+        workspace = Path(tmp)
+        results = []
+        for binary, name in ((fx, ".fx"), (gx, ".gx")):
+            profile = workspace / name
+            sessions = profile / "sessions"
+            for key in ("pending-authority", "broken-backup", "stable-backup"):
+                folder = sessions / key
+                folder.mkdir(parents=True, mode=0o700)
+                (folder / "authority.pending.json").write_text("pending")
+                (folder / "events.jsonl").write_text("unidentified saved data\n")
+                if key == "broken-backup":
+                    (folder / "session.legacy.json").write_text("{")
+                elif key == "stable-backup":
+                    (folder / "session.legacy.json").write_text(json.dumps(dict(
+                        schema_version=2, id=key, workspace_root=str(workspace),
+                        conversation_language="en", created_at_ms=1, updated_at_ms=2,
+                        history_len=1, history=[dict(user="question", assistant="answer")])))
+            before = {p: p.read_bytes() for p in sessions.glob("*/*") if p.is_file()}
+            call = client(binary, workspace, profile)
+            results.append((call("sessions", "--all"), call("sessions", "convert")))
+            if any(not path.exists() or path.read_bytes() != data for path, data in before.items()):
+                raise AssertionError(f"{name} modified a pending upgrade")
+        if results[0] != results[1]:
+            raise AssertionError(results)
+        print("pending upgrade discovery passed")
+
+
+def check_conversion_errors(fx, gx):
+    for case in ("invalid-turn", "pending", "pending-broken"):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            results = []
+            for binary, name in ((fx, ".fx"), (gx, ".gx")):
+                profile = workspace / name
+                folder = profile / "sessions" / case
+                folder.mkdir(parents=True, mode=0o700)
+                if case.startswith("pending"):
+                    (folder / "authority.pending.json").write_text("{}")
+                raw = json.dumps(dict(schema_version=2, id=case, workspace_root=tmp,
+                                      conversation_language="en", created_at_ms=1, updated_at_ms=2,
+                                      history_len=1, history=[dict(user="question", assistant="answer")]))
+                if case == "pending-broken":
+                    raw = "{"
+                path = folder / "session.json"
+                path.write_text(raw)
+                call = client(binary, workspace, profile, allow_conversion_error=True)
+                status, result = call("sessions", "convert")
+                if not status or result["unreadable"] != 1 or path.read_text() != raw:
+                    raise AssertionError((name, case, result))
+                results.append((status, result))
+            if results[0] != results[1]:
+                raise AssertionError(results)
+    print("inline and pending conversion errors passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fx_checkout", type=Path)
@@ -246,6 +304,8 @@ def main():
     fx = args.fx_checkout.resolve()
     fixtures = fx / "tests/fixtures/v1-sessions"
     groups = json.loads((fixtures / "manifest.json").read_bytes())["kinds"]
+    check_pending_discovery(fx / "zig-out/bin/fx", args.gx_binary.resolve())
+    check_conversion_errors(fx / "zig-out/bin/fx", args.gx_binary.resolve())
     check_writable_members(fx / "zig-out/bin/fx", args.gx_binary.resolve(), fixtures, groups)
     for name, ids in groups.items():
         with tempfile.TemporaryDirectory() as tmp:

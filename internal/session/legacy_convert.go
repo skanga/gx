@@ -105,6 +105,10 @@ func ConvertLegacySessions(root string) (ConversionReport, error) {
 
 func convertLegacyRoot(root, base, id string, buckets []string, report *ConversionReport) (bool, error) {
 	source := filepath.Join(base, id)
+	// Renamed snapshots are for discovery only until the upgrade finishes.
+	if _, err := os.Lstat(filepath.Join(source, "session.json")); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	meta, headerErr := legacyDiscoveryHeader(source, id)
 	if headerErr == nil && meta.Child {
 		report.Kept = append(report.Kept, KeptSession{ID: id})
@@ -149,6 +153,15 @@ func convertLegacyRoot(root, base, id string, buckets []string, report *Conversi
 		}
 		return false, headerErr
 	}
+	if errors.Is(headerErr, ErrSessionUpdating) {
+		// Check syntax for the conversion report only. Never import data
+		// from an unfinished upgrade, even when the JSON is complete.
+		raw, err := readPendingSnapshot(filepath.Join(source, "session.json"))
+		if err == nil && !json.Valid(raw) {
+			return false, legacyFormatError("session.json is not valid JSON")
+		}
+		return false, legacyFormatError("session.json can't be read in any format this fx knows (SessionAuthorityBoundaryUnavailable)")
+	}
 	err = headerErr
 	var missing *os.PathError
 	if errors.As(err, &missing) && errors.Is(err, os.ErrNotExist) && missing.Path == filepath.Join(source, "session.json") {
@@ -165,6 +178,11 @@ func convertLegacyRoot(root, base, id string, buckets []string, report *Conversi
 		return false, ErrInvalidSessionFormat
 	}
 	s, fresh, err := openV1Conversation(root, meta.Workspace, id, source, false, report)
+	if meta.Version <= 2 && errors.Is(err, ErrUnsupportedVersion) {
+		// Inline history is part of session.json, so a malformed turn
+		// invalidates the document even when its header was readable.
+		return false, legacyFormatError("session.json can't be read in any format this fx knows (InvalidSessionFormat)")
+	}
 	if err != nil {
 		return false, err
 	}

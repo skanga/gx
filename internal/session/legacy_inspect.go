@@ -868,25 +868,33 @@ func pendingCatalogHeader(dir, id string) (legacyHeader, error) {
 	} else if err != nil {
 		return empty, err
 	}
-	f, err := safepath.OpenSessionFile(path)
+	raw, err := readPendingSnapshot(path)
 	if err != nil {
 		return empty, err
-	}
-	defer f.Close()
-	const limit = 256 << 20
-	info, err := f.Stat()
-	if err != nil || info.Size() > limit {
-		return empty, ErrSessionUpdating
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || len(raw) > limit {
-		return empty, ErrSessionUpdating
 	}
 	header, err := decodeLegacyHeader(raw, id, true)
 	if err != nil || header.Version > 2 {
 		return empty, ErrSessionUpdating
 	}
 	return header, nil
+}
+
+func readPendingSnapshot(path string) ([]byte, error) {
+	f, err := safepath.OpenSessionFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	const limit = 256 << 20
+	info, err := f.Stat()
+	if err != nil || info.Size() > limit {
+		return nil, ErrSessionUpdating
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(raw) > limit {
+		return nil, ErrSessionUpdating
+	}
+	return raw, nil
 }
 
 // Catalog discovery counts committed turns without reconstructing their content.

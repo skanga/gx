@@ -666,7 +666,16 @@ func TestPendingUpgradeListsStableSnapshotWithoutOpening(t *testing.T) {
 			}
 			report, err := DiagnoseSessions(context.Background(), root, repo, true)
 			requireOK(t, err)
-			if len(report.Problems) != 1 || report.Problems[0].Reason != ErrSessionUpdating.Error() {
+			if name == "session.legacy.json" {
+				if len(report.Problems) != 0 || report.Convertible != 0 {
+					t.Fatalf("doctor: %+v", report)
+				}
+				conversion, err := ConvertLegacySessions(root)
+				requireOK(t, err)
+				if conversion.Converted != 0 || len(conversion.Skipped) != 0 {
+					t.Fatalf("conversion: %+v", conversion)
+				}
+			} else if len(report.Problems) != 1 || report.Problems[0].Reason != ErrSessionUpdating.Error() {
 				t.Fatalf("doctor: %+v", report.Problems)
 			}
 			if name == "session.legacy.json" {
@@ -676,6 +685,15 @@ func TestPendingUpgradeListsStableSnapshotWithoutOpening(t *testing.T) {
 				if len(rows) != 1 || rows[0].ID != id {
 					t.Fatal(rows)
 				}
+			}
+			want := "session.json can't be read in any format this fx knows (SessionAuthorityBoundaryUnavailable)"
+			if name == "session.legacy.json" {
+				want = "session.json is not valid JSON"
+			}
+			conversion, err := ConvertLegacySessions(root)
+			requireOK(t, err)
+			if conversion.Converted != 0 || len(conversion.Skipped) != 1 || conversion.Skipped[0].Reason != want {
+				t.Fatalf("pending conversion: %+v", conversion)
 			}
 			if _, err := OpenStoredID(root, repo, id); !errors.Is(err, ErrSessionUpdating) {
 				t.Fatal(err)
@@ -690,5 +708,83 @@ func TestPendingUpgradeListsStableSnapshotWithoutOpening(t *testing.T) {
 				t.Fatalf("listed superseded snapshot: %+v", rows)
 			}
 		})
+	}
+}
+
+func TestOrphanPendingUpgradeLeavesUnidentifiedDataAlone(t *testing.T) {
+	root, repo := t.TempDir(), testutil.Workspace(t)
+	base := filepath.Join(root, "sessions")
+	dir := filepath.Join(base, "pending-authority")
+	requireOK(t, os.MkdirAll(dir, 0700))
+	files := map[string]string{"authority.pending.json": "pending", "events.jsonl": "unidentified saved data\n"}
+	for _, name := range []string{"", "session.legacy.json"} {
+		if name != "" {
+			files[name] = "{"
+		}
+		for file, contents := range files {
+			requireOK(t, os.WriteFile(filepath.Join(dir, file), []byte(contents), 0600))
+		}
+		rows, err := readLegacyCatalog(context.Background(), base, nil)
+		requireOK(t, err)
+		if len(rows) != 0 {
+			t.Fatalf("phantom session: %+v", rows)
+		}
+		report, err := DiagnoseSessions(context.Background(), root, repo, true)
+		requireOK(t, err)
+		if len(report.Problems) != 0 || report.Convertible != 0 {
+			t.Fatal(report)
+		}
+		conversion, err := ConvertLegacySessions(root)
+		requireOK(t, err)
+		if conversion.Converted != 0 || len(conversion.Skipped) != 0 {
+			t.Fatal(conversion)
+		}
+		for file, want := range files {
+			got, err := os.ReadFile(filepath.Join(dir, file))
+			requireOK(t, err)
+			if string(got) != want {
+				t.Fatalf("changed %s", file)
+			}
+		}
+	}
+}
+
+// Port of session-recovery.test.ts's latest-resume case.
+func TestResumeLatestLegacyWithUnrelatedPendingAuthority(t *testing.T) {
+	root, repo := t.TempDir(), testutil.Workspace(t)
+	base := filepath.Join(root, "sessions")
+	orphan := filepath.Join(base, "pending-authority")
+	requireOK(t, os.MkdirAll(orphan, 0700))
+	files := map[string]string{"authority.pending.json": "pending", "events.jsonl": "unidentified saved data\n"}
+	for name, data := range files {
+		requireOK(t, os.WriteFile(filepath.Join(orphan, name), []byte(data), 0600))
+	}
+	ids := []string{"legacy000003", "legacy000001", "legacy000002"}
+	for i, id := range ids {
+		dir := filepath.Join(base, id)
+		requireOK(t, os.CopyFS(dir, os.DirFS("../../testdata/legacy-session/sessions/IerT7Kltrcr8")))
+		path := filepath.Join(dir, "session.json")
+		raw, err := os.ReadFile(path)
+		requireOK(t, err)
+		var meta map[string]any
+		requireOK(t, json.Unmarshal(raw, &meta))
+		meta["id"], meta["workspace_root"], meta["origin_workspace_root"] = id, repo, repo
+		meta["updated_at_ms"] = int64(1900000000000) + int64(i)
+		raw, err = json.Marshal(meta)
+		requireOK(t, err)
+		requireOK(t, os.WriteFile(path, raw, 0600))
+	}
+	s, err := Open(root, repo, true)
+	requireOK(t, err)
+	requireOK(t, s.Close())
+	if s.ID() != ids[2] {
+		t.Fatalf("resumed %s", s.ID())
+	}
+	for name, want := range files {
+		got, err := os.ReadFile(filepath.Join(orphan, name))
+		requireOK(t, err)
+		if string(got) != want {
+			t.Fatalf("changed %s", name)
+		}
 	}
 }

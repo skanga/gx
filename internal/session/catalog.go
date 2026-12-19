@@ -504,7 +504,9 @@ func readLegacyCatalog(ctx context.Context, base string, skip map[string]bool) (
 			continue
 		}
 		path := filepath.Join(base, id)
-		if _, err := os.Lstat(filepath.Join(path, "session.json")); errors.Is(err, os.ErrNotExist) {
+		_, snapshotErr := os.Lstat(filepath.Join(path, "session.json"))
+		missingSnapshot := errors.Is(snapshotErr, os.ErrNotExist)
+		if missingSnapshot {
 			if pending, _ := hasPendingAuthority(path); !pending {
 				continue
 			}
@@ -513,6 +515,11 @@ func readLegacyCatalog(ctx context.Context, base string, skip map[string]bool) (
 			continue
 		}
 		s, err := legacyCatalogSummary(path, id)
+		// A pending marker alone is not a session. Only a readable, stable
+		// renamed snapshot can supply a row while session.json is absent.
+		if missingSnapshot && (err != nil || s.ID == "") {
+			continue
+		}
 		if err != nil {
 			info, statErr := entry.Info()
 			s = Summary{ID: id, omitFromPicker: true}

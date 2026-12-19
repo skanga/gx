@@ -89,9 +89,7 @@ func DiagnoseSessionsWithProgress(ctx context.Context, root, repo string, deep b
 		}
 		member := filepath.Join(base, id)
 		if _, err := os.Lstat(filepath.Join(member, "session.json")); errors.Is(err, os.ErrNotExist) {
-			if pending, _ := hasPendingAuthority(member); !pending {
-				continue
-			}
+			continue
 		}
 		meta, headerErr := legacyDiscoveryHeader(member, id)
 		if meta.Child {

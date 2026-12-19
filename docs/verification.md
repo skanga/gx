@@ -15,6 +15,23 @@ The harness builds gx and uses a real terminal, Git repository and Go test with 
 
 Each case checks the failing test, edit, passing rerun, diff before and after restart, saved session ID, turn count and follow-up conversation. The unrelated user edit must survive. The interrupted command must run exactly once. The harness reruns the repaired test independently with caching disabled and leaves the temporary directory for inspection.
 
+## Sessions and recovery
+
+Run these checks from the repository root with the pinned fx checkout built at `fx/zig-out/bin/fx`. The comparison scripts use disposable profiles.
+
+```sh
+go build -o dist/gx ./cmd/gx
+go test ./internal/session ./internal/acp ./internal/terminal ./cmd/gx
+python3 tests/integration/compare_legacy.py fx dist/gx
+python3 tests/integration/compare_editor_pages.py fx dist/gx
+python3 tests/integration/compare_editor_replay.py fx dist/gx
+python3 tests/integration/compare_editor_requests.py fx dist/gx
+```
+
+The legacy comparison covers all 12 fixture groups, including subagent families, unfinished turns, attachments, conversion, inspection, forks and recovery from damaged copies. It also checks writable files, invalid inline turns and interrupted upgrades. A marker with no usable snapshot must leave no catalog entry. A readable renamed snapshot may supply a listing, but conversion and doctor skip it until session.json exists. The latest-resume test in `legacy_catalog_test.go` reopens the newest of three conversations and verifies that unrelated pending data is unchanged.
+
+The editor comparisons cover session pagination, replay for the same 12 fixture groups, 45 tool cases and 232 protocol replies. Run the core workflow above for process interruption and restart. These checks use the local fx binary as the reference where the two CLIs share a contract. They do not run every upstream TypeScript test against gx.
+
 ## Behavior covered by the port
 
 The upstream paths below are relative to the fx checkout's tests/e2e directory. Go tests exercise gx through its own CLI, tool schemas and state format.
