@@ -845,3 +845,19 @@ func clean(s string) string {
 		return r
 	}, s)
 }
+
+// editFilter reports whether a menu needs to rebuild its results. Cursor
+// movement and ignored shortcuts must preserve the highlighted row.
+func (c *composer) editFilter(ev inputEvent) bool {
+	before := string(c.text)
+	if ev.pasted {
+		text := strings.Join(strings.Fields(ev.line), " ")
+		if text == "" {
+			return false
+		}
+		c.insertPaste(text, false)
+	} else {
+		c.edit(ev.key)
+	}
+	return before != string(c.text)
+}

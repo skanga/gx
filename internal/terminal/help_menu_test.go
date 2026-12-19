@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/mcp"
+
 	"github.com/rivo/uniseg"
 )
 
@@ -127,5 +129,59 @@ func TestHelpFindsCommandArguments(t *testing.T) {
 		if name, stage := p.selection(); name != tc.want || !stage {
 			t.Errorf("%q selected %q stage=%v", tc.query, name, stage)
 		}
+	}
+}
+
+func TestPanelCursorKeepsSelection(t *testing.T) {
+	p := openCommandHelp(false, false)
+	s := &settingsPanel{}
+	for _, ev := range []inputEvent{{key: down}, {key: home}, {key: insertNewline}, {pasted: true, line: "  "}} {
+		p.edit(ev)
+		s.input(ev)
+		if p.selected != 1 || s.selected != 1 {
+			t.Fatalf("%+v reset selection: help %d settings %d", ev, p.selected, s.selected)
+		}
+	}
+	p.edit(inputEvent{key: 'a'})
+	s.input(inputEvent{key: 'a'})
+	if p.selected != 0 || s.selected != 0 {
+		t.Fatal("changed filter should select the first match")
+	}
+}
+
+func TestHelpSearchByTask(t *testing.T) {
+	for query, want := range map[string]string{
+		"runtime configuration":            "/status",
+		"session ID":                       "/status",
+		"managed processes":                "/clear",
+		"saved session":                    "/resume",
+		"reasoning effort model":           "/model",
+		"usage and spend":                  "/usage",
+		"summarize context":                "/compact",
+		"color theme":                      "/theme",
+		"additional workspace directories": "/workspace",
+		"status line segments":             "/statusline",
+		"open agents":                      "/agents",
+		"diagnostic trace":                 "/trace",
+	} {
+		p := openCommandHelp(false, false)
+		p.edit(inputEvent{pasted: true, line: query})
+		if got, _ := p.selection(); got != want {
+			t.Errorf("%q got %q want %q", query, got, want)
+		}
+	}
+}
+
+func TestMCPFilterCursorPreservesServer(t *testing.T) {
+	rows := []mcp.ServerCompletion{{Name: "alpha"}, {Name: "basil"}}
+	panel := mcpMenu{servers: rows, listIndex: 1}
+	panel.listFilter.set("a")
+	panel.edit(inputEvent{key: home}, nil)
+	if panel.listIndex != 1 || panel.listFilter.cursor != 0 {
+		t.Fatal("moving cursor changed server selection")
+	}
+	panel.edit(inputEvent{key: 'b'}, func() []mcp.ServerCompletion { return rows })
+	if panel.listIndex != 0 || len(panel.servers) != 1 || panel.servers[0].Name != "basil" {
+		t.Fatal("editing filter should reset selection")
 	}
 }

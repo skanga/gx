@@ -3696,6 +3696,20 @@ for protocol, crash, ask in [
     else:
         t = Terminal(flags=("-mode", "ask") if ask else ())
     if protocol == "chat" and not crash and not ask:
+        # Search by task, repair the query with Ctrl+D, then keep the
+        # highlighted command while moving the search cursor.
+        t.send(b"/help")
+        t.expect(b"Commands ")
+        os.write(t.fd, b"xruntime configuration")
+        t.expect(b"> xruntime configuration")
+        os.write(t.fd, b"\x01\x04")
+        t.expect(b"Commands 1 ")
+        t.expect(b"/status")
+        os.write(t.fd, b"\x05\x15\t")
+        t.expect(b"[General]")
+        t.send(b"\x1b[B" * 3 + b"\x1b[H")
+        t.expect(b"gx> /version")
+        t.expect(b"gx> ")
         # Edit in the middle of a command, resize, then recall it from history.
         os.write(t.fd, b"/mde")
         t.expect(b"gx> /mde")
@@ -5709,7 +5723,7 @@ try:
     os.write(t.fd, b"\x1b")
     t.expect(b"\x1b[?1000l")
     os.write(t.fd, b"\x1b[Z")
-    t.expect(b"Permission mode: ask")
+    t.expect(b"* permissions: mode set to ask")
     os.write(t.fd, b"\x18")
     t.expect(b"Agents 3")
     os.write(t.fd, b"first\r")
@@ -17961,7 +17975,6 @@ for mode in ("full-access", "auto", "full-access"):
         assert re.search(rb"Saved rules +none", t.permissions())
         assert "tools/call" not in wire.read_text().splitlines()
 t.close()
-profile_settings.write_bytes(saved_profile)
 
 t = Terminal()
 for rule in ("deny mcp_fixture_*", "allow mcp_fixture_fetch mcp_fixture_fetch"):

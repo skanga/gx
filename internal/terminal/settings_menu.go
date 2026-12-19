@@ -77,8 +77,7 @@ func (p *settingsPanel) input(ev inputEvent) (close bool, change string) {
 	rows := p.rows()
 	switch {
 	case ev.pasted:
-		if !p.statusOnly {
-			p.query.insertPaste(strings.Join(strings.Fields(ev.line), " "), false)
+		if !p.statusOnly && p.query.editFilter(ev) {
 			p.selected = 0
 		}
 	case ev.key == 3 || ev.queryKey(len(p.query.text) == 0) == 27:
@@ -103,8 +102,7 @@ func (p *settingsPanel) input(ev inputEvent) (close bool, change string) {
 			p.selected = 0
 		}
 	default:
-		if !p.statusOnly {
-			p.query.edit(ev.key)
+		if !p.statusOnly && p.query.editFilter(ev) {
 			p.selected = 0
 		}
 	}

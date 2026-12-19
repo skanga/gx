@@ -2,6 +2,14 @@
 
 The reference is the local fx checkout at `f920bc0ea428`, built with Zig 0.17.1. Running its own `zig-out/bin/fx status --json` in a disposable Git repository with an empty profile reported that revision, permission mode `auto`, missing authentication and zero history. Its first terminal screen offered provider sign-in. Its version was 0.0.19. The disposable Go fixture initially reported `Add(2, 3) = -1, want 5`.
 
+## Interactive terminal
+
+Run `go test -count=1 ./internal/terminal ./cmd/gx` and the eight scenarios below. In the Chat auto scenario, the test opens Help, fixes a search with Home (Ctrl+A) and Ctrl+D, checks that only /status matches, clears the search, switches to General, selects /version and presses Home before Enter. The test verifies that /version runs. It then resizes the terminal and edits recalled commands.
+
+In separate Linux pseudoterminals, both local binaries returned the expected command for each of the 12 phrases in `TestHelpSearchByTask`. This checks command discovery. The Go tests also check that cursor motion keeps the selected Help, Settings and MCP rows. These checks do not establish identical rendering across terminal emulators.
+
+The full Linux workflow exited successfully after the Shift+Tab assertion and MCP cleanup were corrected. One model catalog fixture logged a broken pipe while sending headers. The terminal package passed with the Go race detector. The offline build used local copies of the PTY and shell modules, with the temporary module override cleared for the sample project's tests.
+
 ## Core coding workflow
 
 Run the eight repair scenarios alone from the repository root on Linux or macOS with Go, Git and Python 3 installed.

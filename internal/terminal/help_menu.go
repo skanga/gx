@@ -23,6 +23,39 @@ var helpGroups = []struct {
 	{"Product", "/feedback /trace"},
 }
 
+// Alternate search terms keep fx tasks discoverable with gx's shorter labels.
+var helpTerms = map[string]string{
+	"/help":        "available slash commands",
+	"/clear":       "fresh conversation while keeping managed processes",
+	"/resume":      "resume a saved session",
+	"/launch":      "start another instance on this host",
+	"/close":       "close the instance on screen",
+	"/agents":      "list the open agents and switch to one",
+	"/login":       "choose the model provider and how it signs in",
+	"/provider":    "choose the model provider and how it signs in",
+	"/logout":      "sign out of a provider session",
+	"/status":      "runtime configuration and the session ID",
+	"/usage":       "provider's usage and spend",
+	"/image":       "attach an image by path",
+	"/images":      "manage pending image attachments",
+	"/model":       "model and reasoning effort",
+	"/effort":      "reasoning effort for the current model",
+	"/permissions": "allowed to do",
+	"/copy":        "named target from recent replies",
+	"/trace":       "private diagnostic trace as JSONL",
+	"/compact":     "summarize context into a fresh window",
+	"/settings":    "browse and update settings",
+	"/credits":     "gateway credits balance",
+	"/fast":        "fast mode when supported",
+	"/ultrafast":   "ultrafast mode when supported",
+	"/statusline":  "toggle status line segments",
+	"/theme":       "choose the color theme",
+	"/workspace":   "additional workspace directories",
+	"/shell":       "reload shell startup files for commands",
+	"/trust":       "folder's hooks and .mcp.json servers",
+	"/quit":        "exit the interactive shell",
+}
+
 type helpEntry struct {
 	slashCommand
 	group int
@@ -60,7 +93,7 @@ func (p *commandHelp) filter() {
 	q := string(p.query.text)
 	for _, entry := range p.all {
 		if p.category == 0 || p.category == entry.group {
-			results.add(entry, q, 2, entry.name, slashAliases[entry.name], entry.usage, entry.description, helpGroups[entry.group-1].label)
+			results.add(entry, q, 2, entry.name, slashAliases[entry.name], entry.usage, entry.description, helpTerms[entry.name], helpGroups[entry.group-1].label)
 		}
 	}
 	p.matches = results.rows
@@ -71,7 +104,9 @@ func (p *commandHelp) edit(ev inputEvent) {
 	n := len(p.matches)
 	switch {
 	case ev.pasted:
-		p.query.insertPaste(strings.Join(strings.Fields(ev.line), " "), false)
+		if !p.query.editFilter(ev) {
+			return
+		}
 	case ev.key == '\t' || ev.key == backTab:
 		delta := 1
 		if ev.key == backTab {
@@ -82,7 +117,9 @@ func (p *commandHelp) edit(ev inputEvent) {
 		p.selected = wrapSelection(p.selected, verticalDelta(ev.key, ev.pageRows), n)
 		return
 	default:
-		p.query.edit(ev.key)
+		if !p.query.editFilter(ev) {
+			return
+		}
 	}
 	p.filter()
 }

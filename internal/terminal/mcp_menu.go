@@ -157,10 +157,8 @@ func (m *mcpMenu) edit(ev inputEvent, load func() []mcp.ServerCompletion) {
 		}
 		return
 	}
-	if ev.pasted {
-		query.insertPaste(strings.Join(strings.Fields(ev.line), " "), false)
-	} else {
-		query.edit(ev.key)
+	if !query.editFilter(ev) {
+		return
 	}
 	if m.open == nil {
 		m.refresh(load())
