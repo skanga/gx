@@ -89,3 +89,60 @@ test('local Wasm probes share compilation with engines and retry repaired files'
   assert.equal((await probe(url)).backend, 'wasm');
   assert.equal(compile.mock.callCount(), 3);
 });
+
+// Port of fx/sdk/tests/test-backend-info.mjs.
+test('native probes distinguish missing files, dependencies and incompatible modules', async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'gx-addon-'));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  const missing = join(dir, 'missing.node');
+  const broken = join(dir, 'broken.mjs');
+  const corrupt = join(dir, 'corrupt.node');
+  fs.writeFileSync(broken, "import './missing-dependency.mjs';");
+  fs.writeFileSync(corrupt, 'invalid addon');
+  for (const [nativeAddon, code, causeCode] of [
+    [missing, 'LIBFX_NATIVE_ARTIFACT_MISSING', 'MODULE_NOT_FOUND'],
+    [pathToFileURL(broken), 'LIBFX_NATIVE_LOAD_FAILED', 'ERR_MODULE_NOT_FOUND'],
+    [corrupt, 'LIBFX_NATIVE_LOAD_FAILED', 'ERR_DLOPEN_FAILED'],
+  ]) {
+    const options = { backend:'native', nativeAddon };
+    const info = await getBackendInfo(options);
+    assert.equal(info.backend, 'unavailable');
+    const [{reason}] = info.attempts;
+    assert.equal(reason.code, code);
+    assert.equal(reason.causeCode, causeCode);
+    assert.deepEqual(JSON.parse(JSON.stringify(info)), info);
+    await assert.rejects(createGxEngine(options), {code:causeCode});
+  }
+  const incompatible = { libgxApiVersion:1, openCore() { assert.fail('incompatible addon started'); } };
+  const probe = await getBackendInfo({ backend:'native', nativeAddon:incompatible });
+  assert.equal(probe.attempts[0].reason.code, 'LIBFX_NATIVE_API_MISMATCH');
+  await assert.rejects(createGxEngine({ backend:'native', nativeAddon:incompatible }),
+    {code:'LIBFX_NATIVE_UNAVAILABLE', message:/expected API version 3/});
+  await assert.rejects(createGxTerminal({ backend:'native', nativeAddon:false }), {code:'LIBFX_NATIVE_UNAVAILABLE'});
+  await assert.rejects(createGxEngine({ backend:'wasm', wasm:join(dir,'missing.wasm') }), {code:'ENOENT'});
+});
+
+test('Node backend accepts default exports and asynchronous local modules', async t => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'gx-esm-'));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  const path = join(dir, 'terminal.mjs');
+  fs.writeFileSync(path, 'await Promise.resolve(); export default { libgxApiVersion:3, createGxTerminal(){ return "ready"; } };');
+  const url = pathToFileURL(path);
+  for (const nativeAddon of [path, url, url.href, await import(url)]) {
+    const options = {backend:'native', nativeAddon};
+    assert.equal((await getBackendInfo({...options, surface:'terminal'})).backend, 'native');
+    assert.equal(await createGxTerminal(options), 'ready');
+  }
+});
+
+test('nonlocal file URLs preserve Node errors during probing and creation', {
+  skip:process.platform === 'win32',
+}, async () => {
+  for (const [backend, key] of [['native','nativeAddon'], ['wasm','wasm']]) {
+    const options = {backend, [key]:new URL('file://other-host/tmp/fixture.node')};
+    const {attempts} = await getBackendInfo(options);
+    assert.equal(attempts[0].reason.code, 'LIBFX_' + backend.toUpperCase() + '_LOAD_FAILED');
+    assert.equal(attempts[0].reason.causeCode, 'ERR_INVALID_FILE_URL_HOST');
+    await assert.rejects(createGxEngine(options), {code:'ERR_INVALID_FILE_URL_HOST'});
+  }
+});

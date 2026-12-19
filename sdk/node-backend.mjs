@@ -1,17 +1,41 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { libgxApiVersion } from './api-version.mjs';
 import { loadModule } from './wasm-module.mjs';
 
 const require = createRequire(import.meta.url);
 const defaultAddon = new URL('../dist/libgx.node', import.meta.url);
 
-export function loadAddon(source = defaultAddon) {
-  if (source instanceof URL) return require(fileURLToPath(source));
-  if (typeof source === 'string') return require(resolve(source));
-  if (source && typeof source === 'object') return source;
+function addonPath(source = defaultAddon) {
+  if (source instanceof URL || typeof source === 'string' && source.startsWith('file:')) return fileURLToPath(source);
+  if (typeof source === 'string') return resolve(source);
+  if (source && typeof source === 'object') return null;
   throw new TypeError('nativeAddon must be a module, path, URL, false, or undefined');
+}
+
+function checkedAddon(candidate) {
+  const addon = candidate?.default ?? candidate;
+  const version = addon?.libgxApiVersion;
+  // Older gx addons predate the version export.
+  if (version !== undefined && version !== libgxApiVersion) {
+    throw Object.assign(new Error(`native addon API version ${version} is incompatible with expected API version ${libgxApiVersion}`),
+      { code:'LIBFX_NATIVE_API_MISMATCH' });
+  }
+  return addon;
+}
+
+// openCore is synchronous. The async factories can also import modules
+// that use top-level await.
+export function loadAddon(source) {
+  const path = addonPath(source);
+  return checkedAddon(path === null ? source : require(path));
+}
+
+async function importAddon(source, path) {
+  if (path === null || path.endsWith('.node')) return loadAddon(source);
+  return checkedAddon(await import(pathToFileURL(path).href));
 }
 
 // Share the compiled code across probes and instances, never their Go runtimes.
@@ -63,9 +87,11 @@ async function select({ surface = 'agent', backend = 'auto', nativeAddon, wasm }
     throw new TypeError('wasm must be a URL, Response, ArrayBuffer, typed array, or WebAssembly.Module');
   }
   const attempts = [];
+  let lastError;
   function failure(backend, code, message, cause) {
     const reason = { code, message };
-    if (cause?.code) reason.causeCode = cause.code;
+    lastError = cause;
+    if (typeof cause?.code === 'string' || typeof cause?.code === 'number') reason.causeCode = cause.code;
     attempts.push({ backend, available: false, reason });
   }
   function success(backend, implementation) {
@@ -76,14 +102,22 @@ async function select({ surface = 'agent', backend = 'auto', nativeAddon, wasm }
     if (nativeAddon === false) {
       failure('native', 'LIBFX_NATIVE_DISABLED', 'native addon loading is disabled');
     } else {
+      let path;
       try {
-        const addon = loadAddon(nativeAddon);
+        path = addonPath(nativeAddon);
+        const addon = await importAddon(nativeAddon, path);
         const method = surface === 'agent' ? 'openCore' : 'createGxTerminal';
         if (typeof addon?.[method] === 'function') return success('native', addon);
         failure('native', 'LIBFX_NATIVE_SURFACE_MISSING', 'native addon does not provide ' + method + '()');
       } catch (error) {
-        const missing = nativeAddon === undefined && !fs.existsSync(defaultAddon);
-        failure('native', missing ? 'LIBFX_NATIVE_ARTIFACT_MISSING' : 'LIBFX_NATIVE_LOAD_FAILED', error.message, error);
+        const missing = path && ['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND', 'ENOENT'].includes(error?.code)
+          && !fs.existsSync(path);
+        if (error?.code === 'LIBFX_NATIVE_API_MISMATCH') {
+          failure('native', error.code, error.message);
+        } else {
+          failure('native', missing ? 'LIBFX_NATIVE_ARTIFACT_MISSING' : 'LIBFX_NATIVE_LOAD_FAILED',
+            error?.message ?? String(error), error);
+        }
       }
     }
   }
@@ -94,7 +128,7 @@ async function select({ surface = 'agent', backend = 'auto', nativeAddon, wasm }
       failure('wasm', 'LIBFX_WASM_LOAD_FAILED', error?.message ?? String(error), error);
     }
   }
-  return { info: { surface, backend: 'unavailable', attempts } };
+  return { info: { surface, backend: 'unavailable', attempts }, lastError };
 }
 
 export async function getBackendInfo(options = {}) {
@@ -109,7 +143,9 @@ export async function resolveBackend(surface, { backend, nativeAddon, wasm }) {
   const result = await select({ surface, backend, nativeAddon, wasm });
   if (!result.implementation) {
     const reasons = result.info.attempts.map(a => a.reason);
-    throw Object.assign(new Error(reasons.map(r => r.message).join('; ')), { code: reasons.at(-1).code });
+    if (result.lastError && (backend !== 'native' || nativeAddon !== undefined)) throw result.lastError;
+    const code = backend === 'native' ? 'LIBFX_NATIVE_UNAVAILABLE' : reasons.at(-1).code;
+    throw Object.assign(new Error(reasons.map(r => r.message).join('; '), { cause:result.lastError }), { code });
   }
   return result;
 }

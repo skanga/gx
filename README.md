@@ -492,6 +492,12 @@ To discover AI Gateway language model IDs before opening an engine, import `list
 
 From `sdk/node.mjs`, call `await getBackendInfo({ surface: 'agent' })` or use `surface: 'terminal'` to inspect the available backend and each failed attempt. The engine, durable agent and terminal accept `backend: 'auto'` (default), `'native'` or `'wasm'`. Automatic selection tries the native addon first. Once a backend starts a session, errors propagate to the caller. The stock native addon provides the agent. The terminal uses the terminal WebAssembly build.
 
+Pass a module object, local path or file URL as `nativeAddon` to try a specific addon. The asynchronous factories also accept ES modules with a default export and top-level await. The synchronous `openCore()` entry point needs a synchronously loadable module. gx checks `libgxApiVersion` when the addon exports it and continues to accept older unversioned gx addons.
+
+To diagnose a failed probe, inspect `attempts[i].reason.code`. For example, `LIBFX_NATIVE_ARTIFACT_MISSING` means the requested file is missing. If the file exists but one of its dependencies is missing, the code is `LIBFX_NATIVE_LOAD_FAILED`. The optional `reason.causeCode` contains the underlying loader code. When you explicitly select a backend and supply its file, the factory propagates the loader error.
+
+Node reuses compiled WebAssembly modules by absolute file path, including equivalent file URLs. A failed read or compilation can be retried after repairing the file. Each engine starts its own runtime.
+
 To install both WebAssembly assets locally with the matching Go runtime, run
 
 ```sh

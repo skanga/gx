@@ -23,7 +23,7 @@ export interface GxBackendInfo {
   attempts: Array<{
     backend: 'native' | 'wasm';
     available: boolean;
-    reason: { code: string; message: string; causeCode?: string } | null;
+    reason: { code: string; message: string; causeCode?: string | number } | null;
   }>;
 }
 export function getBackendInfo(options?: GxBackendOptions & {surface?: 'agent' | 'terminal'}): Promise<GxBackendInfo>;
