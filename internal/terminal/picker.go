@@ -202,9 +202,9 @@ func (p *sessionPicker) filter(query string) {
 		}
 		return
 	}
-	if p.label == "Effort" {
+	if p.label == "Effort" || p.label == "Reasoning" || p.label == "Speed" {
 		p.effortFirst = 0
-		if strings.Trim(query, " \t\r\n") == "" {
+		if p.label == "Effort" && strings.Trim(query, " \t\r\n") == "" {
 			p.items = p.all
 			p.selected = p.currentEffortIndex
 			return
@@ -219,6 +219,12 @@ func (p *sessionPicker) filter(query string) {
 	if p.label == "Model" || p.label == "Skills" {
 		var buckets [21][]pickerItem
 		target, _ := p.modelQuery()
+		if p.label == "Model" {
+			// Only the catalog filter is bounded. Keep the entire editable
+			// draft for cursor motion and explicit model commands.
+			query = query[:min(len(query), 256)]
+			p.modelFirst = 0
+		}
 
 		for _, item := range p.all {
 			var score int
@@ -442,7 +448,7 @@ func (p *sessionPicker) input(ev inputEvent) (bool, error) {
 			if p.label == "Effort" && len(p.items) > 0 {
 				n := len(p.items)
 				p.selected = (p.selected + step%n + n) % n
-			} else if p.label == "Model" {
+			} else if p.label == "Model" || p.label == "Reasoning" || p.label == "Speed" {
 				p.selected = wrapSelection(p.selected, step, len(p.items))
 			} else if p.loadingMoreSessions() {
 				p.selected = max(0, min(len(p.items), p.selected+step))
@@ -746,17 +752,9 @@ func (t *Terminal) nextModelStage(p *sessionPicker, current model.TurnSelection)
 	} else if p.label == "Reasoning" {
 		effort = pickedModelEffort(&candidate, current.Effort, choice, strings.TrimSpace(p.query) == "")
 	}
-	if candidate.Capabilities != nil && (candidate.Fast && !candidate.TokenPass || candidate.Ultrafast) {
-		if p.label != "Speed" {
-			speed := current.Speed()
-			choices := []string{"normal"}
-			if candidate.Fast && !candidate.TokenPass {
-				choices = append(choices, "fast")
-			}
-			if candidate.Ultrafast {
-				choices = append(choices, "ultrafast")
-			}
-			return t.modelStage(p, candidate, "Speed", choices, speed, effort), model.TurnSelection{}
+	if p.label != "Speed" {
+		if choices := inlineSpeeds(&candidate); len(choices) > 0 {
+			return t.modelStage(p, candidate, "Speed", choices, current.Speed(), effort), model.TurnSelection{}
 		}
 	}
 	return nil, model.TurnSelection{Model: candidate.ID, Effort: effort, Fast: p.label == "Speed" && choice == "fast", Ultrafast: p.label == "Speed" && choice == "ultrafast"}

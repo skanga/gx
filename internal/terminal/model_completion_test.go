@@ -2,9 +2,11 @@ package terminal
 
 import (
 	"fmt"
+	"io"
 	"slices"
 	"testing"
 
+	"gx/internal/model"
 	"gx/internal/provider"
 )
 
@@ -135,5 +137,42 @@ func TestCatalogPickerModelQuery(t *testing.T) {
 	p.filter("local  th")
 	if entry, _ := p.modelQuery(); entry != nil || len(p.items) != 1 || p.items[0].id != "local  thinker" {
 		t.Fatalf("partial name treated as command: %v, %v", entry, p.items)
+	}
+}
+
+func TestModelOptionSearchAndWrap(t *testing.T) {
+	term := Terminal{Out: io.Discard}
+	catalog := []provider.CatalogModel{{ID: "acme/think", Capabilities: &provider.Capabilities{Efforts: []string{"low", "high"}, Fast: true, Ultrafast: true}}}
+	current := model.TurnSelection{Effort: "auto"}
+	p := liveModelChoices(catalog, "acme/think", nil)
+	check := func(label, id string, k key) {
+		t.Helper()
+		if choose, err := p.input(inputEvent{key: k}); choose || err != nil || p.label != label || len(p.items) == 0 || p.items[p.selected].id != id {
+			t.Fatalf("%s key %d: %v at %d err=%v", label, k, p.items, p.selected, err)
+		}
+	}
+	p, _ = term.nextModelStage(p, current)
+	check("Reasoning", "high", up)
+	check("Reasoning", "auto", down)
+	check("Reasoning", "high", 'h')
+	check("Reasoning", "high", 'g')
+	p, _ = term.nextModelStage(p, current)
+	check("Speed", "ultrafast", up)
+	check("Speed", "normal", down)
+	check("Speed", "ultrafast", 'u')
+	check("Speed", "ultrafast", 'f')
+	check("Speed", "ultrafast", 's')
+	next, choice := term.nextModelStage(p, current)
+	if next != nil || choice.Model != "acme/think" || choice.Effort != "high" || !choice.Ultrafast || choice.Fast {
+		t.Fatal(choice)
+	}
+}
+
+func TestModelPickerLimitsSearchWithoutTruncatingDraft(t *testing.T) {
+	p := modelChoices([]provider.CatalogModel{{ID: "acme/think"}}, "")
+	q := fmt.Sprintf("%-256s", "think") + "unknown"
+	p.input(inputEvent{pasted: true, line: q})
+	if len(p.items) != 1 || p.query != q || string(p.searchEditor().text) != q {
+		t.Fatalf("query %q, matches %v", p.query, p.items)
 	}
 }
