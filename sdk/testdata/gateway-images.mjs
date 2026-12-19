@@ -58,30 +58,46 @@ export async function checkGatewayImages(host) {
     assert.ok(parts.some(p => p.type === 'text' && p.text.includes('remember this image')));
   }
   // Vision alone is sufficient for a host tool's image, too.
-  bodies.length = 0;
-  const toolEngine = await createGxEngine({...options, modelCatalog,
-    tools:[{name:'load_image', description:'Load an image', inputSchema:{type:'object'},
-      execute:() => ({type:'libfx.tool-result', text:'host image', images:[image]})}],
-    fetch(url, init) {
-      if (bodies.length || init.method !== 'POST') return options.fetch(url, init);
-      bodies.push(JSON.parse(new TextDecoder().decode(init.body)));
-      const events = [
-        {type:'tool-call', toolCallId:'pic', toolName:'load_image', input:'{}'},
-        {type:'finish', finishReason:{unified:'tool-calls',raw:'tool_use'}, usage:{inputTokens:{total:3},outputTokens:{total:1}}},
-      ];
-      return new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join('') + 'data: [DONE]\n\n',
-        {headers:{'content-type':'text/event-stream'}});
-    },
-  });
-  try {
-    assert.equal((await toolEngine.prompt('load the image').result).stopReason, 'end_turn');
-    assert.equal(bodies.length, 2);
-    const followup = bodies[1];
-    const parts = followup.prompt.filter(m => m.role === 'user').flatMap(m => m.content);
-    assert.deepEqual(parts.filter(p => p.type === 'file'), [{type:'file',mediaType:image.mimeType,data:{type:'data',data}}]);
-    assert.ok(!followup.tools.some(t => t.name === 'vision'));
-    assert.doesNotMatch(JSON.stringify(followup.prompt), /Tool images were retained but not sent/);
-  } finally { await toolEngine.close(); }
+  async function loadImages(images) {
+    bodies.length = 0;
+    const toolEngine = await createGxEngine({...options, modelCatalog,
+      tools:[{name:'load_image', description:'Load an image', inputSchema:{type:'object'},
+        execute:() => ({type:'libfx.tool-result', text:'host image', images})}],
+      fetch(url, init) {
+        if (bodies.length || init.method !== 'POST') return options.fetch(url, init);
+        bodies.push(JSON.parse(new TextDecoder().decode(init.body)));
+        const events = [
+          {type:'tool-call', toolCallId:'pic', toolName:'load_image', input:'{}'},
+          {type:'finish', finishReason:{unified:'tool-calls',raw:'tool_use'}, usage:{inputTokens:{total:3},outputTokens:{total:1}}},
+        ];
+        return new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join('') + 'data: [DONE]\n\n',
+          {headers:{'content-type':'text/event-stream'}});
+      },
+    });
+    try {
+      assert.equal((await toolEngine.prompt('load the image').result).stopReason, 'end_turn');
+      assert.equal(bodies.length, 2);
+      return bodies[1];
+    } finally { await toolEngine.close(); }
+  }
+  const followup = await loadImages([image]);
+  const parts = followup.prompt.filter(m => m.role === 'user').flatMap(m => m.content);
+  assert.deepEqual(parts.filter(p => p.type === 'file'), [{type:'file',mediaType:image.mimeType,data:{type:'data',data}}]);
+  assert.ok(!followup.tools.some(t => t.name === 'vision'));
+  assert.doesNotMatch(JSON.stringify(followup.prompt), /Tool images were retained but not sent/);
+
+  // Two images fit the byte budget exactly until the JSON envelope is added.
+  const padded = Buffer.alloc(3 * 1024 * 1024);
+  Buffer.from(data, 'base64').copy(padded);
+  const large = {...image, data:padded.toString('base64')};
+  const refs = ['host:tool-envelope-1', 'host:tool-envelope-2'];
+  const recovered = await loadImages(refs.map(sourceRef => ({...large, sourceRef})));
+  const rejected = await loadImages([large, large]);
+  for (const {prompt} of [recovered, rejected]) {
+    assert.ok(!prompt.flatMap(m => m.content).some(p => p.type === 'file'));
+  }
+  for (const ref of refs) assert.ok(JSON.stringify(recovered.prompt).includes(ref));
+  assert.match(JSON.stringify(rejected.prompt), /typed tool result exceeds the result limit/);
 
   bodies.length = 0;
   await checkImageHistory({...options, modelCatalog}, bodies);
