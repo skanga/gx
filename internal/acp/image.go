@@ -16,10 +16,13 @@ import (
 	"gx/internal/session"
 )
 
+type imageBatch map[uint32][]byte
+
 // Embedded clients can prefix one ACP frame with a NUL, an image count,
 // and a big-endian uint32 length followed by raw bytes for each image.
-// Attachment indexes are scoped to the immediately following frame.
-func readImageBatch(r *bufio.Reader) ([][]byte, error) {
+// With attachmentIds, each length is preceded by a positive uint32 ID.
+// Otherwise references use zero-based indexes. Both expire after one frame.
+func readImageBatch(r *bufio.Reader, named bool) (imageBatch, error) {
 	marker, err := r.Peek(1)
 	if err == io.EOF {
 		return nil, nil
@@ -35,9 +38,18 @@ func readImageBatch(r *bufio.Reader) ([][]byte, error) {
 	if count == 0 || count > 8 {
 		return nil, errors.New("invalid SDK attachment count")
 	}
-	images := make([][]byte, count)
+	images := make(imageBatch, count)
 	var total uint32
-	for i := range images {
+	for i := range uint32(count) {
+		id := i
+		if named {
+			if err := binary.Read(r, binary.BigEndian, &id); err != nil {
+				return nil, err
+			}
+			if id == 0 || id > 0x7fffffff || images[id] != nil {
+				return nil, errors.New("invalid SDK attachment ID")
+			}
+		}
 		var length uint32
 		if err := binary.Read(r, binary.BigEndian, &length); err != nil {
 			return nil, err
@@ -46,8 +58,8 @@ func readImageBatch(r *bufio.Reader) ([][]byte, error) {
 			return nil, errors.New("invalid SDK attachment length")
 		}
 		total += length
-		images[i] = make([]byte, length)
-		if _, err := io.ReadFull(r, images[i]); err != nil {
+		images[id] = make([]byte, length)
+		if _, err := io.ReadFull(r, images[id]); err != nil {
 			return nil, err
 		}
 	}
@@ -94,7 +106,7 @@ func (b *promptBlock) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func (b promptBlock) image(embedded bool, images ...[]byte) (model.Image, *rpcError) {
+func (b promptBlock) image(embedded bool, images imageBatch) (model.Image, *rpcError) {
 	var img model.Image
 	invalid := &rpcError{-32602, "Invalid image prompt block"}
 	var media, ref string
@@ -117,14 +129,14 @@ func (b promptBlock) image(embedded bool, images ...[]byte) (model.Image, *rpcEr
 			return img, &rpcError{-32602, "Image prompt blocks are not supported in this runtime"}
 		}
 		var index uint32
-		if !embedded || string(b.Attachment) == "null" || json.Unmarshal(b.Attachment, &index) != nil || uint64(index) >= uint64(len(images)) {
+		if !embedded || string(b.Attachment) == "null" || json.Unmarshal(b.Attachment, &index) != nil {
 			return img, invalid
 		}
 		data = images[index]
 		if data == nil {
 			return img, invalid
 		}
-		images[index] = nil
+		delete(images, index)
 	}
 	if data == nil && embedded && ref != "" && b.Data == nil && b.Stored == nil && attachment.SupportedImageType(media) {
 		return model.Image{MediaType: media, SourceRef: ref}, nil

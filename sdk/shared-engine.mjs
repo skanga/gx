@@ -127,7 +127,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
   function emit(type, fields = {}) {
     try { onEvent?.({ type, timestamp: performance.now(), ...fields }); } catch { /* Observers cannot stop the engine. */ }
   }
-  let imageBatches = false;
+  let imageBatches = false, attachmentIds = false, nextAttachmentId = 1;
   function send(frame, beforeWrite, images) {
     const message = { jsonrpc: '2.0', ...frame };
     emit('acp.send', { message });
@@ -136,11 +136,16 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     if (images?.length) {
       // Queue the batch and its frame together after observer cancellation.
       const tail = utf8(line);
-      const packet = new Uint8Array(2 + images.reduce((n, image) => n + 4 + image.length, tail.length));
+      const headerSize = attachmentIds ? 8 : 4;
+      const packet = new Uint8Array(2 + images.reduce((n, image) => n + headerSize + image.data.length, tail.length));
       const lengths = new DataView(packet.buffer);
       packet[1] = images.length;
       let offset = 2;
-      for (const image of images) {
+      for (const {data:image, attachment} of images) {
+        if (attachmentIds) {
+          lengths.setUint32(offset, attachment);
+          offset += 4;
+        }
         lengths.setUint32(offset, image.length);
         packet.set(image, offset + 4);
         offset += 4 + image.length;
@@ -405,8 +410,9 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     }
     registry = hostTools(tools);
     checkpointMeta.toolSchemaHash = registry.hash;
-    const info = await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { notices: {} }, ...(tools !== undefined && { libfx: { tools: registry.descriptors } }) }, _meta: { fx: { terminal: false, imageBatches: true } } });
+    const info = await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { notices: {} }, ...(tools !== undefined && { libfx: { tools: registry.descriptors } }) }, _meta: { fx: { terminal: false, imageBatches: true, attachmentIds: true } } });
     imageBatches = info.agentCapabilities?._meta?.fx?.imageBatches === true;
+    attachmentIds = imageBatches && info.agentCapabilities?._meta?.fx?.attachmentIds === true;
     if (journal && info.agentCapabilities?._meta?.fx?.journalWriter !== true) throw new Error('gx core does not support live journal writes');
     if (info.agentInfo?.version) checkpointMeta.libfxVersion = 'gx/' + info.agentInfo.version;
     const session = await request(sessionId ? 'session/load' : 'session/new', { cwd: workspace, mcpServers: [], sessionId, ...(observer && { _meta: { fx: { hooks: { captureContent: observer.captureContent } } } }), ...(writeCheckpointImage && { imageWindow: imageWindow ?? {} }) });
@@ -587,7 +593,9 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
         const prompt = imageBatches ? prepared.map(block => {
           if (block.type !== 'image' || block.data === undefined) return block;
           const {data, _meta, ...image} = block;
-          const attachment = images.push(data) - 1;
+          const attachment = attachmentIds ? nextAttachmentId : images.length;
+          if (attachmentIds) nextAttachmentId = attachment === 0x7fffffff ? 1 : attachment + 1;
+          images.push({data, attachment});
           return {...image, _meta:{fx:{..._meta?.fx, attachment}}};
         }) : prepared;
         const params = { sessionId, prompt, _meta: { fx: { turnId, continueRecovery: recovery, ...(afterCutoff && { afterCutoff }), ...(rerun.length && { rerun }), ...(journal && { journal: true }), followUp, yieldAt } } };

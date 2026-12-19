@@ -123,7 +123,7 @@ func (s *server) hostTools(raw json.RawMessage, run *agent.Agent) (*agent.HostTo
 			if block.Type != "image" {
 				return session.ToolResultRecord{}, true, errors.New("invalid host tool image")
 			}
-			img, issue := block.image(true)
+			img, issue := block.image(true, nil)
 			if issue != nil {
 				return session.ToolResultRecord{}, true, errors.New(issue.Message)
 			}

@@ -384,7 +384,7 @@ try {
     };
     const turn = engine.prompt([{ type: 'text', text: 'Remember both images.' }, image, image]);
     assert.equal((await turn.result).stopReason, 'end_turn');
-    assert.deepEqual(imageFrame.map(image => image._meta.fx), [{stored:digest, attachment:0}, {stored:digest, attachment:1}]);
+    assert.deepEqual(imageFrame.map(image => image._meta.fx), [{stored:digest, attachment:1}, {stored:digest, attachment:2}]);
     assert.ok(imageFrame.every(image => image.data === undefined));
     const checkpoint = Buffer.from(await engine.checkpoint());
     assert.ok(checkpoint.length < 32768);

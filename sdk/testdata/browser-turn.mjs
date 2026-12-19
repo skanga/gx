@@ -255,7 +255,7 @@ async function checkImagePrompts(options) {
         const result = await turn.result;
         const sent = promptFrame?.params.prompt;
         if (!sent || sent.some(block => block.data !== undefined) ||
-            sent[0]._meta?.fx?.attachment !== 0 || sent[1]._meta?.fx?.attachment !== 1 ||
+            sent[0]._meta?.fx?.attachment !== 1 || sent[1]._meta?.fx?.attachment !== 2 ||
             (!resizing && sent[2]._meta?.fx?.attachment !== undefined)) {
           throw new Error('SDK image frame must carry one reference per transmitted image');
         }

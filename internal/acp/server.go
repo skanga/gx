@@ -49,7 +49,7 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 type packet struct {
-	images                [][]byte
+	images                imageBatch
 	ID                    json.RawMessage
 	Method                string
 	Params, Result, Error json.RawMessage
@@ -132,6 +132,7 @@ type server struct {
 	input               *catalogInput
 	embeddedClient      bool
 	imageBatches        bool
+	attachmentIDs       bool
 	hostToolDescriptors json.RawMessage
 	notices             bool
 	editorInput         mcp.EditorInputMode
@@ -192,10 +193,10 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 	file, _ := in.(*os.File)
 	s.input = &catalogInput{reader: bufio.NewReader(in), file: file}
 	for {
-		var images [][]byte
+		var images imageBatch
 		if s.imageBatches {
 			var err error
-			images, err = readImageBatch(s.input.reader)
+			images, err = readImageBatch(s.input.reader, s.attachmentIDs)
 			if err != nil {
 				return err
 			}
@@ -542,12 +543,16 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		requestedBatches, _ := fx["imageBatches"].(bool)
 		s.imageBatches = s.embeddedClient && requestedBatches
+		s.attachmentIDs = s.imageBatches && fx["attachmentIds"] == true
 		s.initialized = true
 		features := object{"steering": true}
 		if s.embeddedClient {
 			features["journalWriter"] = true
 			if s.imageBatches {
 				features["imageBatches"] = true
+				if s.attachmentIDs {
+					features["attachmentIds"] = true
+				}
 			}
 		}
 		return object{"protocolVersion": 1, "agentInfo": object{"name": "gx", "title": "gx", "version": s.opts.Version}, "agentCapabilities": object{"_meta": object{"fx": features}, "loadSession": true, "mcpCapabilities": object{"http": true, "sse": false, "acp": false}, "promptCapabilities": object{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": object{"systemPrompt": object{}, "list": object{}, "resume": object{}, "close": object{}}}, "authMethods": []any{}}, nil
@@ -1071,7 +1076,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	var parts []string
 	for _, b := range a.Prompt {
 		if b.Type == "image" {
-			img, issue := b.image(s.embeddedClient, p.images...)
+			img, issue := b.image(s.embeddedClient, p.images)
 			if issue != nil {
 				return nil, issue
 			}

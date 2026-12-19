@@ -83,4 +83,64 @@ export async function checkGatewayImages(host) {
     assert.doesNotMatch(JSON.stringify(followup.prompt), /Tool images were retained but not sent/);
   } finally { await toolEngine.close(); }
 
+  bodies.length = 0;
+  await checkImageHistory({...options, modelCatalog}, bodies);
+}
+
+async function checkImageHistory(options, bodies) {
+  const header = Buffer.from([0xff,0xd8,0xff,0xc0,0,11,8,0,0,0,0,1,1]);
+  header.writeUInt16BE(2224, 7);
+  header.writeUInt16BE(3420, 9);
+  const data = header.toString('base64');
+  const images = Array.from({length:21}, (_, i) => ({
+    type:'image', mimeType:'image/jpeg', data, sourceRef:'host:history-' + String(i+1).padStart(2,'0'),
+  }));
+  function check(count) {
+    const parts = bodies.at(-1).prompt.filter(m => m.role === 'user').flatMap(m => m.content);
+    const files = parts.filter(p => p.type === 'file');
+    assert.equal(files.length, count > 20 ? 0 : count);
+    for (const file of files) assert.equal(file.data.data, data);
+    if (count <= 20) return;
+    const notes = parts.filter(p => p.type === 'text').flatMap(p => p.text.split('\n')).filter(s => s.includes('not sent'));
+    assert.equal(notes.length, count);
+    for (const {sourceRef} of images) {
+      assert.match(notes.find(line => line.includes(sourceRef)), /3420x2224.*at most 2000 per side/);
+    }
+  }
+  function retained(checkpoint) {
+    const bytes = Buffer.from(checkpoint);
+    let copies = 0;
+    for (let i = 0; (i = bytes.indexOf(header, i)) >= 0; i += header.length) copies++;
+    assert.equal(copies, 21);
+  }
+  const ids = [];
+  const engine = await createGxEngine({...options, onEvent(event) {
+    if (event.type !== 'acp.send' || event.message.method !== 'session/prompt') return;
+    for (const block of event.message.params.prompt) {
+      if (block.type === 'image') ids.push(block._meta?.fx?.attachment);
+    }
+  }});
+  let before, after;
+  try {
+    for (let n = 7; n <= 21; n += 7) {
+      assert.equal((await engine.prompt(images.slice(n-7,n)).result).stopReason, 'end_turn');
+      check(n);
+      if (n === 14) before = await engine.checkpoint();
+    }
+    assert.equal((await engine.prompt('refer to the originals again').result).stopReason, 'end_turn');
+    check(21);
+    assert.deepEqual(ids, Array.from({length:21}, (_, i) => i+1));
+    after = await engine.checkpoint();
+    retained(after);
+  } finally { await engine.close(); }
+  for (const [checkpoint,count] of [[after,21],[before,14]]) {
+    const restored = await createGxEngine({...options,checkpoint});
+    try {
+      assert.ok(Buffer.from(await restored.checkpoint()).equals(Buffer.from(checkpoint)), 'checkpoint changed on restore');
+      assert.equal((await restored.prompt('inspect the originals').result).stopReason, 'end_turn');
+      check(count);
+      if (count === 21) retained(await restored.checkpoint());
+    } finally { await restored.close(); }
+  }
+  assert.equal(bodies.length, 6);
 }
