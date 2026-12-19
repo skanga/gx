@@ -79,6 +79,21 @@ def check(binary, name, root):
     profile.write_text(json.dumps({"mcpServers": bad}))
     snapshots.append(inventory())
 
+    # Inspect endpoint and header handling without starting any server.
+    for url in ("https://host:0", "https://host:65536", "https://host:", "https://host:0123",
+                "HTTPS://host", "http://LOCALHOST", "http://localhost:0", "https://[::1]",
+                "https://[::ffff:127.0.0.1]", "https://é.com", "https://x?q=%2f",
+                "http://127.0.0.1:8080", "https://a_b", "https://x?test=foo#", "http://[::1]:8111"):
+        profile.write_text(json.dumps({"mcpServers": {"test": {"type": "http", "url": url}}}))
+        snapshots.append(inventory())
+    for header in ("Connection", "Cookie", "User-Agent", "Authorization", "X-API-Key",
+                   "Content-Length", "Mcp-Session-Id", "Mcp-Protocol-Version", "Proxy-Authorization",
+                   "Accept", "Content-Type", "Origin", "Forwarded", "Transfer-Encoding",
+                   "X-Forwarded-For", "TE", "Upgrade"):
+        config = {"type": "http", "url": endpoint, "headers": {header: "fixture"}}
+        profile.write_text(json.dumps({"mcpServers": {"test": config}}))
+        snapshots.append(inventory())
+
     # Profile entries expand even when disabled. A project entry waits
     # for admission before resolving any references.
     entry = {"command": "unused", "args": ["${GX_TEST_UNSET}"]}
