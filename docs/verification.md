@@ -15,7 +15,7 @@ Run `go test -count=1 ./internal/mcp ./internal/hooks ./internal/profile ./inter
 - Run `python3 tests/integration/compare_hooks.py fx dist/gx` to compare 76 inventory and validation cases. This covers installing, disabling, enabling, updating and removing a local mod, inspecting its bundled profile, supported hook events, matchers, timeout values, malformed commands, failure policies and disabled hook types without executing a command.
 - The endpoint comparison uses configuration inspection only. gx rejects malformed path escapes and backslashes in the authority that the pinned fx inventory accepts. gx also validates its optional stdio working directory as a string.
 - The OAuth callback fixture exercises a resource metadata challenge with an explicit HTTPS default port. Resource matching still checks scheme, host, effective port and path boundaries.
-- Two attached clients share one real stdio subprocess in `TestOwnerPipeSharesProcess`. The socket variant exercises the listener and its idle shutdown where the OS permits binding. The Linux sandbox denied binding, and the Windows CLI and MCP tests were cross-compiled only.
+- Two attached clients share one real stdio subprocess in `TestOwnerPipeSharesProcess`. The socket variant exercises the listener and its idle shutdown where the OS permits binding. The Linux sandbox denied binding. Native Windows CI passed TestOwnerSocketSharesProcess and TestOwnerPipeSharesProcess.
 - The result preview test checks JSON validity, the byte budget, UTF-8, escaped characters, tool errors and a handle derived from the complete stored result.
 - Turn hooks retain the turn ID through a failed model request and its retry. Subagent hooks identify the child with its gx session ID. Hooks outside a turn omit the turn ID.
 - Extension manifests reject duplicate keys at any depth, including escaped equivalents, and malformed Unicode. Installation and update tests cover reviewed versions.
@@ -29,6 +29,8 @@ The local fx executable returns a JSON-RPC parse error with a null ID for duplic
 The WebAssembly test in `sdk/testdata/wasm-acp.mjs` verifies session switching, removal, reload, checkpoint export and isolation of host-selected IDs. The memory catalog ends with the stream. Durable SDK journal storage and image attachments use the gx SDK adapters.
 
 ## Workspaces and instances
+
+Run `vim -Nu NONE -n -i NONE -es -S tests/platform/terminal.vim` from the checkout after building `dist/gx`. This requires Vim with terminal support on a POSIX host. The test reads rendered rows after Tab completion and resize, adds a path containing a space, launches a third instance, checks the shared grant, clears it and exits. The [Windows console run](https://github.com/skanga/gx/actions/runs/50472980585/job/155738051138) passed the group check with native input records. `TestRelaunchPreservesWaitingParentAndSelectedInstance` checks the update request for a parent with a pending child and a different foreground instance.
 
 Run `go test -race -count=1 ./internal/workspace ./internal/terminal ./internal/profile`. The directory tests cover concurrent edits, isolation between launches, in-flight snapshots, suppressed saved paths, availability changes and failed edits. The startup test checks that a failure stops further launches and reports the number already open.
 
@@ -69,6 +71,8 @@ Each case checks the failing test, edit, passing rerun, diff before and after re
 
 ## Tools and permissions
 
+New command grants validate all length-prefixed fields. Older fx identities remain readable as opaque bytes and must match an action exactly. `TestSavedURLRuleRequiresIdenticalRequestAfterReopen` changes the domain, URL path and JSON whitespace independently and checks that none inherit the original grant.
+
 Build gx and compare it with the pinned fx binary in disposable profiles.
 
 ```sh
@@ -87,6 +91,8 @@ The `check_saved_mcp_rule` terminal fixture uses four launches and a real stdio 
 New saved MCP decisions bind the exact argument text to the alias, server configuration, source and tool definition. Imported fx denials still apply by alias and original arguments. A legacy approval lacks the server identity, so gx requires a fresh decision before it can serve as a saved approval. An explicit configured ask still takes precedence over a saved MCP allow.
 
 ## CLI and configuration
+
+The schema comparison follows local references to check nested project, global and workspace keys. `TestCompletionCLI` checks the read-only `models.<provider>` completions for built-in providers.
 
 Build gx with `go build -o dist/gx ./cmd/gx`, then run `python3 tests/integration/compare_config.py fx dist/gx` with the local fx binary available. The comparison creates temporary homes and checks the profile, workspace and project schema property names. It exercises 1,260 cases across the two binaries.
 
@@ -218,6 +224,8 @@ On the same day the user ran `./dist/gx -provider chat -mode ask` in WSL. The en
 
 ## Local release checks
 
+Once a stable release is public, run `python3 tests/platform/release.py --published` on each target host with Go installed. It installs through the real download path, upgrades a separate 0.0.0 build, compares the binaries and checks a second upgrade reports `up_to_date`. Both copies and the profile live in a temporary directory. This opt-in test needs network access and executes the published binary.
+
 To check local packages, run the following from the project root in Bash.
 
 ```bash
@@ -228,11 +236,12 @@ for os in linux darwin windows; do
   done
 done
 python3 tests/platform/release.py "$GX_RELEASE_DIR" {linux,darwin,windows}-{amd64,arm64}
+GX_TEST_RELEASE_DIR="$PWD/dist/packages" go test -count=1 -run "^TestPackagedUpgrade$" ./internal/upgrade
 ```
 
-The verifier checks each checksum, archive contents and executable CPU header. For the current host it also installs twice into a temporary directory containing spaces, runs `gx --version` and checks that a corrupted download leaves the installed executable intact. The file replacement test runs a copy of the test binary while replacing its on-disk path.
+The package upgrade test serves the real archive and checksum through an in-process HTTP transport. It checks the installed bytes and repeats the upgrade to verify that it leaves the binary alone. The verifier checks each checksum, archive contents and executable CPU header. For the current host it also installs twice into a temporary directory containing spaces, runs `gx --version` and checks that a corrupted download leaves the installed executable intact. The file replacement test runs a copy of the test binary while replacing its on-disk path.
 
-The Linux amd64 run checked all six package formats, a tagged version fixture, development metadata and two byte-identical GNU tar builds. It used temporary Go module replacements for locally cached pty and shell parser sources. Windows amd64 and arm64 replacement tests were cross-compiled. [Native Windows CI](https://github.com/skanga/gx/actions/runs/50470275833/job/155729536828) subsequently passed the PowerShell installer, Go suite, running executable replacement and console tests. The Linux Node jobs passed on amd64 and arm64. Native macOS execution and downloads from a published release remain unverified in this run.
+The Linux amd64 run checked the real archive with the updater, all six package formats, a tagged version fixture, development metadata and two byte-identical GNU tar builds. It used temporary Go module replacements for locally cached pty and shell parser sources. Windows amd64 and arm64 replacement tests were cross-compiled. [Native Windows CI](https://github.com/skanga/gx/actions/runs/50470275833/job/155729536828) subsequently passed the PowerShell installer, Go suite, running executable replacement and console tests. The Linux Node jobs passed on amd64 and arm64. Native macOS execution and downloads from a published release remain unverified in this run.
 
 The full Go suite and vet passed. The race-instrumented suite passed, including an instrumented child executable in the terminal test. The opt-in live test reported SKIP. A cgo-free build produced a static Linux amd64 ELF executable. Cross-builds succeeded for Linux arm64, Darwin amd64 and arm64, and Windows amd64 and arm64. The hosted Windows results appear above. This checkout has a masked Git metadata directory, so local CLI builds used `GOFLAGS=-buildvcs=false` to omit VCS stamping.
 

@@ -134,3 +134,78 @@ func TestDevRevisionPrefix(t *testing.T) {
 		t.Fatal("different revision")
 	}
 }
+
+// TestPackagedUpgrade feeds the updater the exact files produced by the
+// packaging script. Only the HTTP transport is substituted.
+func TestPackagedUpgrade(t *testing.T) {
+	dir := os.Getenv("GX_TEST_RELEASE_DIR")
+	if dir == "" {
+		t.Skip("set GX_TEST_RELEASE_DIR to the absolute package directory")
+	}
+	asset := "gx-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
+	client := &http.Client{Transport: releaseTransport(func(req *http.Request) (*http.Response, error) {
+		var body io.ReadCloser
+		if req.URL.String() == releaseAPI {
+			body = io.NopCloser(strings.NewReader(`{"tag_name":"v1.2.3"}`))
+		} else {
+			name, ok := strings.CutPrefix(req.URL.String(), releases+"v1.2.3/")
+			if !ok || name != asset && name != asset+".sha256" {
+				return nil, fmt.Errorf("unexpected URL %s", req.URL)
+			}
+			f, err := os.Open(filepath.Join(dir, name))
+			if err != nil {
+				return nil, err
+			}
+			body = f
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: body, ContentLength: -1}, nil
+	})}
+	exe := "gx"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	path := filepath.Join(t.TempDir(), exe)
+	if err := os.WriteFile(path, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	u, err := newUpdater(path, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := Build{Version: "0.0.0", Channel: "stable"}
+	for _, want := range []bool{true, false} {
+		result, err := u.run(context.Background(), current, "stable")
+		if err != nil || result.Changed != want {
+			t.Fatal(result, err)
+		}
+		current = result.Latest
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := os.Open(filepath.Join(dir, asset))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	gz, err := gzip.NewReader(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	reader := tar.NewReader(gz)
+	for {
+		header, err := reader.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Name == exe {
+			want, err := io.ReadAll(io.LimitReader(reader, int64(len(got))+1))
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatal("installed executable differs from release", err)
+			}
+			return
+		}
+	}
+}
