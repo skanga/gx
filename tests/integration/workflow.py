@@ -13108,7 +13108,7 @@ for env_model, model_flags, expected in [
     assert requests[-1]["model"] == expected, requests[-1]["model"]
     os.write(host.fd, b"/launch wr")
     host.expect("❯ writer".encode())
-    host.expect(expected.encode() + b"  high  all tools")
+    host.expect(expected.encode() + b"  high     all tools")
     os.write(host.fd, b"\r")
     host.expect(b"gx 2/2")
     host.expect(b"gx> ")

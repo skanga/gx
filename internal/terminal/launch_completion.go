@@ -38,7 +38,11 @@ func (t *Terminal) launchOptions() []slashCommand {
 		if p.Tools != nil && !slices.Equal(p.Tools, []string{"*"}) {
 			tools = "custom"
 		}
-		row := [4]string{clipPanelText(gateway.SafeLine(agentModelLabel(model, "")), 32), cmp.Or(d.Effort, p.Effort, t.Agent.Workspace.DefaultEffort, "auto"), tools, p.Source}
+		effort := cmp.Or(d.Effort, p.Effort, t.Agent.Workspace.DefaultEffort, "default")
+		if effort == "auto" {
+			effort = "default"
+		}
+		row := [4]string{clipPanelText(gateway.SafeLine(agentModelLabel(model, "")), 32), clipPanelText(gateway.SafeLine(effort), 16), tools, clipPanelText(gateway.SafeLine(p.Source), 32)}
 		for j, cell := range row {
 			widths[j] = max(widths[j], uniseg.StringWidth(cell))
 		}
@@ -64,7 +68,9 @@ func (t *Terminal) launchOptions() []slashCommand {
 		copy(items[1:selected+1], items[:selected])
 		items[0] = first
 	}
-	if limited {
+	if limited && selected < 0 {
+		items[0].description = "Not in listing; list limited, type /launch <name>"
+	} else if limited {
 		items[0].description += "  List limited; type /launch <name>"
 	}
 	return items
