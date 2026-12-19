@@ -9,6 +9,8 @@ import (
 	"gx/internal/session"
 )
 
+const maxEditorTimestamp int64 = 253402300799999 // Last millisecond of 9999 UTC.
+
 func (s *server) list(params json.RawMessage) (any, *rpcError) {
 	var filter map[string]json.RawMessage
 	if params != nil && (json.Unmarshal(params, &filter) != nil || filter == nil) {
@@ -35,7 +37,17 @@ func (s *server) list(params json.RawMessage) (any, *rpcError) {
 	if s.opts.Storage == "" {
 		return object{"sessions": []object{}}, nil
 	}
-	page, err := s.listing.SavedWorkspacePage(s.opts.Storage, cwd, 100, after, afterID)
+	var page session.Page
+	var err error
+	if s.parked != nil {
+		var active *session.Session
+		if v := s.active; v != nil && !v.kernel {
+			active = v.a.Session
+		}
+		page = session.MemoryEditorPage(s.parked, active, cwd, after, afterID)
+	} else {
+		page, err = s.listing.SavedWorkspacePage(s.opts.Storage, cwd, 100, after, afterID)
+	}
 	rows := []object{}
 	if err != nil {
 		return object{"sessions": rows}, nil
@@ -44,7 +56,14 @@ func (s *server) list(params json.RawMessage) (any, *rpcError) {
 		if !filepath.IsAbs(entry.Workspace) {
 			continue
 		}
-		rows = append(rows, object{"sessionId": entry.ID, "cwd": entry.Workspace, "title": entry.Title, "updatedAt": time.UnixMilli(entry.Updated).UTC().Format(time.RFC3339)})
+		row := object{"sessionId": entry.ID, "cwd": entry.Workspace}
+		if entry.Title != "" {
+			row["title"] = entry.Title
+		}
+		if entry.Updated >= 0 && entry.Updated <= maxEditorTimestamp {
+			row["updatedAt"] = time.UnixMilli(entry.Updated).UTC().Format(time.RFC3339)
+		}
+		rows = append(rows, row)
 	}
 	result := object{"sessions": rows}
 	if page.More {
@@ -63,7 +82,7 @@ func (s *server) update(id string, data object) error {
 
 func (s *server) sessionInfo(saved *session.Session) error {
 	title, updated := saved.DisplayMetadata()
-	update := object{"sessionUpdate": "session_info_update", "title": title, "updatedAt": updated.UTC().Format(time.RFC3339)}
+	update := object{"sessionUpdate": "session_info_update", "title": title, "updatedAt": time.UnixMilli(max(0, min(updated.UnixMilli(), maxEditorTimestamp))).UTC().Format(time.RFC3339)}
 	if s.embeddedClient {
 		id, pending, last := saved.ClientTurns()
 		details := object{"resumable": pending, "turnId": id, "lastTurnId": last, "nextFollowUp": saved.NextFollowUp().ID}

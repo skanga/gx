@@ -28,7 +28,15 @@ func ServeACP(ctx context.Context, in io.Reader, out io.Writer, opts Options) er
 	}
 	opts.Workspace = root
 	return acp.Serve(ctx, in, out, acp.Options{
-		Storage:             opts.StateDir,
+		Storage:        opts.StateDir,
+		HostWorkspace:  root,
+		MemorySessions: opts.InMemory,
+		NewKernel: func(ctx context.Context) (*agent.Agent, error) {
+			kernel := opts
+			kernel.InMemory = true
+			kernel.SessionID = ""
+			return openAgent(ctx, kernel)
+		},
 		ReadCheckpointImage: opts.ReadCheckpointImage,
 		Authenticate: func(ctx context.Context) error {
 			if host, err := opts.hostProvider(); host || err != nil {

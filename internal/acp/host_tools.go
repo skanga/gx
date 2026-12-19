@@ -51,6 +51,9 @@ func (s *server) hostTools(raw json.RawMessage, run *agent.Agent) (*agent.HostTo
 			if entry.Name != "web_search" {
 				return nil, fmt.Errorf("unsupported provider tool %q", entry.Name)
 			}
+			if run == nil {
+				continue
+			}
 			if client, ok := run.Provider.(interface{ GatewaySearchTool() (model.Tool, error) }); ok {
 				tool, err := client.GatewaySearchTool()
 				if err != nil {
@@ -74,6 +77,10 @@ func (s *server) hostTools(raw json.RawMessage, run *agent.Agent) (*agent.HostTo
 		}
 		registry.Concurrent[entry.Name] = concurrent
 		registry.Tools = append(registry.Tools, model.Tool{Name: entry.Name, Description: *entry.Description, Parameters: schema})
+	}
+	// Initialization validates the descriptors before there is an active session.
+	if run == nil {
+		return registry, nil
 	}
 	sessionID := run.Session.ID()
 	registry.Execute = func(ctx context.Context, call model.Call) (session.ToolResultRecord, bool, error) {

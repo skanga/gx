@@ -213,6 +213,7 @@ type Agent struct {
 	EmbeddedClient          bool
 	SystemPrompt            string
 	HostInstructions        *string
+	EditorInstructions      string // Negotiated for this ACP connection and active session.
 	HostTools               *HostTools
 	grantMu                 sync.Mutex
 	grants                  []permissions.Grant
@@ -1137,14 +1138,8 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 	sharedInstructions := basePrompt + visionInstructions
 	basePrompt = sharedInstructions + menu
 	system := basePrompt + "\n" + instructions
-	if a.HookSurface == "acp" {
-		prompt, err := a.Session.ClientPrompt()
-		if err != nil {
-			return err
-		}
-		if prompt != "" {
-			system += "\n\n<client_instructions>\n" + prompt + "\n</client_instructions>"
-		}
+	if a.EditorInstructions != "" {
+		system += "\n\n" + a.EditorInstructions
 	}
 	var teamNote string
 	if a.HookSurface != "acp" {
@@ -1171,8 +1166,15 @@ func (a *Agent) runTurn(ctx context.Context, prompt string, images []model.Image
 		}
 		if a.HostInstructions != nil {
 			var history []model.Message
-			if *a.HostInstructions != "" {
-				history = append(history, model.Message{Role: "system", Content: *a.HostInstructions, CacheBreaks: [2]int{len(*a.HostInstructions)}})
+			instructions := *a.HostInstructions
+			if a.EditorInstructions != "" {
+				if instructions != "" {
+					instructions += "\n\n"
+				}
+				instructions += a.EditorInstructions
+			}
+			if instructions != "" {
+				history = append(history, model.Message{Role: "system", Content: instructions, CacheBreaks: [2]int{len(instructions)}})
 			}
 			history = append(history, contextMessages()...)
 			projectToolOutput(history, a.Workspace.MaxToolResultBytes)

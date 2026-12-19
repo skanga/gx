@@ -2047,7 +2047,7 @@ def editor_process(workspace, state, port, *, global_flags=(), capabilities=None
                 reply = {"jsonrpc": "2.0", "id": msg["id"], **decision}
                 proc.stdin.write((json.dumps(reply) + "\n").encode())
                 continue
-            if msg.get("id") == request_id:
+            if "id" in msg and msg["id"] == request_id:
                 return msg, updates
             if msg.get("method") == "session/update":
                 updates.append(msg["params"]["update"])
@@ -2594,10 +2594,13 @@ def editor_image_references():
             reply, replay = receive(2)
             if method == "new":
                 sid = reply["result"]["sessionId"]
-                bad = [{"sourceRef": value, "data": pixel} for value in ("", "bad\nref", "bad\x7f", ref + "x", None, "\ud800")]
+                bad = [{"sourceRef": value, "data": pixel} for value in ("", "bad\nref", "bad\x7f", ref + "x", None)]
                 bad += [{"sourceRef": "host:missing"}, {"data": pixel + "\n"}, {"data": pixel[:-2] + "J="},
                         {"data": pixel, "_meta": {"fx": {"attachment": 3}}},
                         {"data": pixel, "_meta": {"fx": {"stored": "X" * 64}}}]
+                malformed = {**image, "sourceRef": "\ud800"}
+                send("session/prompt", {"sessionId": sid, "prompt": [image, malformed]}, 3)
+                assert receive(None)[0]["error"] == {"code": -32700, "message": "Parse error"}
                 for fields in bad + [{"_meta": {"fx": {"attachment": 3}}}]:
                     block = {"type": "image", "mimeType": "image/png", **fields}
                     send("session/prompt", {"sessionId": sid, "prompt": [image, block]}, 3)
@@ -2682,7 +2685,6 @@ def editor_system_prompt():
         ({"systemPrompt": [{"type": "text", "text": "a" * 65535}, {"type": "text", "text": ""}]},
          "systemPrompt exceeds the 64 KiB limit"),
         ({"systemPrompt": [{"type": "text", "text": "x\0"}]}, "systemPrompt text must be valid UTF-8 without NUL bytes"),
-        ({"systemPrompt": [{"type": "text", "text": "\ud800"}]}, "systemPrompt text must be valid UTF-8 without NUL bytes"),
     ]
     steps.clear()
     for method in ("new", "load", "resume"):
@@ -2690,6 +2692,8 @@ def editor_system_prompt():
         with editor_process(workspace, state, port, initialize_meta={"fx": {"terminal": False}} if embedded else {}) as (_, send, receive):
             params = {"cwd": str(workspace)}
             if embedded:
+                send("session/new", {**params, "systemPrompt": [{"type": "text", "text": "\ud800"}]}, 2)
+                assert receive(None)[0]["error"] == {"code": -32700, "message": "Parse error"}
                 for fields, message in bad:
                     send("session/new", {**params, **fields}, 2)
                     assert receive(2)[0]["error"] == {"code": -32602, "message": message}, message

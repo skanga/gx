@@ -21,7 +21,7 @@ try {
   const writer = input.writable.getWriter();
   const reader = output.readable.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = '';
-  async function request(id, method, params) {
+  async function request(id, method, params, errorCode) {
     const bytes = new TextEncoder().encode(JSON.stringify({jsonrpc:'2.0', id, method, params}) + '\n');
     await writer.write(bytes.subarray(0, 5));
     await writer.write(bytes.subarray(5));
@@ -35,7 +35,7 @@ try {
       const frame = JSON.parse(buffered.slice(0, index));
       buffered = buffered.slice(index + 1);
       if (frame.id !== id) continue;
-      assert.equal(frame.error, undefined, JSON.stringify(frame.error));
+      assert.equal(frame.error?.code, errorCode, JSON.stringify(frame.error));
       return frame.result;
     }
   }
@@ -45,6 +45,21 @@ try {
   assert.ok(sessionId);
   const snapshot = await request(3, 'libfx/checkpoint', {sessionId});
   assert.equal(Buffer.from(snapshot.checkpoint, 'base64').subarray(0, 4).toString(), 'FXCP');
+  const second = await request(4, 'session/new', {});
+  const listed = await request(5, 'session/list', {cwd:dir});
+  assert.deepEqual(listed.sessions.map(row => row.sessionId).sort(), [sessionId, second.sessionId].sort());
+  await request(6, 'session/close', {sessionId:second.sessionId});
+  await request(7, 'session/load', {sessionId});
+  assert.equal(await request(8, 'session/remove', {sessionId:second.sessionId}), null);
+  await request(9, 'session/resume', {sessionId:second.sessionId}, -32602);
+  await request(10, 'libfx/new', {sessionId:'../bad'}, -32602);
+  await request(11, 'libfx/checkpoint', {sessionId});
+  assert.equal(await request(12, 'session/remove', {sessionId}), null);
+  await request(13, 'session/load', {sessionId}, -32602);
+  assert.deepEqual(await request(14, 'session/list', {}), {sessions:[]});
+  assert.equal((await request(15, 'libfx/new', {sessionId:'host-id'})).sessionId, 'host-id');
+  await request(16, 'libfx/checkpoint', {sessionId:'host-id'});
+  assert.deepEqual(await request(17, 'session/list', {}), {sessions:[]});
   await writer.close();
   while (!(await reader.read()).done) {}
   await host;

@@ -31,6 +31,9 @@ import (
 )
 
 type Options struct {
+	HostWorkspace       string // Root supplied by an SDK host.
+	MemorySessions      bool   // One isolated editor catalog per connection.
+	NewKernel           func(context.Context) (*agent.Agent, error)
 	StartupWarnings     []string // Sent once, on the first successful session open, if notices were negotiated.
 	GatewayStartup      *provider.GatewayStartup
 	ReadCheckpointImage func(string) ([]byte, error)
@@ -64,6 +67,23 @@ func parsePacket(frame []byte) (packet, *rpcError) {
 		}
 		return packet{}, &rpcError{-32600, "Parse error"}
 	}
+	// Reject duplicate keys and invalid Unicode before dispatch. An invalid
+	// reply must still finish its pending request with a denial, or a tool
+	// waiting for permission could block the conversation indefinitely.
+	if !jsonwire.Valid(frame) || !jsonwire.ValidWithinDepth(string(frame), 10000) {
+		if fields["method"] == nil && fields["id"] != nil && (fields["result"] != nil || fields["error"] != nil) {
+			ids := 0
+			for key := range jsonwire.ObjectFields(frame) {
+				if key == "id" {
+					ids++
+				}
+			}
+			if _, err := strconv.ParseInt(string(fields["id"]), 10, 64); err == nil && ids == 1 {
+				return packet{ID: fields["id"], Error: json.RawMessage(`{"code":-32700,"message":"Parse error"}`)}, nil
+			}
+		}
+		return packet{}, &rpcError{-32700, "Parse error"}
+	}
 	p := packet{ID: fields["id"], Params: fields["params"], Result: fields["result"], Error: fields["error"]}
 	if p.ID != nil && p.ID[0] != '"' && string(p.ID) != "null" {
 		if _, err := strconv.ParseInt(string(p.ID), 10, 64); err != nil {
@@ -92,6 +112,7 @@ func parsePacket(frame []byte) (packet, *rpcError) {
 }
 
 type active struct {
+	kernel          bool
 	stopJournal     context.CancelFunc
 	yieldRequested  atomic.Bool
 	hooks           atomic.Pointer[observerHooks]
@@ -121,6 +142,7 @@ func (s *active) busy() bool {
 }
 
 type server struct {
+	parked              map[string]session.MemoryEditorRecord
 	trace               debugtrace.Trace
 	closing             atomic.Bool
 	listing             session.EditorListing
@@ -134,6 +156,7 @@ type server struct {
 	imageBatches        bool
 	attachmentIDs       bool
 	hostToolDescriptors json.RawMessage
+	hostInstructions    string
 	notices             bool
 	editorInput         mcp.EditorInputMode
 	initialized         bool
@@ -175,6 +198,10 @@ func readFrame(r *bufio.Reader) ([]byte, bool, error) {
 func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	s := server{opts: opts, out: json.NewEncoder(out)}
+	s.workspaceRoot = opts.HostWorkspace
+	if opts.MemorySessions {
+		s.parked = make(map[string]session.MemoryEditorRecord)
+	}
 	trace := debugtrace.Open(opts.Storage, opts.LogFile)
 	ctx = debugtrace.WithContext(ctx, trace)
 	s.trace = trace
@@ -318,6 +345,9 @@ func (s *server) endSession(reason string, cause error) error {
 		v.a.Workspace.CloseShellJobs()
 	}
 	v.a.MCP.Close()
+	if s.parked != nil && !v.kernel && reason != "exit" {
+		s.parked[v.a.Session.ID()] = v.a.Session.ParkEditor()
+	}
 	s.active = nil
 	return errors.Join(childErr, v.a.Session.Close())
 }
@@ -498,6 +528,35 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if err != nil || version < 0 || version > 65535 {
 			return nil, &rpcError{-32602, "Invalid initialize params"}
 		}
+		caps, _ := params["clientCapabilities"].(object)
+		meta, _ := params["_meta"].(object)
+		fx, _ := meta["fx"].(object)
+		terminal, specified := fx["terminal"].(bool)
+		lib, hasLib := caps["libfx"]
+		embedded := specified && !terminal || !specified && hasLib && s.opts.NewKernel != nil
+		var hostInstructions string
+		var descriptors json.RawMessage
+		if embedded && hasLib {
+			fields, ok := lib.(object)
+			if !ok {
+				return nil, &rpcError{-32602, "Invalid libfx capabilities"}
+			}
+			if input, present := fields["instructions"]; present {
+				hostInstructions, ok = input.(string)
+				if !ok || len(hostInstructions) > 64<<10 {
+					return nil, &rpcError{-32602, "Invalid initialize params"}
+				}
+			}
+			if tools, present := fields["tools"]; present {
+				descriptors, err = json.Marshal(tools)
+				if err != nil {
+					return nil, &rpcError{-32602, "Invalid libfx capabilities"}
+				}
+				if _, err = s.hostTools(descriptors, nil); err != nil {
+					return nil, &rpcError{-32602, err.Error()}
+				}
+			}
+		}
 		launchCtx := ctx
 		if s.input != nil && !s.embeddedClient {
 			launchCtx = context.WithValue(ctx, launchInputKey{}, s.input)
@@ -516,7 +575,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 			return nil, &rpcError{-32600, err.Error()}
 		}
-		caps, _ := params["clientCapabilities"].(object)
+		s.embeddedClient, s.hostInstructions, s.hostToolDescriptors = embedded, hostInstructions, descriptors
 		elicitation, _ := caps["elicitation"].(object)
 		if elicitation["form"] != nil {
 			s.editorInput |= mcp.EditorForm
@@ -526,21 +585,6 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		sessionCaps, _ := caps["session"].(map[string]any)
 		_, s.notices = sessionCaps["notices"].(map[string]any)
-		meta, _ := params["_meta"].(object)
-		fx, _ := meta["fx"].(object)
-		terminal, specified := fx["terminal"].(bool)
-		s.embeddedClient = specified && !terminal
-		if s.embeddedClient {
-			var client struct {
-				ClientCapabilities struct {
-					LibFX struct{ Tools json.RawMessage }
-				}
-			}
-			if err := json.Unmarshal(p.Params, &client); err != nil {
-				return nil, &rpcError{-32602, "Invalid libfx capabilities"}
-			}
-			s.hostToolDescriptors = client.ClientCapabilities.LibFX.Tools
-		}
 		requestedBatches, _ := fx["imageBatches"].(bool)
 		s.imageBatches = s.embeddedClient && requestedBatches
 		s.attachmentIDs = s.imageBatches && fx["attachmentIds"] == true
@@ -569,6 +613,27 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		s.cancelRequest(p.Params)
 		return nil, nil
+	}
+	if s.parked != nil && p.Method == "session/remove" {
+		if s.active != nil && s.active.busy() {
+			return nil, &rpcError{-32600, "Prompt already in progress"}
+		}
+		return s.removeMemory(p.Params)
+	}
+	kernel := p.Method == "libfx/new" && s.embeddedClient && s.opts.NewKernel != nil
+	var kernelID string
+	if kernel {
+		var fields map[string]json.RawMessage
+		if p.Params == nil {
+			p.Params = json.RawMessage("{}")
+		}
+		if json.Unmarshal(p.Params, &fields) != nil || fields == nil {
+			return nil, &rpcError{-32602, "Invalid sessionId"}
+		}
+		if id := fields["sessionId"]; id != nil && string(id) != "null" && (json.Unmarshal(id, &kernelID) != nil || !session.ValidEditorID(kernelID)) {
+			return nil, &rpcError{-32602, "Invalid sessionId"}
+		}
+		p.Method = "session/new"
 	}
 	if p.Method == "session/close" {
 		return s.closeSession(p.Params)
@@ -691,6 +756,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32602, "Invalid params"}
 			}
 		default:
+			if s.active != nil && s.active.busy() {
+				return nil, &rpcError{-32600, "Prompt already in progress"}
+			}
 			return nil, &rpcError{-32601, "Method not found"}
 		}
 	}
@@ -746,6 +814,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		workspaceOnly := !a.Meta.FX.ProfileMCPServers
 		inventory, _ := mcp.SnapshotInventory(s.opts.Storage, cwd, servers, workspaceOnly)
 		v := s.active
+		if s.opts.HostWorkspace != "" && cwd != s.opts.HostWorkspace {
+			return nil, &rpcError{-32602, "session workspace differs from the host workspace"}
+		}
 		if v != nil && id == v.a.Session.ID() && cwd != v.a.Workspace.Root {
 			// The new agent needs the same session's writer lock. Reopening preserves reports owed by its children.
 			if err := s.endSession("other", nil); err != nil {
@@ -753,7 +824,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 			}
 			v = nil
 		}
-		if v != nil && id == v.a.Session.ID() {
+		if v != nil && !v.kernel && id == v.a.Session.ID() {
 			if inventory != nil && v.a.MCP != nil && v.a.MCP.EditorInventory != nil {
 				s.stopPrompt(agent.ErrEditorReconnect)
 				reloadInPlace = v.a.EditorChildrenWorking() && v.a.MCP.Configured()
@@ -774,7 +845,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32602, err.Error()}
 			}
 		} else {
-			run, err := s.opts.Open(ctx, cwd, id)
+			run, err := s.openEditor(ctx, cwd, id, kernel, kernelID)
 			if err != nil {
 				var detail *provider.ModelOptionError
 				if errors.As(err, &detail) {
@@ -801,22 +872,25 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				}
 				return nil, &rpcError{-32602, err.Error()}
 			}
-			if _, err := run.Session.ClientPrompt(); err != nil {
+			savedPrompt, err := run.Session.ClientPrompt()
+			if err != nil {
 				run.Session.Close()
 				return nil, &rpcError{-32603, err.Error()}
 			}
 			if prompt != "" {
+				savedPrompt = prompt
 				if err := run.Session.SetClientPrompt(prompt); err != nil {
 					run.Session.Close()
 					return nil, &rpcError{-32603, err.Error()}
 				}
 			}
+			run.EditorInstructions = composeInstructions(s.hostInstructions, savedPrompt)
 			if err := s.configureHostTools(run, s.hostToolDescriptors); err != nil {
 				run.Session.Close()
 				return nil, &rpcError{-32602, err.Error()}
 			}
 			run.EmbeddedClient = s.embeddedClient
-			v = &active{a: run}
+			v = &active{a: run, kernel: kernel}
 			if issue := s.prepareSessionModel(ctx, v, p.Method == "session/new"); issue != nil {
 				run.Session.Close()
 				return nil, issue
@@ -826,6 +900,9 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				return nil, &rpcError{-32603, err.Error()}
 			}
 			id = run.Session.ID()
+			if !kernel {
+				delete(s.parked, id)
+			}
 			run.ObserveChild = s.childObserver(v)
 			s.active = v
 			s.workspaceRoot = run.Workspace.Root

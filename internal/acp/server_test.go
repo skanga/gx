@@ -626,13 +626,27 @@ func TestEditorRequestValidation(t *testing.T) {
 
 func TestEditorDoesNotExposeEmbeddedMethods(t *testing.T) {
 	s := server{initialized: true}
-	for _, method := range []string{"libfx/checkpoint", "libfx/snapshot", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/handoff", "libfx/steer", "libfx/withdraw", "libfx/follow_up"} {
+	for _, method := range []string{"session/remove", "libfx/new", "libfx/checkpoint", "libfx/snapshot", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/handoff", "libfx/steer", "libfx/withdraw", "libfx/follow_up"} {
 		for _, raw := range []string{"[]", "{}", `{"sessionId":"missing"}`} {
 			p := packet{Method: method, Params: json.RawMessage(raw)}
 			_, issue := s.dispatch(context.Background(), p)
 			if issue == nil || issue.Code != -32601 || issue.Message != "Method not found" {
 				t.Errorf("%s %s: %+v", method, raw, issue)
 			}
+		}
+	}
+}
+
+func TestEditorRejectsAmbiguousFrames(t *testing.T) {
+	for _, frame := range []string{
+		`{"id":1,"id":2,"method":"session/list"}`,
+		`{"id":3,"method":"session/new","params":{"sessionId":"a","session\u0049d":"b"}}`,
+		`{"id":4,"method":"session/close","params":{"x":"\ud800"}}`,
+		"{\"method\":\"session/close\",\"id\":\"\xff\"}",
+	} {
+		p, issue := parsePacket([]byte(frame))
+		if issue == nil || issue.Code != -32700 || p.ID != nil {
+			t.Fatalf("%q: %v %v", frame, p, issue)
 		}
 	}
 }

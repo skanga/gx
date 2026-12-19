@@ -20,6 +20,14 @@ Run `go test -count=1 ./internal/mcp ./internal/hooks ./internal/profile ./inter
 - Turn hooks retain the turn ID through a failed model request and its retry. Subagent hooks identify the child with its gx session ID. Hooks outside a turn omit the turn ID.
 - Extension manifests reject duplicate keys at any depth, including escaped equivalents, and malformed Unicode. Installation and update tests cover reviewed versions.
 
+## ACP and editor integration
+
+Run `go test -race -count=1 ./internal/acp ./internal/session ./internal/agent ./sdk` and the editor scenarios in `tests/integration/workflow.py`. The integration fixtures use a compiled gx process and scripted provider responses. They exercise prompts, permissions, cancellation, delegated tools, MCP, image references, system prompts and interrupted session recovery.
+
+The local fx executable returns a JSON-RPC parse error with a null ID for duplicate keys and unpaired Unicode surrogates. The gx tests cover both and check that a malformed permission reply with a single matching ID denies the action without hanging the turn. Catalog tests cover tied timestamps, cursor pagination and dates outside the supported range.
+
+The WebAssembly test in `sdk/testdata/wasm-acp.mjs` verifies session switching, removal, reload, checkpoint export and isolation of host-selected IDs. The memory catalog ends with the stream. Durable SDK journal storage and image attachments use the gx SDK adapters.
+
 ## Workspaces and instances
 
 Run `go test -race -count=1 ./internal/workspace ./internal/terminal ./internal/profile`. The directory tests cover concurrent edits, isolation between launches, in-flight snapshots, suppressed saved paths, availability changes and failed edits. The startup test checks that a failure stops further launches and reports the number already open.
@@ -224,7 +232,7 @@ python3 tests/platform/release.py "$GX_RELEASE_DIR" {linux,darwin,windows}-{amd6
 
 The verifier checks each checksum, archive contents and executable CPU header. For the current host it also installs twice into a temporary directory containing spaces, runs `gx --version` and checks that a corrupted download leaves the installed executable intact. The file replacement test runs a copy of the test binary while replacing its on-disk path.
 
-The Linux amd64 run checked all six package formats, a tagged version fixture, development metadata and two byte-identical GNU tar builds. It used temporary Go module replacements for locally cached pty and shell parser sources. Windows amd64 and arm64 replacement tests were cross-compiled. Native Windows and macOS execution and downloads from a published release remain unverified in this run.
+The Linux amd64 run checked all six package formats, a tagged version fixture, development metadata and two byte-identical GNU tar builds. It used temporary Go module replacements for locally cached pty and shell parser sources. Windows amd64 and arm64 replacement tests were cross-compiled. [Native Windows CI](https://github.com/skanga/gx/actions/runs/50470275833/job/155729536828) subsequently passed the PowerShell installer, Go suite, running executable replacement and console tests. The Linux Node jobs passed on amd64 and arm64. Native macOS execution and downloads from a published release remain unverified in this run.
 
 The full Go suite and vet passed. The race-instrumented suite passed, including an instrumented child executable in the terminal test. The opt-in live test reported SKIP. A cgo-free build produced a static Linux amd64 ELF executable. Cross-builds succeeded for Linux arm64, Darwin amd64 and arm64, and Windows amd64 and arm64. The hosted Windows results appear above. This checkout has a masked Git metadata directory, so local CLI builds used `GOFLAGS=-buildvcs=false` to omit VCS stamping.
 

@@ -238,7 +238,7 @@ var editorTimestamp = regexp.MustCompile(`^[+-]?[0-9]([0-9_]*[0-9])?$`)
 
 func parseCursor(cursor string, editor bool) (int64, string, error) {
 	parts := strings.SplitN(cursor, ":", 3)
-	if len(parts) != 3 || parts[0] != "v1" || len(cursor) > 320 || !sessionIDPattern.MatchString(parts[2]) || parts[2] == "." || parts[2] == ".." || strings.EqualFold(parts[2], "v2") {
+	if len(parts) != 3 || parts[0] != "v1" || len(cursor) > 320 || !ValidEditorID(parts[2]) {
 		return 0, "", errors.New("invalid sessions cursor")
 	}
 	stamp := parts[1]
@@ -292,13 +292,7 @@ func SavedWorkspacePage(root, workspace string, limit int, after int64, afterID 
 }
 
 func (listing *EditorListing) SavedWorkspacePage(root, workspace string, limit int, after int64, afterID string) (Page, error) {
-	if workspace != "" {
-		workspace = filepath.FromSlash(workspace)
-		rootLen := len(filepath.VolumeName(workspace)) + 1
-		for len(workspace) > rootLen && os.IsPathSeparator(workspace[len(workspace)-1]) {
-			workspace = workspace[:len(workspace)-1]
-		}
-	}
+	workspace = editorWorkspaceFilter(workspace)
 	if afterID == "" || after != listing.nextUpdated || afterID != listing.nextID {
 		*listing = EditorListing{}
 	}
@@ -325,13 +319,7 @@ func savedPage(root, repo string, all bool, limit int, after int64, afterID stri
 	if err != nil {
 		return p, err
 	}
-	if len(p.Sessions) > limit {
-		p.More = true
-		p.Sessions = p.Sessions[:limit]
-		last := p.Sessions[limit-1]
-		p.Cursor = fmt.Sprintf("v1:%d:%s", last.Updated, last.ID)
-	}
-	p.Count = len(p.Sessions)
+	p.limitRows(limit)
 	return p, nil
 }
 
@@ -587,3 +575,24 @@ func (s Summary) JSONFields(kind string) any {
 }
 
 func (s Summary) MarshalJSON() ([]byte, error) { return json.Marshal(s.JSONFields("")) }
+
+func editorWorkspaceFilter(workspace string) string {
+	if workspace != "" {
+		workspace = filepath.FromSlash(workspace)
+		rootLen := len(filepath.VolumeName(workspace)) + 1
+		for len(workspace) > rootLen && os.IsPathSeparator(workspace[len(workspace)-1]) {
+			workspace = workspace[:len(workspace)-1]
+		}
+	}
+	return workspace
+}
+
+func (p *Page) limitRows(limit int) {
+	if len(p.Sessions) > limit {
+		p.More = true
+		p.Sessions = p.Sessions[:limit]
+		last := p.Sessions[limit-1]
+		p.Cursor = fmt.Sprintf("v1:%d:%s", last.Updated, last.ID)
+	}
+	p.Count = len(p.Sessions)
+}

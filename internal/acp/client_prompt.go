@@ -61,3 +61,13 @@ func clientInstructions(standard, extension, mode json.RawMessage) (string, erro
 	}
 	return text.String(), nil
 }
+
+func composeInstructions(host, prompt string) string {
+	if prompt == "" {
+		return host
+	}
+	if host != "" {
+		host += "\n\n"
+	}
+	return host + "<client_instructions>\n" + prompt + "\n</client_instructions>"
+}
