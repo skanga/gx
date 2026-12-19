@@ -2,6 +2,19 @@
 
 The reference is the local fx checkout at `f920bc0ea428`, built with Zig 0.17.1. Running its own `zig-out/bin/fx status --json` in a disposable Git repository with an empty profile reported that revision, permission mode `auto`, missing authentication and zero history. Its first terminal screen offered provider sign-in. Its version was 0.0.19. The disposable Go fixture initially reported `Add(2, 3) = -1, want 5`.
 
+## Core coding workflow
+
+Run the eight repair scenarios alone from the repository root on Linux or macOS with Go, Git and Python 3 installed.
+
+```sh
+scratch=$(mktemp -d) || exit 1
+GX_TEST_SKIP_ONBOARDING=1 python3 tests/integration/workflow.py "$PWD" "$scratch" --core
+```
+
+The harness builds gx and uses a real terminal, Git repository and Go test with scripted Chat Completions and Codex Responses endpoints. Each provider runs in ask and auto modes with both Ctrl-C and forced process termination. Chat uses the session picker. Codex uses the printed resume command in ask mode and resumes the latest session in auto mode.
+
+Each case checks the failing test, edit, passing rerun, diff before and after restart, saved session ID, turn count and follow-up conversation. The unrelated user edit must survive. The interrupted command must run exactly once. The harness reruns the repaired test independently with caching disabled and leaves the temporary directory for inspection.
+
 ## Behavior covered by the port
 
 The upstream paths below are relative to the fx checkout's tests/e2e directory. Go tests exercise gx through its own CLI, tool schemas and state format.

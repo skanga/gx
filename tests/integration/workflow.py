@@ -35,6 +35,9 @@ if sys.platform == "darwin":
     # Preserve the Python stack before the Go test deadline kills the harness.
     faulthandler.dump_traceback_later(420)
 
+core_only = sys.argv[3:] == ["--core"]
+if core_only:
+    sys.argv.pop()
 root, tmp = (Path(arg).resolve() for arg in sys.argv[1:])
 # Keep Go's build and module caches when isolating user skills and credentials.
 go_caches = json.loads(subprocess.check_output(["go", "env", "-json", "GOCACHE", "GOMODCACHE"], cwd=root))
@@ -1971,7 +1974,8 @@ def editor_lifecycle():
             assert process.wait(timeout=10) == 0
 
 
-editor_lifecycle()
+if not core_only:
+    editor_lifecycle()
 
 
 def plain_file_links(output):
@@ -3265,7 +3269,8 @@ def check_interactive_streams():
         os.close(slave)
 
 
-check_interactive_streams()
+if not core_only:
+    check_interactive_streams()
 
 
 def journal_calls(home, session_id):
@@ -3456,65 +3461,66 @@ class Terminal:
             assert kill or status == 0, status
 
 
-requests = []
-original_steps = steps
-steps = [("toolbox", {"open": "mcp_web_echo"}),
-         ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
-editor_crash_during_mcp()
-editor_mcp_progress("http")
-editor_mcp_progress("stdio")
-editor_mcp_form(False)
-editor_mcp_form(True)
-editor_mcp_url("accept")
-editor_mcp_url("decline")
-editor_mcp_url("cancel")
-editor_mcp_url("accept", "tool")
-editor_mcp_url("accept", "rpc")
-editor_mcp_url("accept", multiple=True)
-editor_mcp_url("accept", legacy="late")
-editor_mcp_url("accept", legacy="early")
-editor_mcp_url("decline", legacy="early")
-editor_mcp_url("accept", legacy="required")
-editor_mcp_url("decline", legacy="required")
-editor_mcp_url("accept", legacy="required-interrupt")
-unsafe_link = "the link in it is not a safe web address"
-for structured in (False, True):
-    editor_refused_input("confirm-secret", "gx-private-fixture-marker", "gx can't show the form: it is invalid, has a field type gx doesn't support, or asks for a secret", structured=structured)
-    editor_refused_input("direct-url", "http://example.test/private", unsafe_link, structured=structured, turns=2)
-editor_refused_input("direct-url", "https://[]/private", None)
-editor_refused_input("confirm-url-decline", "http://127.0.0.2/private", unsafe_link)
-editor_refused_input("direct-required", "ftp://example.test/private", unsafe_link)
-editor_refused_input("direct-required", "https://[]/private", None)
-for version in ("2025-03-26", "2025-06-18"):
-    editor_refused_input("direct-required", "https://example.test/private", "it asks for input that gx can't take here", version=version)
-editor_embedded_modes()
-editor_shell_progress()
-editor_shell_results()
-editor_cancel_permission()
-editor_permission_grants()
-editor_delegated_permission("allow_always")
-editor_delegated_permission("reject_once")
-editor_parallel_approvals()
-editor_terminal_grant(False)
-editor_terminal_grant(True)
-editor_context_notice(True)
-editor_context_notice(False)
-editor_instruction_notice(False)
-editor_instruction_notice(True)
-editor_resource_context()
-editor_startup_rule_order()
-editor_attachment_rule_history()
-repo, protocol = tmp / "editor-client-instructions", "chat"
-editor_system_prompt()
-editor_image_references()
-editor_durable_recovery(1)
-editor_durable_recovery(3)
-editor_durable_recovery(1, "same process")
-editor_durable_recovery(1, "reload")
-editor_durable_recovery(1, "follow-up")
-editor_durable_recovery(1, reject_prompt="same process")
-editor_durable_recovery(1, reject_prompt="reload")
-steps = original_steps
+if not core_only:
+    requests = []
+    original_steps = steps
+    steps = [("toolbox", {"open": "mcp_web_echo"}),
+             ("toolbox", {"run": "mcp_web_echo", "arguments": {"text": "hello"}})]
+    editor_crash_during_mcp()
+    editor_mcp_progress("http")
+    editor_mcp_progress("stdio")
+    editor_mcp_form(False)
+    editor_mcp_form(True)
+    editor_mcp_url("accept")
+    editor_mcp_url("decline")
+    editor_mcp_url("cancel")
+    editor_mcp_url("accept", "tool")
+    editor_mcp_url("accept", "rpc")
+    editor_mcp_url("accept", multiple=True)
+    editor_mcp_url("accept", legacy="late")
+    editor_mcp_url("accept", legacy="early")
+    editor_mcp_url("decline", legacy="early")
+    editor_mcp_url("accept", legacy="required")
+    editor_mcp_url("decline", legacy="required")
+    editor_mcp_url("accept", legacy="required-interrupt")
+    unsafe_link = "the link in it is not a safe web address"
+    for structured in (False, True):
+        editor_refused_input("confirm-secret", "gx-private-fixture-marker", "gx can't show the form: it is invalid, has a field type gx doesn't support, or asks for a secret", structured=structured)
+        editor_refused_input("direct-url", "http://example.test/private", unsafe_link, structured=structured, turns=2)
+    editor_refused_input("direct-url", "https://[]/private", None)
+    editor_refused_input("confirm-url-decline", "http://127.0.0.2/private", unsafe_link)
+    editor_refused_input("direct-required", "ftp://example.test/private", unsafe_link)
+    editor_refused_input("direct-required", "https://[]/private", None)
+    for version in ("2025-03-26", "2025-06-18"):
+        editor_refused_input("direct-required", "https://example.test/private", "it asks for input that gx can't take here", version=version)
+    editor_embedded_modes()
+    editor_shell_progress()
+    editor_shell_results()
+    editor_cancel_permission()
+    editor_permission_grants()
+    editor_delegated_permission("allow_always")
+    editor_delegated_permission("reject_once")
+    editor_parallel_approvals()
+    editor_terminal_grant(False)
+    editor_terminal_grant(True)
+    editor_context_notice(True)
+    editor_context_notice(False)
+    editor_instruction_notice(False)
+    editor_instruction_notice(True)
+    editor_resource_context()
+    editor_startup_rule_order()
+    editor_attachment_rule_history()
+    repo, protocol = tmp / "editor-client-instructions", "chat"
+    editor_system_prompt()
+    editor_image_references()
+    editor_durable_recovery(1)
+    editor_durable_recovery(3)
+    editor_durable_recovery(1, "same process")
+    editor_durable_recovery(1, "reload")
+    editor_durable_recovery(1, "follow-up")
+    editor_durable_recovery(1, reject_prompt="same process")
+    editor_durable_recovery(1, reject_prompt="reload")
+    steps = original_steps
 
 def check_inline_model():
     env = {"GX_PROVIDER": "codex", "GX_API_KEY": "model-completion-fixture",
@@ -3820,7 +3826,7 @@ for protocol, crash, ask in [
         t.expect_resumed(initial_id)
         t.expect(b"gx> ")
     else:
-        t = Terminal(True)
+        t = Terminal(flags=("--resume", initial_id)) if ask else Terminal(True)
     first_call = t.output.index(b"Exited 1")
     assert first_call < t.output.index(b"go test ./...", first_call) < t.output.index(b"want 5")
     assert t.output.count(b"gx stopped before this turn finished") == int(crash)
@@ -3832,6 +3838,7 @@ for protocol, crash, ask in [
         t.expect(b"Resuming the interrupted request")
         t.expect(b"Session continued.")
         t.expect(b"gx> ")
+    assert t.status(1, True) == initial_id
     t.send(b"/diff")
     t.expect(b"@@ -")
     shown = re.sub(rb"\x1b\[[0-9;]*m", b"", t.expect(b"gx> "))
@@ -3887,6 +3894,8 @@ for protocol, crash, ask in [
     assert edited.stat().st_mtime_ns == edit_time, "resume rewrote the edited file"
     subprocess.run(["go", "test", "-count=1", "./..."], cwd=repo, check=True)
     print(protocol, "crash" if crash else "interrupt", "ask" if ask else "auto", "passed")
+    if core_only:
+        continue
 
     if protocol == "chat" and not crash and not ask:
         t = Terminal(True)
@@ -4039,6 +4048,9 @@ for protocol, crash, ask in [
     assert passed["exit_code"] == 0 and "example.test/add" in outputs[-1], passed
     assert edited.stat().st_mtime_ns == edit_time and note.read_bytes() == original
     assert (repo / "count").read_text() == "invoked\n"
+
+if core_only:
+    sys.exit(0)
 
 # Port fx's tui-interrupt-recovery cases. Hold the stream open until the
 # replacement reply arrives so a client waiting for EOF cannot pass.
