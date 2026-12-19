@@ -311,7 +311,7 @@ func replaceExecutable(ctx context.Context, path string, archive io.Reader, mode
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
+	if err := filelock.ReplacePath(f.Name(), path); err != nil {
 		return err
 	}
 	return filelock.SyncDir(dir)

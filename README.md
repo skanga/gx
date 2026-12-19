@@ -6,6 +6,31 @@ Interactive sessions require a terminal on both standard input and standard outp
 
 ## Install
 
+gx supports Linux, macOS and Windows on amd64 and arm64. In WSL, use the Linux installer. Both installers select the native archive, check its SHA-256 file, and install only the executable. They leave your shell settings unchanged.
+
+### Install from a local package
+
+From the project root, put the archive and its matching `.sha256` file together in `dist/packages`. To build them locally with Go and Bash, run `GX_RELEASE_DIR=dist/packages bash scripts/package-release.sh`.
+
+On Linux and macOS, install to `~/.local/bin` with
+
+```bash
+GX_RELEASE_DIR=dist/packages bash scripts/install.sh
+~/.local/bin/gx --version
+```
+
+On Windows, close gx first. Run the following in PowerShell with the Windows system `tar.exe` available.
+
+```powershell
+$env:GX_RELEASE_DIR = "dist\packages"
+.\scripts\install.ps1
+& "$env:LOCALAPPDATA\Programs\gx\gx.exe" --version
+```
+
+Set `GX_INSTALL_DIR` to an absolute directory to choose another location. Add that directory to your PATH to run `gx` from any project. When a stable [GitHub release](https://github.com/skanga/gx/releases) contains the matching archive and checksum, omit `GX_RELEASE_DIR` to fetch both automatically. Use packages from a trusted source. The checksum detects corruption and does not authenticate the publisher.
+
+### Build from source
+
 Build from the gx project root with Go 1.23 or later. The build produces one executable with no runtime dependencies. Shell tools use the programs installed on your machine.
 
 ```sh
@@ -21,7 +46,7 @@ $env:CGO_ENABLED = "0"
 go build -trimpath -o gx.exe ./cmd/gx
 ```
 
-For a packaged build, extract the executable from the archive for your OS and CPU and place it on your PATH. The CI workflow builds Linux, macOS, and Windows archives for amd64 and arm64. See the [verification record](docs/verification.md) for the platforms exercised.
+The CI workflow builds Linux, macOS, and Windows archives for amd64 and arm64. See the [verification record](docs/verification.md) for the platforms exercised.
 
 ### Updates
 
@@ -29,7 +54,7 @@ Use `gx upgrade` (or `gx update`) to install a published gx release. `--channel 
 
 Interactive sessions started from a versioned gx build check the selected channel after ten seconds and then every thirty minutes. When a verified update is installed, the composer shows its version. On macOS and Linux, gx relaunches after two seconds of inactivity when all open sessions are idle. Saved conversations reopen in order with the same session selected. A draft, open picker, or running job in any session defers the reload. Press Ctrl+G during a turn to reload after the current tool batch finishes. gx saves the results and continues the turn in the updated binary. A running subagent can finish its current tool batch and continue after reload. Its parent receives the final report, including when it was waiting for the child at restart. A second Ctrl+G cancels a waiting reload and continues in the current binary. To disable these checks, run `gx config set auto_upgrade false` or set `GX_AUTO_UPGRADE=0` for one launch.
 
-Release maintainers can run `bash scripts/package-release.sh` from the repository root for each supported `GOOS` and `GOARCH`. Set `GX_RELEASE_VERSION` and `GX_RELEASE_REVISION` to embed the release version and commit. Attach the resulting archives and checksum files to the matching stable version tag in GitHub Releases and mark it latest. For a development build, also set `GX_RELEASE_CHANNEL=dev` and `GX_RELEASE_NUMBER` to an increasing build number. Attach its archives and checksums to a prerelease tagged `dev-<revision>`, then attach the generated `latest.json` to the prerelease tagged `dev`.
+Release maintainers can run `bash scripts/package-release.sh` from the repository root for each supported `GOOS` and `GOARCH`. Set `GX_RELEASE_VERSION` and `GX_RELEASE_REVISION` to embed the release version and commit. CI takes both values from a version tag such as `v1.2.3` and its commit. Set `GX_RELEASE_DIR` to choose the output directory. Attach the resulting archives and checksum files to the matching stable version tag in GitHub Releases and mark it latest. For a development build, also set `GX_RELEASE_CHANNEL=dev` and `GX_RELEASE_NUMBER` to a positive, increasing build number. Attach its archives and checksums to a prerelease tagged `dev-<revision>`, then attach the generated `latest.json` to the prerelease tagged `dev`.
 
 ## Connect a model
 

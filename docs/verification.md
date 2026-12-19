@@ -210,6 +210,22 @@ On the same day the user ran `./dist/gx -provider chat -mode ask` in WSL. The en
 
 ## Local release checks
 
+To check local packages, run the following from the project root in Bash.
+
+```bash
+export GX_RELEASE_DIR=dist/packages
+for os in linux darwin windows; do
+  for arch in amd64 arm64; do
+    GOOS=$os GOARCH=$arch bash scripts/package-release.sh || exit 1
+  done
+done
+python3 tests/platform/release.py "$GX_RELEASE_DIR" {linux,darwin,windows}-{amd64,arm64}
+```
+
+The verifier checks each checksum, archive contents and executable CPU header. For the current host it also installs twice into a temporary directory containing spaces, runs `gx --version` and checks that a corrupted download leaves the installed executable intact. The file replacement test runs a copy of the test binary while replacing its on-disk path.
+
+The Linux amd64 run checked all six package formats, a tagged version fixture, development metadata and two byte-identical GNU tar builds. It used temporary Go module replacements for locally cached pty and shell parser sources. Windows amd64 and arm64 replacement tests were cross-compiled. Native Windows and macOS execution and downloads from a published release remain unverified in this run.
+
 The full Go suite and vet passed. The race-instrumented suite passed, including an instrumented child executable in the terminal test. The opt-in live test reported SKIP. A cgo-free build produced a static Linux amd64 ELF executable. Cross-builds succeeded for Linux arm64, Darwin amd64 and arm64, and Windows amd64 and arm64. The hosted Windows results appear above. This checkout has a masked Git metadata directory, so local CLI builds used `GOFLAGS=-buildvcs=false` to omit VCS stamping.
 
 ## Startup measurements

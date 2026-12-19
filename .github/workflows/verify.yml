@@ -55,6 +55,15 @@ jobs:
       - if: runner.os == 'Linux'
         run: node sdk/adapters.test.mts
       - run: go env GOOS GOARCH
+      - name: Install and reinstall a local release, then reject corruption
+        shell: bash
+        env:
+          GX_RELEASE_VERSION: v1.2.3
+          GX_RELEASE_REVISION: ${{ github.sha }}
+          GX_RELEASE_DIR: dist/test-release
+        run: |
+          bash scripts/package-release.sh
+          python tests/platform/release.py "$GX_RELEASE_DIR"
       - run: go vet ./...
       - name: Exercise concurrent sandbox consent creation on macOS
         if: runner.os == 'macOS'
@@ -129,7 +138,12 @@ jobs:
           cache: false
       - name: Build standalone executable
         shell: bash
-        run: bash scripts/package-release.sh
+        run: |
+          if [[ $GITHUB_REF == refs/tags/v[0-9]* ]]; then
+            export GX_RELEASE_VERSION="$GITHUB_REF_NAME" GX_RELEASE_REVISION="$GITHUB_SHA"
+          fi
+          bash scripts/package-release.sh
+          python3 tests/platform/release.py . "$GOOS-$GOARCH"
       - uses: actions/upload-artifact@v4
         with:
           name: gx-${{ matrix.goos }}-${{ matrix.goarch }}
