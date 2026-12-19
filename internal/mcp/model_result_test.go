@@ -42,3 +42,17 @@ func TestModelStructuredCopies(t *testing.T) {
 		}
 	}
 }
+
+func TestModelStructuredCopyPreservesMixedContentAtCap(t *testing.T) {
+	const prefix = `{"server":"s","tool":"t","result":{"structuredContent":{"id":1},"content":[`
+	const duplicate = `{"type":"text","text":"{\"id\":1}"}`
+	const kept = `{"type":"text","text":"<a>&b"},{"type":"image","data":"YQ==","mimeType":"image/png"}`
+	whole := prefix + duplicate + "," + kept + "," + duplicate + "]}}"
+	want := prefix + kept + "]}}"
+	if got, ok := ModelResultWithoutCopies(whole, uint64(len(want))); !ok || got != want {
+		t.Fatalf("reduced=%v got %q", ok, got)
+	}
+	if _, ok := ModelResultWithoutCopies(whole, uint64(len(want)-1)); ok {
+		t.Fatal("dropped copies from a truncated result")
+	}
+}

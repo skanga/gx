@@ -67,10 +67,7 @@ func ModelResultWithoutCopies(text string, limit uint64) (string, bool) {
 		if len(kept) == len(items) {
 			return "", false
 		}
-		result[content].raw, err = json.Marshal(kept)
-		if err != nil {
-			return "", false
-		}
+		result[content].raw = commandArray(kept)
 		outer[i].raw = commandObject(result)
 		out := commandObject(outer)
 		if uint64(len(out)) <= limit {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -48,21 +49,70 @@ func (e *ToolProtocolError) Diagnostic() string {
 	return e.message + "; data=" + e.data
 }
 
-func boundErrorData(raw json.RawMessage) string {
-	const limit = 8 << 10
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return ""
+const errorDataLimit = 8 << 10
+
+// The host writes floats in decimal. A six-byte number like 5e-324 can
+// expand to 326 bytes. Count the whole result but retain only its prefix.
+func compactErrorData(raw json.RawMessage) ([]byte, int) {
+	data, err := compactServerJSON(raw, 128, false)
+	if err != nil || string(data) == "null" {
+		return nil, 0
 	}
-	if len(raw) <= 2*limit {
-		if exceedsDepth(string(raw), 128) {
-			return ""
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var objects []map[string]bool
+	head := make([]byte, 0, min(len(data), errorDataLimit))
+	total, last := 0, 0
+	emit := func(part []byte) {
+		total += len(part)
+		head = append(head, part[:min(len(part), errorDataLimit-len(head))]...)
+	}
+	var scratch [330]byte
+	for int(dec.InputOffset()) < len(data) {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, 0
 		}
-		var compact bytes.Buffer
-		if err := json.Compact(&compact, raw); err != nil {
-			return ""
+		end := int(dec.InputOffset())
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{':
+				objects = append(objects, map[string]bool{})
+			case '}':
+				objects = objects[:len(objects)-1]
+			}
+		case string:
+			if end < len(data) && data[end] == ':' {
+				keys := objects[len(objects)-1]
+				if keys[v] {
+					return nil, 0
+				}
+				keys[v] = true
+			}
+		case json.Number:
+			if !strings.ContainsAny(string(v), ".eE") {
+				continue
+			}
+			f, err := v.Float64()
+			if err != nil {
+				continue
+			} // fx preserves numbers outside finite float range.
+			emit(data[last : end-len(v)])
+			emit(strconv.AppendFloat(scratch[:0], f, 'f', -1, 64))
+			last = end
 		}
-		raw = compact.Bytes()
-		if len(raw) <= limit {
+	}
+	emit(data[last:])
+	return head, total
+}
+
+func boundErrorData(raw json.RawMessage) string {
+	const limit = errorDataLimit
+	total := len(raw)
+	if total <= 2*limit {
+		raw, total = compactErrorData(raw)
+		if total <= limit {
 			return string(raw)
 		}
 	}
@@ -70,9 +120,12 @@ func boundErrorData(raw json.RawMessage) string {
 	// The marker is outside the prefix budget.
 	var out strings.Builder
 	out.WriteByte('"')
-	for pos := 0; pos < len(raw); {
+	for pos := 0; pos < len(raw) && out.Len()+1 < limit; {
 		r, n := utf8.DecodeRune(raw[pos:])
 		if r == utf8.RuneError && n == 1 {
+			if total > len(raw) && !utf8.FullRune(raw[pos:]) {
+				break
+			}
 			return ""
 		}
 		var escape string
@@ -109,7 +162,7 @@ func boundErrorData(raw json.RawMessage) string {
 		}
 		pos += n
 	}
-	fmt.Fprintf(&out, ` ... [data truncated: %d bytes, cap is %d]"`, len(raw), limit)
+	fmt.Fprintf(&out, ` ... [data truncated: %d bytes, cap is %d]"`, total, limit)
 	return out.String()
 }
 

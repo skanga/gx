@@ -59,7 +59,11 @@ func commandLine(text string) string {
 // Project strings to the same text representation used in command output while
 // retaining field order and numeric tokens from the server.
 func commandJSON(raw json.RawMessage) ([]byte, error) {
-	if exceedsDepth(string(raw), 127) {
+	return compactServerJSON(raw, 127, true)
+}
+
+func compactServerJSON(raw json.RawMessage, maxDepth int, omitBinary bool) ([]byte, error) {
+	if exceedsDepth(string(raw), maxDepth) {
 		return nil, errors.New("MCP server reply is nested deeper than 128 levels")
 	}
 	var compact bytes.Buffer
@@ -109,7 +113,7 @@ func commandJSON(raw json.RawMessage) ([]byte, error) {
 		if err := json.Unmarshal(data[start:i+1], &value); err != nil {
 			return nil, err
 		}
-		if strings.ContainsRune(value, 0) && (i+1 == len(data) || data[i+1] != ':') {
+		if omitBinary && strings.ContainsRune(value, 0) && (i+1 == len(data) || data[i+1] != ':') {
 			value = fmt.Sprintf("binary or non-utf8 tool output omitted (%d bytes)", len(value))
 		}
 		out.Write(data[last:start])
@@ -126,6 +130,21 @@ func commandJSON(raw json.RawMessage) ([]byte, error) {
 	}
 	out.Write(data[last:])
 	return out.Bytes(), nil
+}
+
+// Preserve projected items verbatim. Re-encoding them with json.Marshal
+// would expand HTML characters and change the model's byte budget.
+func commandArray(items []json.RawMessage) []byte {
+	var arr bytes.Buffer
+	arr.WriteByte('[')
+	for i, item := range items {
+		if i > 0 {
+			arr.WriteByte(',')
+		}
+		arr.Write(item)
+	}
+	arr.WriteByte(']')
+	return arr.Bytes()
 }
 
 func commandObject(fields []entry) []byte {
@@ -366,16 +385,7 @@ func projectToolContent(content []byte, images *toolImageList) ([]byte, []string
 		}
 	}
 	if changed {
-		var arr bytes.Buffer
-		arr.WriteByte('[')
-		for i, item := range items {
-			if i > 0 {
-				arr.WriteByte(',')
-			}
-			arr.Write(item)
-		}
-		arr.WriteByte(']')
-		content = arr.Bytes()
+		content = commandArray(items)
 	}
 	content, err := commandJSON(content)
 	return content, texts, err
