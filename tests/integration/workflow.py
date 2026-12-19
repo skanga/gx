@@ -17744,6 +17744,54 @@ t.expect(b"Interrupted.")
 t.send(b"/mcp list")
 t.expect(b"not started")
 t.close(terminate=True)
+def check_saved_mcp_rule():
+    global steps
+    state = tmp / "saved-mcp-rule"
+    state.mkdir()
+    wire = state / "calls"
+    config = {"command": sys.executable, "args": [str(root / "tests/integration/mcp_stdio.py")],
+              "cwd": str(repo), "env": {"MODE": "ranking", "WIRE": str(wire), "EXPECTED_DIR": str(repo)}}
+    (state / "mcp.json").write_text(json.dumps({"mcpServers": {"fixture": config}}))
+    (state / "settings.json").write_text('{"session_titles":false}')
+    for phase in ("save", "deny", "allow", "changed"):
+        resume = phase != "save"
+        wire.write_text("")
+        if phase == "changed":
+            config["env"]["REVISION"] = "2"
+            (state / "mcp.json").write_text(json.dumps({"mcpServers": {"fixture": config}}))
+        requests.clear()
+        steps = [("toolbox", {"search": "list", "server": "fixture"})]
+        if resume:
+            steps.append(("toolbox", {"run": "mcp_fixture_list", "arguments": {}}))
+        t = Terminal(flags=("--ask",), extra_env={"GX_HOME": str(state)}, resume=resume)
+        try:
+            t.send(b"Check the list tool.")
+            t.expect(b"Allow? [y/N]")
+            t.send(b"y")
+            if phase == "changed":
+                t.expect(b"Allow this MCP tool call?")
+                t.send(b"n")
+            t.expect(b"Session continued.")
+            t.expect(b"gx> ")
+            if phase == "deny":
+                assert "denied" in requests[-1]["messages"][-1]["content"].lower(), requests[-1]["messages"][-1]
+            if phase == "allow":
+                assert "LIST_OK" in requests[-1]["messages"][-1]["content"]
+            if phase in ("save", "deny"):
+                decision = "deny" if phase == "save" else "allow"
+                t.send(f"/permissions remember {decision} mcp_fixture_list {{}}".encode())
+                t.expect(f"Remember {decision} for this saved session?".encode())
+                os.write(t.fd, b"1")
+                t.expect(b"saved-session permission rule updated")
+                t.expect(b"gx> ")
+            assert wire.read_text().splitlines().count("tools/call") == int(phase == "allow")
+        finally:
+            t.close(terminate=True)
+    requests.clear()
+    steps = []
+
+check_saved_mcp_rule()
+
 # Use the same negotiated process for toolbox discovery and execution.
 protocol = "chat"
 alias = "mcp_fixture_echo"

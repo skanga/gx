@@ -2001,6 +2001,13 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 		}
 	}
 	if ownSession && (action.Edit != nil || mode != "full-access" || hookDecision == "ask") && a.Session.HasSavedRules() {
+		if action.IsMCPCall() {
+			// Preserve imported denials, but require a server-bound rule for automatic approval.
+			_, raw := action.MCPPermissionIdentity()
+			if a.Session.RuleDecision(permissions.FXDynamicKey(action.Call.Name, raw)) == "deny" {
+				return false, permissions.PolicyDenied(action.Call.Name), nil
+			}
+		}
 		if key, grantable := permissions.ExactActionKey(action); key.Kind != "" {
 			decision := a.Session.RuleDecision(key)
 			legacy := action.LegacyShellAction()
@@ -2020,7 +2027,7 @@ func (a *Agent) authorize(ctx context.Context, mode, mcpDecision, hookDecision, 
 			case "deny":
 				return false, permissions.PolicyDenied(action.Call.Name), nil
 			case "allow":
-				if grantable && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
+				if grantable && mcpDecision != "ask" && hookDecision != "ask" && retry == "" && a.parentApproval == nil {
 					if legacy != nil {
 						*action = *legacy
 					}

@@ -160,7 +160,7 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 	const monitorList = `{"action":"list"}`
 	const monitorStop = `{"action":"stop","id":"shell-99"}`
 	rules = append(rules, rule(9, "monitor", monitorList, "allow", "target", "monitor"),
-		rule(10, "monitor", monitorStop, "deny", "target", "monitor"))
+		rule(10, "monitor", monitorStop, "deny", "target", "monitor"), rule(11, "mcp_fixture_echo", "{}", "deny", "target", "mcp_fixture_echo"))
 	a.Workspace.Monitors = workspace.NewMonitors(store, id)
 	a.Workspace.AttachmentCatalog = func() []model.Image { return []model.Image{{ID: 1}} }
 	a.Workspace.InspectImages = func(context.Context, string, []model.Image, int) (model.VisionResult, error) {
@@ -177,7 +177,7 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	save(append(rules, rule(11, "unported", readArgs, "deny", "target", target)))
+	save(append(rules, rule(12, "unported", readArgs, "deny", "target", target)))
 	if s, err := session.OpenStoredID(store, root, id); err == nil {
 		s.Close()
 		t.Fatal("silently imported unsupported deny")
@@ -205,6 +205,9 @@ func TestImportedStructuredRulesAtAdmission(t *testing.T) {
 		if err != nil || allow != wantAllow || asked != wantPrompt {
 			t.Fatalf("%s %s allow %v asked %v err %v", tool, args, allow, asked, err)
 		}
+	}
+	if s.RuleDecision(permissions.FXDynamicKey("mcp_fixture_echo", "{}")) != "deny" || s.RuleDecision(permissions.FXDynamicKey("mcp_fixture_echo", "{ }")) != "" {
+		t.Fatal("MCP denial lost its exact arguments")
 	}
 	check("monitor", monitorList, true, false)
 	check("monitor", monitorStop, false, false)

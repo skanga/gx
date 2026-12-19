@@ -3,6 +3,7 @@ package permissions
 import (
 	"encoding/binary"
 	"runtime"
+	"strings"
 
 	"gx/internal/model"
 	"gx/internal/workspace"
@@ -75,8 +76,21 @@ func ShellControlKey(call model.Call) ExactKey {
 	return encodeKey("structured_tool", "fx-permission-state-v1", "shell", args, "target", "shell")
 }
 
+// FXDynamicKey identifies an imported MCP rule. A name alone cannot
+// establish whether the current server still owns the original tool.
+func FXDynamicKey(name, args string) ExactKey {
+	return encodeKey("structured_tool", "fx-permission-state-v1", name, args, "target", name)
+}
+
 // For structured tools fx includes the original JSON bytes, even whitespace.
 func ExactActionKey(a *workspace.Action) (ExactKey, bool) {
+	if a.IsMCPCall() {
+		identity, raw := a.MCPPermissionIdentity()
+		if identity == "" {
+			return ExactKey{}, false
+		}
+		return encodeKey("structured_tool", "gx-mcp-permission-v1", a.Call.Name, raw, "target", identity), true
+	}
 	if a.Edit != nil {
 		fields := a.MutationPermissionFields()
 		if len(fields) == 0 {
@@ -138,11 +152,14 @@ func (key ExactKey) Supported() bool {
 	version, tool := next(), next()
 	switch key.Kind {
 	case "structured_tool":
+		if version == "gx-mcp-permission-v1" {
+			return strings.HasPrefix(tool, "mcp_") && next() != "" && next() == "target" && len(next()) == 64 && data == ""
+		}
 		if version != "fx-permission-state-v1" || next() == "" {
 			return false
 		}
 		role := next()
-		if tool == "shell" || tool == "monitor" || tool == "read_tool_result" || tool == "ask_user_question" {
+		if strings.HasPrefix(tool, "mcp_") || tool == "shell" || tool == "monitor" || tool == "read_tool_result" || tool == "ask_user_question" {
 			return role == "target" && next() == tool && data == ""
 		}
 		if tool != "vision" {

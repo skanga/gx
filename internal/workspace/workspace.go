@@ -459,38 +459,39 @@ func (w *Workspace) instructions(path string, scoped *[]ScopedRule) (string, err
 }
 
 type Action struct {
-	QuestionArgs    map[string]any
-	ResultRead      *ResultSelector
-	monitor         *monitorInput
-	placementNotice string
-	providerLaunch  *runner.Launch
-	fetchURL        *webfetch.Target
-	CommandFailed   bool
-	CommandResult   *model.CommandResult
-	mutationEntries []mutationEntry
-	VisionResult    *model.VisionResult
-	Usage           *model.Usage
-	find            *findInput
-	vision          *visionRequestAction
-	ReadImage       *model.Image
-	MCPImages       []model.Image
-	FullFileView    bool
-	lines           readRange
-	shell           ShellRun
-	shellEpoch      uint64
-	implicitProfile bool
-	mcpSchema       string
-	mcpRun          bool
-	mcpOpen         string
-	definition      string
-	lookup          *toolboxSearch
-	install         *skillSource
-	skill           *skillRead
-	Call            model.Call
-	Edit            *model.Edit
-	ScopedRules     []ScopedRule
-	Instructions    string
-	Routine         bool
+	QuestionArgs             map[string]any
+	ResultRead               *ResultSelector
+	monitor                  *monitorInput
+	placementNotice          string
+	providerLaunch           *runner.Launch
+	fetchURL                 *webfetch.Target
+	CommandFailed            bool
+	CommandResult            *model.CommandResult
+	mutationEntries          []mutationEntry
+	VisionResult             *model.VisionResult
+	Usage                    *model.Usage
+	find                     *findInput
+	vision                   *visionRequestAction
+	ReadImage                *model.Image
+	MCPImages                []model.Image
+	FullFileView             bool
+	lines                    readRange
+	shell                    ShellRun
+	shellEpoch               uint64
+	implicitProfile          bool
+	mcpSchema                string
+	mcpRun                   bool
+	mcpIdentity, mcpOriginal string
+	mcpOpen                  string
+	definition               string
+	lookup                   *toolboxSearch
+	install                  *skillSource
+	skill                    *skillRead
+	Call                     model.Call
+	Edit                     *model.Edit
+	ScopedRules              []ScopedRule
+	Instructions             string
+	Routine                  bool
 	// Target is the canonical path or shell working directory shown to the reviewer.
 	Target    string
 	workspace *Workspace
@@ -576,6 +577,8 @@ func (a *Action) ExecuteMCPCommand(ctx context.Context) (string, error) {
 	return a.workspace.MCP.RunCommand(ctx, a.Call.Name, a.Call.Arguments, a.mcpSchema, gate)
 }
 
+func (a *Action) MCPPermissionIdentity() (string, string) { return a.mcpIdentity, a.mcpOriginal }
+
 func (a *Action) IsMCPCall() bool { return a.mcpRun }
 
 func (a *Action) CanRemember() bool {
@@ -622,8 +625,9 @@ func (w *Workspace) prepare(ctx context.Context, call model.Call, catalog []Skil
 		if err != nil {
 			return nil, err
 		}
+		original := call.Arguments
 		call.Arguments = args
-		return &Action{Call: call, workspace: w, Target: target, mcpRun: true, mcpSchema: schema}, nil
+		return &Action{Call: call, workspace: w, Target: target, mcpRun: true, mcpSchema: schema, mcpIdentity: w.MCP.PermissionIdentity(call.Name), mcpOriginal: original}, nil
 	}
 	if call.Name == "monitor" {
 		return w.prepareMonitor(ctx, call)

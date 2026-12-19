@@ -414,6 +414,24 @@ func (r *Runtime) ToolNames(alias string) (server, tool, title string) {
 	return m.Server, m.wireName, m.displayTitle
 }
 
+// PermissionIdentity binds a saved decision to a discovered definition.
+// Never connect to a server or populate the catalog while preparing a rule.
+func (r *Runtime) PermissionIdentity(alias string) string {
+	m, ok := r.aliases[alias]
+	if !ok || r.hidden(alias) {
+		return ""
+	}
+	server, err := r.owner(alias)
+	if err != nil || server == nil || server.Name != m.Server {
+		return ""
+	}
+	data, err := json.Marshal([]any{server.identity, server.Source, server.File, m.Server, m.wireName, m.Description, m.Arguments})
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
 func (r *Runtime) KnownTool(alias string) bool {
 	_, ok := r.aliases[alias]
 	return ok

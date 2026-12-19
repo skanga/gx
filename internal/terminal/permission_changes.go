@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gx/internal/gateway"
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 	"gx/internal/permissions"
 	"gx/internal/profile"
@@ -47,6 +48,12 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		switch tool {
 		case "monitor", "vision", "ask_user_question", "read_tool_result", "install_skill", "web_fetch", "shell", "edit_file", "write_file":
 		default:
+			if strings.HasPrefix(tool, "mcp_") && t.Agent.MCP != nil && t.registeredTool(tool) {
+				if !jsonwire.Valid([]byte(args)) || !jsonwire.ValidWithinDepth(args, 128) || !strings.HasPrefix(strings.TrimSpace(args), "{") {
+					return errors.New("expected MCP arguments as a JSON object")
+				}
+				break
+			}
 			if !permissions.IsFileQuery(tool) {
 				return errors.New("could not prepare that exact permission action without executing it")
 			}
@@ -54,7 +61,19 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		call := model.Call{Name: tool, Arguments: args}
 		var action *workspace.Action
 		var e error
-		if tool == "write_file" || tool == "edit_file" {
+		if strings.HasPrefix(tool, "mcp_") {
+			// Discovery lives on the agent. Only turn-local workspace copies have its runtime.
+			w := *t.Agent.Workspace
+			w.MCP = t.Agent.MCP
+			rules, err := profile.EffectivePermissionRules(t.Storage, t.launchDirectory(), t.Repo)
+			if err != nil {
+				return err
+			}
+			if rules.DenyAll(tool) || rules.Decision(tool, tool) == "deny" {
+				return errors.New("could not prepare that exact permission action without executing it")
+			}
+			action, e = w.Prepare(ctx, call)
+		} else if tool == "write_file" || tool == "edit_file" {
 			// Rule management preflights mutations in ask mode even when
 			// the current turn has full access. Never mutate the live workspace.
 			w := *t.Agent.Workspace
@@ -82,7 +101,7 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 			return errors.New("this action does not support saved permission rules")
 		}
 		var display string
-		if tool == "vision" || tool == "read_tool_result" || tool == "ask_user_question" {
+		if action.IsMCPCall() || tool == "vision" || tool == "read_tool_result" || tool == "ask_user_question" {
 			display = tool
 			scope = "\nTarget: " + gateway.SafeLine(action.Target) + "\nArguments: " + gateway.SafeLine(args)
 		} else if action.Edit != nil {

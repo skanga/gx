@@ -231,7 +231,11 @@ func (t *Terminal) registeredTool(name string) bool {
 		return w.AllowsAgentTool(name)
 	}
 	if strings.HasPrefix(name, "mcp_") {
-		return w.MCP != nil && w.MCP.KnownTool(name) && w.AllowsAgentTool(name)
+		runtime := t.Agent.MCP
+		if runtime == nil {
+			runtime = w.MCP
+		}
+		return runtime != nil && runtime.KnownTool(name) && w.AllowsAgentTool(name)
 	}
 	direct, behind := w.ToolCatalog()
 	return contains(direct) || contains(behind)
