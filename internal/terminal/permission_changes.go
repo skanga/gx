@@ -12,6 +12,7 @@ import (
 	"gx/internal/gateway"
 	"gx/internal/model"
 	"gx/internal/permissions"
+	"gx/internal/profile"
 	"gx/internal/session"
 	"gx/internal/workspace"
 )
@@ -53,7 +54,18 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		call := model.Call{Name: tool, Arguments: args}
 		var action *workspace.Action
 		var e error
-		if tool == "vision" {
+		if tool == "write_file" || tool == "edit_file" {
+			// Rule management preflights mutations in ask mode even when
+			// the current turn has full access. Never mutate the live workspace.
+			w := *t.Agent.Workspace
+			w.ToolRules, e = profile.EffectivePermissionRules(t.Storage, t.launchDirectory(), t.Repo)
+			if e == nil {
+				action, e = w.Prepare(ctx, call)
+			}
+			if errors.Is(e, workspace.ErrMutationPolicyDenied) {
+				return errors.New("could not prepare that exact permission action without executing it")
+			}
+		} else if tool == "vision" {
 			action, e = t.Agent.Workspace.PrepareVisionPermission(call)
 		} else if tool == "shell" {
 			action, e = t.Agent.Workspace.PrepareShellPermission(ctx, call)
@@ -119,9 +131,9 @@ func (t *Terminal) changeSavedRule(ctx context.Context, line string) error {
 		}
 		change, err = s.PrepareRule(key, display, decision)
 		title = "Remember " + decision + " for this saved session?"
-		explanation = "Save this rule for future matching calls."
+		explanation = "Confirm this exact saved-session permission rule. The action will not run."
 		if change.RuleID() != 0 {
-			explanation = fmt.Sprintf("Replace saved-session permission rule %d.", change.RuleID())
+			explanation = "Confirm replacement of the existing exact saved-session rule. The action will not run."
 		}
 	}
 	if err != nil {

@@ -8538,6 +8538,64 @@ t.close()
 steps = []
 requests.clear()
 
+# Saved rules keep their displayed id across process restarts.
+rule_env = {"GX_HOME": str(tmp / "panel-rules"), "GX_MODE": "auto", "NO_COLOR": "1"}
+rule_home = Path(rule_env["GX_HOME"])
+rule_home.mkdir()
+(rule_home / "settings.json").write_text('{"permission":{"edit":{"blocked.txt":"deny"}}}')
+t = Terminal(extra_env=rule_env)
+t.send(b"Save this session first.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+blocked = repo / "blocked.txt"
+assert not blocked.exists()
+for tool, args in [
+    ("write_file", {"path": "blocked.txt", "content": "no"}),
+    ("edit_file", {"path": "blocked.txt", "old_string": "before", "new_string": "after"}),
+]:
+    if tool == "edit_file":
+        blocked.write_text("before")
+    t.send(f"/permissions remember allow {tool} {json.dumps(args)}".encode())
+    t.expect(b"could not prepare that exact permission action without executing it")
+    t.expect(b"gx> ")
+    assert re.search(rb"Saved rules +none", t.permissions())
+    if tool == "edit_file":
+        assert blocked.read_text() == "before"
+        blocked.unlink()
+    else:
+        assert not blocked.exists()
+t.send(b'/permissions remember deny shell {"action":"run","timeout_ms":600000,"command":"touch remembered-marker"}')
+t.expect(b"Remember deny for this saved session?")
+t.expect(b"The action will not run.")
+os.write(t.fd, b"1")
+t.expect(b"saved-session permission rule updated")
+t.expect(b"gx> ")
+panel = t.permissions()
+saved = re.search(rb"(\d+) deny shell\.run touch remembered-marker", panel)
+assert saved and re.search(rb"Saved rules +1", panel), panel
+t.close()
+t = Terminal(resume=True, extra_env=rule_env)
+assert saved[0] in t.permissions()
+requests.clear()
+steps = [("shell", {"action": "run", "timeout_ms": 600000, "command": "touch remembered-marker"}), "DENIAL_CHECKED"]
+t.send(b"Run the remembered command.")
+t.expect(b"DENIAL_CHECKED")
+t.expect(b"gx> ")
+assert any(m["role"] == "tool" and "policy_denied" in m["content"] for m in requests[-1]["messages"])
+steps = []
+t.send(b"/permissions revoke " + saved[1])
+t.expect(b"Revoke this saved-session permission rule?")
+os.write(t.fd, b"1")
+t.expect(b"saved-session permission rule updated")
+t.expect(b"gx> ")
+assert re.search(rb"Saved rules +none", t.permissions())
+t.close()
+t = Terminal(resume=True, extra_env=rule_env)
+assert re.search(rb"Saved rules +none", t.permissions())
+t.close()
+assert not (repo / "remembered-marker").exists()
+requests.clear()
+
 # The emulator reports the caret's absolute row when gx queries it. Input
 # typed before that reply must reach the composer after the click.
 pointer_prompt = "auto · fixture  gx> "
