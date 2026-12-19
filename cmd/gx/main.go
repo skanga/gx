@@ -1016,7 +1016,12 @@ Options:
 			var storeErr error
 			s, storeErr = session.OpenConversation(storage, cwd)
 			if storeErr != nil {
-				fmt.Fprintln(os.Stderr, "gx: this conversation will not be saved:", storeErr)
+				message := "this conversation will not be saved: " + gateway.SafeLine(storeErr.Error())
+				if interactive {
+					warnings = append(warnings, "warning: "+message)
+				} else {
+					fmt.Fprintln(os.Stderr, "gx:", message)
+				}
 			}
 		}
 		if err != nil {

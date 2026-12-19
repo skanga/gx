@@ -3276,7 +3276,7 @@ def journal_calls(home, session_id):
 
 
 class Terminal:
-    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None, second_http=False, job_shell=False):
+    def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None, second_http=False, job_shell=False, stderr_path=None):
         request_read, request_write = os.pipe()
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
@@ -3315,6 +3315,9 @@ class Terminal:
                 os.set_blocking(fd, False)
                 os.set_inheritable(fd, True)
             os.chdir(workdir or repo)
+            if stderr_path is not None:
+                with open(stderr_path, "wb") as stderr_file:
+                    os.dup2(stderr_file.fileno(), 2)
             if prior_output:
                 os.write(1, prior_output)
             if job_shell:
@@ -8625,6 +8628,78 @@ t.close()
 t = Terminal(flags=("--resume", fork_id), extra_env=fork_env)
 assert t.status(0, True) == fork_id
 t.close()
+requests.clear()
+
+# A blocked store leaves the shell usable, including after /new.
+steps = []
+blocked_home = tmp / "blocked-session-store"
+blocked_home.mkdir()
+blocked_store = blocked_home / "sessions"
+blocked_store.write_text("not a folder\n")
+blocked_stderr = tmp / "blocked-store.stderr"
+t = Terminal(extra_env={"GX_HOME": str(blocked_home), "NO_COLOR": "1"}, stderr_path=blocked_stderr)
+assert b"this conversation will not be saved" in t.output
+for step, turns in enumerate((0, 1, 0)):
+    t.send(b"/status")
+    t.expect(b"Status")
+    panel = t.expect(b"esc close")
+    assert "none · this shell can't save sessions".encode() in panel, panel
+    assert re.search(rb"Turns +" + str(turns).encode() + rb"\r\n", panel), panel
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> ")
+    if step == 1:
+        t.send(b"/new")
+        t.expect(b"Started a new session.")
+        t.expect(b"gx> ")
+    elif step == 0:
+        t.send(b"Work without a store.")
+        t.expect(b"Session continued.")
+        t.expect(b"gx> ")
+t.close()
+assert not blocked_stderr.read_bytes()
+assert b"Resume this session with:" not in t.output
+assert blocked_store.read_text() == "not a folder\n"
+requests.clear()
+
+# /status must distinguish a never-prompted session from a durable turn
+# even when the process dies without running its shutdown handlers.
+crash_home = tmp / "status-crash"
+crash_env = {"GX_HOME": str(crash_home), "NO_COLOR": "1"}
+t = Terminal(extra_env=crash_env)
+lost_id = t.status(0, False)
+t.close(kill=True)
+t = Terminal(extra_env=crash_env)
+t.send(b"Keep the completed turn.")
+t.expect(b"Session continued.")
+t.expect(b"gx> ")
+kept_id = t.status(1, True)
+t.close(kill=True)
+stream_interrupted.clear()
+t = Terminal(extra_env=crash_env)
+try:
+    t.send(b"Stream until interrupted.")
+    t.expect(b"Streaming now")
+    running_id = t.status(1, True)
+    t.close(kill=True)
+finally:
+    stream_interrupted.set()
+assert len({lost_id, kept_id, running_id}) == 3
+assert not list(crash_home.glob("sessions/*/" + lost_id + ".json"))
+master, slave = pty.openpty()
+try:
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
+    os.write(master, b"/quit\r")
+    missing = subprocess.run([binary, "--resume", lost_id], cwd=repo, stdin=slave, stdout=slave,
+                             stderr=subprocess.PIPE, timeout=10,
+                             env=dict(os.environ, **crash_env, GX_PROVIDER="chat", GX_MODEL="fixture", GX_API_KEY="fixture"))
+    assert missing.returncode != 0 and b"saved session not found" in missing.stderr, missing
+finally:
+    os.close(slave)
+    os.close(master)
+for durable_id in (kept_id, running_id):
+    t = Terminal(flags=("--resume", durable_id), extra_env=crash_env)
+    assert t.status(1, True) == durable_id
+    t.close(resume_id=durable_id)
 requests.clear()
 
 # The emulator reports the caret's absolute row when gx queries it. Input
