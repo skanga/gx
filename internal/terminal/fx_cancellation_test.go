@@ -244,7 +244,7 @@ func TestSubagentMessageActivity(t *testing.T) {
 		{`{"delivery":"queued","result":"Sent into the running turn."}`, "Sent feedback to worker"},
 		{`{"delivery":"not_applied"}`, "Feedback to worker not applied"},
 	} {
-		if got := subagentMessageRow("worker", tc.result, false); got != tc.want {
+		if got := subagentMessageEntry("worker", tc.result, false).text; got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)
 		}
 	}

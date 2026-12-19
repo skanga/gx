@@ -920,7 +920,7 @@ func (t *Terminal) observeTool(c model.Call, target, status, result string, edit
 		t.group.reopenedCalls = 0
 	}
 	if name := subagentMessageTarget(c); name != "" && status == "completed" {
-		t.printWithLayoutLocked(clean(subagentMessageRow(name, result, t.Agent.Session.SubagentStarted(c.ID)))+"\n", nil)
+		t.printWithLayoutLocked(t.agentMessageLine(name, result, t.Agent.Session.SubagentStarted(c.ID))+"\n", nil)
 		return
 	}
 	t.group.linkFiles = t.raw && (live || t.Agent.Session.InOriginalWorkspace(t.launchDirectory()))

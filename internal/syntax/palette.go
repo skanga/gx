@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"strings"
 )
 
@@ -107,6 +108,29 @@ func (p Palette) Paint(slot, text string) string {
 	}
 	open, close := p.Style(slot, "", "")
 	return open + text + close
+}
+
+// AgentStyle matches fx's stable name mapping. Missing slots do not
+// participate, and a theme without agent colors leaves names unstyled.
+func (p Palette) AgentStyle(name string) (string, string) {
+	if name == "" {
+		return "", ""
+	}
+	var colors [6]string
+	n := 0
+	for _, slot := range [...]string{"agent_1", "agent_2", "agent_3", "agent_4", "agent_5", "agent_6"} {
+		if open := p.styles[slot]; open != "" {
+			colors[n] = open
+			n++
+		}
+	}
+	if n == 0 {
+		return "", ""
+	}
+	h := fnv.New32a()
+	h.Write([]byte(name))
+	open := colors[h.Sum32()%uint32(n)]
+	return open, p.closeStyle(open)
 }
 
 func ansi256(rgb []byte) int {
@@ -245,7 +269,8 @@ func ParsePalette(data []byte, truecolor bool) (Palette, bool) {
 				return Palette{}, false
 			}
 			switch key {
-			case "approval_button_inactive", "diff_added", "diff_removed", "diff_added_word", "diff_removed_word", "user_card_accent", "user_card_marker", "dim", "tag", "selected_completion", "hint", "statusline", "tool_stdout", "tool_stderr", "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
+			case "agent_1", "agent_2", "agent_3", "agent_4", "agent_5", "agent_6",
+				"approval_button_inactive", "diff_added", "diff_removed", "diff_added_word", "diff_removed_word", "user_card_accent", "user_card_marker", "dim", "tag", "selected_completion", "hint", "statusline", "tool_stdout", "tool_stderr", "inline_code", "link", "heading", "quote", "list_marker", "task_completed", "rule":
 				p.styles[key] = open
 				p.closing[open] = close
 			case "foreground", "diff_added_marker", "diff_removed_marker":

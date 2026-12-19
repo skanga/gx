@@ -5202,6 +5202,22 @@ report_request = next(r for r in requests if str(r["messages"][-1].get("content"
 assert report_request["messages"][0] == requests[0]["messages"][0]
 report_update = report_request["messages"][-1]["content"].partition("\n\n<fx-context-update>")[2]
 assert "Runtime context: your subagents." in report_update and "- reviewer: idle" in report_update
+# Reopening with a sparse palette colors the same name in saved messages
+# and in the agent list, without extending its color into the next column.
+agent_themes = Path(agent_list_env["GX_HOME"]) / "themes"
+agent_themes.mkdir(exist_ok=True)
+(agent_themes / "roster.json").write_text(json.dumps({"colors":{"agent_5":"#123456"}}))
+agent_color = b"\x1b[38;2;18;52;86mreviewer\x1b[39m"
+t = Terminal(True, first_output=b"Started " + agent_color,
+             extra_env=dict(agent_list_env, NO_COLOR="", TERM="xterm-256color",
+                            COLORTERM="truecolor", GX_THEME="roster"))
+t.expect(b"gx> ")
+os.write(t.fd, b"\x18")
+t.expect(b"Agents 2")
+t.expect(agent_color)
+os.write(t.fd, b"\x1b")
+t.expect(b"gx> ")
+t.close()
 # The main shell stays blocked while the reviewer handles a user-started turn.
 # Seeing the child's provider request first proves that gx scheduled it immediately.
 shell_started = repo / "main-shell-started"

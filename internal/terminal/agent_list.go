@@ -248,6 +248,36 @@ func (r agentListRow) line(cols [5]int, selected bool) string {
 	return strings.TrimRight(line, " ")
 }
 
+// Apply colors after clipping so style sequences cannot move the columns.
+// The selection style owns the entire highlighted row.
+func paintAgentRows(lines []string, rows []agentListRow, selected int, palette syntax.Palette) {
+	dim, _ := palette.Style("dim", "", "")
+	for i, line := range lines {
+		if i == selected {
+			continue
+		}
+		row := rows[i]
+		name := row.agent.Name
+		open, close := palette.AgentStyle(name)
+		if open == "" || !strings.HasSuffix(row.cells[0], name) {
+			continue
+		}
+		prefix := "  " + strings.TrimSuffix(row.cells[0], name)
+		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		rest := line[len(prefix):]
+		n := 0
+		for n < len(name) && n < len(rest) && name[n] == rest[n] {
+			n++
+		}
+		if n > 0 {
+			lines[i] = prefix + open + rest[:n] + close + dim + rest[n:]
+		}
+	}
+	paintPickerRows(lines, selected, palette)
+}
+
 func foldAgentSearch(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' {

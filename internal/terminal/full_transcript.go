@@ -137,6 +137,7 @@ type transcriptEntry struct {
 	imageLabels []imageLabel
 	userPrefix  string
 	slot        string
+	agentRange  [2]int
 	text        string
 	assistant   bool
 	patch       bool
@@ -144,7 +145,7 @@ type transcriptEntry struct {
 }
 
 func (e transcriptEntry) equal(other transcriptEntry) bool {
-	return slices.Equal(e.answers, other.answers) && e.text == other.text && e.userPrefix == other.userPrefix && e.slot == other.slot && e.assistant == other.assistant && e.patch == other.patch && e.metadata == other.metadata && slices.Equal(e.imageLabels, other.imageLabels) && slices.Equal(e.skillSpans, other.skillSpans)
+	return slices.Equal(e.answers, other.answers) && e.text == other.text && e.userPrefix == other.userPrefix && e.slot == other.slot && e.agentRange == other.agentRange && e.assistant == other.assistant && e.patch == other.patch && e.metadata == other.metadata && slices.Equal(e.imageLabels, other.imageLabels) && slices.Equal(e.skillSpans, other.skillSpans)
 }
 
 func (e transcriptEntry) wrap(width int, complete bool) []string {
@@ -204,21 +205,45 @@ func subagentMessageTarget(call model.Call) string {
 	return args.Agent
 }
 
-func subagentMessageRow(target, result string, started bool) string {
-	// Older fx sessions record creation only in receipts that include new-child context.
+func subagentMessageEntry(target, result string, started bool) transcriptEntry {
+	before, after := "Messaged ", ""
+	// Older fx sessions record creation only in receipts with new-child context.
 	if started || strings.Contains(result, "starts with no history") {
-		return "Started " + target
-	}
-	var receipt struct{ Delivery string }
-	if json.Unmarshal([]byte(result), &receipt) == nil {
-		switch receipt.Delivery {
-		case "queued", "applied":
-			return "Sent feedback to " + target
-		case "not_applied":
-			return "Feedback to " + target + " not applied"
+		before = "Started "
+	} else {
+		var receipt struct{ Delivery string }
+		if json.Unmarshal([]byte(result), &receipt) == nil {
+			switch receipt.Delivery {
+			case "queued", "applied":
+				before = "Sent feedback to "
+			case "not_applied":
+				before, after = "Feedback to ", " not applied"
+			}
 		}
 	}
-	return "Messaged " + target
+	entry := transcriptEntry{text: before + clean(target) + after}
+	if session.ValidChildName(target) {
+		entry.agentRange = [2]int{len(before), len(before) + len(target)}
+	}
+	return entry
+}
+
+func (e transcriptEntry) agentLine(palette syntax.Palette) string {
+	start, end := e.agentRange[0], e.agentRange[1]
+	if end == 0 {
+		return e.text
+	}
+	name := e.text[start:end]
+	open, close := palette.AgentStyle(name)
+	return e.text[:start] + open + name + close + e.text[end:]
+}
+
+func (t *Terminal) agentMessageLine(target, result string, started bool) string {
+	entry := subagentMessageEntry(target, result, started)
+	if t.themePalette != nil && t.colorEnabled() {
+		return entry.agentLine(*t.themePalette)
+	}
+	return entry.text
 }
 
 func cancelledFXRow(op session.Operation) string {
@@ -433,7 +458,7 @@ func transcriptEntriesAt(messages []model.Message, operations []session.Operatio
 				break
 			}
 			if target := subagentMessageTarget(op.Call); target != "" && op.Status == "completed" {
-				add(subagentMessageRow(target, m.Content, op.SubagentStarted))
+				entries = append(entries, subagentMessageEntry(target, m.Content, op.SubagentStarted))
 			}
 			if op.Call.Name == "read_file" && op.Status == "completed" {
 				var read readDisplayArgs
@@ -551,7 +576,9 @@ func (p *transcriptPager) rowsAt(index int) []string {
 	}
 	entry := p.entries[index]
 	var rows []string
-	if entry.patch && p.color {
+	if entry.agentRange[1] != 0 && p.color {
+		rows = wrapRows(entry.agentLine(p.palette), p.width)
+	} else if entry.patch && p.color {
 		for _, line := range strings.Split(strings.TrimSuffix(paintPatch(entry.text, p.palette), "\n"), "\n") {
 			rows = append(rows, wrapRows(line, p.width)...)
 		}
@@ -829,7 +856,7 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 			count := len(footer) - 3
 			selected := list.matchIndex()
 			start := max(0, min(selected-count/2, len(list.matches)-count))
-			paintPickerRows(footer[2:2+count], selected-start, p.palette)
+			paintAgentRows(footer[2:2+count], list.matches[start:start+count], selected-start, p.palette)
 		}
 		for i, line := range footer {
 			fmt.Fprintf(&b, "\x1b[%d;1H%s", h-len(footer)+1+i, line)

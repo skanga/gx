@@ -992,7 +992,7 @@ func (t *Terminal) transcript() {
 			}
 		} else if name := subagentMessageTarget(op.Call); m.Role == "tool" && name != "" && op.Status == "completed" {
 			t.flushGroup()
-			t.print(subagentMessageRow(name, m.Content, op.SubagentStarted) + "\n")
+			t.printRendered(t.agentMessageLine(name, m.Content, op.SubagentStarted) + "\n")
 		} else if m.Role == "tool" && t.groupsTool(op.Call) && known && op.Call.Name != "ask_user_question" {
 			status := op.Status
 			if status == "" {

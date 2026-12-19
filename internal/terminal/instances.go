@@ -751,7 +751,7 @@ func (h *instanceHost) drawMenu() {
 		lines = append(lines, row.line(cols, idx+start == selected))
 	}
 	if h.raw && h.active != nil {
-		paintPickerRows(lines[len(lines)-limit:], selected-start, h.active.snapshot.palette)
+		paintAgentRows(lines[len(lines)-limit:], rows[start:start+limit], selected-start, h.active.snapshot.palette)
 	}
 	hint := "↑/↓ preview · Enter switch · Esc back"
 	if len(h.search.text) > 0 {
