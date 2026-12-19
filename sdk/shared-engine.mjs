@@ -677,8 +677,17 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
             if (entry.withdrawn) return { id, withdrawn: true };
           }
           if (sentSteers.has(id)) throw new Error('duplicate steering ID');
-          const receipt = request('libfx/steer', { sessionId, text, id }).then(async result => {
+          const receipt = request('libfx/steer', { sessionId, text, id, deferInterrupt:true }).then(async result => {
             if (journal) await appendJournal('input_accepted', { id, text, kind: 'steer' });
+            // Let the caller cancel or withdraw after acceptance before we
+            // interrupt an in-flight model response to place this input.
+            if (result.interruptPending) {
+              setTimeout(() => {
+                if (active !== turn || controller.signal.aborted || ended) return;
+                request('libfx/interrupt_steer', { sessionId, id }).catch(fail);
+              }, 0);
+              return { id };
+            }
             return result;
           });
           sentSteers.set(id, receipt);

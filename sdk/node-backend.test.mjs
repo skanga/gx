@@ -3,6 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createGxEngine, createGxTerminal, getBackendInfo } from './node.mjs';
 
 test('backend probing respects requested surface and never opens a session', async () => {
@@ -56,4 +57,35 @@ test('Go WebAssembly fallback runs a prompt and a terminal', { skip: !assets, ti
     terminal.write('/exit\r');
     assert.equal(await terminal.exited, 0);
   } finally { terminal.abort(); }
+});
+
+// Port of fx's Node Wasm cache and backend probe replacement cases.
+test('local Wasm probes share compilation with engines and retry repaired files', { skip: !assets, timeout:30000 }, async t => {
+  globalThis.fs = fs;
+  await import(join(assets, 'wasm_exec.js'));
+  const workspace = fs.mkdtempSync(join(tmpdir(), 'gx-cache-'));
+  t.after(() => fs.rmSync(workspace, { recursive:true, force:true }));
+  const wasm = join(workspace, 'agent.wasm');
+  const url = pathToFileURL(wasm);
+  const probe = source => getBackendInfo({ backend:'wasm', wasm:source });
+  const compile = t.mock.method(WebAssembly, 'compile');
+  const read = t.mock.method(fs.promises, 'readFile');
+  assert.equal((await probe(wasm)).attempts[0].reason.causeCode, 'ENOENT');
+  fs.writeFileSync(wasm, 'broken');
+  assert.equal((await probe(url)).backend, 'unavailable');
+  fs.copyFileSync(join(assets, 'gx-acp.wasm'), wasm);
+  const results = await Promise.all([probe(wasm), probe(url), probe(url.href)]);
+  assert.deepEqual(results.map(r => r.backend), ['wasm','wasm','wasm']);
+  assert.equal(read.mock.callCount(), 3);
+  assert.equal(compile.mock.callCount(), 2);
+
+  const other = join(workspace, 'other.wasm');
+  fs.renameSync(wasm, other);
+  assert.equal((await probe(other)).backend, 'wasm');
+  assert.equal(compile.mock.callCount(), 3);
+  const engine = await createGxEngine({ backend:'wasm', wasm, workspace, stateDir:join(workspace,'state'),
+    provider:'chat', model:'fixture', apiKey:'fixture', baseURL:'https://fixture.invalid/v1' });
+  await engine.close();
+  assert.equal((await probe(url)).backend, 'wasm');
+  assert.equal(compile.mock.callCount(), 3);
 });

@@ -16,9 +16,10 @@ import (
 )
 
 type steer struct {
-	id      json.RawMessage
-	text    string
-	inputID string
+	id             json.RawMessage
+	text           string
+	inputID        string
+	deferInterrupt bool
 }
 type editorSteering struct {
 	mu        sync.Mutex
@@ -121,10 +122,26 @@ func (q *editorSteering) add(input steer) *rpcError {
 	}
 	q.pending = next
 	q.bytes += len(text)
-	if q.interrupt != nil {
+	if !input.deferInterrupt && q.interrupt != nil {
 		q.interrupt(session.ErrSteered)
 	}
 	return nil
+}
+
+// The SDK confirms the interrupt after the caller receives acceptance.
+// A withdrawal, tool announcement or natural boundary can win that race.
+func (q *editorSteering) interruptPending(id string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed || q.interrupt == nil {
+		return
+	}
+	for _, msg := range q.pending {
+		if msg.inputID == id && msg.deferInterrupt {
+			q.interrupt(session.ErrSteered)
+			return
+		}
+	}
 }
 
 func (q *editorSteering) persist(next []steer) *rpcError {

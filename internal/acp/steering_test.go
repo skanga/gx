@@ -276,3 +276,36 @@ func TestSameRequestID(t *testing.T) {
 		}
 	}
 }
+
+func TestDeferredSteeringInterrupt(t *testing.T) {
+	for _, action := range []string{"accepted", "withdrawn", "cancelled"} {
+		t.Run(action, func(t *testing.T) {
+			saved := session.NewEphemeral(t.TempDir())
+			defer saved.Close()
+			q := &editorSteering{saved: saved, turnID: "turn"}
+			ctx, finish := q.beginReply(context.Background())
+			defer finish()
+			if issue := q.add(steer{inputID: "pending", text: "change course", deferInterrupt: true}); issue != nil {
+				t.Fatal(issue)
+			}
+			q.interruptPending("other")
+			if ctx.Err() != nil {
+				t.Fatal("interrupted before acknowledgement")
+			}
+			switch action {
+			case "withdrawn":
+				if _, issue := q.withdraw("pending"); issue != nil {
+					t.Fatal(issue)
+				}
+			case "cancelled":
+				if _, _, issue := q.finish(false); issue != nil {
+					t.Fatal(issue)
+				}
+			}
+			q.interruptPending("pending")
+			if (context.Cause(ctx) == session.ErrSteered) != (action == "accepted") {
+				t.Fatal(context.Cause(ctx))
+			}
+		})
+	}
+}

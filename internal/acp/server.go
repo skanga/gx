@@ -579,7 +579,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 	}
 	var a struct {
 		ImageWindow                    json.RawMessage
-		NamedImages                    bool
+		NamedImages, DeferInterrupt    bool
 		JournalSeq, JournalTurn        uint64
 		JournalModel                   string
 		LastTurnID                     string
@@ -678,7 +678,7 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 				v.steering.requestHandoff(v.cancel)
 			}
 			return json.RawMessage("null"), nil
-		case "libfx/checkpoint", "libfx/snapshot", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/steer", "libfx/withdraw", "libfx/follow_up":
+		case "libfx/checkpoint", "libfx/snapshot", "libfx/restore", "libfx/restore_snapshot", "libfx/yield", "libfx/steer", "libfx/interrupt_steer", "libfx/withdraw", "libfx/follow_up":
 			if !s.embeddedClient {
 				return nil, &rpcError{-32601, "Method not found"}
 			}
@@ -972,9 +972,15 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		}
 		return object{}, nil
 	}
-	if p.Method == "libfx/steer" || p.Method == "libfx/withdraw" {
+	if p.Method == "libfx/steer" || p.Method == "libfx/withdraw" || p.Method == "libfx/interrupt_steer" {
 		if !observerTurnID.MatchString(a.ID) {
 			return nil, &rpcError{-32602, "Invalid steering ID"}
+		}
+		if p.Method == "libfx/interrupt_steer" {
+			if v.busy() && v.steering != nil {
+				v.steering.interruptPending(a.ID)
+			}
+			return object{}, nil
 		}
 		if p.Method == "libfx/withdraw" {
 			if !v.busy() || v.steering == nil {
@@ -988,8 +994,11 @@ func (s *server) dispatch(ctx context.Context, p packet) (any, *rpcError) {
 		if a.Text == "" || len(a.Text) > 64<<10 {
 			return nil, &rpcError{-32602, "Invalid steering text"}
 		}
-		if issue := v.steering.add(steer{text: a.Text, inputID: a.ID}); issue != nil {
+		if issue := v.steering.add(steer{text: a.Text, inputID: a.ID, deferInterrupt: a.DeferInterrupt}); issue != nil {
 			return nil, issue
+		}
+		if a.DeferInterrupt {
+			return object{"id": a.ID, "interruptPending": true}, nil
 		}
 		return object{"id": a.ID}, nil
 	}

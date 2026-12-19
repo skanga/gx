@@ -14,14 +14,27 @@ export function loadAddon(source = defaultAddon) {
   throw new TypeError('nativeAddon must be a module, path, URL, false, or undefined');
 }
 
+// Share the compiled code across probes and instances, never their Go runtimes.
+const localModules = new Map();
+
+function localModule(source) {
+  const path = resolve(source instanceof URL ? fileURLToPath(source) : source);
+  const cached = localModules.get(path);
+  if (cached) return cached;
+  const pending = fs.promises.readFile(path).then(loadModule);
+  localModules.set(path, pending);
+  pending.catch(() => localModules.delete(path));
+  return pending;
+}
+
 async function loadWasm(surface, source) {
-  const asset = surface === 'agent' ? 'gx-acp.wasm' : 'gx-term.wasm';
-  source ??= new URL('../dist/' + asset, import.meta.url);
+  source ??= surface === 'agent'
+    ? new URL('../dist/gx-acp.wasm', import.meta.url)
+    : new URL('../dist/gx-term.wasm', import.meta.url);
   if (typeof source === 'string' && source.startsWith('file:')) source = new URL(source);
   const local = source instanceof URL ? source.protocol === 'file:'
     : typeof source === 'string' && !/^(https?:|data:)/i.test(source);
-  if (local) source = await fs.promises.readFile(source);
-  const module = await loadModule(source);
+  const module = await (local ? localModule(source) : loadModule(source));
   const names = new Set(WebAssembly.Module.exports(module).map(e => e.name));
   if (!names.has('run') || !names.has('resume') || !names.has('mem') ||
       names.has(surface === 'agent' ? 'gx_terminal' : 'gx_acp')) {
