@@ -83,6 +83,23 @@ def config_result(output):
     return data
 
 
+def schema_keys(doc):
+    # gx shares nested settings through local references. Compare resolved
+    # paths so changing an entire workspace subsection cannot go unnoticed.
+    def walk(schema, prefix):
+        if "$ref" in schema and schema["$ref"].startswith("#/"):
+            path = schema["$ref"][2:].split("/")
+            schema = doc
+            for name in path:
+                schema = schema[name]
+        for key, value in schema.get("properties", {}).items():
+            yield prefix + key
+            yield from walk(value, prefix + key + ".")
+
+    yield from walk(doc, "")
+    yield from walk(doc.get("$defs", {}).get("workspace", {}), "workspace.")
+
+
 def compare_commands(fx, gx, root):
     """Discover keys from fx and exercise both CLIs in disposable profiles."""
     def invoke(binary, name, args):
@@ -94,6 +111,9 @@ def compare_commands(fx, gx, root):
     for project in (True, False):
         args = ["config", "schema"] + (["--project"] if project else [])
         reference, port = [json.loads(invoke(*client, args).stdout) for client in clients]
+        missing = set(schema_keys(reference)) - set(schema_keys(port))
+        if missing:
+            raise AssertionError((args, sorted(missing)))
         if reference["properties"].keys() != port["properties"].keys():
             raise AssertionError((args, reference["properties"].keys() ^ port["properties"].keys()))
     workspace = reference["$defs"]["workspace"]["properties"]

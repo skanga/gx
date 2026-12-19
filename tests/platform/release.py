@@ -1,5 +1,6 @@
-"""Inspect a gx archive and exercise the native installer without network access."""
+"""Check local archives or explicitly verify the latest published stable release."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -35,10 +36,40 @@ def check_header(header, target):
         assert machine == {"amd64": 0x8664, "arm64": 0xaa64}[arch]
 
 
-def install(archive, checksum, exe, binary):
-    command = (["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+def installer():
+    return (["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
                 str(root / "scripts/install.ps1")] if native_os == "windows" else
                ["bash", str(root / "scripts/install.sh")])
+
+
+def published():
+    # Keep the developer's installation, profile and channel preference untouched.
+    with tempfile.TemporaryDirectory() as temp:
+        dest = Path(temp) / "test gx"
+        env = dict(os.environ, GX_INSTALL_DIR=str(dest), GX_HOME=str(Path(temp) / "state"),
+                   GX_AUTO_UPGRADE="0")
+        env.pop("GX_RELEASE_DIR", None)
+        subprocess.run(installer(), env=env, check=True, timeout=420)
+        exe = "gx.exe" if native_os == "windows" else "gx"
+        installed = dest / exe
+        check_header(installed.read_bytes(), native)
+        probe = Path(temp) / exe
+        subprocess.run(["go", "build", "-ldflags", "-X main.releaseVersion=0.0.0 -X main.buildChannel=stable",
+                        "-o", str(probe), "./cmd/gx"], cwd=root, check=True)
+        for status in ("upgraded", "up_to_date"):
+            result = json.loads(subprocess.check_output(
+                [str(probe), "upgrade", "--channel", "stable", "--json"], cwd=temp,
+                env=env, timeout=420))
+            assert result["status"] == status, result
+            assert probe.read_bytes() == installed.read_bytes(), "installer and updater disagree"
+            version = subprocess.check_output([str(probe), "--version"], cwd=temp, env=env,
+                                              timeout=15, text=True).strip()
+            assert version == result["latest"], result
+        print(f"{native} published install and upgrade passed for {version}")
+
+
+def install(archive, checksum, exe, binary):
+    command = installer()
     with tempfile.TemporaryDirectory() as temp:
         dest = Path(temp) / "test gx"
         env = dict(os.environ, GX_RELEASE_DIR=temp, GX_INSTALL_DIR=str(dest),
@@ -78,5 +109,8 @@ def check(directory, target):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--published"]:
+        published()
+        sys.exit(0)
     for target in sys.argv[2:] or [native]:
         check(Path(sys.argv[1]), target)

@@ -24,6 +24,8 @@ func TestCompletionCLI(t *testing.T) {
 		words []string
 		want  string
 	}{
+		{[]string{"config", "get", "models."}, "models.chat\nmodels.codex\nmodels.gateway\nmodels.google\nmodels.grok\n"},
+		{[]string{"config", "set", "models."}, ""},
 		{[]string{"config", "get", "provider"}, "provider\nprovider_order\nprovider_strict\nproviders\n"},
 		{[]string{"config", "set", "provider"}, "provider_strict\n"},
 		{[]string{"config", "unset", "sound."}, "sound.attention_required\nsound.max\nsound.turn_end\n"},

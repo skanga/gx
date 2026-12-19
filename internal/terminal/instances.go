@@ -166,6 +166,20 @@ type RelaunchRequest struct {
 	Continuing []string
 }
 
+// saveRelaunch runs after every instance acknowledged a safe restart boundary.
+func (h *instanceHost) saveRelaunch(request *RelaunchRequest) {
+	request.Selected = slices.Index(h.rows, h.active)
+	for _, row := range h.rows {
+		root := row.root.Load()
+		id := root.SavedID()
+		// Parents waiting for paused children have no checkpoint of their own.
+		if id != "" && (row.Paused(root.ID()) || root.HasPendingForegroundWork()) {
+			request.Continuing = append(request.Continuing, id)
+		}
+		request.Members = append(request.Members, profile.HostMember{ID: id, Profile: root.AgentProfile().Name})
+	}
+}
+
 func (i *terminalInstance) Paused(id string) bool {
 	wait, ok := i.heldForUpdate.Load(id)
 	return ok && i.host.restartWaiting.Load() == wait
@@ -476,15 +490,7 @@ func RunInstances(in *os.File, first *Terminal, resumed bool, count int, restore
 			outstanding--
 			if outstanding == 0 {
 				h.relaunching.Store(true)
-				request := first.Relaunch
-				request.Selected = slices.Index(h.rows, h.active)
-				for _, row := range h.rows {
-					root := row.root.Load()
-					if row.Paused(root.ID()) {
-						request.Continuing = append(request.Continuing, root.ID())
-					}
-					request.Members = append(request.Members, profile.HostMember{ID: root.SavedID(), Profile: root.AgentProfile().Name})
-				}
+				h.saveRelaunch(first.Relaunch)
 				return nil
 			}
 		case result := <-h.closing:

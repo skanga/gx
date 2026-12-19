@@ -297,7 +297,7 @@ func (c PermissionChange) Identity() string { return string(c.rule.Display) }
 func (s *Session) PrepareRule(key permissions.ExactKey, display, decision string) (PermissionChange, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !key.Supported() || len(display) == 0 || len(display) > 4096 || (decision != "allow" && decision != "deny") {
+	if !key.ValidForSave() || len(display) == 0 || len(display) > 4096 || (decision != "allow" && decision != "deny") {
 		return PermissionChange{}, errors.New("invalid saved-session permission rule")
 	}
 	r := savedPermissionRule{Kind: key.Kind, Canonical: permissionBytes(key.Canonical), Display: permissionBytes(display), Decision: decision}

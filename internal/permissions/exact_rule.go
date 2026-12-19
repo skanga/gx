@@ -127,6 +127,16 @@ func ExactActionKey(a *workspace.Action) (ExactKey, bool) {
 
 // Stored keys are length-prefixed byte fields. Restrict imports to target contracts gx implements.
 func (key ExactKey) Supported() bool {
+	// fx imports legacy command identities as opaque bytes. They can only
+	// match a prepared action by exact equality, and remain revocable.
+	if key.Kind == "command" {
+		return len(key.Canonical) > 0 && len(key.Canonical) <= 4096
+	}
+	return key.ValidForSave()
+}
+
+// ValidForSave checks newly issued identities before they enter the journal.
+func (key ExactKey) ValidForSave() bool {
 	if key.Canonical == "" || len(key.Canonical) > 4096 {
 		return false
 	}

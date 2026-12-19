@@ -145,16 +145,16 @@ func TestReviewHoldCacheBoundAndIdentity(t *testing.T) {
 func TestSavedCommandIdentity(t *testing.T) {
 	for _, mode := range []string{"foreground", "background", "tty"} {
 		key := CommandKey("echo hello", "/repo", mode)
-		if !key.Supported() {
+		if !key.ValidForSave() {
 			t.Fatal(mode)
 		}
 		for i := 0; i < len(key.Canonical); i++ {
-			if (ExactKey{Kind: "command", Canonical: key.Canonical[:i]}).Supported() {
+			if (ExactKey{Kind: "command", Canonical: key.Canonical[:i]}).ValidForSave() {
 				t.Fatalf("accepted truncated %s at %d", mode, i)
 			}
 		}
 		key.Canonical += "x"
-		if key.Supported() {
+		if key.ValidForSave() {
 			t.Fatal("accepted trailing bytes")
 		}
 	}
@@ -163,7 +163,7 @@ func TestSavedCommandIdentity(t *testing.T) {
 		commandKeyForOS("ls", "/repo", "foreground", ""),
 		encodeKey("command", "fx-permission-state-v1", "ls", "/repo", "foreground", "linux"),
 	} {
-		if key.Supported() {
+		if key.ValidForSave() {
 			t.Errorf("accepted %+v", key)
 		}
 	}

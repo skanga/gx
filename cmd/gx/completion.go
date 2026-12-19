@@ -149,6 +149,9 @@ func configKeys(writable bool) []string {
 		keys = append(keys, "tool_placement."+tool)
 	}
 	if !writable {
+		for _, name := range strings.Fields(completionCommands["provider"]) {
+			keys = append(keys, "models."+name)
+		}
 		for k := range inspectedSettings {
 			keys = append(keys, k)
 		}

@@ -62,3 +62,33 @@ func TestPartialInstanceStartup(t *testing.T) {
 		t.Fatal(calls, output.String())
 	}
 }
+
+func TestRelaunchPreservesWaitingParentAndSelectedInstance(t *testing.T) {
+	parent, err := session.Open(t.TempDir(), t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	child, err := parent.OpenChild("helper")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	if err := parent.BeginChildPrompt(session.ChildTask{ChildID: child.ID(), Agent: "helper", WorkID: "open", UserStarted: true}); err != nil {
+		t.Fatal(err)
+	}
+	h := &instanceHost{}
+	wait := make(chan struct{})
+	h.restartWaiting.Store(&wait)
+	first, second := &terminalInstance{host: h}, &terminalInstance{host: h}
+	first.root.Store(parent)
+	first.heldForUpdate.Store(child.ID(), &wait)
+	second.root.Store(session.NewEphemeral(t.TempDir()))
+	h.rows = []*terminalInstance{first, second}
+	h.active = second
+	var request RelaunchRequest
+	h.saveRelaunch(&request)
+	if request.Selected != 1 || len(request.Members) != 2 || request.Members[0].ID != parent.ID() || len(request.Continuing) != 1 || request.Continuing[0] != parent.ID() {
+		t.Fatalf("lost delegated work or foreground selection: %+v", request)
+	}
+}
