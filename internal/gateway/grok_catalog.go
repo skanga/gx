@@ -77,10 +77,8 @@ func grokCatalogBody(ctx context.Context, endpoint string, session grokSession, 
 	if client == nil {
 		req.Header.Set("Authorization", "Bearer "+session.Token)
 	}
-	if endpoint == grokModelsURL {
-		if client == nil {
-			req.Header.Set("x-userid", session.Account)
-		}
+	if endpoint == grokModelsURL && client == nil {
+		req.Header.Set("x-userid", session.Account)
 		req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
 		req.Header.Set("x-grok-client-version", "1.0.92")
 		req.Header.Set("x-grok-client-identifier", "gx")

@@ -630,7 +630,7 @@ go vet ./...
 go test -race -count=1 ./...
 ```
 
-The POSIX terminal tests need Python 3 and Git. The terminal fixture starts with a failing Go test and an unrelated user edit. It checks tool execution, diff review, cancellation and resume with both supported provider protocols. Windows CI also runs `python tests/platform/windows_console.py`. To explicitly run an account-backed smoke test, configure the connection above and run `GX_LIVE_TEST=chat go test -count=1 -v ./tests/live` or `GX_LIVE_TEST=codex go test -count=1 -v ./tests/live` with `GX_MODEL` set.
+The POSIX terminal tests need Python 3 and Git. The terminal fixture starts with a failing Go test and an unrelated user edit. It checks tool execution, diff review, cancellation and resume with both supported provider protocols. Windows CI also runs `python tests/platform/windows_console.py`. To check a configured account, set `GX_MODEL` and run `GX_LIVE_TEST=chat go test -count=1 -v ./tests/live`. Replace `chat` with `codex`, `gateway`, `google` or `grok` to select a different provider. This opt-in test makes two model calls with a synthetic tool and may incur charges. It sends no repository files.
 
 ### MCP context from JavaScript
 

@@ -1137,7 +1137,9 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 	if c.grok() && (!validModelID(name) || strings.Contains(name, " ")) {
 		return nil, errors.New("invalid Grok model ID")
 	}
-	if c.grok() && !c.HostCredentials {
+	if c.grok() && c.HostCredentials {
+		cred.AccessToken = ""
+	} else if c.grok() {
 		var access gateway.GrokAccess
 		var err error
 		if title {
@@ -1258,12 +1260,12 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 			req.Header.Set("anthropic-version", "2023-06-01")
 		}
 		if c.grok() {
-			req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
-			req.Header.Set("x-authenticateresponse", "authenticate-response")
-			req.Header.Set("x-grok-client-version", "1.0.92")
 			req.Header.Set("x-grok-client-identifier", "gx")
 			req.Header.Set("x-grok-model-override", name)
 			if !c.HostCredentials {
+				req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
+				req.Header.Set("x-authenticateresponse", "authenticate-response")
+				req.Header.Set("x-grok-client-version", "1.0.92")
 				req.Header.Set("x-grok-user-id", cred.AccountID)
 			}
 			if id := model.ConversationID(ctx); id != "" {
@@ -1321,6 +1323,12 @@ func (c *Client) requestModel(ctx context.Context, method, suffix, accept string
 				const maxDetail = 64 << 10
 				var readErr error
 				detail, readErr = io.ReadAll(io.LimitReader(resp.Body, maxDetail+1))
+				if trace != nil && c.Protocol == "gateway" && suffix == "/v4/ai/language-model" {
+					trace.call.RequestShape = gatewayRequestShape(body)
+					if readErr == nil && len(detail) <= maxDetail {
+						trace.call.GatewaySchema = gatewaySchema(detail)
+					}
+				}
 				if trace != nil && readErr == nil && len(detail) <= maxDetail {
 					trace.call.GatewayError = c.traceHTTPError(req, resp.StatusCode, detail, cred.AccessToken, lease)
 				}

@@ -2,6 +2,14 @@
 
 The reference is the local fx checkout at `f920bc0ea428`, built with Zig 0.17.1. Running its own `zig-out/bin/fx status --json` in a disposable Git repository with an empty profile reported that revision, permission mode `auto`, missing authentication and zero history. Its first terminal screen offered provider sign-in. Its version was 0.0.19. The disposable Go fixture initially reported `Add(2, 3) = -1, want 5`.
 
+## Model providers and authentication
+
+Run `go test -count=1 ./internal/provider ./internal/gateway ./internal/googleauth ./internal/netdiag ./internal/terminal ./cmd/gx ./sdk`. The first four packages also run under `go test -race`.
+
+The local fx cases cover Gateway schema errors with direct and nested paths, Grok host authentication, and Gemini error limits. gx caps `gateway_schema` at 160 bytes and `request_shape` at 512 bytes. It omits unknown field names and type labels to avoid recording free-form values. The request summary includes at most 12 prompt entries. Gemini error hints are ignored for invalid JSON, bodies larger than 8 KiB and nesting beyond 32 levels.
+
+The opt-in tool test in `tests/live` supports Chat, Codex, Gateway, Google and Grok. This pass used scripted providers. It did not test live account entitlements, service tier delivery or billing data.
+
 ## Interactive terminal
 
 Run `go test -count=1 ./internal/terminal ./cmd/gx` and the eight scenarios below. In the Chat auto scenario, the test opens Help, fixes a search with Home (Ctrl+A) and Ctrl+D, checks that only /status matches, clears the search, switches to General, selects /version and presses Home before Enter. The test verifies that /version runs. It then resizes the terminal and edits recalled commands.

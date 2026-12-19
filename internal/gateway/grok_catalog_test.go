@@ -98,3 +98,23 @@ func TestMalformedGrokInventory(t *testing.T) {
 		}
 	}
 }
+
+func TestGrokHostCatalogLeavesAuthToTransport(t *testing.T) {
+	calls := 0
+	client := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		for _, key := range []string{"Authorization", "X-XAI-Token-Auth", "x-userid", "x-grok-client-version", "x-grok-client-identifier"} {
+			if r.Header.Get(key) != "" {
+				t.Errorf("host catalog sent %s", key)
+			}
+		}
+		if r.URL.String() == grokModelsURL {
+			return fakeGrokResponse(200, grokInventoryFixture), nil
+		}
+		return fakeGrokResponse(200, "{}"), nil
+	})}
+	rows, err := FetchHostGrokCatalog(context.Background(), client)
+	if err != nil || len(rows) != 2 || calls != 2 {
+		t.Fatal(rows, err, calls)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -34,10 +35,10 @@ func (f classifiedGoogleFailure) FailureKind() string { return f.kind }
 
 func googleResponseFailure(resp *http.Response, raw []byte, name, key string, plan bool) error {
 	var envelope struct{ Error googleErrorDetail }
-	if len(raw) <= 8<<10 {
-		if err := json.Unmarshal(raw, &envelope); err != nil {
-			envelope.Error = googleErrorDetail{}
-		}
+	// Ignore the entire body on a parse failure, including raw retry hints.
+	if len(raw) > 8<<10 || jsonwire.ExceedsDepth(raw, 32) || json.Unmarshal(raw, &envelope) != nil {
+		envelope.Error = googleErrorDetail{}
+		raw = nil
 	}
 	detail := envelope.Error
 	message := strings.ToLower(detail.Message)

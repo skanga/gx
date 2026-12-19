@@ -157,3 +157,23 @@ func TestTraceConfiguredCredentials(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestGrokHostLeavesAuthToTransport(t *testing.T) {
+	c := Client{Protocol: "grok", Model: "grok-test", HostCredentials: true, APIKey: "must-not-send"}
+	c.HTTP = &http.Client{Transport: compactionExchange(func(r *http.Request) (*http.Response, error) {
+		for _, key := range []string{"Authorization", "x-grok-user-id", "X-XAI-Token-Auth", "x-authenticateresponse", "x-grok-client-version"} {
+			if r.Header.Get(key) != "" {
+				t.Errorf("host request sent %s", key)
+			}
+		}
+		if r.Header.Get("x-grok-model-override") != c.Model || r.Header.Get("x-grok-client-identifier") != "gx" {
+			t.Error("missing routing headers")
+		}
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	})}
+	resp, err := c.request(context.Background(), "POST", "/responses", "text/event-stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+}

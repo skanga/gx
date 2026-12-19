@@ -15,11 +15,15 @@ import (
 
 func TestAuthenticatedToolTurn(t *testing.T) {
 	protocol := os.Getenv("GX_LIVE_TEST")
-	if protocol == "" {
-		t.Skip("set GX_LIVE_TEST=chat or codex to authorize a live model call")
+	switch protocol {
+	case "":
+		t.Skip("set GX_LIVE_TEST to a provider to authorize live model calls")
+	case "chat", "codex", "gateway", "google", "grok":
+	default:
+		t.Fatal("GX_LIVE_TEST must be chat, codex, gateway, google or grok")
 	}
-	if protocol != "chat" && protocol != "codex" {
-		t.Fatal("GX_LIVE_TEST must be chat or codex")
+	if os.Getenv("GX_MODEL") == "" {
+		t.Fatal("set GX_MODEL to the model to use for the live test")
 	}
 	home := os.Getenv("GX_HOME")
 	if home == "" {

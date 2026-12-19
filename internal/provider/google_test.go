@@ -356,3 +356,25 @@ func TestGoogleCatalogDisplayNames(t *testing.T) {
 		}
 	}
 }
+
+func TestGeminiErrorBodyLimits(t *testing.T) {
+	nested := func(depth int) string {
+		return `{"error":{"message":"API key not valid","extra":` + strings.Repeat("[", depth-2) + "0" + strings.Repeat("]", depth-2) + "}}"
+	}
+	exact := nested(32)
+	exact += strings.Repeat(" ", 8192-len(exact))
+	resp := &http.Response{StatusCode: 400}
+	for _, tc := range []struct {
+		raw        string
+		keyRefused bool
+	}{
+		{exact, true}, {exact + " ", false}, {nested(33), false},
+		{`{"error":{"message":"payload_too_large"}}` + strings.Repeat(" ", 8192), false},
+		{"payload_too_large", false},
+	} {
+		err := googleResponseFailure(resp, []byte(tc.raw), "gemini", "", false)
+		if strings.Contains(err.Error(), "Paste a valid key") != tc.keyRefused || errors.Is(err, errRequestTooLarge) {
+			t.Errorf("len=%d: %v", len(tc.raw), err)
+		}
+	}
+}

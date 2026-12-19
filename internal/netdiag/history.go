@@ -34,6 +34,8 @@ type NetworkCall struct {
 	Status        int       `json:"status,omitempty"`
 	ResponseBytes int       `json:"response_bytes"`
 	Error         string    `json:"error,omitempty"`
+	GatewaySchema string    `json:"gateway_schema,omitempty"`
+	RequestShape  string    `json:"request_shape,omitempty"`
 	GatewayError  string    `json:"gateway_error,omitempty"`
 }
 
