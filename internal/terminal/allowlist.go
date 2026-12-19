@@ -151,10 +151,55 @@ func (t *Terminal) allowlist(line string) error {
 	default:
 		return fmt.Errorf("usage: /allowlist [view [effective|workspace|global]|[workspace|global] add|remove|reset ...]")
 	}
-	if err := profile.EditAllowlist(t.Storage, t.launchDirectory(), t.Repo, scope, op, rule, group); err != nil {
+	removed, err := profile.EditAllowlistWithCount(t.Storage, t.launchDirectory(), t.Repo, scope, op, rule, group)
+	if err != nil {
 		return err
 	}
-	return t.showAllowlist(scope)
+	message := allowlistChange(scope, op, group, rule, removed)
+	if op != "remove" || removed > 0 {
+		_, shadowed, err := profile.AllowlistView(t.Storage, t.launchDirectory(), t.Repo, scope)
+		if err != nil {
+			message += "; saved but effective source unknown and runtime reload failed (" + gateway.SafeLine(err.Error()) + ")"
+		} else if shadowed {
+			message += "; global rules shadowed by workspace settings"
+		}
+	}
+	t.print("* allowlist: " + message + "\n")
+	return nil
+}
+
+func allowlistChange(scope, op, group string, rule profile.Rule, removed int) string {
+	if op == "reset" {
+		if group != "all" {
+			group += "s"
+		}
+		noun := "rules"
+		if removed == 1 {
+			noun = "rule"
+		}
+		return fmt.Sprintf("reset %s: removed %d %s (scope=%s)", group, removed, noun, scope)
+	}
+	verb := "added"
+	if op == "remove" {
+		verb = "removed"
+		if removed == 0 {
+			verb = "no matching rule for"
+		}
+	}
+	kind := "tool " + gateway.SafeLine(rule.Permission)
+	switch rule.Permission {
+	case "bash":
+		kind = "command"
+	case "url":
+		kind = "url"
+	case "web_fetch":
+		kind = "web-fetch-domain"
+	default:
+		if strings.HasPrefix(rule.Permission, "mcp_") {
+			kind = "mcp " + rule.Action + " " + gateway.SafeLine(rule.Permission)
+		}
+	}
+	return fmt.Sprintf(`%s %s: "%s" (scope=%s)`, verb, kind, gateway.SafeLine(rule.Pattern), scope)
 }
 
 func parseAllowlistRule(kind, pattern string) (profile.Rule, error) {

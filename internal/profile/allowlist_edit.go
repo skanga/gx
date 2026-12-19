@@ -13,6 +13,13 @@ import (
 // EditAllowlist changes the selected settings scope under the settings writer
 // lock. Older gx profiles keep their allowlist file until settings take over.
 func EditAllowlist(storage, launchDir, repo, scope, op string, rule Rule, group string) error {
+	_, err := EditAllowlistWithCount(storage, launchDir, repo, scope, op, rule, group)
+	return err
+}
+
+// EditAllowlistWithCount counts removed rules under the same lock as the edit.
+func EditAllowlistWithCount(storage, launchDir, repo, scope, op string, rule Rule, group string) (int, error) {
+	removed := 0
 	_, err := editSettings(storage, nil, true, func(doc map[string]any) (bool, error) {
 		node := doc
 		workspaces, _ := doc["workspaces"].(map[string]any)
@@ -30,7 +37,9 @@ func EditAllowlist(storage, launchDir, repo, scope, op string, rule Rule, group 
 			_, err := os.Lstat(filepath.Join(storage, RulesFile))
 			if err == nil {
 				return false, UpdateRules(storage, repo, scope, func(old []Rule) []Rule {
-					return editLegacyAllowlist(old, op, rule, group)
+					next := editLegacyAllowlist(old, op, rule, group)
+					removed = max(0, len(old)-len(next))
+					return next
 				})
 			}
 			if !errors.Is(err, os.ErrNotExist) {
@@ -59,9 +68,16 @@ func EditAllowlist(storage, launchDir, repo, scope, op string, rule Rule, group 
 			perms = map[string]any{}
 			node["permission"] = perms
 		}
-		return editPermissionObject(node, perms, op, rule, group)
+		changed, err := editPermissionObject(node, perms, op, rule, group)
+		if op != "add" {
+			removed = changed
+		}
+		return changed > 0, err
 	})
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
 }
 
 func editLegacyAllowlist(old []Rule, op string, rule Rule, group string) []Rule {
@@ -80,7 +96,7 @@ func editLegacyAllowlist(old []Rule, op string, rule Rule, group string) []Rule 
 	return old
 }
 
-func editPermissionObject(node, perms map[string]any, op string, rule Rule, group string) (bool, error) {
+func editPermissionObject(node, perms map[string]any, op string, rule Rule, group string) (int, error) {
 	switch op {
 	case "add":
 		entries, ok := perms[rule.Permission].(map[string]any)
@@ -88,10 +104,10 @@ func editPermissionObject(node, perms map[string]any, op string, rule Rule, grou
 			entries = map[string]any{}
 			if value, exists := perms[rule.Permission]; exists {
 				if _, ok := value.(string); !ok {
-					return false, ErrInvalidSettingsFormat
+					return 0, ErrInvalidSettingsFormat
 				}
 				if rule.Pattern == "*" && value == rule.Action {
-					return false, nil
+					return 0, nil
 				}
 				entries["*"] = value
 				entries[rule.Pattern] = rule.Action
@@ -99,32 +115,32 @@ func editPermissionObject(node, perms map[string]any, op string, rule Rule, grou
 				// specific rule must win even if its key sorts before "*".
 				raw, err := encodeSettings([]byte(`{"*":null}`), entries)
 				if err != nil {
-					return false, err
+					return 0, err
 				}
 				perms[rule.Permission] = json.RawMessage(raw)
-				return true, nil
+				return 1, nil
 			}
 			perms[rule.Permission] = entries
 		}
 		if entries[rule.Pattern] == rule.Action {
-			return false, nil
+			return 0, nil
 		}
 		entries[rule.Pattern] = rule.Action
-		return true, nil
+		return 1, nil
 	case "remove":
 		category := permissionKey(perms, rule.Permission)
 		entries, _ := perms[category].(map[string]any)
 		pattern := permissionKey(entries, rule.Pattern)
 		if _, ok := entries[pattern]; !ok {
-			return false, nil
+			return 0, nil
 		}
 		delete(entries, pattern)
 		if len(entries) == 0 {
 			delete(perms, category)
 		}
-		return true, nil
+		return 1, nil
 	case "reset":
-		changed := false
+		changed := 0
 		for name, value := range perms {
 			if !resetCategory(group, strings.TrimSpace(name)) {
 				continue
@@ -133,13 +149,13 @@ func editPermissionObject(node, perms map[string]any, op string, rule Rule, grou
 			case string:
 				if entries == "allow" {
 					delete(perms, name)
-					changed = true
+					changed++
 				}
 			case map[string]any:
 				for pattern, action := range entries {
 					if action == "allow" {
 						delete(entries, pattern)
-						changed = true
+						changed++
 						if len(entries) == 0 {
 							delete(perms, name)
 						}
@@ -147,12 +163,12 @@ func editPermissionObject(node, perms map[string]any, op string, rule Rule, grou
 				}
 			}
 		}
-		if changed && len(perms) == 0 {
+		if changed > 0 && len(perms) == 0 {
 			delete(node, "permission")
 		}
 		return changed, nil
 	}
-	return false, fmt.Errorf("unknown allowlist operation %q", op)
+	return 0, fmt.Errorf("unknown allowlist operation %q", op)
 }
 
 func permissionKey(values map[string]any, name string) string {

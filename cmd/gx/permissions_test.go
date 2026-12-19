@@ -207,7 +207,27 @@ func TestPermissionInspectionUsesWorkspaceSettings(t *testing.T) {
 	if !strings.Contains(out, "read: workspace") || strings.Contains(out, "echo one") {
 		t.Fatal(out)
 	}
-	run("/allowlist add command echo one\n/allowlist add command echo three\n/allowlist remove command echo two\n/allowlist reset web-fetch-domains\n/quit\n")
+	out = run("/allowlist add command echo one\n/allowlist add command echo three\n/allowlist remove command echo two\n/allowlist reset web-fetch-domains\n/quit\n")
+	for _, message := range []string{
+		`* allowlist: added command: "echo three" (scope=workspace)`,
+		`* allowlist: removed command: "echo two" (scope=workspace)`,
+		`* allowlist: reset web-fetch-domains: removed 2 rules (scope=workspace)`,
+	} {
+		if !strings.Contains(out, message) {
+			t.Fatalf("missing %q in %s", message, out)
+		}
+	}
+	out = run("/allowlist global add url https://example.com/*\n/allowlist global remove url https://other.com/*\n/allowlist global reset urls\n/allowlist global reset urls\n/quit\n")
+	for _, message := range []string{
+		`added url: "https://example.com/*" (scope=global); global rules shadowed by workspace settings`,
+		`no matching rule for url: "https://other.com/*" (scope=global)`,
+		`reset urls: removed 1 rule (scope=global)`,
+		`reset urls: removed 0 rules (scope=global)`,
+	} {
+		if !strings.Contains(out, message) {
+			t.Fatalf("missing %q in %s", message, out)
+		}
+	}
 	out = run("", "permissions", "--json")
 	want := []profile.Rule{
 		{Permission: "bash", Pattern: "echo one", Action: "allow"},
