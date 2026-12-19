@@ -157,6 +157,9 @@ func openAgent(ctx context.Context, opts Options) (*agent.Agent, error) {
 		return nil, err
 	}
 	client := &provider.Client{HostCredentials: host, Connection: connection, Protocol: opts.Provider, Model: opts.Model, BaseURL: opts.BaseURL, APIKey: opts.APIKey, HTTP: opts.HTTPClient, AuthPath: filepath.Join(state, "codex-auth.json")}
+	// Gateway SDK hosts choose the model. Keep explicit vision routing
+	// on custom connections, but never add the CLI's Gateway helper.
+	client.NativeImagesOnly = opts.Provider == "gateway" && connection == nil
 	w, err := workspace.OpenConfigured(root, client.AuthPath, state, root, profile.DirectoryLaunch{})
 	if err != nil {
 		return nil, err

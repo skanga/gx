@@ -313,7 +313,8 @@ func parseCatalog(body []byte) ([]CatalogEntry, error) {
 			e.released, _ = n.Int64()
 		}
 		for _, tag := range array(m["tags"]) {
-			if strings.EqualFold(text(tag), "vision") || strings.EqualFold(text(tag), "file-input") {
+			// A Gateway file-input tag describes documents, not image support.
+			if strings.EqualFold(text(tag), "vision") {
 				e.Vision = true
 			}
 			if strings.EqualFold(text(tag), "tool-use") {

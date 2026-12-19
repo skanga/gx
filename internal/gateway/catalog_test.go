@@ -251,3 +251,22 @@ func TestGatewayPickerProviderHighlights(t *testing.T) {
 		}
 	}
 }
+
+// fx/src/core/images/image_route.zig treats document and image inputs separately.
+func TestCatalogVisionRequiresVisionTag(t *testing.T) {
+	entries, err := parseCatalog([]byte(`{"data":[
+ {"id":"demo/docs","tags":["file-input"]},
+ {"id":"demo/images","tags":["vision"]},
+ {"id":"demo/both","tags":["vision","file-input"]},
+ {"id":"demo/text","tags":["tool-use"]}
+ ]}`))
+	if err != nil || len(entries) != 4 {
+		t.Fatal(entries, err)
+	}
+	for _, entry := range entries {
+		want := entry.ID == "demo/images" || entry.ID == "demo/both"
+		if entry.Vision != want {
+			t.Errorf("%s vision = %v, want %v", entry.ID, entry.Vision, want)
+		}
+	}
+}

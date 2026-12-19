@@ -33,6 +33,9 @@ func (v *visionCapture) prefix(delta string) string {
 
 // VisionRoute reports the fallback model and whether the main model requires it.
 func (c *Client) VisionRoute(ctx context.Context) (string, bool) {
+	if c.NativeImagesOnly {
+		return "", false
+	}
 	if c.Protocol == "gateway" && c.Connection == nil {
 		caps, err := c.modelCapabilities(ctx, c.requestModelID(ctx))
 		return "google/gemini-2.5-flash", err == nil && caps.ImageInput != nil && !*caps.ImageInput
@@ -255,6 +258,9 @@ func (c *Client) InspectImages(ctx context.Context, focus string, selected []mod
 
 // A declared catalog entry without vision support describes a text-only model.
 func (c *Client) textOnlyModel(name string) bool {
+	if c.NativeImagesOnly {
+		return false
+	}
 	if c.Protocol == "gateway" && c.Connection == nil {
 		if catalog := c.currentCatalog(); catalog != nil {
 			supported := catalog.models[name].ImageInput

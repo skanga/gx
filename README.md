@@ -415,6 +415,9 @@ The SDK uses the host's `fetch` and ignores CLI logins. It rejects `baseURL`.
 To skip catalog requests, supply `modelCatalog` as an array of model entries
 or `{ data: entries }`. Each entry needs a nonempty string `id`. The catalog
 can contain up to 10,000 entries and 4 MiB of serialized JSON.
+For image prompts, the selected model must list `vision` in its `tags`.
+The `file-input` tag alone covers documents. If gx cannot confirm vision
+support, the SDK rejects the image prompt before sending a generation request.
 
 For a local test server, use `gatewayChatUrl: 'http://127.0.0.1:8787/chat'`
 with a test key. The SDK sends the bearer key to this address. Only generation

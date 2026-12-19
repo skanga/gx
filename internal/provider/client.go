@@ -32,6 +32,7 @@ import (
 )
 
 type Client struct {
+	NativeImagesOnly                           bool // The host supplies tools and does not delegate images to another model.
 	HostCredentials                            bool // Embedded transport supplies provider authorization.
 	selectedModel                              atomic.Pointer[string]
 	runningModel                               atomic.Pointer[string]

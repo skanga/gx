@@ -1,3 +1,4 @@
+import { checkGatewayImages } from './gateway-images.mjs';
 // Adapted from fx/sdk/tests/test-agent-{request-context,effort,ultrafast-options,transport-retry}.mjs.
 // See notices/fx-LICENSE.
 import { checkSteering } from './gateway-steering.mjs';
@@ -106,6 +107,7 @@ export async function checkGatewayHost(options) {
     assert.deepEqual(events.slice(before).filter(e => e.type === 'transport.start').map(e => e.endpoint), [url]);
   }
 
+  await checkGatewayImages(options);
   await checkSteering(options);
   await checkProviderSearch(options);
   await checkSignedReplay(options);
