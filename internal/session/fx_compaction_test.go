@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,7 +72,10 @@ func TestFXCompactedResume(t *testing.T) {
 	const oldBody = "output from the replaced open turn"
 	oldHash := blob(oldBody)
 	oldHandle := "result-shell-0123456789abcdef-" + oldHash[:16] + ".txt"
-	movedMap := blob(fmt.Sprintf(`{"tool-results/%s":"%s","tool-results/compacted-M1.txt":"%s","tool-results/compacted-T1.txt":"%s","tool-results/%s":"%s","artifacts/web-fetch/%s":"%s"}`, movedHandle, movedDigest, blob("M1 earlier prompt"), blob("T1 superseded record"), oldHandle, oldHash, download, blob(document)))
+	const replay = "FXRPLY01\x00\x04\x00\x00\x00\x00\x00\x00\x00done"
+	replayHash := blob(replay)
+	replayHandle := "fx-command-replay-" + strings.Repeat("a", 32) + "-" + replayHash[:16] + ".bin"
+	movedMap := blob(fmt.Sprintf(`{"logs/commands/%s":"%s","tool-results/%s":"%s","tool-results/compacted-M1.txt":"%s","tool-results/compacted-T1.txt":"%s","tool-results/%s":"%s","artifacts/web-fetch/%s":"%s"}`, replayHandle, replayHash, movedHandle, movedDigest, blob("M1 earlier prompt"), blob("T1 superseded record"), oldHandle, oldHash, download, blob(document)))
 	record(fmt.Sprintf(`"kind":"set","key":"moved_files","value":{"map":"%s"}`, movedMap))
 	requireOK(t, os.WriteFile(filepath.Join(dir, "log.jsonl"), []byte(lines.String()), 0600))
 	for pass := range 2 {
@@ -119,6 +123,50 @@ func TestFXCompactedResume(t *testing.T) {
 		if len(d.History) != 5 || d.History[1].Summary != "obsolete" || d.History[3].Summary != "latest" || len(d.History[2].Execution.Steering) != 2 {
 			t.Fatalf("archive: %+v", d)
 		}
+	}
+	recovered, err := Recover(root, repo, id)
+	requireOK(t, err)
+	if recovered.Status != "recovered" {
+		t.Fatal(recovered)
+	}
+	dst, err := OpenID(root, repo, recovered.RecoveredID)
+	requireOK(t, err)
+	defer dst.Close()
+	for handle, want := range map[string]string{oldHandle: oldBody, movedHandle: "tool result 2", "compacted-M1.txt": "M1 earlier prompt", "T1": "T1 saved title\nrecord fingerprint"} {
+		got, err := dst.ToolResult(handle)
+		if err != nil || got != want {
+			t.Errorf("recovered %s = %q, %v", handle, got, err)
+		}
+	}
+	f, err := dst.OpenShellReplay(replayHandle)
+	requireOK(t, err)
+	raw, err := io.ReadAll(f)
+	requireOK(t, f.Close())
+	requireOK(t, err)
+	if string(raw) != "done" {
+		t.Fatal(string(raw))
+	}
+
+	// Damage only the detached outputs. The retained turn ledger is still valid.
+	requireOK(t, os.WriteFile(f.Name(), []byte("oops"), 0600))
+	dst.state.RecoveredOutputs.Results[oldHandle] = "changed"
+	requireOK(t, dst.save(dst.state))
+	damaged, err := Recover(root, repo, dst.ID())
+	requireOK(t, err)
+	if damaged.Status != RecoveryWithUnverifiedArtifacts {
+		t.Fatal(damaged)
+	}
+	clean, err := OpenID(root, repo, damaged.RecoveredID)
+	requireOK(t, err)
+	defer clean.Close()
+	if _, err := clean.ToolResult(oldHandle); err == nil {
+		t.Fatal("accepted modified result")
+	}
+	if _, err := clean.OpenShellReplay(replayHandle); err == nil {
+		t.Fatal("accepted modified replay")
+	}
+	if got, err := clean.ToolResult(movedHandle); err != nil || got != "tool result 2" {
+		t.Fatal(got, err)
 	}
 }
 

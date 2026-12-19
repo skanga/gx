@@ -213,17 +213,13 @@ func (s *Session) importLegacyReplay(artifacts fxArtifacts, r *legacyToolResult)
 	// Keep the channel and length of each original frame alongside the
 	// decoded stream. These bytes reconstruct the original without storing
 	// a second copy of the command output.
-	var index *os.File
-	var frames *bufio.Writer
-	if folder == "logs/commands" {
-		index, err = os.CreateTemp(filepath.Dir(tmp.Name()), ".frames-*")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(index.Name())
-		defer index.Close()
-		frames = bufio.NewWriter(index)
+	index, err := os.CreateTemp(filepath.Dir(tmp.Name()), ".frames-*")
+	if err != nil {
+		return err
 	}
+	defer os.Remove(index.Name())
+	defer index.Close()
+	frames := bufio.NewWriter(index)
 	for {
 		var frame [9]byte
 		_, err = io.ReadFull(reader, frame[:])
@@ -234,10 +230,8 @@ func (s *Session) importLegacyReplay(artifacts fxArtifacts, r *legacyToolResult)
 		if err != nil || frame[0] > 1 || n == 0 || n > 1<<20 {
 			return nil
 		}
-		if frames != nil {
-			if _, err := frames.Write(frame[:]); err != nil {
-				return err
-			}
+		if _, err := frames.Write(frame[:]); err != nil {
+			return err
 		}
 		if _, err = io.CopyN(tmp, reader, int64(n)); err != nil {
 			if errors.Is(err, io.EOF) {
@@ -258,19 +252,17 @@ func (s *Session) importLegacyReplay(artifacts fxArtifacts, r *legacyToolResult)
 	}
 	r.ReplayFile = replayPrefix + digest[:32] + ".bin"
 	path := filepath.Join(filepath.Dir(tmp.Name()), r.ReplayFile)
-	if frames != nil {
-		if err := frames.Flush(); err != nil {
-			return err
-		}
-		if err := index.Sync(); err != nil {
-			return err
-		}
-		if err := index.Close(); err != nil {
-			return err
-		}
-		if err := os.Rename(index.Name(), path+".frames"); err != nil {
-			return err
-		}
+	if err := frames.Flush(); err != nil {
+		return err
+	}
+	if err := index.Sync(); err != nil {
+		return err
+	}
+	if err := index.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(index.Name(), path+".frames"); err != nil {
+		return err
 	}
 	if err = os.Rename(tmp.Name(), path); err != nil {
 		return err
@@ -281,15 +273,25 @@ func (s *Session) importLegacyReplay(artifacts fxArtifacts, r *legacyToolResult)
 // Verify both saved files against the digest of the original framed replay.
 // An older import may have only the decoded output, in which case v1 stays.
 func savedLegacyReplay(profile string, filename string, original [sha256.Size]byte) bool {
-	name := replayPrefix + hex.EncodeToString(original[:16]) + ".bin"
-	if filename != name {
+	return verifyFramedReplay(profile, filename, hex.EncodeToString(original[:]))
+}
+
+// A moved handle carries a digest prefix. Check both that prefix and the
+// longer digest in the local filename against the reconstructed fx stream.
+func verifyFramedReplay(profile, filename, expected string) bool {
+	id, ok := strings.CutPrefix(filename, replayPrefix)
+	if !ok || len(id) != 32+len(".bin") || !strings.HasSuffix(id, ".bin") || len(expected) < 16 {
+		return false
+	}
+	id = strings.TrimSuffix(id, ".bin")
+	if _, err := hex.DecodeString(id); err != nil || !strings.HasPrefix(id, expected[:16]) {
 		return false
 	}
 	dir := filepath.Join(profile, "shell-replays")
 	if err := checkStoreDirectory(dir); err != nil {
 		return false
 	}
-	path := filepath.Join(dir, name)
+	path := filepath.Join(dir, filename)
 	payload, err := openSnapshotFile(path)
 	if err != nil {
 		return false
@@ -321,7 +323,8 @@ func savedLegacyReplay(profile string, filename string, original [sha256.Size]by
 	if n, err := payload.Read(frame[:1]); n != 0 || err != io.EOF {
 		return false
 	}
-	return [sha256.Size]byte(h.Sum(nil)) == original
+	digest := hex.EncodeToString(h.Sum(nil))
+	return strings.HasPrefix(digest, expected) && strings.HasPrefix(digest, id)
 }
 
 // Recovery can replace an open turn while fx keeps its result files available
@@ -355,4 +358,47 @@ func (state *snapshot) keepRecoveredOutputs(ops []Operation) {
 	if len(out.Results)+len(out.Replays) > 0 {
 		state.RecoveredOutputs = &out
 	}
+}
+
+// Detached outputs are outside the sealed turn ledger. Only reattach them
+// when the replacement prompt survived and the saved data verifies.
+func (state *snapshot) restoreDetachedOutputs(profile string, raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	out := legacyRecoveredOutputs{PromptIndex: -1}
+	if json.Unmarshal(raw, &out) != nil || out.PromptIndex < 0 {
+		return false
+	}
+	if out.PromptIndex >= len(state.Messages) {
+		return true
+	}
+	if state.Messages[out.PromptIndex].Role != "user" {
+		return false
+	}
+	complete := true
+	for name, body := range out.Results {
+		m := legacyResultName.FindStringSubmatch(name)
+		if m == nil {
+			m = fxBlobResult.FindStringSubmatch(name)
+		}
+		if m == nil || len(body) > 8<<20 || !strings.HasPrefix(fmt.Sprintf("%x", sha256.Sum256([]byte(body))), m[1]) {
+			delete(out.Results, name)
+			complete = false
+		}
+	}
+	for name, file := range out.Replays {
+		m := legacyReplayName.FindStringSubmatch(name)
+		if m == nil {
+			m = fxBlobReplay.FindStringSubmatch(name)
+		}
+		if m == nil || !verifyFramedReplay(profile, file, m[1]) {
+			delete(out.Replays, name)
+			complete = false
+		}
+	}
+	if len(out.Results)+len(out.Replays) > 0 {
+		state.RecoveredOutputs = &out
+	}
+	return complete
 }

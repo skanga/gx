@@ -92,3 +92,19 @@ func TestSessionCopyWebArtifacts(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryRequiresRetainedOutputPrompt(t *testing.T) {
+	state := snapshot{Messages: []model.Message{{Role: "user"}, {Role: "assistant"}}}
+	profile := t.TempDir()
+	handle := ResultHandle("text")
+	for index, ok := range map[string]bool{"": false, "-1": false, "1": false, "2": true} {
+		prefix := ""
+		if index != "" {
+			prefix = `"PromptIndex":` + index + ","
+		}
+		raw := []byte("{" + prefix + `"Results":{"` + handle + `":"text"}}`)
+		if state.restoreDetachedOutputs(profile, raw) != ok || state.RecoveredOutputs != nil {
+			t.Fatalf("unexpected recovery at prompt %q", index)
+		}
+	}
+}

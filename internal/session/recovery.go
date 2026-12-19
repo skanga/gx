@@ -68,7 +68,8 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 		return result, err
 	}
 	var rules recoveryPermissions
-	state, complete, err := recoverySnapshot(data, &rules)
+	var outputs json.RawMessage
+	state, complete, err := recoverySnapshot(data, &rules, &outputs)
 	if err == nil && state.Version > 1 {
 		return result, ErrUnsupportedVersion
 	}
@@ -126,6 +127,9 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	if err != nil {
 		return result, err
 	}
+	if !state.restoreDetachedOutputs(dst.canonicalProfile, outputs) {
+		filesComplete = false
+	}
 	if err = dst.save(state); err != nil {
 		return result, err
 	}
@@ -177,7 +181,7 @@ func (r recoveryPermissions) restore(state *snapshot) bool {
 	return true
 }
 
-func recoverySnapshot(data []byte, rules *recoveryPermissions) (snapshot, bool, error) {
+func recoverySnapshot(data []byte, rules *recoveryPermissions, outputs *json.RawMessage) (snapshot, bool, error) {
 	var s snapshot
 	d := json.NewDecoder(bytes.NewReader(data))
 	start, err := d.Token()
@@ -197,6 +201,8 @@ func recoverySnapshot(data []byte, rules *recoveryPermissions) (snapshot, bool, 
 		}
 		seen[name] = true
 		switch name {
+		case "RecoveredOutputs":
+			err = d.Decode(outputs)
 		case "MovedWebArtifacts":
 			var raw json.RawMessage
 			if err = d.Decode(&raw); err == nil {
