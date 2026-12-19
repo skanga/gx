@@ -178,6 +178,8 @@ export async function checkGatewayImages(host) {
   }
 
   bodies.length = 0;
+  await checkImageBuffers({...options, modelCatalog}, bodies, image);
+  bodies.length = 0;
   await checkImageHistory({...options, modelCatalog}, bodies);
 }
 
@@ -237,4 +239,58 @@ async function checkImageHistory(options, bodies) {
     } finally { await restored.close(); }
   }
   assert.equal(bodies.length, 6);
+}
+
+async function checkImageBuffers(options, bodies, image) {
+  const second = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNkAAAAAgAB4iG8MwAAAABJRU5ErkJggg==';
+  const scratch = new Uint8Array(4096);
+  async function reuse({bytes, mimeType}) {
+    scratch.set(bytes);
+    return {bytes:scratch.subarray(0, bytes.length), mimeType};
+  }
+  function files() {
+    return bodies.at(-1).prompt.flatMap(m => m.content).filter(p => p.type === 'file');
+  }
+  for (const resizeImage of [undefined, reuse]) {
+    const engine = await createGxEngine({...options, resizeImage});
+    try {
+      const bytes = Buffer.from(image.data, 'base64');
+      const turn = engine.prompt([{...image, data:bytes}, {...image, data:second}]);
+      bytes.fill(0);
+      assert.equal((await turn.result).stopReason, 'end_turn');
+      assert.deepEqual(files().map(p => p.data.data), [image.data, second]);
+    } finally { await engine.close(); }
+  }
+
+  bodies.length = 0;
+  const calls = [];
+  let resize;
+  const engine = await createGxEngine({...options, resizeImage:input => resize(input)});
+  try {
+    const mib = 1024 * 1024;
+    for (const [hook, count, error] of [
+      [() => ({bytes:new Uint8Array(3*mib), mimeType:image.mimeType}), 2, /frame limit/],
+      [() => { throw new Error('resize failed'); }, 1, /resize failed/],
+      [() => ({bytes:'invalid', mimeType:image.mimeType}), 1, /resizeImage must return/],
+      [() => ({bytes:new Uint8Array(4*mib), mimeType:image.mimeType}), 1, /per-image libfx limit/],
+    ]) {
+      resize = hook;
+      await assert.rejects(engine.prompt(Array(count).fill(image)).result, error);
+    }
+    assert.equal(bodies.length, 0);
+    resize = async ({bytes, mimeType}) => {
+      calls.push([bytes.constructor.name, bytes.length, mimeType]);
+      return {bytes:Buffer.from(second, 'base64'), mimeType:image.mimeType};
+    };
+    const oversized = Buffer.alloc(5*mib);
+    Buffer.from(image.data, 'base64').copy(oversized);
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+    const turn = engine.prompt([
+      {type:'image', data:new Blob([oversized], {type:image.mimeType})},
+      {type:'image', data:jpeg, mimeType:'image/jpeg'},
+    ]);
+    assert.equal((await turn.result).stopReason, 'end_turn');
+    assert.deepEqual(calls, [['Uint8Array', oversized.length, image.mimeType], ['Uint8Array', jpeg.length, 'image/jpeg']]);
+    assert.deepEqual(files(), Array(2).fill({type:'file', mediaType:image.mimeType, data:{type:'data', data:second}}));
+  } finally { await engine.close(); }
 }

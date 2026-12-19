@@ -1075,7 +1075,7 @@ test('a queued checkpoint rechecks whether a prompt is running', async t => {
   assert.equal(prompt.method, 'session/prompt');
   send({id: capture.id, result: {checkpoint: 'AQI='}});
   assert.deepEqual([...(await first)], [1, 2]);
-  await assert.rejects(queued, /active turn/);
+  await assert.rejects(queued, /cannot checkpoint while a prompt is active/);
   send({id: prompt.id, result: {stopReason: 'end_turn'}});
   await turn.result;
   const later = engine.checkpoint();

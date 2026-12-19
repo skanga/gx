@@ -337,7 +337,7 @@ try {
     assert.throws(() => engine.prompt('é'.repeat(4 * 1024 * 1024)), RangeError);
     assert.equal(sent.length, before);
     turn = engine.prompt(input);
-    await assert.rejects(engine.checkpoint(), /active turn/);
+    await assert.rejects(engine.checkpoint(), /cannot checkpoint while a prompt is active/);
     assert.equal((await turn.result).stopReason, 'end_turn');
     assert.equal(approvals, scenario === 'restore' ? 0 : 1);
     const saved = await engine.checkpoint();

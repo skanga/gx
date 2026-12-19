@@ -458,11 +458,11 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     if (err.code === -32010) throw new FxJournalVersionError(err.message, { cause: err });
     throw err;
   }
-  function checkIdle() {
+  function checkIdle(activeMessage = 'gx engine already has an active turn') {
     if (journalFailure) { journalFailureReported = true; throw journalFailure; }
     if (ended || closing) throw new Error('gx engine closed');
     if (handedOff) throw new Error('gx engine handed off its session; reopen it to continue');
-    if (active || decidingRecovery) throw new Error('gx engine already has an active turn');
+    if (active || decidingRecovery) throw new Error(activeMessage);
   }
   function checkAmbiguousCallback(callback) {
     if (callback !== undefined && typeof callback !== 'function') throw new TypeError('onAmbiguous must be a function');
@@ -774,7 +774,7 @@ export async function connectEngine(stream, { workspace, sessionId, [durableSess
     return run;
   }
   async function takeCheckpoint() {
-    checkIdle();
+    checkIdle('cannot checkpoint while a prompt is active');
     const result = await request('libfx/checkpoint', { sessionId, checkpointMeta, ...(writeCheckpointImage && { namedImages: true }) });
     return fromBase64(result.checkpoint);
   }
