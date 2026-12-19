@@ -67,11 +67,12 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	if err != nil {
 		return result, err
 	}
-	state, complete, err := recoverySnapshot(data)
+	var rules recoveryPermissions
+	state, complete, err := recoverySnapshot(data, &rules)
 	if err == nil && state.Version > 1 {
 		return result, ErrUnsupportedVersion
 	}
-	if err != nil || !state.validPermissionHistory() || state.Version != 1 || !filepath.IsAbs(state.Repository) || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {
+	if err != nil || state.Version != 1 || !filepath.IsAbs(state.Repository) || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {
 		return result, ErrRecoveryBoundary
 	}
 
@@ -104,6 +105,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	if state.Title == "" && state.Summary != nil {
 		state.Title = state.Summary.Title
 	}
+	dropped := !rules.restore(&state)
 	state.trimPermissionHistory(len(state.Messages))
 	state.Children = nil
 	state.ChildOrder = nil
@@ -130,7 +132,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	if !filesComplete {
 		status = RecoveryWithUnverifiedArtifacts
 	}
-	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Status: status, Turns: dst.state.restoredHistoryLen()}, nil
+	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Status: status, Turns: dst.state.restoredHistoryLen(), PermissionRulesDropped: dropped}, nil
 }
 
 // Decode finished array entries independently. A cut through the next entry
@@ -154,7 +156,27 @@ func readRecoveryArray[T any](dec *json.Decoder, dst *[]T) error {
 	return err
 }
 
-func recoverySnapshot(data []byte) (snapshot, bool, error) {
+// Read the two permission fields independently of the sealed conversation.
+// Install them together or discard both. Falling back to an earlier generation
+// could restore an allowance that was revoked in the damaged generation.
+type recoveryPermissions struct{ history, current json.RawMessage }
+
+func (r recoveryPermissions) restore(state *snapshot) bool {
+	var candidate snapshot
+	if len(r.history) > 0 && (json.Unmarshal(r.history, &candidate.PermissionHistory) != nil || candidate.PermissionHistory == nil) {
+		return false
+	}
+	if len(r.current) > 0 && (json.Unmarshal(r.current, &candidate.SavedPermissions) != nil || candidate.SavedPermissions == nil) {
+		return false
+	}
+	if !candidate.validPermissionHistory() {
+		return false
+	}
+	state.SavedPermissions, state.PermissionHistory = candidate.SavedPermissions, candidate.PermissionHistory
+	return true
+}
+
+func recoverySnapshot(data []byte, rules *recoveryPermissions) (snapshot, bool, error) {
 	var s snapshot
 	d := json.NewDecoder(bytes.NewReader(data))
 	start, err := d.Token()
@@ -175,9 +197,9 @@ func recoverySnapshot(data []byte) (snapshot, bool, error) {
 		seen[name] = true
 		switch name {
 		case "PermissionHistory":
-			err = d.Decode(&s.PermissionHistory)
+			err = d.Decode(&rules.history)
 		case "CommandPermissions":
-			err = d.Decode(&s.SavedPermissions)
+			err = d.Decode(&rules.current)
 		case "TurnSeals":
 			err = readRecoveryArray(d, &s.TurnSeals)
 		case "Messages":

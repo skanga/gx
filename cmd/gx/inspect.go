@@ -426,6 +426,9 @@ func recoverSession(storage, repo string, target sessionTarget, out io.Writer) e
 		if partial {
 			b.WriteString("warning: legacy command artifacts could not be authenticated\n")
 		}
+		if result.PermissionRulesDropped {
+			b.WriteString("warning: saved permission rules could not be read and were not copied\n")
+		}
 		fmt.Fprintf(&b, "resume: gx --resume %s\n", result.RecoveredID)
 		_, err = io.WriteString(out, b.String())
 	}

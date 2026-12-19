@@ -99,14 +99,42 @@ func readLegacyPermissionFile(path string, migrate bool) (*savedPermissionState,
 // Inspection checks the wire format without authorizing the rules for use.
 // Resume must additionally recognize or migrate the recorded version.
 func parseFXPermissions(data []byte) (*savedPermissionState, error) {
+	if len(data) > 1<<20 {
+		return nil, ErrInvalidSessionFormat
+	}
+	return parsePermissionState(data, false)
+}
+
+// Native snapshots also save the message boundary of each rule change.
+// Decode decisions with exact field names and reject duplicate keys just
+// as for imported sessions. A later decision must never shadow a denial.
+func (p *savedPermissionState) UnmarshalJSON(data []byte) error {
+	state, err := parsePermissionState(data, true)
+	if err != nil || state.Version != 2 {
+		return ErrInvalidSessionFormat
+	}
+	*p = *state
+	return nil
+}
+
+func parsePermissionState(data []byte, native bool) (*savedPermissionState, error) {
 	// fx field names are exact. Decoding straight into a Go struct would
 	// accept case variants and let later duplicate decisions replace earlier ones.
 	var fields fxBodyFields
 	var version uint8
 	var rules []fxBodyFields
 	p := savedPermissionState{Version: 2}
-	if len(data) > 1<<20 || !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 4) ||
-		json.Unmarshal(data, &fields) != nil || len(fields) != 3 ||
+	if !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 4) ||
+		json.Unmarshal(data, &fields) != nil {
+		return nil, ErrInvalidSessionFormat
+	}
+	if native && fields["after_messages"] != nil {
+		if !fields.required("after_messages", &p.AfterMessages) {
+			return nil, ErrInvalidSessionFormat
+		}
+		delete(fields, "after_messages")
+	}
+	if len(fields) != 3 ||
 		!fields.required("schema_version", &version) || !fields.required("next_generation", &p.Next) ||
 		!fields.required("rules", &rules) || len(rules) > 1024 {
 		return nil, ErrInvalidSessionFormat
@@ -114,9 +142,13 @@ func parseFXPermissions(data []byte) (*savedPermissionState, error) {
 	p.Rules = make([]savedPermissionRule, len(rules))
 	for i, fields := range rules {
 		r := &p.Rules[i]
+		var canonical, display any = &r.Canonical, &r.Display
+		if !native {
+			canonical, display = (*jsonwire.DurableText)(&r.Canonical), (*jsonwire.DurableText)(&r.Display)
+		}
 		if len(fields) != 6 || !fields.required("id", &r.ID) || !fields.required("kind", &r.Kind) ||
-			!fields.required("canonical", (*jsonwire.DurableText)(&r.Canonical)) ||
-			!fields.required("display_identity", (*jsonwire.DurableText)(&r.Display)) ||
+			!fields.required("canonical", canonical) ||
+			!fields.required("display_identity", display) ||
 			!fields.required("decision", &r.Decision) || !fields.required("generation", &r.Generation) {
 			return nil, ErrInvalidSessionFormat
 		}
