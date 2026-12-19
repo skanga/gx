@@ -2,10 +2,18 @@
 
 The reference is the local fx checkout at `f920bc0ea428`, built with Zig 0.17.1. Running its own `zig-out/bin/fx status --json` in a disposable Git repository with an empty profile reported that revision, permission mode `auto`, missing authentication and zero history. Its first terminal screen offered provider sign-in. Its version was 0.0.19. The disposable Go fixture initially reported `Add(2, 3) = -1, want 5`.
 
+## Configuration, permissions, terminal and extensions
+
+The four comparison scripts matched 1,568 cases against the pinned fx binary. These comprise 1,260 CLI and configuration cases, 140 permission cases, 92 MCP configuration cases and 76 hook and extension cases. The comparison counts cover the selected fixtures. Other known input differences are recorded below.
+
+The full Linux pseudoterminal workflow passed after updating the launch fixture to account for the width of the default effort label. The Go package suite ran separately with the terminal workflow and live account test excluded. Race checks covered agent, terminal, MCP, profile, hooks, workspace, permissions, session and ACP. The four-launch MCP scenario also passed with an instrumented CLI. Windows amd64 and macOS arm64 cross-builds succeeded. Native runtime checks on those systems and live OAuth issuers remain open. This run used local module replacements for the PTY and shell parser, without changing go.mod.
+
 ## MCP, hooks and extensions
 
 Run `go test -count=1 ./internal/mcp ./internal/hooks ./internal/profile ./internal/netdiag ./internal/agent ./cmd/gx ./sdk` and `node --test sdk/mcp.test.mjs sdk/skills.test.mjs`. The MCP, hook, profile, network diagnostics and agent packages also support `go test -race`.
 
+- Run `python3 tests/integration/compare_hooks.py fx dist/gx` to compare 76 inventory and validation cases. This covers installing, disabling, enabling, updating and removing a local mod, inspecting its bundled profile, supported hook events, matchers, timeout values, malformed commands, failure policies and disabled hook types without executing a command.
+- The endpoint comparison uses configuration inspection only. gx rejects malformed path escapes and backslashes in the authority that the pinned fx inventory accepts. gx also validates its optional stdio working directory as a string.
 - The OAuth callback fixture exercises a resource metadata challenge with an explicit HTTPS default port. Resource matching still checks scheme, host, effective port and path boundaries.
 - Two attached clients share one real stdio subprocess in `TestOwnerPipeSharesProcess`. The socket variant exercises the listener and its idle shutdown where the OS permits binding. The Linux sandbox denied binding, and the Windows CLI and MCP tests were cross-compiled only.
 - The result preview test checks JSON validity, the byte budget, UTF-8, escaped characters, tool errors and a handle derived from the complete stored result.
@@ -23,6 +31,8 @@ The opt-in tool test in `tests/live` supports Chat, Codex, Gateway, Google and G
 ## Interactive terminal
 
 Run `go test -count=1 ./internal/terminal ./cmd/gx` and the eight scenarios below. In the Chat auto scenario, the test opens Help, fixes a search with Home (Ctrl+A) and Ctrl+D, checks that only /status matches, clears the search, switches to General, selects /version and presses Home before Enter. The test verifies that /version runs. It then resizes the terminal and edits recalled commands.
+
+`TestLaunchProfileColumns` verifies the model, effort and tool set shown by `/launch`, including the default effort label and bounded terminal-safe text.
 
 In separate Linux pseudoterminals, both local binaries returned the expected command for each of the 12 phrases in `TestHelpSearchByTask`. This checks command discovery. The Go tests also check that cursor motion keeps the selected Help, Settings and MCP rows. These checks do not establish identical rendering across terminal emulators.
 
@@ -52,23 +62,28 @@ python3 tests/integration/compare_mcp_config.py fx dist/gx
 go test ./internal/agent ./internal/permissions ./internal/profile ./internal/workspace ./internal/session ./internal/terminal ./internal/acp ./internal/mcp ./cmd/gx
 ```
 
-The 122 permission cases compare effective modes and ordered rules, including invalid settings and workspace overrides. On invalid settings the comparison checks that inspection fails without printing a policy. Diagnostic wording can differ. The MCP comparison covers 60 configuration scenarios.
+The 140 permission cases compare effective modes and ordered rules, including invalid settings and workspace overrides. On invalid settings the comparison checks that inspection fails without printing a policy. Diagnostic wording can differ. The MCP comparison covers 92 configuration scenarios, including endpoint parsing and reserved HTTP headers.
 
 The Go tests exercise tool execution, including denial through toolbox, wildcard rules for shell commands, scoped grants, approval retries and saved decisions imported from fx. The terminal workflow in `tests/integration/workflow.py` covers approval while a panel is open, saving a shell denial, restarting, confirming no command ran, revoking the rule and restarting again. Run `go test -timeout 30m ./tests/integration` for the full terminal workflow.
 
+The `check_saved_mcp_rule` terminal fixture uses four launches and a real stdio server. After discovery, saving a denial sends no tool request. The next session enforces it and replaces it with an approval. The third launch sends one approved request. Changing the server configuration before the fourth launch restores the approval prompt. `TestPermissionIdentityRequiresSameDiscovery` also checks schema changes and hidden tools.
+
+New saved MCP decisions bind the exact argument text to the alias, server configuration, source and tool definition. Imported fx denials still apply by alias and original arguments. A legacy approval lacks the server identity, so gx requires a fresh decision before it can serve as a saved approval. An explicit configured ask still takes precedence over a saved MCP allow.
+
 ## CLI and configuration
 
-Build gx with `go build -o dist/gx ./cmd/gx`, then run `python3 tests/integration/compare_config.py fx dist/gx` with the local fx binary available. The comparison creates temporary homes and checks the profile, workspace and project schema property names. It exercises 1,200 cases across the two binaries.
+Build gx with `go build -o dist/gx ./cmd/gx`, then run `python3 tests/integration/compare_config.py fx dist/gx` with the local fx binary available. The comparison creates temporary homes and checks the profile, workspace and project schema property names. It exercises 1,260 cases across the two binaries.
 
 | Check | Cases |
 | --- | ---: |
 | Scoped settings and environment overrides | 342 |
-| Reads, writes, unsets and refusals | 364 |
+| Shortcut inspection, repair, conflicts and refusals | 16 |
+| Reads, writes, unsets and refusals | 408 |
 | Rejection of agent options before configuration writes | 8 |
 | Plain-text diagnostics | 11 |
 | Launch option values and first-line diagnostics | 475 |
 
-For invalid JSON-mode requests the key matrix compares exit status and error code. Help text, schema descriptions and provider choices can differ. gx accepts provider overrides for status, doctor, models and usage and supports single-dash Go options. Run `go test ./cmd/gx ./internal/profile ./internal/workspace` for gx behavior including settings persistence and launch handling. These comparisons do not exercise every combination of provider, mod and interactive profile.
+For invalid JSON-mode requests the key matrix compares exit status and the full JSON diagnostic after normalizing product names and paths. Help text, schema descriptions and provider choices can differ. gx accepts provider overrides for status, doctor, models and usage and supports single-dash Go options. Run `go test ./cmd/gx ./internal/profile ./internal/workspace` for gx behavior including settings persistence and launch handling. These comparisons do not exercise every combination of provider, mod and interactive profile.
 
 ## Sessions and recovery
 
