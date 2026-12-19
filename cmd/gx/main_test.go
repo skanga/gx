@@ -86,6 +86,11 @@ func TestHelpOutput(t *testing.T) {
 		default:
 			if guide == "" {
 				guide = string(out)
+				for _, option := range []string{"--context-limit <spec>", "--tool-placement <spec>", "--add-dir <path>", "-c, --continue", "-r, --resume [last|<id>|<folder>]", "--profile <name>", "--instances <n>"} {
+					if !strings.Contains(guide, option) {
+						t.Errorf("missing %q in root help", option)
+					}
+				}
 			}
 			if string(out) != guide || !strings.Contains(guide, "session fork") || !strings.Contains(guide, "--provider") || !strings.Contains(guide, "Examples:") {
 				t.Fatalf("unexpected root help for %v: %s", args, out)
@@ -153,6 +158,10 @@ func TestGlobalLaunchOverrides(t *testing.T) {
 		{[]string{"ask", "--tool-placement", "shell=direct"}, 2, "gx ask: unknown flag --tool-placement; it goes before the command: gx --tool-placement <spec> ask"},
 		{[]string{"--tool-placement=shell=bad", "config", "schema"}, 2, "gx: --tool-placement puts a tool in toolbox or direct"},
 		{[]string{"--context-limit", "skill_chunk_bytes=1_024", "--tool-placement=shell=direct", "-v"}, 0, buildVersion()},
+		{[]string{"--model=test", "config", "set", "fast_mode", "true"}, 2, "gx: agent-run flags such as --model"},
+		{[]string{"--model", "test", "--ask", "sessions"}, 2, "gx: agent-run flags such as --permission-mode"},
+		{[]string{"--fast", "--no-fast", "workspace", "clear"}, 2, "gx: agent-run flags such as --no-fast"},
+		{[]string{"--provider", "codex", "help"}, 2, "gx: agent-run flags such as --provider"},
 		{[]string{"--fast", "--version"}, 2, "gx: agent-run flags such as --fast"},
 	} {
 		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, tc.args...)...)

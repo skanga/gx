@@ -1,4 +1,4 @@
-"""Compare scoped configuration snapshots with the local fx binary."""
+"""Compare configuration, launch flags and diagnostics with the local fx binary."""
 
 import json
 import os
@@ -74,7 +74,94 @@ def compare(fx, gx, root):
     print(f"Matched {count} configuration snapshots")
 
 
+def compare_commands(fx, gx, root):
+    """Discover keys from fx and exercise both CLIs in disposable profiles."""
+    def invoke(binary, name, args):
+        env = {"PATH": os.environ["PATH"], "HOME": str(root), f"{name.upper()}_HOME": str(root / name)}
+        return subprocess.run([binary, *args], cwd=root, env=env, capture_output=True,
+                              timeout=10, text=True, stdin=subprocess.DEVNULL)
+
+    clients = ((fx, "fx"), (gx, "gx"))
+    for project in (True, False):
+        args = ["config", "schema"] + (["--project"] if project else [])
+        reference, port = [json.loads(invoke(*client, args).stdout) for client in clients]
+        if reference["properties"].keys() != port["properties"].keys():
+            raise AssertionError((args, reference["properties"].keys() ^ port["properties"].keys()))
+    workspace = reference["$defs"]["workspace"]["properties"]
+    if workspace.keys() != port["$defs"]["workspace"]["properties"].keys():
+        raise AssertionError("workspace schema keys differ")
+    props = reference["properties"]
+    keys = list(props)
+    keys.extend(f"{parent}.{key}" for parent, spec in props.items() for key in spec.get("properties", {}))
+    keys.extend(f"tool_placement.{tool}" for tool in port["$defs"]["tool_placement"]["propertyNames"]["enum"])
+    keys.extend(f"context_limits.{key}" for key in port["$defs"]["context_limits"]["properties"])
+    keys.extend(["", "unknown", "models.codex", "tool_placement.unknown", "context_limits.unknown"])
+    values = dict(theme="light", effort="high", sandbox_team="team123", sandbox_project="project123",
+                  update_channel="dev", auto_compact_percent="70", max_agent_steps="40",
+                  max_tool_result_bytes="4096")
+    count = 0
+    for key in keys:
+        value = values.get(key, "toolbox" if key.startswith("tool_placement.") else "true")
+        for args in (["get", key], ["set", key, value], ["get", key, "--global"], ["unset", key]):
+            results = []
+            for client in clients:
+                proc = invoke(*client, ["config", *args, "--json"])
+                data = json.loads(proc.stdout.replace("$GX_HOME", "$FX_HOME"))
+                if proc.returncode:
+                    data = data["code"]
+                results.append((proc.returncode, data))
+            if results[0] != results[1]:
+                raise AssertionError((args, results))
+            count += 1
+    print(f"Matched {count} configuration reads, writes and refusals")
+    for option in ("--provider=codex", "--model=test", "--effort=high", "--ask", "--fast",
+                   "--no-ultrafast", "--provider-order=a,b", "--no-provider-strict"):
+        results = []
+        for client in clients:
+            proc = invoke(*client, [option, "config", "set", "fast_mode", "true", "--json"])
+            results.append((proc.returncode, proc.stdout, proc.stderr.replace("gx", "fx")))
+        if results[0] != results[1] or results[0][0] != 2:
+            raise AssertionError((option, results))
+    print("Matched rejection of agent flags before configuration changes")
+    diagnostics = [
+        ["--wat"], ["get"], ["get", ""], ["get", "fast_mdoe"],
+        ["set", "fast_mode", "maybe"], ["set", "fast_mode", "true", "--workspace"],
+        ["set", "fast_mode", "true", "--show-origin"], ["set", "permission_mode", "ask"],
+        ["set", "providers", "{}"], ["unset", "sound"], ["unset", "status_line"],
+    ]
+    for args in diagnostics:
+        results = []
+        for client in clients:
+            proc = invoke(*client, ["config", *args])
+            results.append((proc.returncode, proc.stdout, proc.stderr.replace("gx", "fx").replace("$GX_HOME", "$FX_HOME")))
+        if results[0] != results[1] or results[0][0] != 2:
+            raise AssertionError((args, results))
+    print(f"Matched {len(diagnostics)} configuration diagnostics")
+
+    # Using help as the command exercises launch parsing without starting a
+    # model request. The programs have their own help text and usage guides.
+    options = ("context-limit", "tool-placement", "model", "provider", "provider-order",
+               "effort", "permission-mode", "profile", "instances", "add-dir", "fast",
+               "no-fast", "provider-strict", "ultrafast", "yolo", "ask", "auto",
+               "full-access", "no-additional-dirs")
+    values = ("", " ", "a", "a,b", "a,a", " aa ", "123", "0", "1", "-1", "+2", "01",
+              "_a", "foo.bar", "x/y", "A", "full", "auto", "TRUE", "false", "true",
+              "invalid!", "shell=toolbox", "skill_file_bytes=off", "--help")
+    for option in options:
+        for value in values:
+            args = [f"--{option}={value}", "help"]
+            results = []
+            for client in clients:
+                proc = invoke(*client, args)
+                results.append((proc.returncode, proc.stderr.partition("\n")[0].replace("gx", "fx")))
+            if results[0] != results[1]:
+                raise AssertionError((args, results))
+    print(f"Matched {len(options) * len(values)} launch flag cases")
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as directory:
-        compare(Path(sys.argv[1]).resolve() / "zig-out/bin/fx",
-                Path(sys.argv[2]).resolve(), Path(directory).resolve())
+    fx = Path(sys.argv[1]).resolve() / "zig-out/bin/fx"
+    gx = Path(sys.argv[2]).resolve()
+    for check in (compare_commands, compare):
+        with tempfile.TemporaryDirectory() as directory:
+            check(fx, gx, Path(directory).resolve())

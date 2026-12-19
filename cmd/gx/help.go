@@ -7,14 +7,15 @@ import (
 	"text/tabwriter"
 )
 
-const rootGuide = `Start an interactive coding session in the current workspace.
+const rootGuide = `gx starts an interactive session by default. Use gx ask for one noninteractive request.
 
 Usage:
-  gx [flags] [<prompt>]
+  gx [flags]
+  gx [flags] "<prompt>"
   gx <command> [options]
 
 Commands:
-  ask <prompt>               Run one request and exit
+  ask <prompt>               Run one noninteractive request
   pr [context]               Draft a pull request or publish it with --create
   issue [context]            Draft a GitHub issue or publish it with --create
   sessions                   List saved sessions for this workspace
@@ -25,10 +26,10 @@ Commands:
 
   login [provider] [--api-key]      Sign in to a model provider
   logout [provider] [--disconnect]  Sign out of a model provider
-  provider <name>            Choose the default provider
+  provider <name>            Choose the active model provider
   models                     List available models
   teams                      Choose a Vercel AI Gateway team
-  credits, balance           Show AI Gateway credit balances
+  credits|balance           Show Vercel AI Gateway credits
   usage [--period <today|7d|month>]  Show provider usage and spend
 
   status                     Show configuration and runtime information
@@ -189,23 +190,53 @@ func writeFlagGuide(out io.Writer, cli *flag.FlagSet, command string) error {
 		if command == "ask" && !askFlagAfterCommand(f.Name) {
 			return
 		}
-		prefix := "--"
-		if len(f.Name) == 1 {
-			prefix = "-"
-		}
+		name := "--" + f.Name
 		value, desc := flag.UnquoteUsage(f)
+		switch f.Name {
+		case "c", "r":
+			return // Printed alongside their long aliases.
+		case "continue":
+			name = "-c, --continue"
+			desc = "Continue the last interactive session in this workspace"
+		case "resume":
+			if command == "" {
+				name = "-r, --resume [last|<id>|<folder>]"
+				value = ""
+				desc = "Pick a saved session, or resume by ID or folder"
+			} else {
+				value = "last|<id>|<folder>"
+			}
+		case "context-limit":
+			value, desc = "spec", "Set name=bytes|off (repeatable)"
+		case "tool-placement":
+			value = "spec"
+		case "add-dir", "image":
+			value = "path"
+		case "profile", "provider":
+			value = "name"
+		case "model":
+			value = "id"
+		case "instances":
+			value = "n"
+		case "mode", "permission-mode":
+			value = "mode"
+		case "effort":
+			value = "level"
+		case "config":
+			value = "key=value"
+		case "provider-order":
+			value = "a,b,..."
+		case "timeout":
+			value = "seconds"
+		}
 		if value != "" {
-			value = " <" + value + ">"
+			name += " <" + value + ">"
 		}
-		if command == "" && (f.Name == "r" || f.Name == "resume") {
-			value = " [last|id|folder]"
-			desc = "pick a saved session or resume the specified one"
-		}
-		fmt.Fprintf(w, "  %s%s%s\t%s\n", prefix, f.Name, value, desc)
+		fmt.Fprintf(w, "  %s\t%s\n", name, desc)
 	})
 	fmt.Fprintln(w, "  -h, --help\tShow this help")
 	if command == "" {
-		fmt.Fprintln(w, "  -v, --version\tShow the gx version")
+		fmt.Fprintln(w, "  -v, --version\tPrint the gx version and exit")
 	}
 	return w.Flush()
 }

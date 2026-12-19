@@ -15,6 +15,20 @@ The harness builds gx and uses a real terminal, Git repository and Go test with 
 
 Each case checks the failing test, edit, passing rerun, diff before and after restart, saved session ID, turn count and follow-up conversation. The unrelated user edit must survive. The interrupted command must run exactly once. The harness reruns the repaired test independently with caching disabled and leaves the temporary directory for inspection.
 
+## CLI and configuration
+
+Build gx with `go build -o dist/gx ./cmd/gx`, then run `python3 tests/integration/compare_config.py fx dist/gx` with the local fx binary available. The comparison creates temporary homes and checks the profile, workspace and project schema property names. It exercises 1,200 cases across the two binaries.
+
+| Check | Cases |
+| --- | ---: |
+| Scoped settings and environment overrides | 342 |
+| Reads, writes, unsets and refusals | 364 |
+| Rejection of agent options before configuration writes | 8 |
+| Plain-text diagnostics | 11 |
+| Launch option values and first-line diagnostics | 475 |
+
+For invalid JSON-mode requests the key matrix compares exit status and error code. Help text, schema descriptions and provider choices can differ. gx accepts provider overrides for status, doctor, models and usage and supports single-dash Go options. Run `go test ./cmd/gx ./internal/profile ./internal/workspace` for gx behavior including settings persistence and launch handling. These comparisons do not exercise every combination of provider, mod and interactive profile.
+
 ## Sessions and recovery
 
 Run these checks from the repository root with the pinned fx checkout built at `fx/zig-out/bin/fx`. The comparison scripts use disposable profiles.

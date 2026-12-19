@@ -387,10 +387,18 @@ func run() error {
 	if (len(directories.Added) > 0 || directories.SuppressSaved) && verb != "" && verb != "acp" && !workflow && !(verb == "session" && subcommand == "resume") {
 		return &usageError{"--add-dir and --no-additional-dirs are only supported for interactive, resume, ask, ACP, PR, and issue launches"}
 	}
-	if verb == "--version" || verb == "-v" {
-		if err := permissionLaunchFlags(cli, fast, ultra, route.Strict); err != nil {
-			return err
+	// gx also supports inspecting a selected provider with status, doctor,
+	// models and usage. Leave launch options available to those commands.
+	switch verb {
+	case "", "acp", "pr", "issue", "status", "doctor", "models", "usage":
+	default:
+		if !launch.resume {
+			if err := rejectAgentFlags(cli, fast, ultra, route.Strict); err != nil {
+				return err
+			}
 		}
+	}
+	if verb == "--version" || verb == "-v" {
 		if len(command) != 1 {
 			fmt.Fprintln(os.Stderr, "usage: gx --version")
 			return errors.Join(errReported, &usageError{"usage: gx --version"})
@@ -478,11 +486,6 @@ Options:
 	if verb == "help" && subcommand == "doctor" || verb == "doctor" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
 		fmt.Println(doctorHelp)
 		return nil
-	}
-	if verb == "permissions" {
-		if err := permissionLaunchFlags(cli, fast, ultra, route.Strict); err != nil {
-			return err
-		}
 	}
 	if verb == "help" && subcommand == "permissions" || verb == "permissions" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
 		fmt.Println(permissionsHelp)

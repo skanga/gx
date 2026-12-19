@@ -28,6 +28,9 @@ func TestConfigSingleDashArguments(t *testing.T) {
 		args []string
 		code string
 	}{
+		{[]string{"get", ""}, "InvalidConfigArgs"},
+		{[]string{"unset", ""}, "InvalidConfigArgs"},
+		{[]string{"set", "", "true"}, "InvalidConfigArgs"},
 		{[]string{"set", "fast_mode", "-custom"}, "InvalidConfigValue"},
 		{[]string{"set", "max_agent_steps", "-bad"}, "InvalidConfigValue"},
 		{[]string{"get", "-key"}, "UnknownConfigSetting"},

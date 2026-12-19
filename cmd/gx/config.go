@@ -21,7 +21,7 @@ import (
 )
 
 const historyKey = "prompt_history.enabled"
-const configUsage = "gx config [list|get <key>|set <key> <value>|unset <key>|schema [--project]] [--global|--workspace] [--json] [--show-origin]"
+const configUsage = "gx config [list|get <key>|set <key> <value>|unset <key>|schema [--project]] [--global|--workspace] [--show-origin] [--json]"
 
 var experimentalConfigKeys = []string{profile.HooksSetting, profile.MonitorSetting, profile.SandboxExecution, profile.WorkspaceCaptureSetting}
 
@@ -477,14 +477,14 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			return errReported
 		}
 		var failure error = &usageError{msg}
-		if !asJSON && code == "RefusedConfigSetting" {
+		if !asJSON {
 			fmt.Fprintln(os.Stderr, "gx config:", msg)
-			return errors.Join(failure, errReported)
+			switch code {
+			case "InvalidConfigArgs", "UnknownConfigSetting", "WorkspaceConfigWrite":
+				fmt.Fprintln(os.Stderr, "usage:", configUsage)
+			}
 		}
-		if asJSON {
-			return errors.Join(failure, errReported)
-		}
-		return failure
+		return errors.Join(failure, errReported)
 	}
 	if unknownFlag != "" {
 		return fail("InvalidConfigArgs", "unknown flag "+unknownFlag)
@@ -513,13 +513,13 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 			invalid = "list and schema take no key"
 		}
 	}
+	if invalid == "" && len(words) > 1 && words[1] == "" {
+		invalid = "the key is empty"
+	}
 	if invalid == "" && op == "schema" && (asJSON || origin || global || workspace) {
 		invalid = "schema takes only --project"
 	}
 	if invalid != "" {
-		if !asJSON {
-			invalid += "\nusage: " + configUsage
-		}
 		return fail("InvalidConfigArgs", invalid)
 	}
 	if op == "schema" {
@@ -565,7 +565,7 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		msg := "unknown setting"
 		if !asJSON {
 			known := configKeys(false)
-			msg = unknownName("setting", words[1], nearestName(words[1], known, 2)).Error() + "\nusage: " + configUsage
+			msg = unknownName("setting", words[1], nearestName(words[1], known, 2)).Error()
 		}
 		return fail("UnknownConfigSetting", msg)
 	}
@@ -1174,9 +1174,6 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	file := filepath.Join(root, name)
 	if origin {
 		message := "--show-origin goes with list and get"
-		if !asJSON {
-			message += "\nusage: " + configUsage
-		}
 		return fail("InvalidConfigArgs", message)
 	}
 	if workspace {
