@@ -1037,6 +1037,8 @@ Options:
 					return nil, errors.New("invalid argument")
 				case errors.Is(err, filelock.ErrBusy):
 					return nil, errors.New("another gx process may be using this session (running or suspended); check other terminals or run jobs, then use fg or quit that process")
+				case errors.Is(err, session.ErrSessionUpdating):
+					return nil, errors.New("a saved session has an unfinished update that could not be recovered; run `gx doctor` to identify the affected session")
 				case errors.Is(err, session.ErrUnsupportedVersion):
 					return nil, errors.New("saved session uses an unsupported version and cannot be resumed by this gx build.")
 				case errors.Is(err, session.ErrInvalidSessionFormat):

@@ -54,6 +54,11 @@ func TestRecoverV3ManifestBoundary(t *testing.T) {
 			if test != "missing journal" {
 				write("events.jsonl", journal.Bytes())
 			}
+			if test == "valid" {
+				if _, err := OpenStoredID(home, repo, id); !errors.Is(err, ErrSessionUpdating) {
+					t.Fatalf("missing commit: %v", err)
+				}
+			}
 			result, err := Recover(home, repo, id)
 			if test != "valid" {
 				if !errors.Is(err, ErrRecoveryBoundary) || result.RecoveredID != "" {

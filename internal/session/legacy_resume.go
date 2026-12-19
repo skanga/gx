@@ -44,6 +44,9 @@ func openLegacyConversation(root, repo, id string, rebind bool) (*Session, error
 func openV1Conversation(root, repo, id, source string, rebind bool, report *ConversionReport) (*Session, bool, error) {
 	fresh := false
 	meta, err := legacyDiscoveryHeader(source, id)
+	if meta.Version == 3 && meta.generation != "" && errors.Is(err, os.ErrNotExist) {
+		return nil, false, ErrSessionUpdating
+	}
 	if err != nil {
 		return nil, false, err
 	}

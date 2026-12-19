@@ -8702,6 +8702,39 @@ for durable_id in (kept_id, running_id):
     t.close(resume_id=durable_id)
 requests.clear()
 
+# A pending migration can be listed but must not be imported until it finishes.
+pending_home = tmp / "pending-session"
+pending_id = "PendingTest1"
+pending_dir = pending_home / "sessions" / pending_id
+pending_dir.mkdir(parents=True, mode=0o700)
+pending_header = pending_dir / "session.json"
+pending_header.write_text(json.dumps({
+    "schema_version": 1, "id": pending_id, "workspace_root": str(repo),
+    "conversation_language": "en", "created_at_ms": 1, "updated_at_ms": 2,
+    "total_input_tokens": 20, "total_output_tokens": 5, "history_len": 1,
+    "history": [{"kind": "assistant", "user": {"text": "Pending question", "images": []}, "assistant": "Pending reply"}],
+}))
+pending_marker = pending_dir / "authority.pending.json"
+pending_marker.write_text("{}")
+t = Terminal(pick=True, first_output=b"Resume [1/1]> ", extra_env={"GX_HOME": str(pending_home), "NO_COLOR": "1"})
+t.send(b"")
+t.expect(b"This session is being updated. Wait a moment, then press enter to retry.")
+assert pending_marker.exists() and not list(pending_home.glob("sessions/*/" + pending_id + ".json"))
+pending_marker.unlink()
+t.send(b"")
+t.expect(b"Pending reply")
+t.expect(b"gx> ")
+assert t.status(1, True) == pending_id
+other = Terminal(pick=True, first_output=b"Resume [1/1]> ", extra_env={"GX_HOME": str(pending_home), "NO_COLOR": "1"})
+other.send(b"")
+other.expect(b"This session is open in another gx. Close it there, then press enter to retry.")
+t.close(resume_id=pending_id)
+other.send(b"")
+other.expect(b"Pending reply")
+other.expect(b"gx> ")
+assert other.status(1, True) == pending_id
+other.close(resume_id=pending_id)
+
 # The emulator reports the caret's absolute row when gx queries it. Input
 # typed before that reply must reach the composer after the click.
 pointer_prompt = "auto · fixture  gx> "

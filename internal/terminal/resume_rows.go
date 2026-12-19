@@ -11,13 +11,16 @@ import (
 	"gx/internal/filelock"
 	"gx/internal/model"
 	"gx/internal/provider"
+	"gx/internal/session"
 	"gx/internal/syntax"
 )
 
 func resumeFailureText(err error) string {
 	switch {
+	case errors.Is(err, session.ErrSessionUpdating):
+		return "This session is being updated. Wait a moment, then press enter to retry."
 	case errors.Is(err, filelock.ErrBusy):
-		return "This session is open in another gx. Close it there, then press Enter to retry."
+		return "This session is open in another gx. Close it there, then press enter to retry."
 	case errors.Is(err, provider.ErrConnectionChanged):
 		return "This session's custom connection changed in settings. Change it back, or start a new session."
 	case errors.Is(err, provider.ErrConnectionRemoved):

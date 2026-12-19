@@ -72,6 +72,7 @@ func TestResumeRowsAfterOpenFailure(t *testing.T) {
 		err  error
 		text string
 	}{
+		{session.ErrSessionUpdating, "being updated. Wait a moment, then press enter to retry."},
 		{filelock.ErrBusy, "open in another gx"}, {provider.ErrConnectionChanged, "changed in settings"},
 		{provider.ErrConnectionRemoved, "no longer in settings"}, {os.ErrNotExist, "Unable to resume"},
 	} {

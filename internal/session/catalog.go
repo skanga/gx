@@ -505,7 +505,9 @@ func readLegacyCatalog(ctx context.Context, base string, skip map[string]bool) (
 		}
 		path := filepath.Join(base, id)
 		if _, err := os.Lstat(filepath.Join(path, "session.json")); errors.Is(err, os.ErrNotExist) {
-			continue
+			if pending, _ := hasPendingAuthority(path); !pending {
+				continue
+			}
 		}
 		if _, managed, _ := legacyOwner(path); managed {
 			continue

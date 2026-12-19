@@ -18,6 +18,7 @@ import (
 
 	"gx/internal/jsonwire"
 	"gx/internal/model"
+	"gx/internal/safepath"
 )
 
 type legacyHeader struct {
@@ -173,16 +174,26 @@ func legacyInteger(raw json.RawMessage, unsignedValue bool) (uint64, error) {
 	return uint64(n), nil
 }
 
+var ErrSessionUpdating = errors.New("saved session has an unfinished update")
+
+func hasPendingAuthority(dir string) (bool, error) {
+	_, err := os.Lstat(filepath.Join(dir, "authority.pending.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func readLegacyHeader(dir, id string) (legacyHeader, error) {
 	return readLegacyMemberHeader(dir, id, false)
 }
 
 func readLegacyMemberHeader(dir, id string, rootsOnly bool) (legacyHeader, error) {
 	var meta legacyHeader
-	if _, err := os.Lstat(filepath.Join(dir, "authority.pending.json")); err == nil {
-		return meta, ErrUnsupportedVersion
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if pending, err := hasPendingAuthority(dir); err != nil {
 		return meta, err
+	} else if pending {
+		return meta, ErrSessionUpdating
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "authority.json")); err == nil {
 		return readV3History(dir, id)
@@ -199,6 +210,11 @@ func readLegacyMemberHeader(dir, id string, rootsOnly bool) (legacyHeader, error
 	if err != nil {
 		return meta, err
 	}
+	return decodeLegacyHeader(raw, id, rootsOnly)
+}
+
+func decodeLegacyHeader(raw []byte, id string, rootsOnly bool) (legacyHeader, error) {
+	var meta legacyHeader
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		var syntax *json.SyntaxError
@@ -839,10 +855,47 @@ func fxDetailEvents(result *Detail, file string) func(int, string, json.RawMessa
 	}
 }
 
+// An interrupted migration can still have a stable inline snapshot. Use
+// it for discovery only. Opening and converting must respect the marker.
+func pendingCatalogHeader(dir, id string) (legacyHeader, error) {
+	var empty legacyHeader
+	if _, err := os.Lstat(filepath.Join(dir, "authority.json")); !errors.Is(err, os.ErrNotExist) {
+		return empty, ErrSessionUpdating
+	}
+	path := filepath.Join(dir, "session.legacy.json")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		path = filepath.Join(dir, "session.json")
+	} else if err != nil {
+		return empty, err
+	}
+	f, err := safepath.OpenSessionFile(path)
+	if err != nil {
+		return empty, err
+	}
+	defer f.Close()
+	const limit = 256 << 20
+	info, err := f.Stat()
+	if err != nil || info.Size() > limit {
+		return empty, ErrSessionUpdating
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(raw) > limit {
+		return empty, ErrSessionUpdating
+	}
+	header, err := decodeLegacyHeader(raw, id, true)
+	if err != nil || header.Version > 2 {
+		return empty, ErrSessionUpdating
+	}
+	return header, nil
+}
+
 // Catalog discovery counts committed turns without reconstructing their content.
 func legacyCatalogSummary(dir, id string) (Summary, error) {
 	var s Summary
 	m, err := readLegacyHeader(dir, id)
+	if errors.Is(err, ErrSessionUpdating) {
+		m, err = pendingCatalogHeader(dir, id)
+	}
 	if err != nil || m.Child {
 		return s, err
 	}

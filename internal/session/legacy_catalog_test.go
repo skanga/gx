@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -640,5 +641,54 @@ func TestResumePickerPagesLegacyCheckpointWithoutCountingATurn(t *testing.T) {
 	requireOK(t, err)
 	if page.Count != 3 {
 		t.Fatalf("full catalog: %+v", page)
+	}
+}
+
+func TestPendingUpgradeListsStableSnapshotWithoutOpening(t *testing.T) {
+	for _, name := range []string{"session.json", "session.legacy.json"} {
+		t.Run(name, func(t *testing.T) {
+			root, repo := t.TempDir(), testutil.Workspace(t)
+			const id = "legacy-pending"
+			dir := filepath.Join(root, "sessions", id)
+			requireOK(t, os.MkdirAll(dir, 0700))
+			write := func(name string, data []byte) {
+				t.Helper()
+				requireOK(t, os.WriteFile(filepath.Join(dir, name), data, 0600))
+			}
+			data, err := json.Marshal(map[string]any{"schema_version": 2, "id": id, "workspace_root": repo, "conversation_language": "en", "created_at_ms": 1, "updated_at_ms": 2, "history_len": 1, "history": []any{map[string]string{"user": "question", "assistant": "answer"}}})
+			requireOK(t, err)
+			write(name, data)
+			write("authority.pending.json", []byte("{}"))
+			rows, err := PickerSummaries(context.Background(), root, repo, nil)
+			requireOK(t, err)
+			if len(rows) != 1 || rows[0].ID != id || rows[0].Turns != 1 {
+				t.Fatalf("picker: %+v", rows)
+			}
+			report, err := DiagnoseSessions(context.Background(), root, repo, true)
+			requireOK(t, err)
+			if len(report.Problems) != 1 || report.Problems[0].Reason != ErrSessionUpdating.Error() {
+				t.Fatalf("doctor: %+v", report.Problems)
+			}
+			if name == "session.legacy.json" {
+				write("session.json", []byte("{"))
+				rows, err = PickerSummaries(context.Background(), root, repo, nil)
+				requireOK(t, err)
+				if len(rows) != 1 || rows[0].ID != id {
+					t.Fatal(rows)
+				}
+			}
+			if _, err := OpenStoredID(root, repo, id); !errors.Is(err, ErrSessionUpdating) {
+				t.Fatal(err)
+			}
+			if _, err := openSnapshot(root, repo, id); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("published pending snapshot", err)
+			}
+			write("authority.json", []byte("{}"))
+			rows, err = PickerSummaries(context.Background(), root, repo, nil)
+			requireOK(t, err)
+			if len(rows) != 0 {
+				t.Fatalf("listed superseded snapshot: %+v", rows)
+			}
+		})
 	}
 }
