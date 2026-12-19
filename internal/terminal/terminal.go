@@ -2489,9 +2489,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		}
 	}
 	statusOffset := -1
-	var statusFields []statusField
+	var panelFields func() []statusField
 	statusTitle := "Status"
-	suspendedPermissions := -1
+	suspendedPanel := -1
 	var helpMenu *commandHelp
 	var browser *mcpMenu
 	var inspecting *mcp.ServerCompletion
@@ -2539,11 +2539,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.drawUsage(&usage)
 			return 0
 		}
-		fields := statusFields
-		if statusTitle == "Permissions" {
-			fields = t.permissionFields(statusFields)
-		}
-		return t.drawStatus(statusTitle, fields, offset)
+		return t.drawStatus(statusTitle, panelFields(), offset)
 	}
 
 	var directChildID string
@@ -3765,8 +3761,8 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				clipboardKeys = make(chan inputEvent, cap(clipboardKeys))
 			}
 			t.hide()
-			if statusOffset >= 0 && statusTitle == "Permissions" && settingsMenu == nil && helpMenu == nil && browser == nil && !usage.open {
-				suspendedPermissions = statusOffset
+			if statusOffset >= 0 && panelFields != nil && settingsMenu == nil && helpMenu == nil && browser == nil && !usage.open {
+				suspendedPanel = statusOffset
 			}
 			statusOffset = -1
 			settingsMenu = nil
@@ -3815,11 +3811,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			t.draw(prefix, &input)
 			continue
 		}
-		if waiting == nil && suspendedPermissions >= 0 {
+		if waiting == nil && suspendedPanel >= 0 {
 			if pager == nil && picker == nil && workspacePicker == nil && statusOffset < 0 {
-				statusOffset = drawStatus(suspendedPermissions)
+				statusOffset = drawStatus(suspendedPanel)
 			}
-			suspendedPermissions = -1
+			suspendedPanel = -1
 		}
 		var questionDone <-chan struct{}
 		if waiting != nil {
@@ -4210,6 +4206,9 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if t.raw {
 				reportResume()
+				if statusOffset >= 0 && statusTitle == "Status" {
+					statusOffset = drawStatus(statusOffset)
+				}
 			}
 		case <-wireClipboard.timeout:
 			if notice := wireClipboard.expire(); notice != "" {
@@ -6486,15 +6485,17 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				if !shortcutCommand {
 					input.clear()
 				}
+				if command == "/permissions" {
+					configured := t.configuredPermissionFields()
+					statusTitle = "Permissions"
+					panelFields = func() []statusField { return t.permissionFields(configured) }
+				} else {
+					statusTitle, panelFields = "Status", t.openStatusPanel()
+				}
 				if t.raw {
-					if command == "/permissions" {
-						statusTitle, statusFields = "Permissions", t.configuredPermissionFields()
-					} else {
-						statusTitle, statusFields = "Status", t.statusFields()
-					}
 					statusOffset = drawStatus(0)
 				} else {
-					t.print("Status\n" + strings.Join(statusRows(t.statusFields(), 80), "\n") + "\n")
+					t.print("Status\n" + strings.Join(statusRows(panelFields(), 80), "\n") + "\n")
 					t.draw(prefix, &input)
 				}
 				continue

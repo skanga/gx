@@ -31,12 +31,25 @@ func (t *Terminal) configuredPermissionFields() []statusField {
 	return fields
 }
 
+var workspaceGrantTools = [...]string{"edit", "read", "glob", "grep"}
+
+// gx stores a workspace approval as one grant covering four fx permissions.
+func sessionGrantCount(grants []permissions.Grant) int {
+	count := len(grants)
+	for _, grant := range grants {
+		if tool, _ := grant.TraceScope(); tool == "workspace files" {
+			count += len(workspaceGrantTools) - 1
+		}
+	}
+	return count
+}
+
 func grantFields(root string, grants []permissions.Grant) []statusField {
 	fields := []statusField{{"Session grants", "none"}}
 	for _, grant := range grants {
 		tool, target := grant.TraceScope()
 		if tool == "workspace files" {
-			for _, name := range []string{"edit", "read", "glob", "grep"} {
+			for _, name := range workspaceGrantTools {
 				fields = append(fields, statusField{"", name + " → **"})
 			}
 			continue

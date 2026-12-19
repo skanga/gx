@@ -1,11 +1,18 @@
 package terminal
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"gx/internal/agent"
+	"gx/internal/model"
+	"gx/internal/provider"
+	"gx/internal/session"
 	"gx/internal/syntax"
+	"gx/internal/workspace"
 )
 
 // Port the break cases from fx's info_panel_presentation.zig.
@@ -57,5 +64,43 @@ func TestStatusPanelColumns(t *testing.T) {
 		if !strings.Contains(strings.Join(rows, ""), "👩‍💻") {
 			t.Fatalf("lost grapheme at %d: %q", width, rows)
 		}
+	}
+}
+
+func TestStatusPanelLiveSessionAndCachedSettings(t *testing.T) {
+	root, repo := t.TempDir(), t.TempDir()
+	t.Setenv("GX_HOME", root)
+	s, err := session.Open(root, repo, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	term := Terminal{Repo: repo, Storage: root, Model: "first", Agent: &agent.Agent{
+		Session: s, Workspace: &workspace.Workspace{Root: repo}, Mode: "ask",
+		Provider: &provider.Client{Protocol: "gateway"},
+	}}
+	path := filepath.Join(root, "settings.json")
+	if err := os.WriteFile(path, []byte(`{"credential_source":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	panel := term.openStatusPanel()
+	before := panel()
+	if before[0].value != s.ID()+" · not saved yet" || before[2].label != "Settings" || !strings.Contains(before[2].value, "couldn't be read") {
+		t.Fatalf("before: %q", before)
+	}
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	term.Model = "second"
+	if err := s.BeginTurn(model.Message{Role: "user", Content: "first"}, "", false); err != nil {
+		t.Fatal(err)
+	}
+	after := panel()
+	if after[0].value != s.ID()+" · saved" || after[1].value != "second" || after[2] != before[2] || !slices.Contains(after, statusField{"Turns", "1"}) {
+		t.Fatalf("after: %q", after)
+	}
+	reopened := term.openStatusPanel()
+	if rows := reopened(); rows[2].label != "Auth" {
+		t.Fatalf("reopened: %q", rows)
 	}
 }

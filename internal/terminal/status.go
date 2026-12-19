@@ -10,6 +10,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
+	"gx/internal/gateway"
 	"gx/internal/profile"
 	"gx/internal/provider"
 	"gx/internal/syntax"
@@ -17,17 +18,60 @@ import (
 
 type statusField struct{ label, value string }
 
-func (t *Terminal) statusFields() []statusField {
-	s := t.Agent.Session
-	sessionLabel := "none · this shell can't save sessions"
-	if id := s.ID(); id != "" {
-		state := "not saved yet"
-		if s.SavedID() != "" {
-			state = "saved"
-		}
-		sessionLabel = id + " · " + state
+// Read provider and profile state once per panel. Only live session facts
+// are recomputed when streaming output or a completed approval redraws it.
+func (t *Terminal) openStatusPanel() func() []statusField {
+	fields := t.statusProviderFields()
+	channel := cmp.Or(t.Build.Channel, "stable")
+	updates, err := profile.SavedUpdateChannel(t.Storage)
+	if err != nil {
+		updates = "unavailable"
 	}
-	fields := []statusField{{"Session", sessionLabel}, {"Model", t.Model}}
+	build := channel
+	if r := t.Build.Revision; r != "" {
+		build += " · " + r[:min(len(r), 12)]
+	}
+	saved := t.Agent.Session.WhenSaved()
+	return func() []statusField {
+		s := t.Agent.Session
+		sessionLabel := "none · this shell can't save sessions"
+		if id := s.ID(); id != "" {
+			state := "not saved yet"
+			select {
+			case <-saved:
+				state = "saved"
+			default:
+			}
+			sessionLabel = id + " · " + state
+		}
+		rows := append([]statusField{{"Session", sessionLabel}, {"Model", t.Model}}, fields...)
+		limit := "unlimited"
+		if n := t.Agent.Workspace.MaxAgentSteps; n > 0 {
+			limit = strconv.FormatUint(n, 10)
+		}
+		requested := "not requested"
+		if t.ultrafastMode() {
+			requested = "requested"
+		}
+		mode := t.Agent.PermissionMode()
+		if mode == "full-access" {
+			mode = "full access"
+		}
+		return append(rows,
+			statusField{"Permissions", mode},
+			statusField{"Workspace", t.launchDirectory()},
+			statusField{"Turns", strconv.Itoa(s.TurnCount())},
+			statusField{"Session grants", strconv.Itoa(sessionGrantCount(t.Agent.SessionGrants()))},
+			statusField{"Step limit", limit},
+			statusField{"Ultrafast", requested},
+			statusField{"Updates", cmp.Or(updates, channel)},
+			statusField{"Build", build},
+		)
+	}
+}
+
+func (t *Terminal) statusProviderFields() []statusField {
+	var fields []statusField
 	auth := provider.AuthStatus{Source: "none"}
 	if c, ok := t.Agent.Provider.(*provider.Client); ok {
 		status := c.Status(t.NewProvider)
@@ -41,6 +85,11 @@ func (t *Terminal) statusFields() []statusField {
 			fields = append(fields, statusField{"Connected", status.ConnectedLabel})
 		}
 		auth = status.Auth
+		if c.Protocol == "gateway" && c.Connection == nil && auth.Source == "unavailable" && t.Storage != "" {
+			if _, err := profile.SavedCredentialSource(t.Storage); err != nil {
+				return []statusField{{"Settings", "couldn't be read: " + gateway.SafeLine(err.Error())}}
+			}
+		}
 	}
 	help := auth.Help
 	auth.Help = ""
@@ -51,28 +100,7 @@ func (t *Terminal) statusFields() []statusField {
 	if auth.Team != "" {
 		fields = append(fields, statusField{"Team", auth.Team})
 	}
-	limit := "unlimited"
-	if n := t.Agent.Workspace.MaxAgentSteps; n > 0 {
-		limit = strconv.FormatUint(n, 10)
-	}
-	requested := "not requested"
-	if t.ultrafastMode() {
-		requested = "requested"
-	}
-	channel := cmp.Or(t.Build.Channel, "stable")
-	updates, err := profile.SavedUpdateChannel(t.Storage)
-	if err != nil {
-		updates = "unavailable"
-	}
-	build := channel
-	if r := t.Build.Revision; r != "" {
-		build += " · " + r[:min(len(r), 12)]
-	}
-	mode := t.Agent.PermissionMode()
-	if mode == "full-access" {
-		mode = "full access"
-	}
-	return append(fields, statusField{"Permissions", mode}, statusField{"Workspace", t.launchDirectory()}, statusField{"Turns", strconv.Itoa(s.TurnCount())}, statusField{"Session grants", strconv.Itoa(len(t.Agent.SessionGrants()))}, statusField{"Step limit", limit}, statusField{"Ultrafast", requested}, statusField{"Updates", cmp.Or(updates, channel)}, statusField{"Build", build})
+	return fields
 }
 
 func terminalBuild() string {

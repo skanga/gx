@@ -8512,31 +8512,36 @@ assert review["attempts"][0]["http_status"] == 503 and all(a["elapsed_ms"] >= 0 
 steps = []
 requests.clear()
 
-# An approval interrupts the permissions panel, then the updated grants return.
-steps = [("write_file", {"path": "permissions-panel-note.txt", "content": "hi\n"}), "WROTE_NOTE"]
-t = Terminal(extra_env={"GX_HOME": str(tmp / "panel-profile"), "GX_MODE": "ask", "NO_COLOR": "1"})
-try:
-    t.send(b"Write the permissions panel fixture.")
-    t.wait_for(lambda: len(requests) > 0, "held write")
-    t.send(b"/permissions")
-    t.expect(b"Permissions")
-    assert re.search(rb"Session grants +none", t.expect(b"esc close"))
-finally:
-    release_permission_write.set()
-t.expect(b"1  Apply once")
-os.write(t.fd, b"2\r")
-t.expect(b"WROTE_NOTE")
-# A streaming repaint can reuse the frame from before the grant was recorded.
-last_grant = "grep → **".encode()
-panel = t.expect(last_grant).rsplit(b"Permissions", 1)[-1] + last_grant
-assert re.search(rb"Session grants +4", panel), panel
-for tool in ("edit", "read", "glob", "grep"):
-    assert (tool + " → **").encode() in panel, panel
-os.write(t.fd, b"\x1b")
-t.expect(b"gx> ")
-t.close()
-steps = []
-requests.clear()
+# An approval interrupts the permissions panel or status panel. Both
+# panels must return with the grants acquired during the turn.
+for panel_name in ("Permissions", "Status"):
+    release_permission_write.clear()
+    steps = [("write_file", {"path": panel_name + "-panel-note.txt", "content": "hi\n"}), "WROTE_NOTE"]
+    t = Terminal(extra_env={"GX_HOME": str(tmp / (panel_name + "-panel-profile")), "GX_MODE": "ask", "NO_COLOR": "1"})
+    try:
+        t.send(b"Write the permissions panel fixture.")
+        t.wait_for(lambda: len(requests) > 0, "held write")
+        t.send(("/" + panel_name.lower()).encode())
+        t.expect(panel_name.encode())
+        empty = b"none" if panel_name == "Permissions" else b"0"
+        assert re.search(rb"Session grants +" + empty, t.expect(b"esc close"))
+    finally:
+        release_permission_write.set()
+    t.expect(b"1  Apply once")
+    os.write(t.fd, b"2\r")
+    t.expect(b"WROTE_NOTE")
+    # A streaming repaint can reuse the frame from before the grant was recorded.
+    t.wait_for(lambda: re.search(rb"Session grants +4", t.buf), "updated grant count")
+    if panel_name == "Permissions":
+        last_grant = "grep → **".encode()
+        panel = t.expect(last_grant).rsplit(b"Permissions", 1)[-1] + last_grant
+        for tool in ("edit", "read", "glob", "grep"):
+            assert (tool + " → **").encode() in panel, panel
+    os.write(t.fd, b"\x1b")
+    t.expect(b"gx> ")
+    t.close()
+    steps = []
+    requests.clear()
 
 # Saved rules keep their displayed id across process restarts.
 rule_env = {"GX_HOME": str(tmp / "panel-rules"), "GX_MODE": "auto", "NO_COLOR": "1"}
@@ -8594,6 +8599,32 @@ t = Terminal(resume=True, extra_env=rule_env)
 assert re.search(rb"Saved rules +none", t.permissions())
 t.close()
 assert not (repo / "remembered-marker").exists()
+requests.clear()
+
+# Forking before the first prompt saves a resumable session with zero turns.
+fork_env = {"GX_HOME": str(tmp / "status-fork"), "NO_COLOR": "1"}
+t = Terminal(extra_env=fork_env)
+original_id = t.status(0, False)
+for n in range(2):
+    t.send(f"Fork source {n}.".encode())
+    t.expect(b"Session continued.")
+    t.expect(b"gx> ")
+assert t.status(2, True) == original_id
+t.send(b"/fork")
+t.expect(b"Fork [2/2]> ")
+os.write(t.fd, b"\x1b[A")
+t.expect(b"Fork [1/2]> ")
+t.send(b"")
+t.expect(b"* session forked: ")
+t.expect(b"gx> Fork source 0.")
+os.write(t.fd, b"\x15")
+t.expect(b"gx> ")
+fork_id = t.status(0, True)
+assert fork_id != original_id
+t.close()
+t = Terminal(flags=("--resume", fork_id), extra_env=fork_env)
+assert t.status(0, True) == fork_id
+t.close()
 requests.clear()
 
 # The emulator reports the caret's absolute row when gx queries it. Input
