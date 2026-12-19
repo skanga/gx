@@ -4210,7 +4210,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				usage.cancel()
 				usage.cancel = nil
 			}
-			usage.report = r.DashboardSnapshot(usage.report, time.Now())
+			usage.replace(r.DashboardSnapshot(usage.report, time.Now()))
 			redraw()
 		case <-usage.tick:
 			usage.refresh(turns, client, true)

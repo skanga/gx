@@ -716,8 +716,11 @@ func (p *transcriptPager) render(t *Terminal, k key) {
 			return
 		}
 		if list.showingUsage() {
-			lines := list.usage.lines(max(2, w), h)
+			lines, row, col := list.usage.rows(max(2, w), h)
 			frame := "\x1b[?25l\x1b[H\x1b[2J" + strings.Join(lines[:min(h, len(lines))], "\r\n")
+			if row > 0 && row < h {
+				frame += fmt.Sprintf("\x1b[%d;%dH\x1b[?25h", row+1, col+1)
+			}
 			if frame != p.lastFrame {
 				_ = t.writeControl(frame)
 				p.lastFrame = frame
