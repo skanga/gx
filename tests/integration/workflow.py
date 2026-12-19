@@ -3285,7 +3285,7 @@ class Terminal:
         request_read, request_write = os.pipe()
         reply_read, reply_write = os.pipe()
         port = server.server_port if server else 80
-        env = dict(os.environ, GX_HOME=str(repo.parent / "state"), GX_MODEL=model,
+        env = dict(os.environ, NO_COLOR="1", GX_HOME=str(repo.parent / "state"), GX_MODEL=model,
                    GX_PROVIDER=protocol, GX_MODE="auto", GX_API_KEY="fixture", GX_SYNC_UPDATES="1",
                    GX_BASE_URL=f"http://127.0.0.1:{port}/v1", GX_FIXTURE_READ=str(reply_read), GX_FIXTURE_WRITE=str(request_write))
         env.pop("TMUX", None)

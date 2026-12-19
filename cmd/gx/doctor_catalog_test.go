@@ -4,12 +4,12 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"gx/internal/gateway"
 	"gx/internal/provider"
 )
 
@@ -41,7 +41,7 @@ func TestDoctorGatewayCatalog(t *testing.T) {
 			t.Setenv("GX_HOME", home)
 			if tc.name == "teamless" {
 				t.Setenv("AI_GATEWAY_API_KEY", "")
-				if err := os.WriteFile(filepath.Join(home, "vercel-auth.json"), []byte(`{"login_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","client_id":"fixture","issuer":"http://127.0.0.1:8765","expires_at":4102444800,"access_token":"private-token"}`), 0600); err != nil {
+				if err := gateway.WritePrivateFile(filepath.Join(home, "vercel-auth.json"), []byte(`{"login_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","client_id":"fixture","issuer":"http://127.0.0.1:8765","expires_at":4102444800,"access_token":"private-token"}`)); err != nil {
 					t.Fatal(err)
 				}
 			}

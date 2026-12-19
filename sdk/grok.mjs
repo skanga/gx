@@ -221,7 +221,15 @@ export const grokSubscription = {
   refresh: refreshGrokCredentials,
   authorize(headers, endpoint, credentials) {
     headers.set("authorization", `Bearer ${credentials.accessToken}`);
-    if (endpoint === `${proxyOrigin}${responsesPath}`) headers.set("x-grok-user-id", credentials.accountId);
+    if (endpoint === `${proxyOrigin}${responsesPath}` || endpoint === `${proxyOrigin}${modelsPath}`) {
+      headers.set("X-XAI-Token-Auth", "xai-grok-cli");
+      headers.set("x-grok-client-version", "1.0.92");
+      headers.set("x-grok-client-identifier", "gx");
+    }
+    if (endpoint === `${proxyOrigin}${responsesPath}`) {
+      headers.set("x-authenticateresponse", "authenticate-response");
+      headers.set("x-grok-user-id", credentials.accountId);
+    }
     if (endpoint === `${proxyOrigin}${modelsPath}`) headers.set("x-userid", credentials.accountId);
   },
 };

@@ -1,7 +1,10 @@
 package filelock
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -24,7 +27,6 @@ func ReplacePath(source, target string) error {
 	if err != nil {
 		return &os.PathError{Op: "open replacement", Path: source, Err: err}
 	}
-	defer windows.CloseHandle(h)
 
 	type renameInfo struct {
 		flags  uint32
@@ -37,8 +39,60 @@ func ReplacePath(source, target string) error {
 	header.flags = windows.FILE_RENAME_REPLACE_IF_EXISTS | windows.FILE_RENAME_POSIX_SEMANTICS
 	header.length = uint32(2 * (len(name) - 1))
 	copy(unsafe.Slice(&header.name[0], len(name)), name)
-	if err := windows.SetFileInformationByHandle(h, windows.FileRenameInfoEx, &buf[0], uint32(len(buf))); err != nil {
+	err = windows.SetFileInformationByHandle(h, windows.FileRenameInfoEx, &buf[0], uint32(len(buf)))
+	windows.CloseHandle(h)
+	if err != nil {
+		if strings.EqualFold(filepath.Ext(target), ".exe") && (errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)) {
+			return replaceRunning(source, target)
+		}
 		return &os.LinkError{Op: "replace", Old: source, New: target, Err: err}
+	}
+	return nil
+}
+
+// Windows can deny replacing a mapped executable even with POSIX semantics.
+// Move the old image aside, then publish without overwriting a competing file.
+// A mapped image may remain in the backup directory until the old process exits.
+func replaceRunning(source, target string) error {
+	for _, path := range []string{source, target} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return &os.PathError{Op: "replace", Path: path, Err: os.ErrInvalid}
+		}
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(target), ".gx-previous-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(dir)
+	backup := filepath.Join(dir, "gx.exe")
+	if err = os.Rename(target, backup); err != nil {
+		return err
+	}
+	if err = moveNew(source, target); err != nil {
+		if rollback := moveNew(backup, target); rollback != nil {
+			return errors.Join(err, rollback)
+		}
+		return err
+	}
+	_ = os.Remove(backup)
+	return nil
+}
+
+func moveNew(source, target string) error {
+	from, err := windows.UTF16PtrFromString(source)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	if err = windows.MoveFile(from, to); err != nil {
+		return &os.LinkError{Op: "move", Old: source, New: target, Err: err}
 	}
 	return nil
 }

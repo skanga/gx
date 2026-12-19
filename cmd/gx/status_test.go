@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"gx/internal/gateway"
 	"gx/internal/mcp"
 	"gx/internal/profile"
 	"gx/internal/provider"
@@ -329,7 +330,11 @@ func TestSavedGatewayTeamDiagnostics(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, data, 0600); err != nil {
+		if err := gateway.WritePrivateFile(path, data); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(path)
+		if err != nil {
 			t.Fatal(err)
 		}
 		for _, command := range []string{"status", "doctor"} {
@@ -349,7 +354,7 @@ func TestSavedGatewayTeamDiagnostics(t *testing.T) {
 				t.Fatalf("%s: unexpected auth metadata %+v", command, report)
 			}
 		}
-		if saved, err := os.ReadFile(path); err != nil || string(saved) != string(data) {
+		if saved, err := os.ReadFile(path); err != nil || string(saved) != string(before) {
 			t.Fatal("diagnostic command modified the login", err)
 		}
 	}

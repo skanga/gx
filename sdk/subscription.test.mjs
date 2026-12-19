@@ -33,6 +33,9 @@ test("attaches credentials only to the provider's exact destination", async () =
       assert.equal(input, url);
       assert.equal(init.redirect, "error");
       assert.equal(init.headers.get(header), value);
+      assert.equal(init.headers.get("X-XAI-Token-Auth"), url.startsWith(grok) ? "xai-grok-cli" : null);
+      assert.equal(init.headers.get("x-grok-client-version"), url.startsWith(grok) ? "1.0.92" : null);
+      assert.equal(init.headers.get("x-authenticateresponse"), url.startsWith(grok + "/responses") ? "authenticate-response" : null);
       assert.equal(init.headers.get("authorization"), provider === "google" ? null : "Bearer access");
       return new Response("ok");
     }, url, { headers });

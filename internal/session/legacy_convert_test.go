@@ -596,9 +596,17 @@ func TestEmptyLegacyConversionCatalogAndTranscript(t *testing.T) {
 // A converted fx journal records one workspace. Its original directory is
 // the one saved at conversion, even when a later resume rebinds the session.
 func TestConvertedWorkspaceAfterMove(t *testing.T) {
+	// Windows can spell a temporary directory with an 8.3 alias. Use the
+	// same canonical launch path as the session opener on every platform.
+	workspaceDir := func(t *testing.T) string {
+		t.Helper()
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		requireOK(t, err)
+		return dir
+	}
 	for _, mode := range []string{"bulk", "resume", "rebind"} {
 		t.Run(mode, func(t *testing.T) {
-			home, original, saved := t.TempDir(), t.TempDir(), t.TempDir()
+			home, original, saved := t.TempDir(), workspaceDir(t), workspaceDir(t)
 			const id = "IerT7Kltrcr8"
 			requireOK(t, os.CopyFS(home, os.DirFS("../../testdata/legacy-session")))
 			path := filepath.Join(home, "sessions", id, "session.json")
@@ -628,7 +636,7 @@ func TestConvertedWorkspaceAfterMove(t *testing.T) {
 				}
 				check(saved, saved)
 			} else if mode == "rebind" {
-				repo = t.TempDir()
+				repo = workspaceDir(t)
 			}
 			s, err := OpenID(home, repo, id)
 			requireOK(t, err)
