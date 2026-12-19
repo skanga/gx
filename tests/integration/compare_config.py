@@ -74,6 +74,15 @@ def compare(fx, gx, root):
     print(f"Matched {count} configuration snapshots")
 
 
+def config_result(output):
+    data = json.loads(output.replace("$GX_HOME", "$FX_HOME"))
+    if "error" in data:
+        data["error"] = (data["error"].replace("gx ", "fx ")
+                         .replace("a fx command", "an fx command").replace("GX_", "FX_")
+                         .replace(".gx.", ".fx.").replace("for gx:", "for fx:"))
+    return data
+
+
 def compare_commands(fx, gx, root):
     """Discover keys from fx and exercise both CLIs in disposable profiles."""
     def invoke(binary, name, args):
@@ -95,7 +104,10 @@ def compare_commands(fx, gx, root):
     keys.extend(f"{parent}.{key}" for parent, spec in props.items() for key in spec.get("properties", {}))
     keys.extend(f"tool_placement.{tool}" for tool in port["$defs"]["tool_placement"]["propertyNames"]["enum"])
     keys.extend(f"context_limits.{key}" for key in port["$defs"]["context_limits"]["properties"])
-    keys.extend(["", "unknown", "models.codex", "tool_placement.unknown", "context_limits.unknown"])
+    keys.extend(["", "unknown", "models.codex", "tool_placement.unknown", "context_limits.unknown",
+                 "models.chat", "models.gateway", "models.openai", "models.unknown", "models.a.b",
+                 "permission.web_fetch", "experimental.mods", "shortcuts.ctrl+1", "shortcuts.alt+a",
+                 "shortcuts.ctrl+q", "shortcuts.xxx"])
     values = dict(theme="light", effort="high", sandbox_team="team123", sandbox_project="project123",
                   update_channel="dev", auto_compact_percent="70", max_agent_steps="40",
                   max_tool_result_bytes="4096")
@@ -106,9 +118,7 @@ def compare_commands(fx, gx, root):
             results = []
             for client in clients:
                 proc = invoke(*client, ["config", *args, "--json"])
-                data = json.loads(proc.stdout.replace("$GX_HOME", "$FX_HOME"))
-                if proc.returncode:
-                    data = data["code"]
+                data = config_result(proc.stdout)
                 results.append((proc.returncode, data))
             if results[0] != results[1]:
                 raise AssertionError((args, results))
@@ -159,9 +169,37 @@ def compare_commands(fx, gx, root):
     print(f"Matched {len(options) * len(values)} launch flag cases")
 
 
+def compare_shortcuts(fx, gx, root):
+    cases = [
+        ("get", "shortcuts.bad"), ("get", "shortcuts.bad", "--global"),
+        ("unset", "shortcuts.bad"), ("unset", "shortcuts.bad"),
+        ("set", "shortcuts.bad", "/fast"), ("set", "shortcuts.ctrl+c", "/fast"),
+        ("set", "shortcuts.alt+m", "invalid"), ("set", "shortcuts.alt+m", "/quit"),
+        ("set", "shortcuts.alt+m", '{"model":3}'), ("set", "shortcuts.alt+m", "{bad"),
+        ("set", "shortcuts.Alt+Ctrl+K", "/model"), ("get", "shortcuts.ctrl+alt+k"),
+        ("set", "shortcuts.ctrl+alt+k", "/fast"), ("unset", "shortcuts.Alt+Ctrl+K"),
+        ("get", "shortcuts."), ("unset", "shortcuts."),
+    ]
+    def run(binary, name):
+        home = root / name
+        home.mkdir()
+        path = home / "settings.json"
+        path.write_text(json.dumps({"shortcuts": {"bad": "/help", "f8": "/fast"}}))
+        env = {"HOME": str(root), "PATH": os.environ["PATH"], name.upper()+"_HOME": str(home)}
+        for args in cases:
+            proc = subprocess.run([binary, "config", *args, "--json"], cwd=root, env=env,
+                                  capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+            yield proc.returncode, config_result(proc.stdout), json.loads(path.read_text())
+
+    for args, expected, actual in zip(cases, run(fx, "fx"), run(gx, "gx"), strict=True):
+        if expected != actual:
+            raise AssertionError((args, expected, actual))
+    print(f"Matched {len(cases)} shortcut configuration cases")
+
+
 if __name__ == "__main__":
     fx = Path(sys.argv[1]).resolve() / "zig-out/bin/fx"
     gx = Path(sys.argv[2]).resolve()
-    for check in (compare_commands, compare):
+    for check in (compare_shortcuts, compare_commands, compare):
         with tempfile.TemporaryDirectory() as directory:
             check(fx, gx, Path(directory).resolve())

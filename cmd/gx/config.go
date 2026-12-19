@@ -540,12 +540,17 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 				field = raw[i+1:]
 			}
 		}
-		if err != nil {
-			return fail("InvalidConfigValue", err.Error())
+		if raw == "" && op == "get" {
+			return fail("ConfigKeyNotSet", words[1]+" isn't set")
 		}
-		words[1] = "shortcuts." + chord
-		if field != "" {
-			words[1] += "." + field
+		if err != nil {
+			if op == "set" && raw != "" {
+				if !errors.Is(err, profile.ErrInvalidChord) {
+					return fail("RefusedConfigSetting", fmt.Sprintf("can't change %s with gx config; %s", words[1], err))
+				}
+				return fail("InvalidConfigValue", fmt.Sprintf("invalid value for %s: %s (use a key chord such as ctrl+1 or alt+m)", words[1], escapeTranscript(words[2], false)))
+			}
+			chord, field = raw, ""
 		}
 	}
 	routingKey := len(words) > 1 && (words[1] == "provider_order" || words[1] == "provider_strict")
@@ -1224,23 +1229,24 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	var err error
 	if shortcutKey {
 		if chord == "" {
-			return fail("RefusedConfigSetting", "can't change shortcuts with gx config; set shortcuts.<chord> to a command such as /fast or a model preset, or unset it")
+			return fail("RefusedConfigSetting", "can't change "+key+" with gx config; set shortcuts.<chord> to a command such as /fast or a model preset, or unset it")
 		}
 		if op == "set" {
 			value = words[2]
+			invalidShortcut := func() error {
+				return fail("InvalidConfigValue", fmt.Sprintf(`invalid value for %s: %s (use a gx command line such as "/fast", or a model preset {"provider","model","effort","fast_mode"})`, key, escapeTranscript(words[2], false)))
+			}
 			if strings.HasPrefix(strings.TrimSpace(words[2]), "{") {
-				// Presets are flat. Reject duplicate fields and malformed Unicode
-				// before encoding/json can overwrite or replace their values.
 				raw := []byte(words[2])
-				if !jsonwire.Valid(raw) || !jsonwire.ValidWithinDepth(words[2], 1) {
-					return fail("InvalidConfigValue", "expected a JSON preset with unique provider, model, effort and fast_mode fields")
-				}
-				if e := json.Unmarshal(raw, &value); e != nil {
-					return fail("InvalidConfigValue", e.Error())
+				if !jsonwire.Valid(raw) || !jsonwire.ValidWithinDepth(words[2], 1) || json.Unmarshal(raw, &value) != nil {
+					return invalidShortcut()
 				}
 			}
 			if e := profile.ValidateShortcut(value); e != nil {
-				return fail("InvalidConfigValue", e.Error())
+				if errors.Is(e, profile.ErrShortcutRefused) {
+					return fail("RefusedConfigSetting", fmt.Sprintf("can't change %s with gx config; %s", key, e))
+				}
+				return invalidShortcut()
 			}
 		}
 		file = configSettingsPath(root)
@@ -1358,7 +1364,12 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 		}
 	}
 	var code, reason string
+	var shortcutProblem *profile.ShortcutProblem
 	switch {
+	case errors.Is(err, profile.ErrShortcutOccupied):
+		code, reason = "ShortcutOccupied", err.Error()
+	case errors.As(err, &shortcutProblem):
+		code, reason = "ShortcutInvalid", "the shortcuts would not load; fix or unset the invalid entry first"
 	case errors.Is(err, profile.ErrInvalidSettingsFormat):
 		code, reason = "InvalidSettingsFormat", "it isn't valid JSON; fix it or move it aside"
 	case errors.Is(err, profile.ErrSettingsPrimaryTooLarge):

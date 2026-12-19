@@ -243,7 +243,7 @@ func shortcutConfigEntries(storage, chord, field string, effective bool) ([]conf
 		entries = append(entries, configEntry{Key: key, Value: value, Origin: "global", File: configSettingsPath(storage)})
 	}
 	for name, value := range jsonwire.ObjectFields(doc.Shortcuts) {
-		if chord != "" {
+		if chord != "" && name != chord {
 			canonical, err := profile.ShortcutChord(name)
 			if err != nil || canonical != chord {
 				continue

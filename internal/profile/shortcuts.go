@@ -17,9 +17,15 @@ import (
 	"gx/internal/model"
 )
 
+var (
+	ErrInvalidChord     = errors.New("use a key chord such as ctrl+2, alt+m, or f8")
+	ErrShortcutOccupied = errors.New("that key already has a shortcut; unset it first")
+	ErrShortcutRefused  = errors.New("this command is not available from shortcuts; type it yourself if you intend to run it")
+)
+
 // ShortcutChord normalizes a profile binding without letting it capture ordinary typing.
 func ShortcutChord(raw string) (string, error) {
-	invalid := errors.New("use a key chord such as ctrl+2, alt+m, or f8")
+	invalid := ErrInvalidChord
 	if len(raw) > 64 || strings.IndexFunc(raw, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
 		return "", invalid
 	}
@@ -127,7 +133,7 @@ func validateShortcut(value any) (field, reason string, err error) {
 			if len(reason) > 256 {
 				reason = "this command is not available from shortcuts"
 			}
-			return "", reason, errors.New(reason)
+			return "", reason, ErrShortcutRefused
 		}
 	case map[string]any:
 		required := []string{"provider", "model", "effort", "fast_mode"}
@@ -332,7 +338,12 @@ func printableShortcutText(value string, limit int) string {
 func SetShortcut(root, chord string, value any) (bool, error) {
 	name, err := ShortcutChord(chord)
 	if err != nil {
-		return false, err
+		// A malformed stored chord can still be removed by its exact spelling.
+		if value == nil && chord != "" {
+			name = chord
+		} else {
+			return false, err
+		}
 	}
 	return editSettings(root, nil, true, func(obj map[string]any) (bool, error) {
 		m, ok := obj["shortcuts"].(map[string]any)
@@ -348,9 +359,9 @@ func SetShortcut(root, chord string, value any) (bool, error) {
 		}
 		found := false
 		for old := range m {
-			if key, err := ShortcutChord(old); err == nil && key == name {
+			if key, err := ShortcutChord(old); old == name || err == nil && key == name {
 				if value != nil {
-					return false, fmt.Errorf("%s already has a shortcut; unset it first", name)
+					return false, ErrShortcutOccupied
 				}
 				delete(m, old)
 				found = true
