@@ -4,9 +4,9 @@ The reference is the local fx checkout at `f920bc0ea428`, built with Zig 0.17.1.
 
 ## Configuration, permissions, terminal and extensions
 
-The four comparison scripts matched 1,568 cases against the pinned fx binary. These comprise 1,260 CLI and configuration cases, 140 permission cases, 92 MCP configuration cases and 76 hook and extension cases. The comparison counts cover the selected fixtures. Other known input differences are recorded below.
+The four comparison scripts matched 1,576 cases against the pinned fx binary. These comprise 1,268 CLI and configuration cases, 140 permission cases, 92 MCP configuration cases and 76 hook and extension cases. The comparison counts cover the selected fixtures. Other known input differences are recorded below.
 
-The full Linux pseudoterminal workflow passed after updating the launch fixture to account for the width of the default effort label. The Go package suite ran separately with the terminal workflow and live account test excluded. Race checks covered agent, terminal, MCP, profile, hooks, workspace, permissions, session and ACP. The four-launch MCP scenario also passed with an instrumented CLI. Windows amd64 and macOS arm64 cross-builds succeeded. Native runtime checks on those systems and live OAuth issuers remain open. This run used local module replacements for the PTY and shell parser, without changing go.mod.
+The full Linux pseudoterminal workflow passed after updating the launch fixture to account for the width of the default effort label. The Go package suite ran separately with the terminal workflow and live account test excluded. Race checks covered agent, terminal, MCP, profile, hooks, workspace, permissions, session and ACP. The four-launch MCP scenario also passed with an instrumented CLI. Windows amd64 and macOS arm64 cross-builds succeeded. Later native Windows and macOS checks are documented under [local release checks](#local-release-checks). Live OAuth issuers remain unverified. This run used local module replacements for the PTY and shell parser, without changing go.mod.
 
 ## MCP, hooks and extensions
 
@@ -94,10 +94,11 @@ New saved MCP decisions bind the exact argument text to the alias, server config
 
 The schema comparison follows local references to check nested project, global and workspace keys. `TestCompletionCLI` checks the read-only `models.<provider>` completions for built-in providers.
 
-Build gx with `go build -o dist/gx ./cmd/gx`, then run `python3 tests/integration/compare_config.py fx dist/gx` with the local fx binary available. The comparison creates temporary homes and checks the profile, workspace and project schema property names. It exercises 1,260 cases across the two binaries.
+Build gx with `go build -o dist/gx ./cmd/gx`, then run `python3 tests/integration/compare_config.py fx dist/gx` with the local fx binary available. The comparison creates temporary homes and checks the profile, workspace and project schema property names. It exercises 1,268 cases across the two binaries.
 
 | Check | Cases |
 | --- | ---: |
+| Runtime status with default and configured profiles | 8 |
 | Scoped settings and environment overrides | 342 |
 | Shortcut inspection, repair, conflicts and refusals | 16 |
 | Reads, writes, unsets and refusals | 408 |
@@ -245,7 +246,7 @@ GX_TEST_RELEASE_DIR="$PWD/dist/packages" go test -count=1 -run "^TestPackagedUpg
 
 The package upgrade test serves the real archive and checksum through an in-process HTTP transport. It checks the installed bytes and repeats the upgrade to verify that it leaves the binary alone. The verifier checks each checksum, archive contents and executable CPU header. For the current host it also installs twice into a temporary directory containing spaces, runs `gx --version` and checks that a corrupted download leaves the installed executable intact. The file replacement test runs a copy of the test binary while replacing its on-disk path.
 
-The Linux amd64 run checked the real archive with the updater, all six package formats, a tagged version fixture, development metadata and two byte-identical GNU tar builds. It used temporary Go module replacements for locally cached pty and shell parser sources. Windows amd64 and arm64 replacement tests were cross-compiled. [Native Windows CI](https://github.com/skanga/gx/actions/runs/50470275833/job/155729536828) subsequently passed the PowerShell installer, Go suite, running executable replacement and console tests. The Linux Node jobs passed on amd64 and arm64. Native macOS execution and downloads from a published release remain unverified in this run.
+The Linux amd64 run checked the real archive with the updater, all six package formats, a tagged version fixture, development metadata and two byte-identical GNU tar builds. It used temporary Go module replacements for locally cached pty and shell parser sources. Windows amd64 and arm64 replacement tests were cross-compiled. [Native Windows CI](https://github.com/skanga/gx/actions/runs/50470275833/job/155729536828) subsequently passed the PowerShell installer, Go suite, running executable replacement and console tests. The Linux Node jobs passed on amd64 and arm64. [Native macOS arm64 CI](https://github.com/skanga/gx/actions/runs/50762205371/job/156644114547) passed installation, reinstallation, rejection of a corrupted archive and the full terminal workflow. That workflow covers switching between two instances during resume, interrupting long history replay and pasting text and images through a simulated clipboard helper. The job skipped `TestPackagedUpgrade`. The native workflow now sets `GX_TEST_RELEASE_DIR` to the archive directory for that test. Published downloads remain unverified.
 
 The full Go suite and vet passed. The race-instrumented suite passed, including an instrumented child executable in the terminal test. The opt-in live test reported SKIP. A cgo-free build produced a static Linux amd64 ELF executable. Cross-builds succeeded for Linux arm64, Darwin amd64 and arm64, and Windows amd64 and arm64. The hosted Windows results appear above. This checkout has a masked Git metadata directory, so local CLI builds used `GOFLAGS=-buildvcs=false` to omit VCS stamping.
 

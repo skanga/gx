@@ -29,6 +29,41 @@ OVERRIDES = dict(
 )
 
 
+def compare_status(fx, gx, root):
+    cases = [
+        {}, WORKSPACE, {"permission_mode": "full-access"}, {"max_agent_steps": 7},
+        {"effort": "high", "fast_mode": True},
+        dict(PROFILE, models={"codex": "fixture"}),
+        {"provider": "grok", "models": {"grok": "fixture"}},
+        {"provider": "google", "experimental": {"google": True}},
+    ]
+
+    def status(binary, name, settings):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve() / "profile"
+            home.mkdir()
+            (home / "settings.json").write_text(json.dumps(settings))
+            env = {"HOME": str(home.parent), "PATH": os.environ["PATH"], name.upper() + "_HOME": str(home)}
+            result = subprocess.run([binary, "status", "--json"], env=env, cwd=root,
+                                    text=True, capture_output=True, timeout=10)
+            if result.returncode:
+                raise RuntimeError((name, settings, result.stderr))
+            data = json.loads(result.stdout)
+            assert data.pop(name + "_home") == str(home)
+            assert isinstance(data.pop("build_revision"), str)
+            data["auth_help"] = data["auth_help"].replace("gx ", "fx ").replace("GX_", "FX_")
+            for mode in data["modes"]:
+                mode["description"] = mode["description"].replace("gx ", "fx ")
+            return data
+
+    for settings in cases:
+        expected = status(fx, "fx", settings)
+        actual = status(gx, "gx", settings)
+        if expected != actual:
+            raise AssertionError((settings, expected, actual))
+    print(f"Matched {len(cases)} runtime status snapshots")
+
+
 def snapshot(binary, name, root, args, overrides):
     env = {"HOME": str(root), "PATH": os.environ["PATH"]}
     for key, value in dict(overrides, HOME=str(root / name)).items():
@@ -220,6 +255,6 @@ def compare_shortcuts(fx, gx, root):
 if __name__ == "__main__":
     fx = Path(sys.argv[1]).resolve() / "zig-out/bin/fx"
     gx = Path(sys.argv[2]).resolve()
-    for check in (compare_shortcuts, compare_commands, compare):
+    for check in (compare_status, compare_shortcuts, compare_commands, compare):
         with tempfile.TemporaryDirectory() as directory:
             check(fx, gx, Path(directory).resolve())
