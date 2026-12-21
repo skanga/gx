@@ -236,6 +236,16 @@ func (c *Client) ListCodexModels(ctx context.Context) ([]CatalogModel, error) {
 }
 
 func (c *Client) fetchModels(ctx context.Context) ([]CatalogModel, error) {
+	if c.claudeCLI() {
+		if err := c.checkClaude(ctx); err != nil {
+			return nil, err
+		}
+		var rows []CatalogModel
+		for _, id := range []string{"auto", "sonnet", "opus", "haiku"} {
+			rows = append(rows, CatalogModel{ID: id, Source: "anthropic"})
+		}
+		return rows, nil
+	}
 	if c.copilot() {
 		if c.HostCredentials {
 			return nil, errors.New("Copilot requires local GitHub Copilot CLI authentication")

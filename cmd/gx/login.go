@@ -128,7 +128,7 @@ func gatewayLogin(command []string, storage string, activate func(context.Contex
 			if !profile.ProfileExperimentEnabled(storage, "google") {
 				return true, reportLoginUsage("usage: " + usage)
 			}
-		case "vercel", "codex", "grok", "copilot":
+		case "vercel", "codex", "grok", "copilot", "anthropic":
 		default:
 			return true, reportLoginUsage("usage: " + usage)
 		}
@@ -143,7 +143,7 @@ func gatewayLogin(command []string, storage string, activate func(context.Contex
 		if len(options.words) == 0 && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
 			ctx, stop := askContext()
 			defer stop()
-			names := profile.OfferedProviders(storage, []string{"gateway", "google", "codex", "grok", "copilot"})
+			names := profile.OfferedProviders(storage, []string{"gateway", "google", "codex", "grok", "copilot", "anthropic"})
 			names[0] = "vercel"
 			i, err := pickLoginKeys(ctx, "Select a provider to sign in to:", names, 0)
 			if errors.Is(err, errLoginSelectionCancelled) {
@@ -170,6 +170,19 @@ func gatewayLogin(command []string, storage string, activate func(context.Contex
 			fmt.Fprintln(os.Stderr, warning)
 		}
 		return true, err
+	}
+	if name == "anthropic" {
+		if verb == "logout" {
+			return true, errors.New("run claude auth logout to sign out of the shared Claude Code account")
+		}
+		ctx, stop := askContext()
+		defer stop()
+		cmd := exec.CommandContext(ctx, "claude", "auth", "login", "--claudeai")
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return true, fmt.Errorf("Claude Code login failed: %w", err)
+		}
+		return true, activate(ctx, name)
 	}
 	if name == "copilot" {
 		if verb == "logout" {

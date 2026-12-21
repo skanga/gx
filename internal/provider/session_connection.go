@@ -141,7 +141,7 @@ func ShouldRestoreSessionConnection(saved, explicit string) bool {
 	}
 	name, _, _ := strings.Cut(saved, ":")
 	switch name {
-	case "gateway", "google", "codex", "grok", "chat", "copilot":
+	case "gateway", "google", "codex", "grok", "chat", "copilot", "anthropic":
 		return true
 	}
 	return IsCustomSessionConnection(saved)
@@ -170,7 +170,7 @@ func RestoreSessionClient(saved string, current *Client, names []string, factory
 		candidate = factory(name)
 	}
 	// Imported fx sessions identify built-in providers by name.
-	if saved == candidate.Protocol && (saved == "gateway" || saved == "chat" || saved == "codex" || saved == "google" && candidate.google() || saved == "grok" && candidate.grok() || saved == "copilot" && candidate.copilot()) {
+	if saved == candidate.Protocol && (saved == "gateway" || saved == "chat" || saved == "codex" || saved == "google" && candidate.google() || saved == "grok" && candidate.grok() || saved == "copilot" && candidate.copilot() || saved == "anthropic" && candidate.claudeCLI()) {
 		return candidate, nil
 	}
 	if saved == candidate.SessionConnectionID() || saved == candidate.ConnectionID() || saved == candidate.fxSessionConnectionID() {

@@ -70,7 +70,7 @@ func (c *Client) MissingCredentialHelp(storage string) string {
 		return c.configuredAuthStatus().Help
 	}
 	switch c.Protocol {
-	case "copilot":
+	case "copilot", "anthropic":
 		return c.LocalAuth().Help
 	case "codex":
 		if c.APIKey == "" && c.LocalAuth().Source == "missing" {

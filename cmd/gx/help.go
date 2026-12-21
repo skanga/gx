@@ -46,7 +46,7 @@ Commands:
   completion <shell>         Generate bash, zsh, or fish completions
   help                       Show this guide`
 
-const loginUsage = "gx login [vercel|google|codex|grok|copilot] [--api-key]"
+const loginUsage = "gx login [vercel|google|codex|grok|copilot|anthropic] [--api-key]"
 const logoutUsage = "gx logout [vercel|google|codex|grok] [--disconnect]"
 
 const loginGuide = `gx login
@@ -61,6 +61,7 @@ Commands:
   google  Sign in with Google (AI Ultra), or paste a Gemini API key with --api-key
   codex   ChatGPT subscription
   grok    Grok subscription
+  anthropic Claude subscription through Claude Code
   copilot GitHub Copilot subscription through Copilot CLI
 
 Options:

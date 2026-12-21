@@ -960,7 +960,7 @@ func typedModelChoice(client *provider.Client, catalog []provider.CatalogModel, 
 
 func (t *Terminal) providerNames() []string {
 	if len(t.ProviderNames) == 0 {
-		return []string{"chat", "codex", "gateway", "google", "grok", "copilot"}
+		return []string{"chat", "codex", "gateway", "google", "grok", "copilot", "anthropic"}
 	}
 	return t.ProviderNames
 }

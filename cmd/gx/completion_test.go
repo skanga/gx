@@ -24,7 +24,7 @@ func TestCompletionCLI(t *testing.T) {
 		words []string
 		want  string
 	}{
-		{[]string{"config", "get", "models."}, "models.chat\nmodels.codex\nmodels.copilot\nmodels.gateway\nmodels.google\nmodels.grok\n"},
+		{[]string{"config", "get", "models."}, "models.anthropic\nmodels.chat\nmodels.codex\nmodels.copilot\nmodels.gateway\nmodels.google\nmodels.grok\n"},
 		{[]string{"config", "set", "models."}, ""},
 		{[]string{"config", "get", "provider"}, "provider\nprovider_order\nprovider_strict\nproviders\n"},
 		{[]string{"config", "set", "provider"}, "provider_strict\n"},
@@ -117,7 +117,7 @@ check 'list show add remove login logout approve reject call' mcp ''
 check 'ls convert' sessions ''
 check --global mcp add --g
 check 'today 7d month' usage --period ''
-check 'vercel google codex grok copilot' login ''
+check 'vercel google codex grok copilot anthropic' login ''
 check 'bash zsh fish' completion ''
 check last -r ''
 check '' ask -- prompt --st

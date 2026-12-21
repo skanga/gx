@@ -149,6 +149,12 @@ type AuthStatus struct {
 
 // LocalAuth reports the configured credential source without refreshing it.
 func (c *Client) LocalAuth() AuthStatus {
+	if c.claudeCLI() {
+		if _, err := exec.LookPath("claude"); err != nil {
+			return AuthStatus{Source: "missing", Help: claudeInstall}
+		}
+		return AuthStatus{Source: "Claude Code CLI"}
+	}
 	if c.copilot() {
 		if _, err := exec.LookPath("copilot"); err != nil {
 			return AuthStatus{Source: "missing", Help: copilotInstall}

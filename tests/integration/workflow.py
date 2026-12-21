@@ -13253,6 +13253,34 @@ t.expect(b"Copilot fixture complete.")
 t.expect(b"state=done:app=gx")
 t.close()
 
+claude_root = tmp / "claude-cli"
+claude_root.mkdir()
+claude_bin = claude_root / "claude"
+shutil.copyfile(root / "tests/integration/testdata/claude.py", claude_bin)
+claude_bin.chmod(0o700)
+(claude_root / "sample.txt").write_text("sample result")
+claude_env = {"PATH": str(claude_root) + os.pathsep + os.environ["PATH"],
+               "GX_HOME": str(claude_root / "state"), "GX_PROVIDER": "anthropic", "GX_MODE": "ask"}
+for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"):
+    claude_env[key] = ""
+claude_cli = dict(cwd=claude_root, env=dict(os.environ, **claude_env), capture_output=True,
+                   timeout=15, text=True)
+failed = subprocess.run([binary, "models"], **claude_cli)
+assert failed.returncode and "gx login anthropic" in failed.stderr, failed
+subprocess.run([binary, "login", "anthropic"], check=True, **claude_cli)
+listed = subprocess.run([binary, "models", "--json"], check=True, **claude_cli)
+assert json.loads(listed.stdout)["ids"] == ["auto", "sonnet", "opus", "haiku"]
+t = Terminal(flags=("--provider", "anthropic"), workdir=claude_root, extra_env=claude_env)
+t.send(b"Use read_file to inspect sample.txt.")
+t.expect(b"sample.txt")
+t.expect(b"Allow? [y/N]")
+assert b"Claude fixture complete." not in t.output
+t.send(b"y")
+t.expect(b"Claude fixture complete.")
+t.expect(b"state=done:app=gx")
+t.close()
+
 
 t = Terminal()
 exchange(t, "First turn on chat.")
@@ -13264,14 +13292,16 @@ t.send(b"/login")
 t.expect(b"  1  vercel")
 t.expect(b"  3  grok")
 t.expect(b"  4  copilot")
-t.expect(b"Provider [5/5]> ")
+t.expect(b"  5  anthropic")
+t.expect(b"Provider [6/6]> ")
 os.write(t.fd, b"\x03")
 t.expect(b"gx> ")
 t.send(b"/provider")
 t.expect(b"  1  vercel")
 t.expect(b"  3  grok")
 t.expect(b"  4  copilot")
-t.expect(b"Provider [5/5]> ")
+t.expect(b"  5  anthropic")
+t.expect(b"Provider [6/6]> ")
 t.send(b"codex")
 t.expect(b"Provider: codex")
 t.expect(b"gx> ")
@@ -20561,7 +20591,7 @@ for google in (False, True):
         assert b"Gemini API key" not in t.output
         os.write(t.fd, b"\x1b")
     t.expect(b"gx> ")
-    expected = ["vercel"] + (["google"] if google else []) + ["codex", "grok", "copilot", "chat", "local"]
+    expected = ["vercel"] + (["google"] if google else []) + ["codex", "grok", "copilot", "anthropic", "chat", "local"]
     for command in (b"/provider", b"/login"):
         t.send(command)
         for index, name in enumerate(expected, 1):

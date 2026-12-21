@@ -166,7 +166,7 @@ func run() error {
 	if strings.Trim(envProvider, " \t\r\n") == "" {
 		envProvider = ""
 	}
-	protocol := cli.String("provider", envProvider, "chat, codex, gateway, google, grok, copilot, or a configured connection name")
+	protocol := cli.String("provider", envProvider, "chat, codex, gateway, google, grok, copilot, anthropic, or a configured connection name")
 	var route profile.GatewayRouting
 	cli.Func("provider-order", "preferred Gateway providers, comma-separated", func(raw string) error {
 		order, err := profile.ParseProviderOrder(raw)
@@ -518,7 +518,7 @@ Options:
 			return errors.Join(errReported, &usageError{"invalid arguments"})
 		}
 		if !profile.ValidProviderName(subcommand) {
-			fmt.Fprintln(os.Stderr, "gx provider: expected gateway, google, codex, grok, copilot, chat, or a configured name")
+			fmt.Fprintln(os.Stderr, "gx provider: expected gateway, google, codex, grok, copilot, anthropic, chat, or a configured name")
 			return errors.Join(errReported, &usageError{"invalid provider name"})
 		}
 	}
@@ -789,7 +789,7 @@ Options:
 			configured[c.Name] = c
 		}
 	}
-	for _, builtin := range []string{"google", "grok", "copilot"} {
+	for _, builtin := range []string{"google", "grok", "copilot", "anthropic"} {
 		if !slices.Contains(names, builtin) {
 			names = append(names, builtin)
 		}
@@ -818,7 +818,7 @@ Options:
 		}
 		*protocol = resolveName(subcommand)
 		if !profile.ProviderAvailable(storage, names, *protocol) {
-			const expected = "expected gateway, google, codex, grok, copilot, chat, or a configured name"
+			const expected = "expected gateway, google, codex, grok, copilot, anthropic, chat, or a configured name"
 			return &usageError{fmt.Sprintf("unknown provider %s; %s under \"providers\" in %s", subcommand, expected, gateway.SafeLine(filepath.Join(storage, "settings.json")))}
 		}
 	} else if *protocol == "" && storage != "" {

@@ -519,9 +519,12 @@ func (c *Client) turnRequest(ctx context.Context, history []model.Message, tools
 		}
 	}
 	history = model.WithholdDroppedImages(history)
-	if c.copilot() {
+	if c.claudeCLI() || c.copilot() {
 		if ultra {
 			return model.Message{}, ErrUltrafastUnavailable
+		}
+		if c.claudeCLI() {
+			return c.claudeTurn(ctx, history, tools, emit, name, format)
 		}
 		return c.copilotTurn(ctx, history, tools, emit, name, format)
 	}
@@ -1077,6 +1080,9 @@ func (c *Client) responses() bool {
 }
 
 func (c *Client) baseURL() string {
+	if c.claudeCLI() {
+		return "claude-cli://stdio"
+	}
 	if c.copilot() {
 		return "copilot-cli://stdio"
 	}

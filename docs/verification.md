@@ -213,9 +213,11 @@ The hosted Ubuntu suite passed the editor MCP input tests using a shared server 
 
 ## Live provider checks
 
+For the Anthropic subscription provider, run `gx login anthropic` and then `GX_LIVE_TEST=anthropic GX_MODEL=auto go test -count=1 -v ./tests/live`. This sends the synthetic tool exchange through Claude Code and may consume plan usage. The offline terminal test uses a scripted Claude Code executable. It checks signed-out errors, login, model aliases, tool isolation, approval and continuation.
+
 For GitHub Copilot, use `gx login copilot` and then `GX_LIVE_TEST=copilot GX_MODEL=auto go test -count=1 -v ./tests/live`. This uses the account managed by GitHub Copilot CLI. The offline terminal fixture uses a scripted CLI to check sign-in, catalog filtering, tool approval and continuation. The local CLI 1.0.129 handshake and tool inventory checks used no model calls. Authenticated subscription inference remains unverified.
 
-With a configured account and `GX_MODEL` set, run `GX_LIVE_TEST=gateway go test -count=1 -v ./tests/live`. Substitute `chat`, `codex`, `copilot`, `google` or `grok` as needed. The test sends two model requests using a synthetic tool and may incur charges.
+With a configured account and `GX_MODEL` set, run `GX_LIVE_TEST=gateway go test -count=1 -v ./tests/live`. Substitute `chat`, `codex`, `copilot`, `anthropic`, `google` or `grok` as needed. The test sends two model requests using a synthetic tool and may incur charges.
 
 - Add `GX_LIVE_ULTRAFAST=1` for a supported Gateway `openai/` model to require confirmation on both responses.
 - Add `GX_LIVE_USAGE=1` for Gateway, Codex or Grok to check that today's usage report is ready and has a fetch timestamp. This follows normal cache behavior and may request account data. It does not compare totals with invoices.

@@ -126,6 +126,18 @@ For a Codex subscription, run `gx login codex`, open the displayed URL, and comp
 gx -provider codex -model "your-Codex-model"
 ```
 
+For an Anthropic subscription, install [Claude Code](https://code.claude.com/docs/en/setup) on your PATH. If already signed in with a Claude account, skip login.
+
+```sh
+gx login anthropic
+gx -provider anthropic models
+gx -provider anthropic -mode ask
+```
+
+Login selects Anthropic for new sessions. Use `/provider anthropic` in an open session. The model picker lists local aliases. `auto` uses the CLI default, and `-model sonnet`, `-model opus` or `-model haiku` selects a family subject to plan availability. Run `claude auth logout` to sign out of the shared account.
+
+gx invokes [Claude Code in print mode](https://code.claude.com/docs/en/headless) in a temporary directory for each step. Claude Code manages credentials. Remove Anthropic API key, endpoint and cloud provider overrides from the gx environment before using this provider. Each step sends the conversation and tool results to Claude and can consume plan usage. gx handles approval and execution of one proposed tool at a time. Replies are text only and appear when each step finishes. Use a recent CLI supporting `--restricted` and `--json-schema` (flags checked with 2.1.286).
+
 For a GitHub Copilot subscription, install [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli) on your PATH. gx uses the CLI's headless SDK protocol v4, tested locally with CLI 1.0.129. The CLI owns the login. If already signed in, skip the first command.
 
 ```sh

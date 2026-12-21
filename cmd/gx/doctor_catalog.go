@@ -27,13 +27,13 @@ func checkCatalog(ctx context.Context, c *provider.Client, model string) catalog
 		check.public = cat.PublicNotice != ""
 	case "grok":
 		entries, check.err = gateway.DiagnosticGrokCatalog(ctx)
-	case "codex", "google", "copilot":
+	case "codex", "google", "copilot", "anthropic":
 		var models []provider.CatalogModel
 		if c.Protocol == "codex" {
 			models, check.err = c.DiagnosticCodexModels(ctx)
-		} else if c.Protocol == "copilot" {
+		} else if c.Protocol == "copilot" || c.Protocol == "anthropic" {
 			models, check.err = c.Models(ctx)
-			if errors.Is(check.err, provider.ErrCopilotLogin) {
+			if errors.Is(check.err, provider.ErrCopilotLogin) || errors.Is(check.err, provider.ErrClaudeLogin) {
 				check.refused, check.err = true, nil
 			}
 		} else {
@@ -49,7 +49,7 @@ func checkCatalog(ctx context.Context, c *provider.Client, model string) catalog
 // Start alongside the MCP and GitHub probes. Custom providers may run a
 // credential command or return static settings, so doctor leaves them alone.
 func (d *diagnosis) catalogLabel(c *provider.Client) string {
-	label := map[string]string{"gateway": "AI Gateway", "codex": "ChatGPT", "google": "Google", "grok": "Grok", "copilot": "GitHub Copilot"}[c.Protocol]
+	label := map[string]string{"gateway": "AI Gateway", "codex": "ChatGPT", "google": "Google", "grok": "Grok", "copilot": "GitHub Copilot", "anthropic": "Claude Code"}[c.Protocol]
 	if label == "" || c.Connection != nil || d.Expired || d.Model == "" || d.Auth == "missing" || d.Auth == "unavailable" {
 		return ""
 	}

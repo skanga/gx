@@ -1971,7 +1971,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 		if missing := c.MissingModel(t.Storage, t.Model); missing != nil {
 			return missing
 		}
-		if t.Model == "" && c.Protocol == "copilot" && c.Connection == nil {
+		if t.Model == "" && (c.Protocol == "copilot" || c.Protocol == "anthropic") && c.Connection == nil {
 			t.Model = "auto"
 			c.SelectModel(t.Model)
 		}
@@ -2381,7 +2381,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 	var catalogResult *[]provider.CatalogModel
 	var preset map[string]any
 	supportsCatalogEffort := func() bool {
-		return client != nil && (client.Protocol == "codex" || client.Protocol == "gateway" || client.Protocol == "grok" || client.Protocol == "copilot" || client.Connection != nil)
+		return client != nil && (client.Protocol == "codex" || client.Protocol == "gateway" || client.Protocol == "grok" || (client.Protocol == "copilot" || client.Protocol == "anthropic") || client.Connection != nil)
 	}
 	if client != nil {
 		input.modelOptions = func() ([]provider.CatalogModel, string, string) {
@@ -6072,7 +6072,7 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 			}
 			if ev.key == 20 && (done == nil || workingTurn) && waiting == nil && client != nil && (picker == nil || picker.label == "Effort") && (composerFocused || picker != nil) {
 				t.hide()
-				if (client.Protocol == "codex" || client.Protocol == "gateway" || client.Protocol == "grok" || client.Protocol == "copilot" || client.Connection != nil) && catalog == nil {
+				if (client.Protocol == "codex" || client.Protocol == "gateway" || client.Protocol == "grok" || (client.Protocol == "copilot" || client.Protocol == "anthropic") || client.Connection != nil) && catalog == nil {
 					loadCatalog("Ctrl-T")
 				} else {
 					applyCatalog("Ctrl-T")

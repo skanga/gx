@@ -17,7 +17,7 @@ const ModelsFile = "model-preferences.json"
 // OfferedProviders lists the built-ins in picker order, followed by the other
 // connections the host supports. Session restoration uses the full inventory.
 func OfferedProviders(storage string, names []string) []string {
-	builtins := []string{"gateway", "google", "codex", "grok", "copilot"}
+	builtins := []string{"gateway", "google", "codex", "grok", "copilot", "anthropic"}
 	var offered []string
 	for _, id := range builtins {
 		if ProviderAvailable(storage, names, id) {
@@ -133,7 +133,7 @@ func parseModelSettings(data json.RawMessage) (ModelSettings, error) {
 
 func CanonicalProvider(name string) string {
 	switch lower := strings.ToLower(name); lower {
-	case "codex", "gateway", "grok", "google", "copilot":
+	case "codex", "gateway", "grok", "google", "copilot", "anthropic":
 		return lower
 	}
 	return name
