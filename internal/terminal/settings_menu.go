@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/x/term"
 	"github.com/rivo/uniseg"
 
 	"gx/internal/model"
@@ -23,19 +22,24 @@ var settingsRows = []settingRow{
 	{"context", "Status line context", "Interface", "Show context usage in the status line"},
 	{"session", "Status line session", "Interface", "Show the session title in the status line"},
 	{"workspace", "Status line workspace", "Interface", "Show the workspace path and Git branch in the status line"},
+	{profile.SlashMenuCategories, "Slash menu categories", "Interface", "Show categories and skill sources in slash-command results"},
 	{profile.CollapseToolCalls, "Collapse tool calls", "Interface", "Show only a summary for each group of tool calls"},
+	{profile.MessageBackground, "Message background", "Interface", "Fill the background behind your sent messages"},
 	{"model", "Model", "Agent", "Choose the model used for new turns"},
 	{"effort", "Reasoning effort", "Agent", "Control how much reasoning the model applies"},
 	{"fast", "Fast mode", "Agent", "Use faster inference when the model supports it"},
 	{"ultrafast", "Ultrafast mode", "Agent", "Request the highest-speed mode when the model supports it"},
 	{"permission_mode", "Permission mode", "Agent", "Choose when gx asks before taking actions"},
 	{profile.SessionTitles, "Session titles", "Agent", "Generate a short session title from the first prompt"},
+	{"sound_level", "Sound level", "Notifications", "Choose off, on, or max sounds and terminal bells"},
 	{"history", "Prompt history", "Advanced", "Save accepted prompts and slash commands for composer history"},
 	{profile.RexSessionRename, "Rex session names", "Advanced", "In a Rex tab, name the Rex session after the chat title when Rex lets agents rename sessions"},
 }
-var settingsCategories = []string{"All", "Interface", "Agent", "Advanced"}
+var soundLevels = []string{"off", "on", "max"}
+var settingsCategories = []string{"All", "Interface", "Agent", "Notifications", "Advanced"}
 
 type settingsPanel struct {
+	values             map[string]string
 	catalog            []provider.CatalogModel
 	picker             *sessionPicker
 	attempted          bool
@@ -45,37 +49,41 @@ type settingsPanel struct {
 	query              composer
 }
 
+func (r settingRow) searchID() string {
+	switch r.key {
+	case "context", "session", "workspace":
+		return "statusline_" + r.key
+	case "fast", "ultrafast":
+		return r.key + "_mode"
+	case "history":
+		return "prompt_history"
+	}
+	return r.key
+}
+
 func (p *settingsPanel) rows() []settingRow {
-	var rows []settingRow
-	query := strings.ToLower(strings.TrimSpace(string(p.query.text)))
+	var results menuFilter[settingRow]
+	query := string(p.query.text)
 	for _, row := range settingsRows {
 		if p.statusOnly && !strings.HasPrefix(row.label, "Status line ") || p.category != 0 && settingsCategories[p.category] != row.category {
 			continue
 		}
-		if strings.Contains(strings.ToLower(row.label+" "+row.category+" "+row.description), query) {
-			rows = append(rows, row)
-		}
+		results.add(row, query, 2, row.label, row.searchID(), row.description, p.values[row.key])
 	}
-	return rows
+	return results.rows
 }
+
 func (p *settingsPanel) input(ev inputEvent) (close bool, change string) {
 	rows := p.rows()
 	switch {
 	case ev.pasted:
-		if !p.statusOnly {
-			p.query.insertPaste(strings.Join(strings.Fields(ev.line), " "), false)
+		if !p.statusOnly && p.query.editFilter(ev) {
 			p.selected = 0
 		}
-	case ev.key == 3 || ev.key == 27:
+	case ev.key == 3 || ev.queryKey(len(p.query.text) == 0) == 27:
 		return true, ""
-	case ev.key == up || ev.key == down:
-		if n := len(rows); n > 0 {
-			delta := 1
-			if ev.key == up {
-				delta = -1
-			}
-			p.selected = (p.selected + n + delta) % n
-		}
+	case verticalDelta(ev.key, ev.pageRows) != 0:
+		p.selected = wrapSelection(p.selected, verticalDelta(ev.key, ev.pageRows), len(rows))
 	case ev.key == left || ev.key == right || ev.key == '\r' || ev.key == '\n':
 		if len(rows) > 0 {
 			key := rows[p.selected].key
@@ -94,8 +102,7 @@ func (p *settingsPanel) input(ev inputEvent) (close bool, change string) {
 			p.selected = 0
 		}
 	default:
-		if !p.statusOnly {
-			p.query.edit(ev.key)
+		if !p.statusOnly && p.query.editFilter(ev) {
 			p.selected = 0
 		}
 	}
@@ -115,6 +122,8 @@ type settingChange struct {
 
 func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) string {
 	switch key {
+	case "sound_level":
+		return t.sound.Level()
 	case "model":
 		return t.Model
 	case "fast":
@@ -129,6 +138,10 @@ func (t *Terminal) settingValue(p *settingsPanel, key string, history bool) stri
 		return onOff(t.ultrafastMode())
 	case "permission_mode":
 		return strings.ReplaceAll(t.Agent.PermissionMode(), "-", " ")
+	case profile.MessageBackground:
+		return onOff(t.messageBackground)
+	case profile.SlashMenuCategories:
+		return onOff(t.slashMenuCategories)
 	case profile.CollapseToolCalls:
 		return onOff(t.collapseTools)
 	case profile.SessionTitles:
@@ -156,21 +169,18 @@ func (p *settingsPanel) supportsFast(id string) bool {
 
 func (t *Terminal) changeAgentSetting(p *settingsPanel, change settingChange) error {
 	switch change.key {
+	case "sound_level":
+		i := max(0, slices.Index(soundLevels, t.sound.Level()))
+		return t.setSound(soundLevels[(i+change.delta+len(soundLevels))%len(soundLevels)])
 	case "permission_mode":
-		modes := []string{"ask", "auto", "full-access"}
-		current := slices.Index(modes, t.Agent.PermissionMode())
-		return t.setSavedPermissionMode(modes[(current+len(modes)+change.delta)%len(modes)])
+		return t.changePermissionMode(nextPermissionMode(t.Agent.PermissionMode(), change.delta), permissionChange{save: true})
 	case "model":
 		p.picker = t.modelPicker(p.catalog)
 	case "effort":
 		levels := t.effortLevels(p.catalog)
 		current := model.EffectiveEffort(levels, t.Agent.Session.ReasoningEffort())
 		next := levels[(slices.Index(levels, current)+len(levels)+change.delta)%len(levels)]
-		if err := t.Agent.Session.SetEffort(next); err != nil {
-			return err
-		}
-		_, err := profile.SetEffort(t.Storage, next)
-		return err
+		return t.changeEffort(next, false)
 	case "ultrafast":
 		enabled := !t.ultrafastMode()
 		if enabled && !slices.ContainsFunc(p.catalog, func(m provider.CatalogModel) bool { return m.ID == t.Model && m.Capabilities != nil && m.Ultrafast }) {
@@ -182,13 +192,7 @@ func (t *Terminal) changeAgentSetting(p *settingsPanel, change settingChange) er
 		if enabled && !p.supportsFast(t.Model) {
 			return nil
 		}
-		if err := t.Agent.Session.SetFast(enabled, t.fastBinding()); err != nil {
-			return err
-		}
-		if enabled {
-			t.UltrafastOverride = nil
-		}
-		t.saveFastDefault(enabled, true)
+		return t.setFast(enabled, true, false)
 	}
 	return nil
 }
@@ -220,7 +224,7 @@ func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
 		t.drawPicker(p.picker, p.picker.prefix())
 		return
 	}
-	w, h, err := term.GetSize(t.fd)
+	w, h, err := t.size()
 	if err != nil || w < 2 || h < 4 {
 		w, h = 80, 24
 	}
@@ -233,7 +237,17 @@ func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
 		hint = "↑↓ navigate   tab category   ←→ change   esc close"
 	}
 	lines := []string{header}
+	// Use the same snapshot for filtering, drawing, and the next keystroke.
+	if p.values == nil {
+		p.values = make(map[string]string, len(settingsRows))
+	}
+	for _, row := range settingsRows {
+		if !p.statusOnly || strings.HasPrefix(row.label, "Status line ") {
+			p.values[row.key] = t.settingValue(p, row.key, history)
+		}
+	}
 	rows := p.rows()
+	p.selected = max(0, min(p.selected, len(rows)-1))
 	count := min(len(rows), max(1, h-4))
 	start := 0
 	if count > 0 {
@@ -249,7 +263,7 @@ func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
 		if i+start == p.selected {
 			marker = "> "
 		}
-		options := t.settingValue(p, row.key, history)
+		options := p.values[row.key]
 		if p.statusOnly {
 			if t.statusItems[row.key] {
 				options = "off  [on]"
@@ -262,8 +276,15 @@ func (t *Terminal) drawSettings(p *settingsPanel, history bool) {
 	if len(rows) == 0 {
 		lines = append(lines, "No settings found.")
 	}
+	if pending := t.settingCheck.status(); pending != "" {
+		hint = pending
+		if t.escapeHint != "" {
+			hint = t.escapeHint
+		}
+	}
 	lines = append(lines, hint)
 	clipPanelLines(lines, w-1)
+	paintPickerRows(lines[1:1+count], p.selected-start, t.currentPalette(t.colorEnabled()))
 	cursor := 0
 	if !p.statusOnly {
 		q, back := p.query.viewport(max(0, w-3))
@@ -278,10 +299,10 @@ func (t *Terminal) refreshWorkspaceLabel() {
 	if !t.statusItems["workspace"] {
 		return
 	}
-	t.workspaceLabel = t.Repo
+	t.workspaceLabel = t.launchDirectory()
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", t.Repo, "symbolic-ref", "--short", "--quiet", "HEAD")
+	cmd := exec.CommandContext(ctx, "git", "-C", t.launchDirectory(), "symbolic-ref", "--short", "--quiet", "HEAD")
 	if data, err := cmd.Output(); err == nil {
 		t.workspaceLabel += " (" + strings.TrimSpace(string(data)) + ")"
 	}
@@ -297,7 +318,7 @@ func (t *Terminal) refreshContextLabel() {
 	if n, ok := t.Agent.Session.LastInputTokens(); ok {
 		t.contextLabel = fmt.Sprintf("context: %d tokens", n)
 		if c, ok := t.Agent.Provider.(*provider.Client); ok {
-			if w := c.ContextWindow(); w > 0 {
+			if w := c.ContextWindowFor(t.Model); w > 0 {
 				t.contextLabel = fmt.Sprintf("context: %d/%d tokens", n, w)
 			}
 		}
@@ -305,6 +326,14 @@ func (t *Terminal) refreshContextLabel() {
 }
 func (t *Terminal) statusSegments(width int) string {
 	var parts []string
+	if attention := t.mcpStatuses.Attention(); attention != "" {
+		parts = append(parts, attention)
+	}
+	if t.monitorCount == 1 {
+		parts = append(parts, "1 monitor")
+	} else if t.monitorCount > 1 {
+		parts = append(parts, fmt.Sprintf("%d monitors", t.monitorCount))
+	}
 	if t.contextLabel != "" {
 		parts = append(parts, t.contextLabel)
 	}
@@ -316,9 +345,9 @@ func (t *Terminal) statusSegments(width int) string {
 	if t.workspaceLabel != "" {
 		label := t.workspaceLabel
 		if uniseg.StringWidth(strings.Join(append(parts, label), " · ")) >= width {
-			full := statusLine(t.Repo, 2048)
+			full := statusLine(t.launchDirectory(), 2048)
 			if tail, ok := strings.CutPrefix(label, full); ok {
-				label = statusLine(filepath.Base(t.Repo), 256) + tail
+				label = statusLine(filepath.Base(t.launchDirectory()), 256) + tail
 			}
 		}
 		parts = append(parts, label)
@@ -326,17 +355,23 @@ func (t *Terminal) statusSegments(width int) string {
 	return strings.Join(parts, " · ")
 }
 
-func (t *Terminal) toggleStatusItem(key string) error {
-	v := !t.statusItems[key]
-	if _, err := profile.SetStatusLine(t.Storage, key, &v); err != nil {
-		return err
-	}
-	t.statusItems[key] = v
-	if key == "context" {
-		t.refreshContextLabel()
-	}
-	if key == "workspace" {
-		t.refreshWorkspaceLabel()
-	}
-	return nil
+func (t *Terminal) toggleStatusItem(key string, announce bool) error {
+	current := t.statusItems[key]
+	enabled := !current
+	return t.changeSetting("settings", "statusline_"+key, onOff(current), onOff(enabled), "setting", func() error {
+		if _, err := profile.SetStatusLine(t.Storage, key, &enabled); err != nil {
+			return err
+		}
+		t.statusItems[key] = enabled
+		switch key {
+		case "context":
+			t.refreshContextLabel()
+		case "workspace":
+			t.refreshWorkspaceLabel()
+		}
+		if announce {
+			t.print("statusline: " + key + ": " + onOff(enabled) + "\n")
+		}
+		return nil
+	})
 }

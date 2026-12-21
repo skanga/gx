@@ -1,21 +1,25 @@
 package profile
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"gx/internal/model"
 	"gx/internal/safepath"
+	"gx/internal/syntax"
 )
 
 type ThemeOption struct {
 	Name, Description string
 	Invalid           bool
 	Diagnostic        string
+	ModClash          string
 }
 
 var standardThemes = []ThemeOption{
@@ -29,16 +33,32 @@ var standardThemes = []ThemeOption{
 	{Name: "beige", Description: "cream, brown, and olive, like a beige PC"},
 }
 
+// BuiltinThemes supplies completion rows before the first profile scan finishes.
+func BuiltinThemes() []ThemeOption { return slices.Clone(standardThemes) }
+
+// BuiltinThemeNames lists choices that do not require reading a profile.
+func BuiltinThemeNames() []string {
+	names := make([]string, 0, len(standardThemes))
+	for _, theme := range standardThemes {
+		names = append(names, theme.Name)
+	}
+	return names
+}
+
 func themeFileName(file string) (string, bool) {
 	name, ok := strings.CutSuffix(file, ".json")
-	if !ok || !themeName.MatchString(name) || !filepath.IsLocal(name) || name == "." {
-		return "", false
+	return name, ok && name != ""
+}
+
+func themeNameProblem(name string) string {
+	if !ValidThemeName(name) || !filepath.IsLocal(name) {
+		return "has a name /theme can't take"
 	}
 	switch strings.ToLower(name) {
-	case "off", "fx", "light", "dark", "fx-light", "fx-dark":
-		return "", false
+	case "off", "fx", "light", "dark":
+		return "has a name gx keeps for its own values"
 	}
-	return name, true
+	return ""
 }
 
 // Keep each relevant store version pinned until its files have been inspected.
@@ -83,6 +103,10 @@ func (src themeSource) option(name string) ThemeOption {
 	if src.mod != "" {
 		label = "mod " + src.mod
 	}
+	if problem := themeNameProblem(name); problem != "" {
+		safe := model.SafeTitleText(name, 1024)
+		return ThemeOption{Name: safe, Invalid: true, Description: label + " " + problem, Diagnostic: safe + ".json: " + label + " " + problem}
+	}
 	item := ThemeOption{Name: name, Description: label + ", dark"}
 	p, err := src.read(name, true)
 	if err != nil {
@@ -98,50 +122,129 @@ func (src themeSource) option(name string) ThemeOption {
 	return item
 }
 
+type themeInspection struct {
+	info   os.FileInfo
+	option ThemeOption
+}
+
+// ThemeScanner retains just the previous scan. Calls must be sequential.
+type ThemeScanner struct{ previous map[string]themeInspection }
+
+func (s *ThemeScanner) inspect(next map[string]themeInspection, src themeSource, name string) ThemeOption {
+	if themeNameProblem(name) != "" {
+		return src.option(name)
+	}
+	path := filepath.Join(src.dir, name+".json")
+	// User themes can follow links. A mod's linked file must still go through
+	// the pinned source's no-follow check, even if it points at a cached file.
+	stat := os.Stat
+	if src.mod != "" {
+		stat = os.Lstat
+	}
+	info, err := stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return src.option(name)
+	}
+	entry, ok := s.previous[path]
+	if !ok || !sameThemeFile(entry.info, info) {
+		entry = themeInspection{info, src.option(name)}
+	}
+	next[path] = entry
+	return entry.option
+}
+
 func ThemeCatalog(storage string) []ThemeOption {
+	var scanner ThemeScanner
+	return scanner.Scan(context.Background(), storage)
+}
+
+func sortThemeFiles(items []ThemeOption) {
+	slices.SortFunc(items, func(a, b ThemeOption) int {
+		if order := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+}
+
+func (s *ThemeScanner) Scan(ctx context.Context, storage string) []ThemeOption {
+	next := make(map[string]themeInspection)
 	user := themeSource{dir: filepath.Join(storage, "themes")}
 	files, _ := os.ReadDir(user.dir)
-	custom := map[string]ThemeOption{}
+	var personal []ThemeOption
+	seen := make(map[string]bool)
 	for _, file := range files {
+		if ctx.Err() != nil {
+			return nil
+		}
 		if name, ok := themeFileName(file.Name()); ok {
-			custom[name] = user.option(name)
-			if len(custom) == 500 {
+			personal = append(personal, s.inspect(next, user, name))
+			seen[name] = true
+			if len(personal) == 500 {
 				break
 			}
 		}
 	}
-	mods, release := modThemeFiles(storage, "")
-	defer release()
-	clashes := map[string]string{}
-	for name, sources := range mods {
-		if _, ok := custom[name]; ok {
-			continue
-		}
-		if len(sources) == 1 {
-			custom[name] = sources[0].option(name)
-			continue
-		}
-		owners := make([]string, 0, len(sources))
-		for _, src := range sources {
-			owners = append(owners, src.mod)
-		}
-		detail := fmt.Sprintf("theme '%s' is defined by multiple mods (%s)", name, strings.Join(owners, ", "))
-		clashes[name] = detail
-		custom[name] = ThemeOption{Name: name, Invalid: true, Description: detail, Diagnostic: detail}
-	}
-	options := make([]ThemeOption, 0, len(standardThemes)+len(custom))
+	sortThemeFiles(personal)
+	var options []ThemeOption
+	shipped := make(map[string]int)
 	for _, item := range standardThemes {
-		if detail, ok := clashes[item.Name]; ok {
-			item.Diagnostic = detail + "; using the bundled theme"
-			delete(custom, item.Name)
-		} else if _, overridden := custom[item.Name]; overridden {
-			continue
+		if themeNameProblem(item.Name) == "" {
+			if seen[item.Name] {
+				continue
+			}
+			shipped[item.Name] = len(options)
 		}
 		options = append(options, item)
 	}
-	for _, name := range slices.Sorted(maps.Keys(custom)) {
-		options = append(options, custom[name])
+	options = append(options, personal...)
+	if ctx.Err() != nil {
+		return nil
 	}
+	mods, release := modThemeFiles(storage, "")
+	defer release()
+	byMod := make(map[string][]ThemeOption)
+	var owners []string
+	for name, sources := range mods {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if seen[name] {
+			continue
+		}
+		src := sources[0]
+		var item ThemeOption
+		index, builtin := shipped[name]
+		if len(sources) == 1 || themeNameProblem(name) != "" {
+			item = s.inspect(next, src, name)
+		} else {
+			var labels []string
+			for _, source := range sources {
+				labels = append(labels, source.mod)
+			}
+			detail := fmt.Sprintf("theme '%s' is defined by multiple mods (%s)", name, strings.Join(labels, ", "))
+			if builtin {
+				options[index].ModClash = detail
+				options[index].Diagnostic = detail + "; using the bundled theme"
+				continue
+			}
+			item = ThemeOption{Name: name, Invalid: true, Description: detail, Diagnostic: detail, ModClash: detail}
+		}
+		if builtin {
+			options[index] = item
+			continue
+		}
+		if byMod[src.mod] == nil {
+			owners = append(owners, src.mod)
+		}
+		byMod[src.mod] = append(byMod[src.mod], item)
+	}
+	slices.Sort(owners)
+	for _, owner := range owners {
+		sortThemeFiles(byMod[owner])
+		options = append(options, byMod[owner]...)
+	}
+	s.previous = next
 	return options
 }
 
@@ -158,35 +261,58 @@ func ThemeChoices(options []ThemeOption) string {
 	return strings.Join(names[:len(names)-1], ", ") + ", or " + names[len(names)-1]
 }
 
+// ThemeSelection holds the exact palette validated for the caller's background.
+type ThemeSelection struct {
+	Name      string
+	Palette   syntax.Palette
+	Files     ThemeFiles
+	OtherMode bool
+}
+
+func SelectTheme(storage, name string, background *bool) (ThemeSelection, error) {
+	switch strings.ToLower(name) {
+	case "off", "fx", "light", "dark":
+		name = strings.ToLower(name)
+	case "":
+		return ThemeSelection{}, fs.ErrNotExist
+	}
+	selected := ThemeSelection{Name: name}
+	palette, err := resolvePalette(storage, name, true, background, &selected.Files)
+	selected.Palette = palette
+	selected.OtherMode = errors.Is(err, errThemeOtherMode)
+	if selected.OtherMode {
+		err = nil
+	}
+	return selected, err
+}
+
 func SetTheme(storage, name string) (string, bool, error) {
+	var selected ThemeSelection
 	if name != "" {
-		switch strings.ToLower(name) {
-		case "off", "fx", "light", "dark":
-			name = strings.ToLower(name)
+		dark := false
+		var err error
+		selected, err = SelectTheme(storage, name, &dark)
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, fmt.Errorf("invalid value for theme: %s (use %s)", name, ThemeChoices(ThemeCatalog(storage)))
 		}
-		options := ThemeCatalog(storage)
-		found := false
-		for _, item := range options {
-			if item.Name == name {
-				if item.Invalid {
-					return "", false, fmt.Errorf("theme %s: %s", name, item.Description)
-				}
-				found = true
-				break
-			}
-		}
-		if !found {
-			return "", false, fmt.Errorf("no theme named %q; choose %s", name, ThemeChoices(options))
+		if err != nil {
+			return "", false, fmt.Errorf("invalid value for theme: %s (%w; fix the file, or use another theme)", name, err)
 		}
 	}
-	changed, err := editSettings(storage, nil, name != "", func(settings map[string]any) (bool, error) {
+	changed, err := selected.Save(storage)
+	return selected.Name, changed, err
+}
+
+func (theme ThemeSelection) Save(storage string) (bool, error) {
+	name := theme.Name
+	return editSettings(storage, nil, name != "", func(settings map[string]any) (bool, error) {
+		cleared := removeWorkspaceOverrides("theme", settings)
 		old, exists := settings["theme"]
 		if name == "" {
 			delete(settings, "theme")
-			return exists, nil
+			return exists || cleared, nil
 		}
 		settings["theme"] = name
-		return old != name, nil
+		return old != name || cleared, nil
 	})
-	return name, changed, err
 }

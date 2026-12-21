@@ -4,7 +4,30 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"gx/internal/profile"
 )
+
+func TestCommandRulePrecedence(t *testing.T) {
+	root, external := t.TempDir(), t.TempDir()
+	rules := profile.PermissionRules{
+		{Permission: "bash", Pattern: "*", Action: "deny"},
+		{Permission: "run_command", Pattern: "echo *", Action: "ask"},
+		{Permission: "bash", Pattern: "echo hi*", Action: "allow"},
+		{Permission: "shell", Pattern: "*", Action: "allow"},
+	}
+	for _, tc := range []struct{ cwd, command, want string }{
+		{root, "pwd", "deny"},
+		{root, "echo hi", "allow"},
+		{root, "echo hi && pwd", "ask"},
+		{root, "echo hi > file", "ask"},
+		{external, "echo hi", "ask"},
+	} {
+		if got := CommandRule(rules, root, tc.cwd, tc.command); got.Action != tc.want {
+			t.Errorf("%q in %q: got %+v, want %s", tc.command, tc.cwd, got, tc.want)
+		}
+	}
+}
 
 // Port of fx's configured command rules and static command grammar cases.
 func TestWildcardCommandSyntax(t *testing.T) {

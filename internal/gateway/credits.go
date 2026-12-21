@@ -7,12 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -46,7 +43,7 @@ func (c Credits) Text(prefix string) string {
 		add("token_pass_remaining", c.TokenPass.Remaining)
 		add("token_pass_resets_at", c.TokenPass.ResetsAt)
 	}
-	if len(lines) == 0 {
+	if len(lines) == 0 && c.TokenPass == nil {
 		return prefix + "no data returned by gateway"
 	}
 	return strings.Join(lines, "\n")
@@ -69,28 +66,16 @@ func SafeLine(s string) string {
 
 const defaultOrigin = "https://ai-gateway.vercel.sh"
 
-func gatewayOrigin(raw string) (string, error) {
-	if strings.TrimSpace(raw) == "" {
-		return defaultOrigin, nil
-	}
-	u, err := url.Parse(raw)
-	if err == nil && u.Scheme == "http" && u.User == nil && u.Port() != "" && !strings.ContainsAny(raw, " \t\r\n") {
-		_, _, hostErr := net.SplitHostPort(u.Host)
-		_, portErr := strconv.ParseUint(u.Port(), 10, 16)
-		switch strings.ToLower(u.Hostname()) {
-		case "localhost", "127.0.0.1", "::1":
-			if hostErr == nil && portErr == nil && u.RawQuery == "" && u.Fragment == "" {
-				return strings.TrimRight(raw, "/"), nil
-			}
-		}
-	}
-	return "", errors.New("GX_GATEWAY_BASE_URL requires a loopback HTTP address with a port")
-}
-
 var amount = regexp.MustCompile(`^-?([0-9]+(\.[0-9]*)?|\.[0-9]+)$`)
 var resetTime = regexp.MustCompile(`^[0-9TZ:.+-]{1,40}$`)
 
-func Origin() (string, error) { return gatewayOrigin(os.Getenv("GX_GATEWAY_BASE_URL")) }
+func Origin() (string, error) {
+	origin, err := gatewayOrigin(os.Getenv("GX_GATEWAY_BASE_URL"))
+	if err != nil {
+		return "", fmt.Errorf("GX_GATEWAY_BASE_URL requires a loopback HTTP address with a port: %w", err)
+	}
+	return origin, nil
+}
 
 func Credential() string {
 	key, _, _ := LocalCredential()
@@ -128,14 +113,16 @@ func fetchCredits(ctx context.Context, origin, key, team string) (Credits, error
 			}
 		}
 		req.Header.Set("Accept", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			return zero, errors.New("failed to fetch credits from gateway")
-		}
 		const limit = 1 << 20
-		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-		resp.Body.Close()
-		if errors.Is(err, io.ErrUnexpectedEOF) && attempt == 0 {
+		var body []byte
+		resp, err := client.Do(req)
+		if err == nil {
+			body, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			resp.Body.Close()
+		}
+		// A response can be cut off in either its headers or its body.
+		cutOff := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		if cutOff && attempt == 0 {
 			select {
 			case <-ctx.Done():
 				return zero, ctx.Err()
@@ -143,33 +130,18 @@ func fetchCredits(ctx context.Context, origin, key, team string) (Credits, error
 				continue
 			}
 		}
+		if err != nil && resp == nil && !cutOff {
+			return zero, errors.New("failed to fetch credits from gateway")
+		}
 		if err != nil || len(body) > limit {
 			return zero, errors.New("unexpected response from gateway")
 		}
 		if resp.StatusCode != http.StatusOK {
-			return zero, denial(resp.StatusCode, body)
+			detail, _ := HTTPDiagnostic(resp.StatusCode, body, key)
+			return zero, errors.New(detail)
 		}
 		return parseCredits(body)
 	}
-}
-
-func denial(status int, body []byte) error {
-	title := "API request failed"
-	if status == 401 || status == 403 {
-		title = "API access denied"
-	}
-	msg := fmt.Sprintf("%s · HTTP %d", title, status)
-	var detail struct {
-		Error struct{ Code, Message string }
-	}
-	if json.Unmarshal(body, &detail) == nil && detail.Error.Message != "" {
-		msg += " · "
-		if detail.Error.Code != "" {
-			msg += detail.Error.Code + ": "
-		}
-		msg += detail.Error.Message
-	}
-	return errors.New(msg)
 }
 
 func parseCredits(body []byte) (Credits, error) {

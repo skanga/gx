@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+
+	"gx/internal/model"
 )
 
 const (
@@ -105,6 +107,12 @@ func parseTool(raw json.RawMessage, seen map[string]bool) (Tool, string) {
 	}
 	t.schema = compact.Bytes()
 	t.title, _ = def["title"].(string)
+	t.displayTitle = model.MCPDisplayTitle(t.title)
+	if t.displayTitle == "" {
+		annotations, _ := def["annotations"].(map[string]any)
+		title, _ := annotations["title"].(string)
+		t.displayTitle = model.MCPDisplayTitle(title)
+	}
 	t.fullDescription = description
 	first, _, _ := strings.Cut(description, "\n")
 	t.Description = strings.Trim(first, " \t\v\f\r")

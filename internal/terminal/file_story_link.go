@@ -22,6 +22,10 @@ func storyFileLink(name, target string) string {
 	if !safe(name) || !safe(target) {
 		return name
 	}
+	return localFileLink(name, target)
+}
+
+func localFileLink(name, target string) string {
 	resolved, err := filepath.EvalSymlinks(target)
 	if err != nil || resolved != target {
 		return name

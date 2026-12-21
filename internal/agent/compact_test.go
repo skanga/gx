@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,17 @@ func TestCompactCancelRetryAndFork(t *testing.T) {
 			}
 		}
 	}
+	var journal []json.RawMessage
+	a.Journal = func(kind string, data any) error {
+		if kind != "history_replaced" {
+			t.Fatalf("unexpected event %s", kind)
+		}
+		raw, err := json.Marshal(map[string]any{"format": "libfx-journal-v1", "events": []any{map[string]any{
+			"v": 1, "seq": len(journal) + 1, "turn": 1, "type": kind, "data": data,
+		}}})
+		journal = append(journal, raw)
+		return err
+	}
 	original := a.Session.Messages()
 	originalContext := a.Session.ContextMessages()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -47,6 +59,24 @@ func TestCompactCancelRetryAndFork(t *testing.T) {
 		if _, err := a.Compact(context.Background(), ""); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if len(journal) != 2 {
+		t.Fatalf("expected two completed compactions, got %d", len(journal))
+	}
+	restored := session.NewEphemeral(t.TempDir())
+	if err := restored.RestoreJournal(nil, [][]byte{journal[0], journal[1]}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := restored.EngineCheckpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := a.Session.EngineCheckpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatal("journal replay changed the compacted checkpoint")
 	}
 	if !reflect.DeepEqual(original, a.Session.Messages()) {
 		t.Fatal("compaction changed transcript")
@@ -385,5 +415,271 @@ func TestGatewaySummaryOverflowAndCancellation(t *testing.T) {
 				t.Fatal(p.names)
 			}
 		}
+	}
+}
+
+type thresholdGateway struct {
+	*provider.Client
+	compactNext bool
+}
+
+func (c *thresholdGateway) CompactionRetention(context.Context, []model.Message, []model.Tool, uint64) (int, error) {
+	if c.compactNext {
+		c.compactNext = false
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func TestGatewayPrefixCheckpointAcrossResume(t *testing.T) {
+	for _, tc := range []struct{ name, block, finish, marker string }{
+		{"openai/gpt-6.1-sol", "data: " + `{"type":"custom","kind":"openai.compaction","providerMetadata":{"openai":{"itemId":"cmp_1","encryptedContent":"opaque-checkpoint"}}}`, "stop", "opaque-checkpoint"},
+		{"anthropic/claude-fable-5.2", "data: " + `{"type":"text-start","id":"0","providerMetadata":{"anthropic":{"type":"compaction","signature":"signed-checkpoint"}}}` + "\n\ndata: " + `{"type":"text-delta","id":"0","delta":"Summary."}` + "\n\ndata: " + `{"type":"text-end","id":"0"}`, "other", "signed-checkpoint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, root := newTestAgent(t, "ask")
+			t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8196")
+			t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+			t.Setenv("VERCEL_OIDC_TOKEN", "")
+			for _, m := range []model.Message{{Role: "user", Content: "archived-prompt"}, {Role: "assistant", Content: "archived-answer"}} {
+				if err := a.Session.Append(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requests := 0
+			prev := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = prev })
+			http.DefaultTransport = visionTransport(func(r *http.Request) (*http.Response, error) {
+				body := fmt.Sprintf(`{"data":[{"id":%q,"tags":["tool-use"]}]}`, tc.name)
+				if r.URL.Path != "/coding-agent/v1/models" {
+					wire, err := io.ReadAll(r.Body)
+					if err != nil {
+						return nil, err
+					}
+					requests++
+					checkpoint := strings.Contains(string(wire), "compactionTrigger") || strings.Contains(string(wire), `"type":"summarize"`)
+					if requests == 1 {
+						if !checkpoint || strings.Contains(string(wire), "retained-prompt") || !strings.Contains(string(wire), "archived-answer") {
+							t.Fatalf("incorrect checkpoint request: %s", wire)
+						}
+						body = tc.block + "\n\ndata: " + fmt.Sprintf(`{"type":"finish","finishReason":{"unified":%q}}`, tc.finish) + "\n\n"
+					} else {
+						if checkpoint || !strings.Contains(string(wire), tc.marker) || !strings.Contains(string(wire), "retained-prompt") || strings.Contains(string(wire), "archived-answer") {
+							t.Fatalf("incorrect continuation: %s", wire)
+						}
+						body = "data: " + `{"type":"text-delta","delta":"done"}` + "\n\ndata: " + `{"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"
+					}
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			a.Provider = &thresholdGateway{&provider.Client{Protocol: "gateway", Model: tc.name}, true}
+			if err := a.Run(context.Background(), "retained-prompt"); err != nil {
+				t.Fatal(err)
+			}
+			id := a.Session.ID()
+			if err := a.Session.Close(); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			a.Session, err = session.OpenID(root, a.Workspace.Root, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = a.Run(context.Background(), "after-resume"); err != nil {
+				t.Fatal(err)
+			}
+			if requests != 3 {
+				t.Fatal(requests)
+			}
+		})
+	}
+}
+
+func TestGatewayCompactsCompletedStepsOfActiveTurn(t *testing.T) {
+	for _, batches := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d batches", batches), func(t *testing.T) { testActiveGatewayCheckpoint(t, batches) })
+	}
+}
+
+func testActiveGatewayCheckpoint(t *testing.T, batches int) {
+	t.Helper()
+	a, root := newTestAgent(t, "full-access")
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8196")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	const name = "openai/gpt-6.1-sol"
+	const prompt = "Read both fixtures"
+	if _, _, err := a.Session.Rename("Active checkpoint regression"); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"one", "two"} {
+		if err := os.WriteFile(filepath.Join(a.Workspace.Root, file), []byte("contents-of-"+file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requests := 0
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	http.DefaultTransport = visionTransport(func(r *http.Request) (*http.Response, error) {
+		body := fmt.Sprintf(`{"data":[{"id":%q,"tags":["tool-use"],"context_window":200000}]}`, name)
+		if r.URL.Path != "/coding-agent/v1/models" {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			wire := string(raw)
+			requests++
+			var event string
+			finish := "stop"
+			switch {
+			case requests <= batches:
+				file := []string{"one", "two"}[requests-1]
+				event = fmt.Sprintf(`{"type":"tool-call","toolCallId":"read-%s","toolName":"read_file","input":{"path":%q}}`, file, file)
+				finish = "tool-calls"
+			case requests == batches+1:
+				wantFields := []string{"compactionTrigger", "contents-of-one", prompt}
+				if batches == 2 {
+					wantFields = append(wantFields, "contents-of-two")
+				}
+				for _, want := range wantFields {
+					if !strings.Contains(wire, want) {
+						t.Fatalf("compaction request missing %q", want)
+					}
+				}
+				event = `{"type":"custom","kind":"openai.compaction","providerMetadata":{"openai":{"itemId":"active-checkpoint","encryptedContent":"sealed-state"}}}`
+			case requests == batches+2 || requests == batches+3 || requests == batches+4:
+				block, user := strings.Index(wire, "sealed-state"), strings.Index(wire, prompt)
+				if block < 0 || user < block || strings.Contains(wire, "contents-of-") || strings.Contains(wire, `"toolCallId":"read-`) {
+					t.Fatalf("wrong context after active checkpoint, block=%d user=%d", block, user)
+				}
+				event = `{"type":"text-delta","delta":"done"}`
+			default:
+				t.Fatalf("unexpected request %d", requests)
+			}
+			usage := ""
+			if requests == batches {
+				usage = `,"usage":{"inputTokens":{"total":199000}}`
+			}
+			body = "data: " + event + "\n\ndata: " + fmt.Sprintf(`{"type":"finish","finishReason":{"unified":%q}%s}`, finish, usage) + "\n\n"
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	var records [][]byte
+	seq := 0
+	replaced := false
+	a.Journal = func(kind string, data any) error {
+		var events []map[string]any
+		appendEvent := func(kind string, data any) {
+			seq++
+			version := 1
+			if kind == "tool_result" {
+				version = 2
+			}
+			events = append(events, map[string]any{"v": version, "seq": seq, "turn": 1, "type": kind, "data": data})
+		}
+		if kind == "compacted_progress" {
+			replaced = true
+			pair := data.(map[string]json.RawMessage)
+			appendEvent("history_replaced", pair["history"])
+			appendEvent("turn_progress", pair["progress"])
+		} else {
+			appendEvent(kind, data)
+		}
+		record, err := json.Marshal(map[string]any{"format": "libfx-journal-v1", "events": events})
+		if err != nil {
+			return err
+		}
+		records = append(records, record)
+		return nil
+	}
+	a.Provider = &provider.Client{Protocol: "gateway", Model: name}
+	if err := a.Run(context.Background(), prompt); err != nil {
+		t.Fatal(err)
+	}
+	if !replaced {
+		t.Fatal("missing journal replacement or subsequent progress")
+	}
+	a.Journal = nil
+	if calls := a.Session.CompactedTurnCalls(); len(calls) != batches || calls[0].ID != "read-one" || batches == 2 && calls[1].ID != "read-two" {
+		t.Fatalf("archived calls: %v", calls)
+	}
+	id := a.Session.ID()
+	if err := a.Session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	a.Session, err = session.OpenID(root, a.Workspace.Root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Run(context.Background(), "continue"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate losing the live session immediately after the host's compaction append.
+	a.Session = session.NewEphemeral(a.Workspace.Root)
+	if err := a.Session.RestoreJournal(nil, records, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Session.AmbiguousCalls()) != 0 {
+		t.Fatal("restored completed tool as ambiguous")
+	}
+	if err := a.ResumeRequest(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if requests != batches+4 {
+		t.Fatalf("requests = %d", requests)
+	}
+}
+
+func TestSteeringRetriesScheduledGatewayCheckpoint(t *testing.T) {
+	a, _ := newTestAgent(t, "full-access")
+	const name = "openai/gpt-6.1-sol"
+	t.Setenv("GX_GATEWAY_BASE_URL", "http://localhost:8196")
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	t.Setenv("VERCEL_OIDC_TOKEN", "")
+	for _, m := range []model.Message{{Role: "user", Content: "older turn"}, {Role: "assistant", Content: "older answer"}} {
+		if err := a.Session.Append(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	previous := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	var checkpoints, answers int
+	http.DefaultTransport = visionTransport(func(r *http.Request) (*http.Response, error) {
+		body := fmt.Sprintf(`{"data":[{"id":%q,"context_window":400000,"tags":["tool-use"]}]}`, name)
+		if r.URL.Path != "/coding-agent/v1/models" {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			frame := `{"type":"text-delta","delta":"done"}`
+			if strings.Contains(string(raw), "compactionTrigger") {
+				checkpoints++
+				if checkpoints == 1 {
+					if err := a.Session.QueueSteering("include my update", nil, ""); err != nil {
+						t.Fatal(err)
+					}
+					return nil, r.Context().Err()
+				}
+				frame = `{"type":"custom","kind":"openai.compaction","providerMetadata":{"openai":{"itemId":"steered-checkpoint"}}}`
+			} else {
+				answers++
+				for _, want := range []string{"steered-checkpoint", "new turn", "include my update"} {
+					if !strings.Contains(string(raw), want) {
+						t.Fatalf("answer request missing %q", want)
+					}
+				}
+			}
+			body = "data: " + frame + "\n\ndata: " + `{"type":"finish","finishReason":{"unified":"stop"}}` + "\n\n"
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	a.Provider = &provider.Client{Protocol: "gateway", Model: name}
+	a.Session.SwapRequestedCompaction(name)
+	if err := a.Run(context.Background(), "new turn"); err != nil {
+		t.Fatal(err)
+	}
+	if checkpoints != 2 || answers != 1 || a.Session.SwapRequestedCompaction("") != "" {
+		t.Fatalf("checkpoint attempts=%d answers=%d", checkpoints, answers)
 	}
 }

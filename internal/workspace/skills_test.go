@@ -220,3 +220,120 @@ func TestScopedSkillLocations(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBoundSkillsWithOrdinaryPrompt(t *testing.T) {
+	w := testWorkspace(t)
+	const path = ".gx/skills/selected/SKILL.md"
+	put(t, w, path, "---\nname: selected\n---\nRead the checklist.")
+	skills := w.SkillCatalog()
+	var selected Skill
+	for _, s := range skills {
+		if s.Path == path {
+			selected = s
+		}
+	}
+	if selected.Path == "" {
+		t.Fatal("missing selected skill")
+	}
+	var summary string
+	section, _, err := w.ExplicitSkillContext(context.Background(), "Fix the test.", skills, []Skill{selected, selected}, func(s string) { summary = s })
+	if err != nil || strings.Count(section, "Read the checklist.") != 1 || !strings.Contains(summary, "1 requested skill loaded") {
+		t.Fatalf("selected skills %q, summary %q, error %v", section, summary, err)
+	}
+}
+
+func TestSkillResourceLimitNotices(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	w := testWorkspace(t)
+	const path = ".gx/skills/notices/SKILL.md"
+	const resource = "help&notes.txt"
+	put(t, w, path, "---\nname: notices\n---\nSee help.")
+	put(t, w, filepath.Join(filepath.Dir(path), resource), "one\ntwo\nthree\n")
+	if err := w.ContextLimits.Set("skill_chunk_bytes=5"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ContextLimits.Set("skill_file_bytes=10"); err != nil {
+		t.Fatal(err)
+	}
+	var notices []string
+	w.ContextNotice = func(s string) { notices = append(notices, s) }
+	run := func(args string) (string, error) {
+		action, err := w.Prepare(context.Background(), model.Call{Name: "skill", Arguments: args})
+		if err != nil {
+			return "", err
+		}
+		return action.Execute(context.Background())
+	}
+	output, err := run(`{"name":"notices","resource":"help&notes.txt"}`)
+	if err != nil || !strings.Contains(output, `next_offset="4"`) || len(notices) != 1 || !strings.Contains(notices[0], `"notices/help&amp;notes.txt" truncated:`) {
+		t.Fatalf("%q %q %v", output, notices, err)
+	}
+	output, err = run(`{"name":"notices","resource":"help&notes.txt","offset":4}`)
+	if err != nil || !strings.Contains(output, `resource="help&amp;notes.txt" override=`) || len(notices) != 2 || !strings.Contains(notices[1], "remainder blocked:") {
+		t.Fatalf("%q %q %v", output, notices, err)
+	}
+	_, err = run(`{"location":".gx/skills/notices/SKILL.md","resource":"help&notes.txt"}`)
+	if err == nil || len(notices) != 3 || err.Error() != notices[2] {
+		t.Fatalf("blocked whole resource: %q %v", notices, err)
+	}
+}
+
+func TestExplicitMixedSkillReport(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	w := testWorkspace(t)
+	put(t, w, "skills/check/SKILL.md", "---\nname: check\n---\nCHECK_BODY")
+	for _, folder := range []string{"first", "second"} {
+		put(t, w, "skills/"+folder+"/SKILL.md", "---\nname: review\n---\nREVIEW_BODY")
+	}
+	var printed strings.Builder
+	catalog := w.SkillCatalog()
+	body, report, err := w.ExplicitSkillContext(context.Background(), "Use $check and $review.", catalog, nil, func(s string) { printed.WriteString(s) })
+	const summary = "Requested skills · 1 loaded · 1 failed (ctrl+o for details)\n├ Loaded skill check\n└ Could not load review: ambiguous name"
+	if err != nil || report == nil || report.Summary != summary || printed.String() != summary+"\n" {
+		t.Fatalf("%+v %q %v", report, printed.String(), err)
+	}
+	if !strings.Contains(body, "CHECK_BODY") || strings.Contains(body, "REVIEW_BODY") || strings.Contains(body, "ctrl+o") {
+		t.Fatal(body)
+	}
+	for _, s := range catalog {
+		if s.Name == "review" && !strings.Contains(report.Details, s.modelLocation()) {
+			t.Fatal(report.Details)
+		}
+	}
+}
+
+func TestFXSkillMentionBoundaries(t *testing.T) {
+	skills := []Skill{{Name: "review-notes"}, {Name: "review"}, {Name: "Å"}, {Name: "å"}}
+	cases := []struct {
+		prompt string
+		want   []string
+	}{
+		{"Use review@notes skill", []string{"review-notes"}},
+		{"Use @review-notes skill", nil},
+		{"not uſe $review", []string{"review"}},
+		{"Do not use the $review", nil},
+		{"$å and $Å", []string{"å", "Å"}},
+		{"“example \\” $review", []string{"review"}},
+		{"@\"unfinished\n$review", []string{"review"}},
+		{"@\"unfinished\\\n$review", []string{"review"}},
+		{"@'file'\"with $review here\" $Å", []string{"Å"}},
+		{"~~~\ncode\n~~~\u00a0\n$review", nil},
+	}
+	for _, tc := range cases {
+		if got := skillMentions(tc.prompt, skills); !slices.Equal(got, tc.want) {
+			t.Errorf("%q: got %q want %q", tc.prompt, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		text   string
+		inside bool
+	}{
+		{"@file\\ $review", true}, {"@\"part\t$review", false}, {"@\"ok\"'suffix $review'", true},
+	} {
+		if got := InsideFileMention(tc.text, strings.IndexByte(tc.text, '$')); got != tc.inside {
+			t.Errorf("file mention in %q: got %v", tc.text, got)
+		}
+	}
+}

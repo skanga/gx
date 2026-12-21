@@ -25,7 +25,7 @@ func TestTerminalWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(python, "workflow.py", root, t.TempDir())
-	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")
+	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1", "GX_TEST_SKIP_ONBOARDING=1")
 	if instrumentCLI {
 		cmd.Env = append(cmd.Env, "GX_FIXTURE_RACE=1")
 	}

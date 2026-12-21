@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sync"
 	"syscall"
 	"time"
 
@@ -128,37 +127,5 @@ func ServeOwner(storage string) error {
 		return errors.New("invalid inherited MCP owner socket")
 	}
 	defer os.Remove(path)
-	owner := sharedOwner{servers: make(map[[32]byte]*ownedServer)}
-	var mu sync.Mutex
-	active := 0
-	socket := listener.(*net.UnixListener)
-	socket.SetDeadline(time.Now().Add(5 * time.Second))
-	for {
-		peer, err := socket.Accept()
-		mu.Lock()
-		if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
-			idle := active == 0
-			mu.Unlock()
-			if idle {
-				return nil
-			}
-			continue
-		}
-		if err != nil {
-			mu.Unlock()
-			return err
-		}
-		active++
-		socket.SetDeadline(time.Time{})
-		mu.Unlock()
-		go func() {
-			owner.serve(peer)
-			mu.Lock()
-			active--
-			if active == 0 {
-				socket.SetDeadline(time.Now().Add(300 * time.Millisecond))
-			}
-			mu.Unlock()
-		}()
-	}
+	return serveOwnerSocket(listener.(*net.UnixListener))
 }

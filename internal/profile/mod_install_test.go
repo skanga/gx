@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gx/internal/testutil"
 )
 
 func TestInstallLocalMod(t *testing.T) {
-	home, src, repo := t.TempDir(), t.TempDir(), t.TempDir()
+	home, src, repo := testutil.Workspace(t), testutil.Workspace(t), t.TempDir()
 	write := func(path, data string, mode os.FileMode) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -88,5 +90,18 @@ func TestInstallLocalMod(t *testing.T) {
 	}
 	if _, err := InstallMod(context.Background(), home, src, yes); err == nil || !strings.Contains(err.Error(), "already installed") {
 		t.Fatal(err)
+	}
+}
+
+func TestManifestRejectsAmbiguousNestedDefinitions(t *testing.T) {
+	for _, field := range []string{
+		`"providers":{"demo":{"url":"first","url":"second"}}`,
+		`"mcp":{"demo":{"command":"first","\u0063ommand":"second"}}`,
+		`"mcp":{"a":{},"a":{}}`,
+		`"description":"\ud800"`,
+	} {
+		if validModManifest("fixture", []byte(`{"name":"fixture","version":"1",`+field+"}")) {
+			t.Errorf("accepted %s", field)
+		}
 	}
 }

@@ -115,6 +115,20 @@ func TestLiveCLITracksInteractiveOwner(t *testing.T) {
 	waitFor("Session grants:")
 	waitFor("read, list, search and edit files under")
 	waitFor("gx> ")
+	manageRule := func(command, answer, outcome string) {
+		t.Helper()
+		if _, err := io.WriteString(in, command+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		waitFor("Allow? [y/N] ")
+		if _, err := io.WriteString(in, answer+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(outcome)
+		waitFor("gx> ")
+	}
+	manageRule(`/permissions remember deny shell {"command":"echo example"}`, "y", "rule updated")
+	manageRule("/permissions revoke 1", "n", "change cancelled")
 	// Naming a live session updates both views without sending a provider turn.
 	if _, err := io.WriteString(in, "/rename 'Release checklist'\n"); err != nil {
 		t.Fatal(err)
@@ -142,12 +156,23 @@ func TestLiveCLITracksInteractiveOwner(t *testing.T) {
 	if _, err := io.WriteString(in, "/resume "+initial[0].ID+"\n"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor("Resumed " + initial[0].ID)
+	waitFor("* session resumed: Release checklist")
 	waitFor("gx> ")
 	got = rows(repo, false)
 	if len(got) != 1 || got[0].Title != "Release checklist" || got[0].ID != initial[0].ID {
 		t.Fatal(got)
 	}
+	if _, err := io.WriteString(in, "/permissions\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("1 deny shell.run echo example")
+	waitFor("gx> ")
+	manageRule("/permissions revoke 1", "yes", "rule updated")
+	if _, err := io.WriteString(in, "/permissions\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("Saved rules: 0")
+	waitFor("gx> ")
 	if err := holder.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}

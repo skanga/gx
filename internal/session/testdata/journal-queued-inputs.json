@@ -1,0 +1,488 @@
+[
+  {
+    "v": 1,
+    "seq": 1,
+    "turn": 1,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "user": {
+        "text": "Continue snapshot work",
+        "images": []
+      },
+      "assistant_source": "",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "retrying_request",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 0,
+      "outstanding_reservation": true
+    },
+    "model": "snapshot/model",
+    "turnId": "queued-turn"
+  },
+  {
+    "v": 2,
+    "seq": 2,
+    "turn": 1,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "assistant_source": "",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "retrying_request",
+      "tool_state": "uncertain",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 1,
+      "outstanding_reservation": false
+    },
+    "base": 1,
+    "steps": 0,
+    "model": "snapshot/model"
+  },
+  {
+    "v": 1,
+    "seq": 3,
+    "turn": 1,
+    "type": "tool_intent",
+    "data": [
+      {
+        "id": "saved-lookup",
+        "name": "lookup",
+        "arguments_json": "{}",
+        "provider_result": null
+      }
+    ]
+  },
+  {
+    "v": 2,
+    "seq": 4,
+    "turn": 1,
+    "type": "tool_result",
+    "data": {
+      "id": "saved-lookup",
+      "name": "lookup",
+      "status": "success",
+      "output": "saved lookup result"
+    }
+  },
+  {
+    "v": 1,
+    "seq": 5,
+    "turn": 1,
+    "type": "input_accepted",
+    "data": {
+      "id": "kept-input",
+      "kind": "steer",
+      "text": "Queued steering instruction"
+    }
+  },
+  {
+    "v": 2,
+    "seq": 6,
+    "turn": 1,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "assistant_source": "",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [
+          {
+            "assistant": null,
+            "provider_replay": null,
+            "tool_calls": [
+              {
+                "id": "saved-lookup",
+                "name": "lookup",
+                "arguments_json": "{}",
+                "provider_result": null
+              }
+            ],
+            "tool_results": [
+              {
+                "tool_call_id": "saved-lookup",
+                "tool_name": "lookup",
+                "status": "success",
+                "output": "saved lookup result",
+                "output_handle": null,
+                "preview": null,
+                "output_bytes": 19,
+                "stored_output_bytes": 19,
+                "truncated": false,
+                "provider_native": false,
+                "review_feedback": false,
+                "created_at_ms": 1796906775370,
+                "permission_feedback": [],
+                "committed_file_presentation": null,
+                "command_output_replay": null,
+                "command_process_presentation": null,
+                "terminal_action_presentation": null
+              }
+            ]
+          }
+        ],
+        "files": [],
+        "steering": [
+          {
+            "text": "Queued steering instruction",
+            "assistant_prefix": null,
+            "after_tool_step_count": 1
+          }
+        ],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "retrying_request",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 0,
+      "outstanding_reservation": true
+    },
+    "base": 2,
+    "steps": 1,
+    "inputs": [
+      "kept-input"
+    ],
+    "model": "snapshot/model"
+  },
+  {
+    "v": 2,
+    "seq": 7,
+    "turn": 1,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "assistant_source": "Finished baseline",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "retrying_request",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 1,
+      "outstanding_reservation": false
+    },
+    "base": 6,
+    "steps": 1,
+    "model": "snapshot/model"
+  },
+  {
+    "v": 2,
+    "seq": 8,
+    "turn": 1,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "assistant_source": "Finished baseline",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "delivering_response",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 1,
+      "outstanding_reservation": false
+    },
+    "base": 7,
+    "steps": 1,
+    "model": "snapshot/model"
+  },
+  {
+    "v": 1,
+    "seq": 9,
+    "turn": 1,
+    "type": "turn_committed",
+    "data": {
+      "kind": "assistant",
+      "user": {
+        "text": "Continue snapshot work",
+        "images": []
+      },
+      "assistant": "Finished baseline",
+      "provider_replay": null,
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [
+          {
+            "assistant": null,
+            "provider_replay": null,
+            "tool_calls": [
+              {
+                "id": "saved-lookup",
+                "name": "lookup",
+                "arguments_json": "{}",
+                "provider_result": null
+              }
+            ],
+            "tool_results": [
+              {
+                "tool_call_id": "saved-lookup",
+                "tool_name": "lookup",
+                "status": "success",
+                "output": "saved lookup result",
+                "output_handle": null,
+                "preview": null,
+                "output_bytes": 19,
+                "stored_output_bytes": 19,
+                "truncated": false,
+                "provider_native": false,
+                "review_feedback": false,
+                "created_at_ms": 1796906775370,
+                "permission_feedback": [],
+                "committed_file_presentation": null,
+                "command_output_replay": null,
+                "command_process_presentation": null,
+                "terminal_action_presentation": null
+              }
+            ]
+          }
+        ],
+        "files": [],
+        "steering": [
+          {
+            "text": "Queued steering instruction",
+            "assistant_prefix": null,
+            "after_tool_step_count": 1
+          }
+        ],
+        "turn_summary": {
+          "started_at_ms": 1796906775318,
+          "completed_at_ms": 1796906775373,
+          "thinking_duration_ms": 5,
+          "turn_duration_ms": 55,
+          "token_progress": {
+            "input_tokens": 5,
+            "output_tokens": 2,
+            "input_exact": false,
+            "output_exact": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "v": 1,
+    "seq": 10,
+    "turn": 2,
+    "type": "input_accepted",
+    "data": {
+      "id": "in_058d9080-6ba4-43a4-82a0-a1cb0c53b061",
+      "kind": "follow_up",
+      "text": "Queued follow-up instruction"
+    }
+  },
+  {
+    "v": 1,
+    "seq": 11,
+    "turn": 2,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "user": {
+        "text": "Queued follow-up instruction",
+        "images": []
+      },
+      "assistant_source": "",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "retrying_request",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 0,
+      "outstanding_reservation": true
+    },
+    "inputs": [
+      "in_058d9080-6ba4-43a4-82a0-a1cb0c53b061"
+    ],
+    "model": "snapshot/model",
+    "turnId": "in_058d9080-6ba4-43a4-82a0-a1cb0c53b061"
+  },
+  {
+    "v": 2,
+    "seq": 12,
+    "turn": 2,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "assistant_source": "Finished baseline",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "retrying_request",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 1,
+      "outstanding_reservation": false
+    },
+    "base": 11,
+    "steps": 0,
+    "model": "snapshot/model"
+  },
+  {
+    "v": 2,
+    "seq": 13,
+    "turn": 2,
+    "type": "turn_progress",
+    "data": {
+      "version": 2,
+      "turn_id": 1,
+      "assistant_source": "Finished baseline",
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": null
+      },
+      "cause": "network_interrupted",
+      "action": "delivering_response",
+      "tool_state": "none",
+      "authority": {
+        "provider": "gateway",
+        "model": "snapshot/model",
+        "credential_source": "ai_gateway_api_key",
+        "credential_identity": "3844282c2145ae9856d2b1011be6ac72c4eb3b46a13bb2c2bfdfc81747ce4e94"
+      },
+      "requested_fast_mode": false,
+      "fast_mode": false,
+      "max_provider_attempts": 65536,
+      "consumed_provider_attempts": 1,
+      "outstanding_reservation": false
+    },
+    "base": 12,
+    "steps": 0,
+    "model": "snapshot/model"
+  },
+  {
+    "v": 1,
+    "seq": 14,
+    "turn": 2,
+    "type": "turn_committed",
+    "data": {
+      "kind": "assistant",
+      "user": {
+        "text": "Queued follow-up instruction",
+        "images": []
+      },
+      "assistant": "Finished baseline",
+      "provider_replay": null,
+      "execution": {
+        "schema_version": 10,
+        "tool_steps": [],
+        "files": [],
+        "steering": [],
+        "turn_summary": {
+          "started_at_ms": 1796906775375,
+          "completed_at_ms": 1796906775377,
+          "thinking_duration_ms": 1,
+          "turn_duration_ms": 2,
+          "token_progress": {
+            "input_tokens": 8,
+            "output_tokens": 1,
+            "input_exact": false,
+            "output_exact": true
+          }
+        }
+      }
+    }
+  }
+]

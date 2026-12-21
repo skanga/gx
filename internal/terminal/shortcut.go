@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,8 +37,8 @@ func shortcutReport(seq string) (string, key) {
 		final := seq[len(seq)-1]
 		params := strings.Split(seq[2:len(seq)-1], ";")
 		if len(params) > 1 {
-			mod, event, _ := strings.Cut(params[1], ":")
-			if event != "" && event != "1" && event != "2" {
+			mod, event, hasEvent := strings.Cut(params[1], ":")
+			if hasEvent && event != "1" && event != "2" {
 				return "", 0
 			}
 			n, err := strconv.Atoi(mod)
@@ -86,9 +87,24 @@ func shortcutReport(seq string) (string, key) {
 	if name == "" || bits&48 != 0 {
 		return "", 0
 	}
-	var fallback key
-	if bits&4 != 0 && bits&3 == 0 && name == "f" {
-		fallback = 6
+	// For tilde Home/End reports only Ctrl changes the destination
+	// to a draft edge. Preserve the full chord for custom bindings.
+	movementBits := bits
+	if strings.HasSuffix(seq, "~") && (name == "home" || name == "end") {
+		movementBits &= 5 // Shift and Ctrl
+	}
+	fallback := navigationKey(name, movementBits)
+	switch {
+	case bits&8 != 0 && name == "backspace":
+		fallback = 21
+	case bits&8 != 0 && name == "delete":
+		fallback = 11
+	case bits&6 != 0 && name == "backspace":
+		fallback = deleteWordLeft
+	case bits&6 != 0 && name == "delete":
+		fallback = deleteWordRight
+	case bits == 0 && name == "delete":
+		fallback = del
 	}
 	var chord strings.Builder
 	for _, m := range []struct {
@@ -107,6 +123,22 @@ var navigationShortcut = map[byte]string{'A': "up", 'B': "down", 'C': "right", '
 var tildeShortcut = map[string]string{"1": "home", "7": "home", "3": "delete", "4": "end", "8": "end", "5": "page_up", "6": "page_down", "11": "f1", "12": "f2", "13": "f3", "14": "f4", "15": "f5", "17": "f6", "18": "f7", "19": "f8", "20": "f9", "21": "f10", "23": "f11", "24": "f12"}
 
 func (t *Terminal) applyShortcutPreset(client *provider.Client, catalog []provider.CatalogModel, preset map[string]any) {
+	picked, err := shortcutSelection(client, catalog, preset)
+	if err != nil {
+		t.print(err.Error() + "\n")
+		return
+	}
+	t.applyModel(client, picked.Model, picked.Effort, &picked.Fast)
+}
+
+// The selected child's picker receives the preset for this request only.
+type childPresetKey struct{}
+
+func shortcutSelection(client *provider.Client, catalog []provider.CatalogModel, preset map[string]any) (model.TurnSelection, error) {
+	protocol := preset["provider"].(string)
+	if protocol != client.Protocol || client.Connection != nil {
+		return model.TurnSelection{}, fmt.Errorf("Shortcut requires provider %s.", protocol)
+	}
 	id := preset["model"].(string)
 	effort, _ := model.ParseEffort(preset["effort"].(string))
 	fast := preset["fast_mode"].(bool)
@@ -115,15 +147,12 @@ func (t *Terminal) applyShortcutPreset(client *provider.Client, catalog []provid
 			continue
 		}
 		if effort != "auto" && (entry.Capabilities == nil || !slices.Contains(entry.Efforts, effort)) {
-			t.print("Shortcut: " + id + " does not offer effort " + effort + ".\n")
-			return
+			return model.TurnSelection{}, fmt.Errorf("Shortcut: %s does not offer effort %s.", id, effort)
 		}
 		if fast && (entry.Capabilities == nil || !entry.Fast) {
-			t.print("Shortcut: " + id + " does not offer fast mode.\n")
-			return
+			return model.TurnSelection{}, fmt.Errorf("Shortcut: %s does not offer fast mode.", id)
 		}
-		t.applyModel(client, id, effort, &fast)
-		return
+		return model.TurnSelection{Provider: protocol, Model: id, Effort: effort, Fast: fast}, nil
 	}
-	t.print("Shortcut model is missing from the active catalog: " + id + "\n")
+	return model.TurnSelection{}, fmt.Errorf("Shortcut model is missing from the active catalog: %s", id)
 }

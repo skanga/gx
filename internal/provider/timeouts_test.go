@@ -112,6 +112,16 @@ func TestConfiguredCatalogHonorsFirstResponseBound(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
+	c.Connection.Models = []profile.ConnectionModel{{ID: "declared"}}
+	rows, err := c.PickerModels(context.Background())
+	if err != nil || len(rows) != 1 || rows[0].ID != "declared" {
+		t.Fatalf("catalog fallback: rows=%v err=%v", rows, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.PickerModels(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled picker: %v", err)
+	}
 }
 
 func TestCatalogDeadlineWhileCredentialRefreshIsBusy(t *testing.T) {

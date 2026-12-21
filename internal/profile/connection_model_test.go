@@ -2,6 +2,8 @@ package profile
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -70,5 +72,21 @@ func TestConfiguredTimeoutSettings(t *testing.T) {
 		if _, problem := parse(raw); problem == nil || !strings.Contains(*problem, "local.timeouts") {
 			t.Fatal(raw, problem)
 		}
+	}
+}
+
+func TestReservedGoogleSettingsKeepOtherConnections(t *testing.T) {
+	root := t.TempDir()
+	const settings = `{"providers":{"GoOgLe":42,"local":{"protocol":"openai-chat-completions","base_url":"https://local.invalid","auth":{"type":"none"}}}}`
+	if err := os.WriteFile(filepath.Join(root, SettingsFile), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	connections, notes, release, err := ProviderConnections(root)
+	defer release()
+	if err != nil || len(connections) != 1 || connections[0].Name != "local" || len(notes) != 1 || !strings.Contains(notes[0], "providers.GoOgLe: google is now") {
+		t.Fatal(connections, notes, err)
+	}
+	if _, problem := modProviders(json.RawMessage(`{"GoOgLe":{}}`), root); problem == nil {
+		t.Fatal("mod accepted a reserved provider name")
 	}
 }

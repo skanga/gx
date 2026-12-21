@@ -3,37 +3,35 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"gx/internal/permissions"
-	"gx/internal/profile"
 	"io"
-	"os"
-	"path/filepath"
-	"strings"
+
+	"gx/internal/gateway"
+	"gx/internal/profile"
 )
 
-func showPermissions(args []string, mode, storage string, out io.Writer) error {
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") && arg != "--json" {
-			return unknownFlag(arg, strings.Fields(completionFlags["permissions"]))
-		}
-	}
-	if len(args) > 1 || len(args) == 1 && args[0] != "--json" {
-		return fmt.Errorf("usage: gx permissions [--json]")
-	}
-	cwd, err := os.Getwd()
+const permissionsUsage = "gx permissions [--json]"
+const permissionsHelp = permissionsUsage + `
+
+Show the effective permission mode, configured rules, and session grants.
+Use --json for machine-readable output.
+
+  ask          Ask before sensitive tool calls
+  auto         Apply rules, then review unresolved sensitive calls
+  full-access  Disable gx permission checks
+
+In an interactive session, use /permissions to change the mode and /allowlist to manage persistent allow rules.`
+
+func showPermissions(asJSON bool, mode, storage string, out io.Writer) error {
+	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
 	}
-	warnProjectSettings("gx:")
-	repo, err := filepath.EvalSymlinks(repositoryRoot(cwd))
+	warnSettings("gx:", storage)
+	rules, err := profile.EffectivePermissionRules(storage, cwd, repositoryRoot(cwd))
 	if err != nil {
 		return err
 	}
-	rules, err := profile.Rules(storage, repo, "effective")
-	if err != nil {
-		return err
-	}
-	if len(args) == 0 {
+	if !asJSON {
 		if _, err = fmt.Fprintf(out, "[permissions] mode=%s\n", mode); err != nil {
 			return err
 		}
@@ -45,7 +43,7 @@ func showPermissions(args []string, mode, storage string, out io.Writer) error {
 				if err != nil {
 					return err
 				}
-				_, err = fmt.Fprintln(out, "  "+permissions.RuleText(r))
+				_, err = fmt.Fprintf(out, " - %s %s -> %s\n", r.Action, gateway.SafeLine(r.Permission), gateway.SafeLine(r.Pattern))
 			}
 		}
 		if err != nil {

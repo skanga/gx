@@ -17,10 +17,12 @@ type reviewReads struct {
 }
 
 type storedReviewAnswer struct {
-	text       string
-	sent       []bool
-	covered    int
-	unreadable bool
+	text        string
+	resultIndex int
+	shown       []string
+	sent        []bool
+	covered     int
+	unreadable  bool
 }
 
 const maxReviewReadBytes = 64 << 10
@@ -106,6 +108,7 @@ func (r *reviewReads) read(call model.Call) string {
 				break
 			}
 			shown := escapedReviewText(e.text[start:end])
+			e.shown = append(e.shown, e.text[start:end])
 			fmt.Fprintf(&out, "byte %d: %s\n", i+1, shown)
 			room -= end - start
 			r.bytes += end - start
@@ -135,6 +138,15 @@ func (r *reviewReads) read(call model.Call) string {
 		}
 	}
 	r.bytes += end - start
+	e.shown = append(e.shown, e.text[start:end])
 	shown := escapedReviewText(e.text[start:end])
 	return fmt.Sprintf("<stored_answers handle=%q start_byte=\"%d\" end_byte=\"%d\" total_bytes=\"%d\">\n%s\n</stored_answers>", args.Handle, start+1, end, len(e.text), shown)
+}
+
+func (r *reviewReads) fresh() *reviewReads {
+	reset := &reviewReads{entries: make(map[string]*storedReviewAnswer, len(r.entries))}
+	for handle, e := range r.entries {
+		reset.entries[handle] = &storedReviewAnswer{text: e.text, resultIndex: e.resultIndex}
+	}
+	return reset
 }

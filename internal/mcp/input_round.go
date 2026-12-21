@@ -10,6 +10,42 @@ import (
 	"time"
 )
 
+type declinedInputKey struct{}
+
+func reportDeclinedInput(ctx context.Context, reason string) {
+	if report, _ := ctx.Value(declinedInputKey{}).(func(string)); report != nil {
+		report(reason)
+	}
+}
+
+type callIDKey struct{}
+
+func WithToolCallID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, callIDKey{}, id)
+}
+func ToolCallID(ctx context.Context) string { id, _ := ctx.Value(callIDKey{}).(string); return id }
+
+// EditorInputMode limits elicitation to modes negotiated with an ACP client.
+type EditorInputMode uint8
+
+const (
+	EditorForm EditorInputMode = 1 << iota
+	EditorURL
+)
+
+// Zero keeps the terminal's existing form and URL support.
+func (m EditorInputMode) allows(mode EditorInputMode) bool { return m == 0 || m&mode != 0 }
+func (m EditorInputMode) capabilities() map[string]any {
+	modes := map[string]any{}
+	if m.allows(EditorForm) {
+		modes["form"] = struct{}{}
+	}
+	if m.allows(EditorURL) {
+		modes["url"] = struct{}{}
+	}
+	return modes
+}
+
 type Confirmation func(ctx context.Context, server string, form Form) (FormAnswer, error)
 
 var ErrInputCancelled = errors.New("MCP question cancelled")
@@ -19,6 +55,7 @@ type inputRoundError string
 func (e inputRoundError) Error() string { return string(e) }
 
 const (
+	unshowableForm    inputRoundError = "gx can't show the form: it is invalid, has a field type gx doesn't support, or asks for a secret"
 	unsafeDestination inputRoundError = "the link in it is not a safe web address"
 	malformedRound    inputRoundError = "the server's answer was malformed"
 	unsupportedInput  inputRoundError = "the server asked for input gx can't give"
@@ -29,7 +66,7 @@ const (
 // original arguments and the latest opaque state on the same connection.
 func (c *rpcClient) callTool(ctx context.Context, m Match, args json.RawMessage, confirm Confirmation) (map[string]json.RawMessage, error) {
 	params := map[string]any{"name": m.wireName, "arguments": args}
-	if !c.modern && confirm != nil && (c.http != nil || supportsDirect(c.version)) {
+	if !c.modern && confirm != nil {
 		return c.legacyTool(ctx, m.Server, params, confirm)
 	}
 	cancelled := false
@@ -61,7 +98,7 @@ func (c *rpcClient) callTool(ctx context.Context, m Match, args json.RawMessage,
 			if confirm == nil {
 				return nil, unsupportedInput
 			}
-			responses, interrupted, err := answerConfirmations(ctx, m.Server, requests, confirm)
+			responses, interrupted, err := answerConfirmations(ctx, m.Server, requests, c.editorInput, confirm)
 			cancelled = interrupted
 			if err != nil {
 				return nil, err
@@ -83,8 +120,9 @@ func (c *rpcClient) independentCalls() bool {
 }
 
 func (c *rpcClient) toolRound(ctx context.Context, params map[string]any, fields []projection) (map[string]json.RawMessage, error) {
+	req := c.request("tools/call", params)
+	defer c.watchTool(ctx, req)()
 	if c.independentCalls() {
-		req := c.request("tools/call", params)
 		var msg map[string]json.RawMessage
 		var err error
 		if c.http != nil {
@@ -97,7 +135,7 @@ func (c *rpcClient) toolRound(ctx context.Context, params map[string]any, fields
 		}
 		return rpcResult(msg)
 	}
-	return c.call("tools/call", params)
+	return c.callRequest(req, "tools/call")
 }
 
 func inputRequests(result map[string]json.RawMessage) ([]entry, error) {
@@ -164,12 +202,15 @@ func jsonString(raw json.RawMessage, dst *string) bool {
 	return len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, dst) == nil
 }
 
-func answerConfirmations(ctx context.Context, server string, requests []entry, confirm Confirmation) (json.RawMessage, bool, error) {
+func answerConfirmations(ctx context.Context, server string, requests []entry, modes EditorInputMode, confirm Confirmation) (json.RawMessage, bool, error) {
 	prompts := make([]Form, len(requests))
 	for i, item := range requests {
 		p, err := parseConfirmation(item.raw)
 		if err != nil {
 			return nil, false, err
+		}
+		if p.Browser != nil && !modes.allows(EditorURL) || p.Browser == nil && !modes.allows(EditorForm) {
+			return nil, false, unsupportedInput
 		}
 		prompts[i] = p
 	}
@@ -187,7 +228,7 @@ func answerConfirmations(ctx context.Context, server string, requests []entry, c
 		if err != nil {
 			return nil, false, err
 		}
-		response, err := inputResponse(p, answer)
+		raw, err := p.CanonicalResponse(answer)
 		if err != nil {
 			return nil, false, err
 		}
@@ -196,10 +237,6 @@ func answerConfirmations(ctx context.Context, server string, requests []entry, c
 		}
 		responses.Write(requests[i].key)
 		responses.WriteByte(':')
-		raw, err := json.Marshal(response)
-		if err != nil {
-			return nil, false, err
-		}
 		if len(raw) > 128<<10 {
 			return nil, false, malformedRound
 		}
@@ -228,4 +265,13 @@ func inputResponse(p Form, answer FormAnswer) (map[string]any, error) {
 		return nil, unsupportedInput
 	}
 	return response, nil
+}
+
+// CanonicalResponse validates an editor answer and encodes the fields sent to the MCP server.
+func (p Form) CanonicalResponse(answer FormAnswer) ([]byte, error) {
+	response, err := inputResponse(p, answer)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(response)
 }

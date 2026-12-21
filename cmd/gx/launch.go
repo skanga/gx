@@ -3,35 +3,84 @@ package main
 import (
 	"flag"
 	"fmt"
+	"slices"
 	"strings"
+
+	"gx/internal/profile"
 )
 
 const resumeUsage = "gx session resume [last|<id>|<folder>] | -r, --resume [last|<id>|<folder>] | --continue | -c"
 const resumeHelp = "gx --resume\n\nContinue a saved interactive session.\n\n" + resumeUsage + "\n\nUse -r or --resume alone to choose a session. Use last for the most recently active session, or give its ID or absolute session folder. Use -c to continue the last session you worked in interactively in this workspace."
 
+// Resume diagnostics already include the command or usage prefix.
+type resumeDiagnostic struct{ *usageError }
+
+func (d resumeDiagnostic) Unwrap() error { return d.usageError }
+
 func resumeTarget(raw string) (string, error) {
 	value := strings.Trim(raw, " \t\r\n")
 	if value == "" {
-		return "", &usageError{"usage: " + resumeUsage}
+		return "", resumeDiagnostic{&usageError{"usage: " + resumeUsage}}
 	}
 	return value, nil
 }
 
 type launchOptions struct {
-	helpText   string
-	prompt     string
-	resumeID   string
-	resume     bool
-	remembered bool
-	pick       bool
+	restartFlags []string
+	helpText     string
+	prompt       string
+	resumeID     string
+	resumeLast   bool
+	resume       bool
+	remembered   bool
+	pick         bool
 }
 
-func directoryFlagError(key, value string, assigned bool, rest []string) error {
-	if key == "no-additional-dirs" && assigned {
-		return &usageError{"--no-additional-dirs doesn't take a value"}
+const globalLaunchUsage = "usage: gx [--context-limit <spec>] [--add-dir <path>] [--no-additional-dirs] [--tool-placement <spec>] [--provider <name>] [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--permission-mode <mode>] [--ask] [--auto] [--full-access] [--yolo] [--profile <name>] [--instances <n>] <command>"
+
+func launchOverrideError(message string) error {
+	return &usageError{message + "\n" + globalLaunchUsage}
+}
+
+// Use the launch diagnostics for both separate and equals-form values.
+func setLaunchFlag(cli *flag.FlagSet, key, value string) error {
+	switch key {
+	case "add-dir":
+		if value == "" {
+			return launchOverrideError("--add-dir requires a directory path")
+		}
+	case "model":
+		if strings.TrimSpace(value) == "" {
+			return launchOverrideError("--model requires a model id")
+		}
+	case "provider":
+		if !profile.ValidProviderName(value) {
+			return launchOverrideError("--provider accepts gateway, google, codex, grok, or a configured provider name")
+		}
+	case "profile":
+		if value == "" {
+			return launchOverrideError("--profile requires a profile name")
+		}
+		if !profile.ValidAgentProfileName(value) {
+			return launchOverrideError("--profile names use lowercase letters, digits, '-', or '_'")
+		}
+	case "permission-mode", "mode":
+		value = profile.CanonicalPermissionMode(value)
+		if value == "" {
+			return launchOverrideError("--" + key + " accepts ask, auto, or full-access")
+		}
 	}
-	if key == "add-dir" && ((assigned && value == "") || (!assigned && (len(rest) == 0 || rest[0] == ""))) {
-		return &usageError{"--add-dir requires a directory path"}
+	if err := cli.Set(key, value); err != nil {
+		message := err.Error()
+		switch key {
+		case "context-limit":
+			message = "invalid global launch option: " + message
+		case "effort":
+			message = "--effort value is not a valid reasoning effort"
+		case "provider-order":
+			message = "--provider-order accepts comma-separated provider slugs (letters, digits, '-')"
+		}
+		return launchOverrideError(message)
 	}
 	return nil
 }
@@ -40,7 +89,6 @@ func directoryFlagError(key, value string, assigned bool, rest []string) error {
 // launch flags on either side of a single interactive prompt.
 func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, error) {
 	var launch launchOptions
-	var flags []string
 	literal := false
 	var command []string
 	for i := 0; i < len(args); i++ {
@@ -50,11 +98,20 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 			continue
 		}
 		if !literal && strings.HasPrefix(word, "-") && word != "-" {
-			if (word == "--help" || word == "-h") && (launch.resume || len(command) > 0) {
+			if word == "--version" || word == "-v" {
+				if launch.resume || launch.prompt != "" || len(command) != 0 {
+					return launch, nil, launchOverrideError(unknownFlag(word, nil).Error())
+				}
+				command = args[i:]
+				break
+			}
+			if word == "--help" || word == "-h" || word == "-help" {
 				if len(command) > 0 {
-					launch.helpText = sessionUsage
-				} else {
+					launch.helpText = sessionGuide
+				} else if launch.resume {
 					launch.helpText = resumeHelp
+				} else {
+					return launch, nil, flag.ErrHelp
 				}
 				break
 			}
@@ -64,20 +121,17 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 				}
 				return launch, nil, &usageError{"--resume-<id> was removed; use gx --resume <id>"}
 			}
-			key, value, assigned := strings.Cut(strings.TrimLeft(word, "-"), "=")
-			if err := directoryFlagError(key, value, assigned, args[i+1:]); err != nil {
-				return launch, nil, err
-			}
+			key, value, assigned := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(word, "-"), "-"), "=")
 			switch key {
 			case "r", "resume", "c", "continue":
 				if launch.resume || len(command) > 0 {
-					return launch, nil, unknownFlag(word, nil)
+					return launch, nil, launchOverrideError(unknownFlag(word, nil).Error())
 				}
 				launch.resume = true
 				launch.remembered = key == "c" || key == "continue"
 				if launch.remembered && assigned {
 					name, _, _ := strings.Cut(word, "=")
-					return launch, nil, &usageError{name + " doesn't take a value"}
+					return launch, nil, launchOverrideError(name + " doesn't take a value")
 				}
 				if !assigned && !launch.remembered && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") && args[i+1] != "-h" {
 					i++
@@ -97,25 +151,38 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 			if key == "print" || key == "p" {
 				return launch, nil, &usageError{"use gx ask to run one request and exit"}
 			}
-			if cli.Lookup(key) == nil && key != "help" && key != "h" {
-				return launch, nil, unknownFlag(word, append(registeredFlags(cli), "--version", "-v"))
+			f := cli.Lookup(key)
+			if f == nil {
+				// Keep the gx mode alias from masking typos of --model.
+				names := slices.DeleteFunc(registeredFlags(cli), func(s string) bool { return s == "--mode" })
+				return launch, nil, launchOverrideError(unknownFlag(word, append(names, "--version", "-v")).Error())
 			}
-			flags = append(flags, word)
-			if f := cli.Lookup(key); f != nil && !assigned {
-				b, ok := f.Value.(interface{ IsBoolFlag() bool })
-				if !ok || !b.IsBoolFlag() {
-					if i+1 == len(args) {
-						return launch, nil, fmt.Errorf("flag needs an argument: %s", word)
-					}
-					i++
-					flags = append(flags, args[i])
+			start := i
+			name, _, _ := strings.Cut(word, "=")
+			if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+				if assigned {
+					return launch, nil, launchOverrideError(name + " doesn't take a value")
 				}
+				value = "true"
+			} else if !assigned {
+				if i+1 == len(args) {
+					return launch, nil, launchOverrideError(name + " needs a value")
+				}
+				i++
+				value = args[i]
 			}
+			if err := setLaunchFlag(cli, key, value); err != nil {
+				return launch, nil, err
+			}
+			if key != "instances" {
+				launch.restartFlags = append(launch.restartFlags, args[start:i+1]...)
+			}
+
 			continue
 		}
 		// Only session resume continues through this parser after its verb.
 		if len(command) != 0 {
-			return launch, nil, &usageError{"usage: " + resumeUsage}
+			return launch, nil, resumeDiagnostic{&usageError{"usage: " + resumeUsage}}
 		}
 		if launch.prompt == "" && !launch.resume && !literal {
 			if word == "session" && i+1 < len(args) && args[i+1] == "resume" {
@@ -125,9 +192,9 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 					next := args[i+1]
 					switch next {
 					case "--id":
-						return launch, nil, &usageError{"session resume: --id was removed; use gx session resume <id>"}
+						return launch, nil, resumeDiagnostic{&usageError{"gx session resume: --id was removed; use gx session resume <id>"}}
 					case "--resume":
-						return launch, nil, &usageError{"session resume: --resume --last was removed; use gx session resume last"}
+						return launch, nil, resumeDiagnostic{&usageError{"gx session resume: --resume --last was removed; use gx session resume last"}}
 					}
 					if !strings.HasPrefix(next, "--") && next != "-h" && !(strings.HasPrefix(next, "-") && cli.Lookup(strings.TrimPrefix(next, "-")) != nil) {
 						target, err := resumeTarget(next)
@@ -145,10 +212,8 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 				return launch, nil, &usageError{"gx resume was removed; use gx --resume [last|<id>] or gx session resume [last|<id>]"}
 			case "setup":
 				return launch, nil, &usageError{"gx setup was removed; use gx login vercel --api-key"}
-			case "mod", "mods", "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status", "doctor", "workspace", "credits", "balance", "teams", "usage":
+			case "replay", "pr", "issue", "hook", "hooks", "acp", "mod", "mods", "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status", "doctor", "workspace", "credits", "balance", "teams", "usage", "slack", "upgrade", "update":
 				command = args[i:]
-			case "pr", "issue", "hook", "slack", "upgrade", "update", "acp":
-				return launch, nil, fmt.Errorf("gx command %q is not implemented", word)
 			}
 			if command != nil {
 				break
@@ -160,7 +225,7 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 		}
 		if launch.prompt != "" {
 			if launch.resume {
-				return launch, nil, &usageError{"usage: " + resumeUsage}
+				return launch, nil, resumeDiagnostic{&usageError{"usage: " + resumeUsage}}
 			}
 			return launch, nil, fmt.Errorf("quote the initial prompt as a single argument")
 		}
@@ -169,7 +234,7 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 		}
 		launch.prompt = word
 	}
-	return launch, command, cli.Parse(flags)
+	return launch, command, cli.Parse(nil)
 }
 
 // Find the ask verb after global options, treating option values and literal
@@ -194,4 +259,44 @@ func askCommandIndex(cli *flag.FlagSet, args []string) int {
 		}
 	}
 	return -1
+}
+
+// Reject agent options before an unrelated command can change persistent state.
+func rejectAgentFlags(cli *flag.FlagSet, fast, ultra, strict *bool) error {
+	var flags []string
+	cli.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "mode", "ask", "auto", "yolo", "full-access":
+			flags = append(flags, "permission-mode")
+		default:
+			flags = append(flags, f.Name)
+		}
+	})
+	usage := func(key string) error {
+		return &usageError{"agent-run flags such as --" + key + " apply to a session and to gx ask, gx pr, gx issue, and gx acp"}
+	}
+	for _, key := range []string{"permission-mode", "provider", "model", "effort"} {
+		if slices.Contains(flags, key) {
+			return usage(key)
+		}
+	}
+	toggle := func(key string, enabled bool) error {
+		if !enabled {
+			key = "no-" + key
+		}
+		return usage(key)
+	}
+	if fast != nil {
+		return toggle("fast", *fast)
+	}
+	if ultra != nil {
+		return toggle("ultrafast", *ultra)
+	}
+	if slices.Contains(flags, "provider-order") {
+		return usage("provider-order")
+	}
+	if strict != nil {
+		return toggle("provider-strict", *strict)
+	}
+	return nil
 }

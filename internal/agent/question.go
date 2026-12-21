@@ -9,7 +9,17 @@ import (
 
 	"github.com/rivo/uniseg"
 	"gx/internal/model"
+	"gx/internal/session"
+	"gx/internal/workspace"
 )
+
+type questionSessionKey struct{}
+
+// QuestionSession returns the conversation that issued the current question.
+func QuestionSession(ctx context.Context) string {
+	id, _ := ctx.Value(questionSessionKey{}).(string)
+	return id
+}
 
 type Question struct {
 	Text    string
@@ -163,25 +173,20 @@ func questionString(obj map[string]any, key string) (string, error) {
 	return s, nil
 }
 
-func (a *Agent) askQuestions(ctx context.Context, call model.Call) error {
-	var args map[string]any
-	if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
-		args = nil
-	}
-	if _, legacy := args["permission_request_id"]; legacy {
-		return a.recordSkipped(call, "invalid", "(ask_user_question: permission_request_id is no longer supported; use the safety review advice to choose a different action)")
-	}
-	if err := a.Session.Start(call, "Ask for a decision"); err != nil {
-		return err
-	}
+func (a *Agent) askQuestions(ctx context.Context, action *workspace.Action, lifecycle *toolHooks) error {
+	call := action.Call
 	result := "(ask_user_question is only available in the interactive shell; ask the user freeform instead)"
 	status := "completed"
-	if a.AskQuestions != nil {
-		questions, err := parseQuestions(args)
+	if a.parentAgent != nil || a.AskQuestions != nil {
+		questions, err := parseQuestions(action.QuestionArgs)
 		if err != nil {
 			result = "(ask_user_question: " + err.Error() + ")"
+		} else if a.parentAgent != nil {
+			result = a.askParent(ctx, questions)
 		} else {
-			answers, err := a.AskQuestions(ctx, questions)
+			resumeClock := a.pauseRosterTurn("has a question")
+			answers, err := a.AskQuestions(context.WithValue(ctx, questionSessionKey{}, a.Session.ID()), questions)
+			resumeClock()
 			switch {
 			case ctx.Err() != nil:
 				result = ctx.Err().Error()
@@ -204,7 +209,8 @@ func (a *Agent) askQuestions(ctx context.Context, call model.Call) error {
 			}
 		}
 	}
-	if err := a.Session.Finish(call.ID, status, result, nil); err != nil {
+	result, err := lifecycle.finish(ctx, call, status, session.ToolResultRecord{Text: result})
+	if err != nil {
 		return err
 	}
 	if a.ToolEvent != nil {
@@ -214,4 +220,39 @@ func (a *Agent) askQuestions(ctx context.Context, call model.Call) error {
 		a.Print(result + "\n")
 	}
 	return nil
+}
+
+func (a *Agent) askParent(ctx context.Context, questions []Question) string {
+	var msg strings.Builder
+	if len(questions) == 1 {
+		msg.WriteString("I have a question for you.\n")
+	} else {
+		msg.WriteString("I have questions for you.\n")
+	}
+	for i, q := range questions {
+		fmt.Fprintf(&msg, "\n%d. %s\n", i+1, q.Text)
+		for _, option := range q.Options {
+			fmt.Fprintf(&msg, "   - %s", option.Label)
+			if option.Description != "" {
+				msg.WriteString(": " + option.Description)
+			}
+			msg.WriteByte('\n')
+		}
+	}
+	msg.WriteString("\nAnswer with the subagent tool using action \"message\" to me. If only the user can answer, ask them with ask_user_question, explain who asks and why, and send me their answer.")
+	var why string
+	switch {
+	case msg.Len() > maxChildMessageBytes:
+		why = "the question is too long to send. Ask a shorter one."
+	case a.rootAgent().UpdateRestart != nil && a.rootAgent().UpdateRestart.Pending():
+		why = "your parent is waiting to restart."
+	default:
+		if err := a.postMessageToParent(ctx, msg.String()); err != nil {
+			why = err.Error()
+		}
+	}
+	if why != "" {
+		return "gx could not send your question to your parent: " + why + " Decide from your task, or end your turn with the question as your report."
+	}
+	return "gx sent your question to your parent. Its answer arrives as a message from your parent. End this turn with a short status unless other work can proceed without the answer."
 }

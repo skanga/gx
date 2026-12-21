@@ -6,60 +6,61 @@ import (
 	"slices"
 
 	"gx/internal/model"
+	"gx/internal/permissions"
+	"gx/internal/profile"
+	"gx/internal/session"
 	"gx/internal/workspace"
 )
 
 type visionProvider interface {
-	VisionRoute() (string, bool)
+	VisionRoute(context.Context) (string, bool)
 	InspectImages(context.Context, string, []model.Image, int) (model.VisionResult, error)
 }
 
-func (a *Agent) inspectImages(ctx context.Context, call model.Call, args workspace.VisionRequest) error {
-	p, ok := a.Provider.(visionProvider)
-	if !ok {
-		return a.recordSkipped(call, "invalid", "Unsupported tool: vision")
+// A denial covers the request. A session grant can satisfy a configured ask for
+// its target. With unmatched targets, fx requires a grant for every image.
+func visionRuleDecision(rules profile.PermissionRules, action *workspace.Action, grants []permissions.Grant) string {
+	targets := action.VisionPermissionTargets()
+	if len(targets) == 0 {
+		return ""
 	}
-	if name, fallback := p.VisionRoute(); name == "" || !fallback {
-		return a.recordSkipped(call, "invalid", "Unsupported tool: vision")
-	}
-	catalog := map[int]model.Image{}
-	for _, im := range a.Session.AttachmentCatalog() {
-		catalog[im.ID] = im
-	}
-	selected := make([]model.Image, 0, len(args.IDs))
-	for _, id := range args.IDs {
-		im, ok := catalog[id]
-		if !ok {
-			return a.recordSkipped(call, "invalid", "Each image ID must identify a distinct authorized attachment.")
+	allMatched, allGranted := true, true
+	var ask, usedGrant bool
+	for _, target := range targets {
+		granted := slices.ContainsFunc(grants, func(g permissions.Grant) bool { return g.AllowsVisionTarget(target.Path) })
+		allGranted = allGranted && granted
+		switch rules.Decision("vision", target.Path) {
+		case "deny":
+			return "deny"
+		case "ask":
+			ask = ask || !granted
+			usedGrant = usedGrant || granted
+		case "":
+			allMatched = false
 		}
-		selected = append(selected, im)
-		delete(catalog, id)
 	}
-	if err := a.Session.Start(call, "User-attached image snapshots"); err != nil {
-		return err
+	switch {
+	case ask:
+		return "ask"
+	case allMatched && !usedGrant:
+		return "allow"
+	case allMatched || allGranted:
+		return "session"
+	default:
+		return ""
 	}
-	result, err := p.InspectImages(ctx, args.Focus, selected, a.Workspace.ContextLimits.VisionOutputBytes())
-	out := result.Content
-	status := "completed"
-	if !result.Success || err != nil {
-		status = "error"
+}
+
+func (a *Agent) visionNotice(result model.VisionResult) {
+	if !result.ProviderUnavailable {
+		return
 	}
-	if err != nil {
-		out = err.Error()
+	const tip = "Tip: This model doesn’t support OCR, and Vision is unavailable right now. Try switching to a vision-capable model."
+	if a.Notice != nil {
+		a.Notice(tip)
+	} else if a.Print != nil {
+		a.Print("[notice] " + tip + "\n")
 	}
-	if ctx.Err() != nil {
-		status = "cancelled"
-	}
-	if err := a.Session.FinishWithUsage(call.ID, status, out, nil, result.Usage); err != nil {
-		return err
-	}
-	if a.ToolEvent != nil {
-		a.ToolEvent(call, "", status, out, nil)
-	}
-	if !a.groupsTool(call) {
-		a.Print(out + "\n")
-	}
-	return ctx.Err()
 }
 
 // Reconstruct the current turn's attachment gate from durable tool results, so a
@@ -70,29 +71,74 @@ func (a *Agent) pendingVisionIDs() []int {
 	for start >= 0 && messages[start].Role != "user" {
 		start--
 	}
-	if start < 0 || len(messages[start].Images) == 0 {
+	if start < 0 {
 		return nil
 	}
-	images := a.Session.AttachmentCatalog()
-	current := images[len(images)-len(messages[start].Images):]
-	settled := map[int]bool{}
-	calls := map[string]workspace.VisionRequest{}
+	count := len(messages[start].Images)
 	for _, m := range messages[start+1:] {
+		if m.Role == "steering" {
+			count += len(m.Images)
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	images := session.AttachmentCatalogFor(messages)
+	current := images[len(images)-count:]
+	operations := map[string]session.Operation{}
+	for _, op := range a.Session.Operations() {
+		if op.Call.Name == "vision" {
+			operations[op.Call.ID] = op
+		}
+	}
+	settled := map[int]bool{}
+	requests := map[string]workspace.VisionRequest{}
+	positions := make(map[int]int, len(images))
+	for i, im := range images {
+		if im.DroppedDigest == "" {
+			positions[im.ID] = i + 1
+		}
+	}
+	visible := len(images) - count
+	for _, m := range messages[start:] {
+		if m.Role == "user" || m.Role == "steering" {
+			visible += len(m.Images)
+		}
 		for _, call := range m.Calls {
-			call = workspace.CarriedTool(call)
-			if call.Name == "vision" {
-				if req, err := workspace.ParseVisionRequest(call.Arguments); err == nil {
-					calls[call.ID] = req
-				}
+			if call.Name != "vision" || call.ArgumentError != "" || call.HostedName != "" {
+				continue
+			}
+			// PreToolUse can amend the image selection before approval.
+			if op, ok := operations[call.ID]; ok {
+				call = op.Call
+			}
+			req, err := workspace.ParseVisionRequest(call.Arguments)
+			unavailable := func(id int) bool { return positions[id] == 0 || positions[id] > visible }
+			if err == nil && len(req.IDs) > 0 && !slices.ContainsFunc(req.IDs, unavailable) {
+				requests[call.ID] = req
 			}
 		}
 		if m.Role != "tool" {
 			continue
 		}
-		req, ok := calls[m.ToolCallID]
-		if !ok || len(req.IDs) == 0 {
+		req, ok := requests[m.ToolCallID]
+		if !ok {
 			continue
 		}
+		delete(requests, m.ToolCallID)
+		op := operations[m.ToolCallID]
+		// StartAt records the "vision" target after attachment preflight and
+		// approval. A finished attempt settles its IDs even on provider failure.
+		if op.Status == "denied" || op.Target == "vision" && (op.Status == "completed" || op.Status == "error") {
+			for _, id := range req.IDs {
+				settled[id] = true
+			}
+			continue
+		}
+		if op.Status != "" && op.Status != "completed" && op.Status != "error" {
+			continue
+		}
+		// Imported or older results may lack the resolved execution target.
 		var r struct {
 			Images []struct {
 				ID     int `json:"image_id"`
@@ -110,7 +156,7 @@ func (a *Agent) pendingVisionIDs() []int {
 	}
 	var pending []int
 	for _, im := range current {
-		if !settled[im.ID] {
+		if im.DroppedDigest == "" && !settled[im.ID] {
 			pending = append(pending, im.ID)
 		}
 	}

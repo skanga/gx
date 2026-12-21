@@ -44,3 +44,18 @@ func TestToolboxSearchBudgetAndScope(t *testing.T) {
 		}
 	}
 }
+
+func TestWebSearchToolboxPlacement(t *testing.T) {
+	w := &Workspace{Root: t.TempDir()}
+	if err := w.Placement.Set("web_search=toolbox"); err != nil {
+		t.Fatal(err)
+	}
+	act, err := w.prepareToolbox(model.Call{Name: "toolbox", Arguments: `{"open":"web_search"}`}, nil)
+	if err != nil || !strings.Contains(act.definition, "allowed_domains") {
+		t.Fatal(act, err)
+	}
+	call := CarriedTool(model.Call{ID: "s", Name: "toolbox", Arguments: `{"run":"web_search","arguments":{"query":"release notes"}}`})
+	if call.ID != "s" || call.Name != "web_search" || call.Arguments != `{"query":"release notes"}` {
+		t.Fatal(call)
+	}
+}

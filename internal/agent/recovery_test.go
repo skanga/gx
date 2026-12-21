@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"gx/internal/model"
+	"gx/internal/profile"
 	"gx/internal/session"
 )
 
@@ -232,5 +233,98 @@ func TestSummaryRequiresTwoConsecutiveSilentSteps(t *testing.T) {
 				t.Fatal(h)
 			}
 		})
+	}
+}
+
+func TestRecoverUserStartedChildTurn(t *testing.T) {
+	for _, outcome := range []string{"completed", "interrupted"} {
+		t.Run(outcome, func(t *testing.T) {
+			a, store := newTestAgent(t, "ask")
+			child, err := a.Session.OpenChild("reviewer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := session.ChildTask{Agent: "reviewer", ChildID: child.ID(), WorkID: "gxuser:test", UserStarted: true}
+			if err := a.Session.BeginChildPrompt(task); err != nil {
+				t.Fatal(err)
+			}
+			if err := child.BeginTurn(model.Message{Role: "user", Content: "Review this", ChildWorkID: task.WorkID}, "", false); err != nil {
+				t.Fatal(err)
+			}
+			if outcome == "completed" {
+				if err := child.AppendReply(model.Message{Role: "assistant", Content: "Done."}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := child.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Session.Close(); err != nil {
+				t.Fatal(err)
+			}
+			resumed, err := session.Open(store, a.Workspace.Root, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Session = resumed
+			for i := 0; i < 2; i++ {
+				if _, err := a.recoverChildTasks(); err != nil {
+					t.Fatal(err)
+				}
+				reports := resumed.PendingChildReports()
+				if len(resumed.PendingChildTasks()) != 0 {
+					t.Fatal("recovered work still pending")
+				}
+				if outcome == "completed" && len(reports) != 0 {
+					t.Fatal(reports)
+				}
+				if outcome == "interrupted" && (len(reports) != 1 || !strings.Contains(reports[0], `"started_by":"user"`) || !strings.Contains(reports[0], `"outcome":"interrupted"`)) {
+					t.Fatal(reports)
+				}
+			}
+		})
+	}
+}
+
+func TestRecoverQueuedChildSkills(t *testing.T) {
+	a, store := newTestAgent(t, "ask")
+	a.ChildProvider = func(Provider, profile.AgentProfile) (Provider, string) { return a.Provider, "test" }
+	child, err := a.Session.OpenChild("reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"review", "summarize", "verify"}
+	for _, name := range names {
+		task := session.ChildTask{
+			Agent: "reviewer", ChildID: child.ID(), WorkID: "gxuser:" + name,
+			UserStarted: true, Followup: "$" + name, SkillSpans: []model.SkillSpan{{Name: name}},
+		}
+		if err := a.Session.BeginChildPrompt(task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(child.Close(), a.Session.Close()); err != nil {
+		t.Fatal(err)
+	}
+	a.Session, err = session.Open(store, a.Workspace.Root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Session.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.children = &askChildren{ctx: ctx, cancel: cancel, named: map[string]*askChild{}, parent: a.Session}
+	defer a.closeChildHost(nil)
+	resume, err := a.recoverChildTasks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resume) != len(names) || len(a.Session.PendingChildTasks()) != len(names) || len(a.Session.PendingChildReports()) != 0 {
+		t.Fatalf("resumed %v, reports %v", resume, a.Session.PendingChildReports())
+	}
+	for i, name := range names {
+		task := resume[i]
+		if !task.UserStarted || task.Followup != "$"+name || len(task.SkillSpans) != 1 || task.SkillSpans[0].Name != name {
+			t.Fatalf("wrong queued task at %d: %+v", i, task)
+		}
 	}
 }

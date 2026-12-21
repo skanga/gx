@@ -1,7 +1,6 @@
 package profile
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +12,9 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"gx/internal/filelock"
+	"gx/internal/jsonwire"
 	"gx/internal/safepath"
 )
 
@@ -23,7 +22,10 @@ var modName = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,63}$")
 var modToken = regexp.MustCompile("^[0-9a-f]{16}$")
 var modVersion = regexp.MustCompile("^[A-Za-z0-9.+-]{1,64}$")
 
-func ModsEnabled(storage string) bool {
+func ModsEnabled(storage string) bool { return ProfileExperimentEnabled(storage, "mods") }
+
+// ProfileExperimentEnabled reads a profile-wide experiment such as mods or google.
+func ProfileExperimentEnabled(storage, name string) bool {
 	data, err := SettingsJSON(storage)
 	if err != nil {
 		return false
@@ -37,7 +39,7 @@ func ModsEnabled(storage string) bool {
 	if json.Unmarshal(root["experimental"], &experiments) != nil {
 		return false
 	}
-	return string(experiments["mods"]) == "true"
+	return string(experiments[name]) == "true"
 }
 
 // The store counts disabled and broken entries toward the 32 distinct names.
@@ -78,7 +80,7 @@ func installedModNames(root string) ([]string, bool, error) {
 	return names, false, nil
 }
 
-func loadModAgent(storage, name string) (AgentProfile, bool, error) {
+func loadModAgent(storage, name string, fx bool) (AgentProfile, bool, error) {
 	var empty AgentProfile
 	if !ModsEnabled(storage) {
 		return empty, false, nil
@@ -128,7 +130,8 @@ func loadModAgent(storage, name string) (AgentProfile, bool, error) {
 	if len(names) > 1 {
 		return empty, false, fmt.Errorf("profile '%s' is defined by multiple mods (%s); remove or disable one", name, strings.Join(names, ", "))
 	}
-	p, err := readAgent(name, filepath.Join(version, "agents", name), version)
+	p, err := readAgent(name, filepath.Join(version, "agents", name), version, fx)
+	p.Source, p.ModName = "mod", names[0]
 	return p, true, err
 }
 
@@ -283,32 +286,15 @@ func readModManifest(dir string) ([]byte, error) {
 }
 
 func validModManifest(name string, data []byte) bool {
-	if len(data) > 64<<10 || !utf8.Valid(data) || !json.Valid(data) {
+	if len(data) > 64<<10 || !modName.MatchString(name) || !jsonwire.Valid(data) || !jsonwire.ValidWithinDepth(string(data), 10000) {
 		return false
 	}
-	// encoding/json keeps the last duplicate. The mod format rejects duplicates.
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	if tok, _ := decoder.Token(); tok != json.Delim('{') {
+	// Check exact field names after validating all nested keys.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
 		return false
 	}
-	seen := make(map[string]bool)
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return false
-		}
-		k, ok := token.(string)
-		if !ok {
-			return false
-		}
-		if seen[k] {
-			return false
-		}
-		seen[k] = true
-		var v json.RawMessage
-		if decoder.Decode(&v) != nil {
-			return false
-		}
+	for k, v := range fields {
 		switch k {
 		case "name", "description", "version":
 			var s string
@@ -340,7 +326,7 @@ func validModManifest(name string, data []byte) bool {
 			return false
 		}
 	}
-	return seen["name"] && seen["version"]
+	return fields["name"] != nil && fields["version"] != nil
 }
 
 // SetModEnabled moves an installed entry between its enabled and disabled names.
@@ -426,4 +412,47 @@ func changeModLink(storage, name string, change func(string, bool, os.FileInfo) 
 		collectModStore(root, name)
 	}
 	return err
+}
+
+// ModProfileClashes follows agent lookup precedence. Check for profile.json
+// without opening it, so even a broken profile or FIFO can be diagnosed.
+func ModProfileClashes(storage string) []string {
+	owners := make(map[string][]string)
+	release := pinModEntries(storage, func(mod PinnedMod) bool {
+		root := filepath.Join(mod.Path, "agents")
+		dir, err := safepath.Open(root, true)
+		if err != nil {
+			return false
+		}
+		defer dir.Close()
+		for {
+			entries, readErr := dir.ReadDir(64)
+			for _, entry := range entries {
+				name := entry.Name()
+				if !entry.IsDir() || name == "main" || !ValidAgentProfileName(name) {
+					continue
+				}
+				if _, err := os.Stat(filepath.Join(root, name, "profile.json")); errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if _, err := os.Stat(filepath.Join(storage, "agents", name, "profile.json")); !errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				owners[name] = append(owners[name], mod.Name)
+			}
+			if readErr != nil {
+				break
+			}
+		}
+		return false
+	})
+	release()
+	var clashes []string
+	for name, mods := range owners {
+		if len(mods) > 1 {
+			clashes = append(clashes, fmt.Sprintf("profile '%s' is defined by multiple mods (%s), so neither loads", name, strings.Join(mods, ", ")))
+		}
+	}
+	slices.Sort(clashes)
+	return clashes
 }

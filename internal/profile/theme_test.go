@@ -68,6 +68,88 @@ func TestProfileThemeOverridesAndSibling(t *testing.T) {
 	check("dark", "38;5;252")
 }
 
+func TestThemeFallbackNoticeForSibling(t *testing.T) {
+	storage := t.TempDir()
+	dir := filepath.Join(storage, "themes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "demo-dark.json"), []byte(`{"type":"dark","syntax":{"keyword":"#abc"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	light := true
+	if _, notice := StartupPalette(storage, "demo-dark", "settings.json", true, &light); notice != "" {
+		t.Fatal(notice)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "demo-light.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, notice := StartupPalette(storage, "demo-dark", "settings.json", true, &light)
+	if !p.Light || !strings.Contains(notice, "demo-light.json is not valid JSON") {
+		t.Fatal(notice)
+	}
+	if _, notice := StartupPalette(storage, "demo-dark", "settings.json", false, &light); notice != "" {
+		t.Fatal(notice)
+	}
+}
+
+func TestConfigThemeChecksDarkVariantBeforeSaving(t *testing.T) {
+	storage := t.TempDir()
+	if _, _, err := SetTheme(storage, "off"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(storage, "settings.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(storage, "themes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pair-light.json"), []byte(`{"type":"light","syntax":{"keyword":"#abc"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pair-dark.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COLORFGBG", "0;15")
+	if _, _, err := SetTheme(storage, "pair-light"); err == nil || !strings.Contains(err.Error(), "pair-dark.json is not valid JSON") {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("setting changed: %s %v", after, err)
+	}
+	light := true
+	selection, err := SelectTheme(storage, "pair-light", &light)
+	if err != nil || !selection.Palette.Light || selection.OtherMode {
+		t.Fatal(selection, err)
+	}
+}
+
+func TestThemeFilesCanUseBuiltinPaletteNames(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "themes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "fx-dark.json")
+	if err := os.WriteFile(path, []byte(`{"type":"dark","syntax":{"keyword":"#abc"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COLORTERM", "truecolor")
+	dark := false
+	selected, err := SelectTheme(root, "fx-dark", &dark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	painter := selected.Palette.Painter("go")
+	if !strings.Contains(painter.Line("var"), "38;2;170;187;204") || !NamedThemeFollowsBackground("fx-dark") || !strings.Contains(ThemeChoices(ThemeCatalog(root)), "fx-dark") {
+		t.Fatal("expected the profile's fx-dark theme")
+	}
+}
+
 func TestModThemeResolution(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("COLORFGBG", "15;0")
@@ -105,6 +187,24 @@ func TestModThemeResolution(t *testing.T) {
 	}
 	write(filepath.Join(home, "settings.json"), `{"experimental":{"mods":true}}`)
 	install("alpha", map[string]string{"clash": palette("dark", "#123"), "geist": palette("dark", "#123"), "demo-dark": palette("dark", "#abc"), "demo-light": palette("light", "#def")})
+	write(filepath.Join(home, "themes", "zzz.json"), palette("dark", "#456"))
+	var scanner ThemeScanner
+	options := scanner.Scan(context.Background(), home)
+	var order []string
+	for _, option := range options {
+		switch option.Name {
+		case "geist":
+			if option.Description != "mod alpha, dark" {
+				t.Fatal(option)
+			}
+			order = append(order, option.Name)
+		case "breadbin", "zzz", "clash", "demo-dark", "demo-light":
+			order = append(order, option.Name)
+		}
+	}
+	if got := strings.Join(order, ","); got != "geist,breadbin,zzz,clash,demo-dark,demo-light" {
+		t.Fatal(got)
+	}
 	check("geist", "38;2;17;34;51", false)
 	check("demo-dark", "38;2;221;238;255", true)
 	install("beta", map[string]string{"clash": palette("dark", "#456"), "geist": palette("dark", "#456")})
@@ -136,8 +236,121 @@ func TestModThemeResolution(t *testing.T) {
 	if err := os.Symlink(outside, path); err != nil {
 		t.Fatal(err)
 	}
+	for _, option := range scanner.Scan(context.Background(), home) {
+		if option.Name == "demo-light" && !option.Invalid {
+			t.Fatal("cached a mod theme replaced by a symlink")
+		}
+	}
 	check("demo-dark", "38;5;238", true)
 	if _, _, err := SetTheme(home, "demo-light"); err == nil {
 		t.Fatal("accepted linked mod theme")
+	}
+}
+
+func TestWorkspaceThemeAtLaunch(t *testing.T) {
+	t.Setenv("GX_THEME", "")
+	root := t.TempDir()
+	repo, err := currentWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Sprintf(`{"theme":"geist","workspaces":{%q:{"theme":"dark"}}}`, repo)
+	if err := os.WriteFile(filepath.Join(root, SettingsFile), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ConfiguredTheme(root); got != "dark" {
+		t.Fatal(got)
+	}
+	if name, _, err := SetTheme(root, "geist"); name != "geist" || err != nil {
+		t.Fatal(name, err)
+	}
+	if got := ConfiguredTheme(root); got != "geist" {
+		t.Fatal(got)
+	}
+}
+
+// Ported from fx/src/core/themes/catalog.zig.
+func TestThemeCatalogInvalidNamesAndOrder(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "themes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cursor-dark", "Cursor-light", "beige", "half", "off", "my theme"} {
+		data := `{"type":"dark"}`
+		if name == "half" {
+			data = "{"
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var names []string
+	for _, row := range ThemeCatalog(root) {
+		if row.Name == "light" || row.Name == "dark" {
+			continue
+		}
+		name := row.Name
+		if row.Invalid {
+			name += "!"
+			if row.Diagnostic == "" {
+				t.Error("missing diagnostic", name)
+			}
+		}
+		names = append(names, name)
+	}
+	if got := strings.Join(names, ","); got != "off,fx,geist,breadbin,dotmatrix,beige,cursor-dark,Cursor-light,half!,my theme!,off!" {
+		t.Fatal(got)
+	}
+}
+
+func TestThemeScannerReusesOnlyUnchangedFiles(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "themes")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) string {
+		path := filepath.Join(dir, name+".json")
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	a := write("a", `{"type":"dark"}`)
+	b := write("b", `{"type":"dark"}`)
+	var scanner ThemeScanner
+	scan := func() { scanner.Scan(context.Background(), root) }
+	scan()
+	old := scanner.previous[a]
+	scan()
+	if len(scanner.previous) != 2 || scanner.previous[a].info != old.info {
+		t.Fatal("reinspected unchanged file")
+	}
+	write("a", "{")
+	c := write("c", `{"type":"light"}`)
+	if err := os.Remove(b); err != nil {
+		t.Fatal(err)
+	}
+	scan()
+	if len(scanner.previous) != 2 || !scanner.previous[a].option.Invalid || scanner.previous[c].option.Description != "your file, light" {
+		t.Fatal(scanner.previous)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if scanner.Scan(ctx, root) != nil || len(scanner.previous) != 2 {
+		t.Fatal("cancelled scan replaced previous snapshot")
+	}
+	write("a", `{"type":"dark"}`)
+	scan()
+	if scanner.previous[a].option.Invalid {
+		t.Fatal("repair ignored")
+	}
+}
+
+func TestThemeCatalogEscapesUnsafeName(t *testing.T) {
+	item := (themeSource{}).option("\x1b]0;x")
+	if !item.Invalid || item.Name != `\x1b]0;x` || strings.Contains(item.Diagnostic, "\x1b") {
+		t.Fatal(item)
 	}
 }

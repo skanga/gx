@@ -25,6 +25,8 @@ func shellSteps(command string) string {
 }
 
 type shellStepList struct {
+	all       bool
+	programs  map[string]bool // optional diagnostic lookup, including steps omitted from the display
 	steps     []string
 	count     int
 	last      string
@@ -33,7 +35,7 @@ type shellStepList struct {
 }
 
 func (s *shellStepList) parse(command string, depth int) bool {
-	f, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	f, err := parseShellDisplay(command)
 	if err != nil {
 		return false
 	}
@@ -154,6 +156,9 @@ func (s *shellStepList) call(words []*syntax.Word, piped bool, depth int) {
 	case "cd", "pushd", "popd", "export", "set", "unset", "source", ".", "true", ":", "exit", "wait", "trap", "shopt", "alias", "ulimit", "umask", "[", "[[", "test", "break", "continue", "return":
 		return
 	}
+	if s.programs != nil {
+		s.programs[name] = true
+	}
 	if piped {
 		switch name {
 		case "head", "tail", "grep", "rg", "egrep", "fgrep", "jq", "sed", "awk", "sort", "uniq", "wc", "cut", "tr", "tee", "less", "more", "cat", "column", "fold", "nl":
@@ -192,7 +197,7 @@ func (s *shellStepList) call(words []*syntax.Word, piped bool, depth int) {
 	}
 	if label != s.last {
 		s.count++
-		if len(s.steps) < 3 {
+		if s.all || len(s.steps) < 3 {
 			s.steps = append(s.steps, label)
 		}
 		s.last = label

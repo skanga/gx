@@ -13,9 +13,13 @@ import (
 )
 
 var (
-	ErrRecoveryBoundary   = errors.New("no exact trustworthy recovery boundary was found; the source was left unchanged")
-	ErrUnsafeRecoveryPath = errors.New("durable session storage is unsafe or does not support required private permissions")
+	ErrInvalidSessionFormat = errors.New("record is corrupt; run `gx doctor` for recovery guidance")
+	ErrRecoveryNotNeeded    = errors.New("recovery was refused because the session has a valid commit boundary; resume it normally")
+	ErrRecoveryBoundary     = errors.New("no exact trustworthy recovery boundary was found; the source was left unchanged")
+	ErrUnsafeRecoveryPath   = errors.New("durable session storage is unsafe or does not support required private permissions")
 )
+
+const RecoveryWithUnverifiedArtifacts = "recovered_with_unverified_artifacts"
 
 type RecoveryResult struct {
 	Kind                   string `json:"kind"`
@@ -31,6 +35,9 @@ type RecoveryResult struct {
 func Recover(root, repo, id string) (RecoveryResult, error) {
 	var result RecoveryResult
 	f, err := openSnapshot(root, repo, id)
+	if errors.Is(err, os.ErrNotExist) && validID(id) {
+		return recoverLegacy(root, id)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -60,7 +67,12 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	if err != nil {
 		return result, err
 	}
-	state, complete, err := recoverySnapshot(data)
+	var rules recoveryPermissions
+	var outputs json.RawMessage
+	state, complete, err := recoverySnapshot(data, &rules, &outputs)
+	if err == nil && state.Version > 1 {
+		return result, ErrUnsupportedVersion
+	}
 	if err != nil || state.Version != 1 || !filepath.IsAbs(state.Repository) || repositoryKey(state.Repository) != filepath.Base(filepath.Dir(path)) {
 		return result, ErrRecoveryBoundary
 	}
@@ -80,9 +92,7 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 		last := state.TurnSeals[len(state.TurnSeals)-1]
 		end := last.End
 		state.Messages = state.Messages[:end]
-		for len(state.Checkpoints) > 0 && state.Checkpoints[len(state.Checkpoints)-1].End > end {
-			state.Checkpoints = state.Checkpoints[:len(state.Checkpoints)-1]
-		}
+		state.trimFinishedCheckpoints(end)
 		if validateCheckpoints(state) == nil && recoveryLedger(&state) {
 			state.Interrupted = last.Interrupted
 			break
@@ -96,6 +106,14 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 	if state.Title == "" && state.Summary != nil {
 		state.Title = state.Summary.Title
 	}
+	dropped := !rules.restore(&state)
+	state.trimPermissionHistory(len(state.Messages))
+	state.Children = nil
+	state.ChildOrder = nil
+	state.ClosedChildren = nil
+	state.UserClosedChildren = nil
+	state.preserveShellOwners(id)
+	state.rebindForkSeals(nil)
 	state.Summary = nil
 	state.Language = ""
 	state.ActiveAt = 0
@@ -105,10 +123,21 @@ func Recover(root, repo, id string) (RecoveryResult, error) {
 		return result, err
 	}
 	defer dst.Close()
+	filesComplete, err := dst.copySessionArtifacts(root, id, &state)
+	if err != nil {
+		return result, err
+	}
+	if !state.restoreDetachedOutputs(dst.canonicalProfile, outputs) {
+		filesComplete = false
+	}
 	if err = dst.save(state); err != nil {
 		return result, err
 	}
-	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Status: "recovered", Turns: turns}, nil
+	status := "recovered"
+	if !filesComplete {
+		status = RecoveryWithUnverifiedArtifacts
+	}
+	return RecoveryResult{Kind: "session_recovery", SourceID: id, RecoveredID: dst.ID(), Status: status, Turns: dst.state.restoredHistoryLen(), PermissionRulesDropped: dropped}, nil
 }
 
 // Decode finished array entries independently. A cut through the next entry
@@ -132,7 +161,27 @@ func readRecoveryArray[T any](dec *json.Decoder, dst *[]T) error {
 	return err
 }
 
-func recoverySnapshot(data []byte) (snapshot, bool, error) {
+// Read the two permission fields independently of the sealed conversation.
+// Install them together or discard both. Falling back to an earlier generation
+// could restore an allowance that was revoked in the damaged generation.
+type recoveryPermissions struct{ history, current json.RawMessage }
+
+func (r recoveryPermissions) restore(state *snapshot) bool {
+	var candidate snapshot
+	if len(r.history) > 0 && (json.Unmarshal(r.history, &candidate.PermissionHistory) != nil || candidate.PermissionHistory == nil) {
+		return false
+	}
+	if len(r.current) > 0 && (json.Unmarshal(r.current, &candidate.SavedPermissions) != nil || candidate.SavedPermissions == nil) {
+		return false
+	}
+	if !candidate.validPermissionHistory() {
+		return false
+	}
+	state.SavedPermissions, state.PermissionHistory = candidate.SavedPermissions, candidate.PermissionHistory
+	return true
+}
+
+func recoverySnapshot(data []byte, rules *recoveryPermissions, outputs *json.RawMessage) (snapshot, bool, error) {
 	var s snapshot
 	d := json.NewDecoder(bytes.NewReader(data))
 	start, err := d.Token()
@@ -152,6 +201,19 @@ func recoverySnapshot(data []byte) (snapshot, bool, error) {
 		}
 		seen[name] = true
 		switch name {
+		case "RecoveredOutputs":
+			err = d.Decode(outputs)
+		case "MovedWebArtifacts":
+			var raw json.RawMessage
+			if err = d.Decode(&raw); err == nil {
+				if json.Unmarshal(raw, &s.MovedWebArtifacts) != nil {
+					s.MovedWebArtifacts = nil
+				}
+			}
+		case "PermissionHistory":
+			err = d.Decode(&rules.history)
+		case "CommandPermissions":
+			err = d.Decode(&rules.current)
 		case "TurnSeals":
 			err = readRecoveryArray(d, &s.TurnSeals)
 		case "Messages":
@@ -189,7 +251,7 @@ func recoverySnapshot(data []byte) (snapshot, bool, error) {
 func recoveryLedger(s *snapshot) bool {
 	ops := map[string]Operation{}
 	for _, op := range s.Operations {
-		if _, dup := ops[op.Call.ID]; dup {
+		if _, dup := ops[op.Call.ID]; dup || (op.Legacy != nil && op.Legacy.ResultMetadata == nil) {
 			return false
 		}
 		ops[op.Call.ID] = op
@@ -205,7 +267,7 @@ func recoveryLedger(s *snapshot) bool {
 				return false
 			}
 			inTurn = true
-		case "steering", model.SummaryRequestRole:
+		case "steering", model.SummaryRequestRole, model.HookContextRole, model.StopContinuationRole:
 			if !inTurn || len(pending) > 0 {
 				return false
 			}
@@ -220,13 +282,13 @@ func recoveryLedger(s *snapshot) bool {
 				calls[c.ID] = true
 				pending[c.ID] = c
 			}
-			if len(m.Calls) == 0 && m.OutputCut == nil {
+			if m.EndsTurn() {
 				inTurn = false
 			}
 		case "tool":
 			c, found := pending[m.ToolCallID]
 			op, ok := ops[m.ToolCallID]
-			if !found || !ok || op.Call != c || op.Status == "" || op.Status == "started" || op.Result != m.Content {
+			if !found || !ok || op.Call != c || op.Status == "" || op.Status == "started" || op.modelOutput() != m.Content {
 				return false
 			}
 			kept = append(kept, op)

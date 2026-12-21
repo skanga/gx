@@ -49,3 +49,36 @@ func EffectiveEffort(listed []string, wish string) string {
 	}
 	return "auto"
 }
+
+// GatewayEffortAnchor is the first turn effort in the projected history.
+// A provider checkpoint carries the anchor of the prefix it replaced.
+func GatewayEffortAnchor(history []Message) string {
+	for _, m := range history {
+		if m.Gateway != nil && m.Gateway.ReasoningAnchor != "" {
+			return m.Gateway.ReasoningAnchor
+		}
+		if m.Role == "user" && m.TurnEffort != "" {
+			return m.TurnEffort
+		}
+	}
+	return ""
+}
+
+// GatewayEffortUpdate chooses a listed effort only when the turn changes the
+// provider's running setting. OpenAI's automatic effort resolves to medium.
+func GatewayEffortUpdate(listed []string, anchor, last, asked string) string {
+	if last == "" {
+		last = EffectiveEffort(listed, anchor)
+		if last == "auto" {
+			last = "medium"
+		}
+	}
+	update := EffectiveEffort(listed, asked)
+	if asked == "auto" {
+		update = "medium"
+	}
+	if update == "auto" || update == last || !slices.Contains(listed, update) {
+		return ""
+	}
+	return update
+}

@@ -218,3 +218,15 @@ func (f *fileCompletions) apply(p *filePicker, r fileResult) bool {
 	}
 	return true
 }
+
+func (f *fileCompletions) handleKey(c *composer, k key, w *workspace.Workspace) bool {
+	handled, refresh := c.fileKey(k)
+	if refresh {
+		if c.files != nil {
+			f.retry(c)
+		} else {
+			f.update(c, w)
+		}
+	}
+	return handled
+}

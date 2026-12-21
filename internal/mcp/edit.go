@@ -12,13 +12,18 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
+
 	"unicode/utf8"
 
 	"gx/internal/filelock"
 )
 
-const addUsage = "gx mcp add [--global | --project] [--env K=V]... NAME -- COMMAND [ARGS...]\n       gx mcp add [--global | --project] [--no-login] [--header K=V]... NAME URL\n       gx mcp add [--global | --project] [--no-login] slack"
+const addUsage = `gx mcp add [--global | --project] [--no-login] [--header K=V]... NAME URL
+       gx mcp add [--global | --project] [--env K=V]... NAME -- COMMAND [ARGS...]
+       gx mcp add [--global | --project] [--no-login] slack
+  --global    write ~/.gx/mcp.json, the default
+  --project   write ./.mcp.json
+  --no-login  don't sign in to an HTTP server that needs a login`
 const removeUsage = "gx mcp remove [--global | --project] NAME"
 
 var headerToken = regexp.MustCompile("^[!#$%&'*+.^_`|~A-Za-z0-9-]+$")
@@ -32,45 +37,52 @@ func validHTTPHeader(key, value string) bool {
 
 type editRequest struct {
 	name, scope string
+	checkLogin  bool
 	definition  json.RawMessage
 }
 
 func parseEdit(op string, args []string) (editRequest, error) {
 	var r editRequest
-	usage := addUsage
-	if op == "remove" {
-		usage = removeUsage
-	}
+	var noLogin, duplicateHeader bool
 	var words, command []string
+	if end := slices.Index(args, "--"); end >= 0 {
+		if op != "add" {
+			return r, UsageError{"gx mcp remove takes no command after --."}
+		}
+		command, args = args[end+1:], args[:end]
+	}
 	headers, env := map[string]string{}, map[string]string{}
 	for i := 0; i < len(args); i++ {
-		arg := args[i]
+		arg, attached, hasValue := splitOption(args[i])
 		switch {
-		case arg == "--global" || arg == "--project":
+		case arg == "--profile":
+			return r, UsageError{"gx mcp " + op + ": --profile was removed; use --global"}
+		case arg == "--global" || arg == "--project" || op == "add" && arg == "--no-login":
+			if hasValue {
+				return r, UsageError{"gx mcp " + op + ": " + arg + " doesn't take a value"}
+			}
+			if arg == "--no-login" {
+				noLogin = true
+				continue
+			}
 			if r.scope != "" && r.scope != arg {
-				return r, UsageError{usage}
+				return r, UsageError{"Use --project or --global, not both."}
 			}
 			r.scope = arg
-		case op == "add" && arg == "--":
-			command = args[i+1:]
-			if len(command) == 0 || command[0] == "" {
-				return r, UsageError{usage}
-			}
-			i = len(args)
-		case op == "add" && arg == "--no-login":
-			// HTTP sign-in will use this flag when the transport is available.
-			continue
 		case op == "add" && (arg == "--header" || arg == "--env"):
-			i++
-			if i >= len(args) {
-				return r, UsageError{usage}
+			if !hasValue {
+				i++
+				if i >= len(args) {
+					return r, UsageError{"gx mcp add: " + arg + " needs a value"}
+				}
+				attached = args[i]
 			}
-			key, value, ok := strings.Cut(args[i], "=")
+			if arg == "--env" && len(headers) > 0 || arg == "--header" && len(env) > 0 {
+				return r, UsageError{"--env is for stdio servers and --header for HTTP ones."}
+			}
+			key, value, ok := strings.Cut(attached, "=")
 			if !ok || key == "" {
-				return r, UsageError{arg + " requires KEY=VALUE"}
-			}
-			if strings.Contains(variable.ReplaceAllString(value, ""), "${") {
-				return r, errors.New("invalid environment variable reference")
+				return r, UsageError{arg + " needs KEY=VALUE."}
 			}
 			if arg == "--env" {
 				env[key] = value
@@ -78,38 +90,39 @@ func parseEdit(op string, args []string) (editRequest, error) {
 			}
 			for existing := range headers {
 				if strings.EqualFold(existing, key) {
-					return r, errors.New("duplicate HTTP header")
+					duplicateHeader = true
 				}
 			}
-			if !validHTTPHeader(key, value) {
-				return r, errors.New("invalid HTTP header")
-			}
 			headers[key] = value
-		case strings.HasPrefix(arg, "-"):
-			return r, UsageError{"unknown option " + arg + "\n" + usage}
+		case arg != "-" && strings.HasPrefix(arg, "-"):
+			return r, UsageError{"gx mcp " + op + ": " + flagDiagnostic(op, arg, false)}
 		default:
 			words = append(words, arg)
 		}
 	}
-	if len(words) == 0 || !validName.MatchString(words[0]) {
-		return r, UsageError{usage}
+	if op == "remove" && len(words) != 1 {
+		return r, UsageError{"gx mcp remove needs one server NAME."}
+	}
+	if len(words) == 0 {
+		return r, UsageError{"gx mcp add needs a NAME."}
 	}
 	r.name = words[0]
+	if !configuredName(r.name) || (op == "add" && !validName.MatchString(r.name)) {
+		return r, UsageError{"'" + safeText(r.name) + "' can't be a server name: use letters, digits, '-' and '_'."}
+	}
 	if op == "remove" {
-		if len(words) != 1 {
-			return r, UsageError{usage}
-		}
 		return r, nil
 	}
 	cfg := map[string]any{}
 	if command != nil {
-		if len(words) != 1 || len(headers) > 0 {
-			return r, UsageError{usage}
+		if len(words) != 1 {
+			return r, UsageError{"gx mcp add takes a URL or a command after --, not both."}
 		}
-		for _, arg := range command {
-			if strings.Contains(variable.ReplaceAllString(arg, ""), "${") {
-				return r, errors.New("invalid environment variable reference")
-			}
+		if len(command) == 0 || command[0] == "" {
+			return r, UsageError{"gx mcp add needs a command after --."}
+		}
+		if len(headers) > 0 {
+			return r, UsageError{"--header is for HTTP servers; use --env for a command."}
 		}
 		cfg["command"] = command[0]
 		if len(command) > 1 {
@@ -122,19 +135,17 @@ func parseEdit(op string, args []string) (editRequest, error) {
 		if len(words) == 1 && r.name == "slack" {
 			words = append(words, "https://mcp.slack.com/mcp")
 		}
-		if len(words) != 2 || len(env) > 0 {
-			return r, UsageError{usage}
+		if len(words) != 2 {
+			return r, UsageError{"gx mcp add needs a URL, or -- and a command."}
 		}
 		endpoint := words[1]
 		if !strings.HasPrefix(endpoint, "https://") && !strings.HasPrefix(endpoint, "http://") {
-			return r, UsageError{"expected an HTTP URL or a stdio command after --"}
+			return r, UsageError{"'" + safeText(endpoint) + "' isn't a URL. A stdio server's command goes after --."}
 		}
-		if strings.Contains(variable.ReplaceAllString(endpoint, ""), "${") {
-			return r, errors.New("invalid environment variable reference")
+		if len(env) > 0 {
+			return r, UsageError{"--env is for stdio servers; use --header for HTTP."}
 		}
-		if strings.Contains(endpoint, "#") || strings.IndexFunc(endpoint, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-			return r, errors.New("invalid space, control character or fragment in MCP URL")
-		}
+		r.checkLogin = !noLogin && r.scope != "--project"
 		cfg["type"] = "http"
 		cfg["url"] = endpoint
 		if len(headers) > 0 {
@@ -147,16 +158,60 @@ func parseEdit(op string, args []string) (editRequest, error) {
 	if r.scope == "--project" {
 		source = "project"
 	}
-	return r, loadServer(&Server{Source: source}, r.definition, false, true)
+	err := loadServer(&Server{Source: source}, r.definition, false, true, nil)
+	if duplicateHeader {
+		err = invalidHeaders
+	}
+	if err != nil {
+		label := "$GX_HOME/mcp.json"
+		if source == "project" {
+			label = ".mcp.json"
+		}
+		return r, fmt.Errorf("Couldn't add %s to %s: %w.", r.name, label, err)
+	}
+	return r, nil
 }
 
 const maxConfigEditBytes = 1 << 20
+
+var errBothKeys = errors.New(`the file has both "mcp" and "mcpServers"; merge them into one`)
 
 type configDocument struct {
 	path, label     string
 	info            os.FileInfo
 	fields, servers []entry
 	key             int
+	tooDeep         bool
+}
+
+// Count only container delimiters outside JSON strings. The parser still
+// validates the document before any entry is used.
+func exceedsEditDepth(data []byte) bool {
+	depth := 0
+	quoted := false
+	for i := 0; i < len(data); i++ {
+		if quoted {
+			switch data[i] {
+			case '\\':
+				i++
+			case '"':
+				quoted = false
+			}
+			continue
+		}
+		switch data[i] {
+		case '"':
+			quoted = true
+		case '[', '{':
+			depth++
+			if depth > 64 {
+				return true
+			}
+		case ']', '}':
+			depth--
+		}
+	}
+	return false
 }
 
 func (d *configDocument) read() error {
@@ -205,13 +260,16 @@ func (d *configDocument) read() error {
 	if len(data) <= maxConfigEditBytes && len(bytes.Trim(data, " \t\r\n")) == 0 {
 		return nil
 	}
-	if len(data) > maxConfigEditBytes || !json.Valid(data) {
+	d.tooDeep = exceedsEditDepth(data)
+	if len(data) > maxConfigEditBytes || (!d.tooDeep && !json.Valid(data)) {
 		return fmt.Errorf("%s isn't valid MCP configuration", d.label)
 	}
-	if err = uniqueKeys(data); err != nil {
-		return fmt.Errorf("%s: %w", d.label, err)
+	if !d.tooDeep {
+		if err = uniqueKeys(data); err != nil {
+			return fmt.Errorf("%s: %w", d.label, err)
+		}
 	}
-	d.fields, err = members(data)
+	d.fields, err = readObject(data, d.tooDeep)
 	if err != nil {
 		return err
 	}
@@ -220,7 +278,7 @@ func (d *configDocument) read() error {
 			continue
 		}
 		if d.key >= 0 {
-			return fmt.Errorf("%s has both mcp and mcpServers; merge them into one", d.label)
+			return errBothKeys
 		}
 		d.key = i
 		d.servers, err = members(e.raw)
@@ -278,14 +336,18 @@ func (d *configDocument) misspelledKey(name string) string {
 				real = d.fields[d.key].name
 			}
 			key := field.name
-			if len(key) > 128 {
+			cut := len(key) > 128
+			if cut {
 				key = key[:128]
 				for !utf8.ValidString(key) {
 					key = key[:len(key)-1]
 				}
-				return fmt.Sprintf("the key that starts with %q looks like a misspelling of %q. Move its servers into %q, then delete that key", safeText(key), real, real)
 			}
-			return fmt.Sprintf("the key %q looks like a misspelling of %q. Move its servers into %q, then delete %q", safeText(key), real, real, safeText(key))
+			shown, truncated := boundedName(key)
+			if cut || truncated {
+				return fmt.Sprintf(`the key that starts with "%s" looks like a misspelling of "%s", so gx doesn't read it. Move its servers into "%s", then delete that key`, shown, real, real)
+			}
+			return fmt.Sprintf(`the key "%s" looks like a misspelling of "%s", so gx doesn't read it. Move its servers into "%s", then delete "%s"`, shown, real, real, shown)
 		}
 	}
 	return ""
@@ -412,11 +474,7 @@ func (d *configDocument) save() error {
 	return filelock.SyncDir(dir)
 }
 
-func editConfig(ctx context.Context, storage, cwd, op string, args []string, out io.Writer) error {
-	r, err := parseEdit(op, args)
-	if err != nil {
-		return err
-	}
+func editConfig(ctx context.Context, storage, cwd, op string, r editRequest, out io.Writer) error {
 	docs := []configDocument{{path: filepath.Join(storage, "mcp.json"), label: "$GX_HOME/mcp.json"}, {path: filepath.Join(cwd, ".mcp.json"), label: ".mcp.json"}}
 	switch {
 	case r.scope == "--project":
@@ -442,6 +500,12 @@ func editConfig(ctx context.Context, storage, cwd, op string, args []string, out
 		}
 		defer lock.Close()
 		if err = d.read(); err != nil {
+			if errors.Is(err, errBothKeys) {
+				if op == "remove" {
+					continue
+				}
+				return fmt.Errorf("Couldn't add %s to %s: %w.", r.name, d.label, err)
+			}
 			return err
 		}
 		pos := slices.IndexFunc(d.servers, func(e entry) bool { return e.name == r.name })
@@ -471,19 +535,38 @@ func editConfig(ctx context.Context, storage, cwd, op string, args []string, out
 		}
 		return errors.New(msg)
 	}
+	var removed struct{ URL string }
 	action, prep := "Added", "to"
 	if op == "add" {
 		target.servers = append(target.servers, entry{name: r.name, raw: r.definition})
 	} else {
 		action, prep = "Removed", "from"
+		_ = json.Unmarshal(target.servers[index].raw, &removed)
 		target.servers = slices.Delete(target.servers, index, index+1)
+	}
+	if target.tooDeep {
+		return fmt.Errorf("Couldn't %s %s %s %s: the file is nested more than 64 levels deep; flatten it by hand first.", op, r.name, prep, target.label)
 	}
 	if why := target.misspelledKey(""); why != "" {
 		return fmt.Errorf("Couldn't %s %s %s %s: %s.", op, r.name, prep, target.label, why)
 	}
-	if err = target.save(); err != nil {
+	if err := target.save(); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "%s %s %s %s.\n", action, r.name, prep, target.label)
+	suffix := ""
+	if removed.URL != "" {
+		s := Server{Name: r.name, Source: "profile", endpoint: removed.URL}
+		if target.path == filepath.Join(cwd, ".mcp.json") {
+			s.Source = "project"
+		}
+		deleted, err := forgetRemovedLogin(ctx, storage, cwd, s)
+		if err != nil {
+			return fmt.Errorf("Removed %s from %s, but couldn't delete its saved login: %w. Once that's fixed, add it back and run gx mcp logout %s to delete it.", r.name, target.label, err, commandWord(r.name))
+		}
+		if deleted {
+			suffix = ", and deleted its login"
+		}
+	}
+	_, err := fmt.Fprintf(out, "%s %s %s %s%s.\n", action, r.name, prep, target.label, suffix)
 	return err
 }

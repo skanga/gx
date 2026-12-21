@@ -104,7 +104,7 @@ func TestUnavailableReviewBudgetAndRecovery(t *testing.T) {
 		if i == maxUnavailableReviews {
 			cause = "turn_review_budget_exhausted"
 		}
-		if envelope.Error.ReviewCause != cause || turn.Preserved("auto", action) != "" {
+		if envelope.Error.ReviewCause != cause || turn.Preserved("auto", action).Result != "" {
 			t.Fatal(i, result)
 		}
 	}
@@ -120,24 +120,51 @@ func TestUnavailableReviewBudgetAndRecovery(t *testing.T) {
 func TestReviewHoldCacheBoundAndIdentity(t *testing.T) {
 	var turn Turn
 	action := &workspace.Action{Call: model.Call{Name: "shell", Arguments: "{}"}}
-	first := turn.hold(action, "first")
+	first := turn.hold(action, "first", "")
 	action.Call.ID = "retry"
-	if turn.Preserved("auto", action) != first || turn.Preserved("ask", action) != "" {
+	if turn.Preserved("auto", action).Result != first || turn.Preserved("ask", action).Result != "" {
 		t.Fatal("incorrect scope")
 	}
 	action.Call.Arguments = "{ }"
-	if turn.Preserved("auto", action) != "" {
+	if turn.Preserved("auto", action).Result != "" {
 		t.Fatal("different argument bytes matched")
 	}
 	for i := 1; i <= maxReviewHolds; i++ {
 		action.Call.Arguments = strconv.Itoa(i)
-		turn.hold(action, "next")
+		turn.hold(action, "next", "")
 	}
-	if len(turn.holds) != maxReviewHolds || turn.Preserved("auto", action) != "" {
+	if len(turn.holds) != maxReviewHolds || turn.Preserved("auto", action).Result != "" {
 		t.Fatal("cache exceeded capacity")
 	}
 	action.Call.Arguments = "{}"
-	if turn.Preserved("auto", action) != first {
+	if turn.Preserved("auto", action).Result != first {
 		t.Fatal("first decision was evicted")
+	}
+}
+
+func TestSavedCommandIdentity(t *testing.T) {
+	for _, mode := range []string{"foreground", "background", "tty"} {
+		key := CommandKey("echo hello", "/repo", mode)
+		if !key.ValidForSave() {
+			t.Fatal(mode)
+		}
+		for i := 0; i < len(key.Canonical); i++ {
+			if (ExactKey{Kind: "command", Canonical: key.Canonical[:i]}).ValidForSave() {
+				t.Fatalf("accepted truncated %s at %d", mode, i)
+			}
+		}
+		key.Canonical += "x"
+		if key.ValidForSave() {
+			t.Fatal("accepted trailing bytes")
+		}
+	}
+	for _, key := range []ExactKey{
+		CommandKey("", "/repo", "foreground"), CommandKey("ls", "", "foreground"), CommandKey("ls", "/repo", "other"),
+		commandKeyForOS("ls", "/repo", "foreground", ""),
+		encodeKey("command", "fx-permission-state-v1", "ls", "/repo", "foreground", "linux"),
+	} {
+		if key.ValidForSave() {
+			t.Errorf("accepted %+v", key)
+		}
 	}
 }

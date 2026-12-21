@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"gx/internal/filelock"
+	"gx/internal/localtime"
 )
 
 type UsageTotals struct {
@@ -38,6 +39,7 @@ type ModelUsage struct {
 
 type UsageReport struct {
 	days    *usageDays
+	account [32]byte
 	Label   string       `json:"-"`
 	Kind    string       `json:"kind"`
 	Schema  int          `json:"schema_version"`
@@ -50,7 +52,7 @@ type UsageReport struct {
 	Totals  UsageTotals  `json:"totals"`
 	Models  []ModelUsage `json:"models"`
 	Codex   *CodexUsage  `json:"codex"`
-	Grok    any          `json:"grok"`
+	Grok    *GrokUsage   `json:"grok"`
 }
 
 type UsageBudget struct {
@@ -65,6 +67,16 @@ func addCount(a, b uint64) uint64 {
 	}
 	return a + b
 }
+
+// SumUsage aggregates a visible or hidden subset of dashboard models.
+func SumUsage(rows []ModelUsage) UsageTotals {
+	var sum UsageTotals
+	for _, m := range rows {
+		sum.add(m.Totals)
+	}
+	return sum
+}
+
 func (t *UsageTotals) add(v UsageTotals) {
 	t.Input = addCount(t.Input, v.Input)
 	t.Output = addCount(t.Output, v.Output)
@@ -202,10 +214,10 @@ func sortUsage(rows []ModelUsage) {
 }
 
 func usageGet(ctx context.Context, endpoint string, auth RequestAuth) ([]byte, string) {
-	return accountUsageGet(ctx, endpoint, auth, "", 1<<20)
+	return accountUsageGet(ctx, endpoint, auth, "", "", 1<<20)
 }
 
-func accountUsageGet(ctx context.Context, endpoint string, auth RequestAuth, account string, limit int64) ([]byte, string) {
+func accountUsageGet(ctx context.Context, endpoint string, auth RequestAuth, accountHeader, account string, limit int64) ([]byte, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, "network"
@@ -216,7 +228,11 @@ func accountUsageGet(ctx context.Context, endpoint string, auth RequestAuth, acc
 		req.Header.Set("x-vercel-ai-gateway-team", auth.Team)
 	}
 	if account != "" {
-		req.Header.Set("ChatGPT-Account-ID", account)
+		req.Header.Set(accountHeader, account)
+		if accountHeader == "x-userid" {
+			req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
+			req.Header.Set("x-grok-client-identifier", "gx")
+		}
 	}
 	resp, err := gatewayHTTPClient().Do(req)
 	if err != nil {
@@ -250,7 +266,7 @@ func (r *UsageReport) problem(status, reason string) UsageReport {
 }
 
 type usageDays struct {
-	stale       map[string]bool
+	stale       map[string]string // UTC source day of each retained range
 	Performance map[string]map[string]UsagePerformance
 	Day         string
 	At          int64
@@ -265,7 +281,7 @@ func (d usageDays) visiblePeriods(period string) []string {
 	if _, ok := d.Ranges[period]; !ok {
 		return nil
 	}
-	if d.stale[period] {
+	if d.stale[period] != "" {
 		return []string{period}
 	}
 	return []string{"today", period}
@@ -326,17 +342,72 @@ func (publish UsageProgress) snapshot(r UsageReport) {
 
 func (r UsageReport) HasPeriod(period string) bool {
 	if r.days == nil {
-		return r.Codex != nil
+		return r.Codex != nil || r.Grok != nil
 	}
 	_, ok := r.days.Ranges[period]
-	return ok && !r.days.stale[period]
+	return ok && r.days.stale[period] == ""
+}
+
+// HasRows reports whether the dashboard has a snapshot, including a
+// completed range retained while its replacement is still in flight.
+func (r UsageReport) HasRows(period string) bool {
+	if r.days == nil {
+		return r.HasPeriod(period)
+	}
+	_, ok := r.days.Ranges[period]
+	return ok
+}
+
+// DashboardSnapshot merges only completed-day ranges from the same account.
+// Today's live counters must never be added to a range from another UTC day.
+func (r UsageReport) DashboardSnapshot(previous UsageReport, now time.Time) UsageReport {
+	if r.days == nil {
+		return r
+	}
+	day := now.UTC().Format(time.DateOnly)
+	d := usageDays{Day: day, Ranges: map[string][]ModelUsage{}, Performance: map[string]map[string]UsagePerformance{}, stale: map[string]string{}}
+	sources := []*usageDays{r.days}
+	if previous.days != nil && previous.account == r.account {
+		sources = append(sources, previous.days)
+	}
+	for _, src := range sources {
+		if src.Day == day {
+			if rows, ok := src.Ranges["today"]; ok && src.At > d.At {
+				d.Ranges["today"], d.Performance["today"], d.At = rows, src.Performance["today"], src.At
+			}
+			if d.Budget == nil {
+				d.Budget = src.Budget
+			}
+		}
+		for _, period := range []string{"7d", "month"} {
+			rows, ok := src.Ranges[period]
+			from := src.stale[period]
+			if from == "" {
+				from = src.Day
+			}
+			if !ok || from > day {
+				continue
+			}
+			if _, exists := d.Ranges[period]; exists && (d.stale[period] == "" || d.stale[period] >= from) {
+				continue
+			}
+			d.Ranges[period], d.Performance[period] = rows, src.Performance[period]
+			if from < day {
+				d.stale[period] = from
+			} else {
+				delete(d.stale, period)
+			}
+		}
+	}
+	r.days = &d
+	return d.report(r)
 }
 
 // ForPeriod selects a view of the same account snapshot without another request.
 func (r UsageReport) ForPeriod(period string) UsageReport {
 	r.Period = period
 	if r.days != nil {
-		if r.Status == "fetching" && !r.HasPeriod(period) {
+		if r.Status == "fetching" && !r.HasRows(period) {
 			r.Models, r.Totals, r.Fetched = []ModelUsage{}, UsageTotals{}, nil
 			return r
 		}
@@ -369,8 +440,20 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 		return r.problem("failed", "network")
 	}
 
+	result := fetchGatewayReport(ctx, r, origin, auth, now, progress)
+	// A different process may have renewed this login during the fetch.
+	// Restart the whole report once, after releasing the cache lock.
+	if result.Reason != nil && *result.Reason == "refused" && ctx.Err() == nil {
+		if next, ok := auth.StoredReplacement(); ok {
+			return fetchGatewayReport(ctx, r, origin, next, now, progress)
+		}
+	}
+	return result
+}
+
+func fetchGatewayReport(ctx context.Context, r UsageReport, origin string, auth RequestAuth, now time.Time, progress UsageProgress) UsageReport {
 	today := now.Format(time.DateOnly)
-	r.Label = map[string]string{"API key": "API key (AI_GATEWAY_API_KEY)", "stored API key": "API key (stored)", "Vercel login": auth.Team + " (gx login)"}[auth.Source]
+	r.Label = map[string]string{"API key": "API key (AI_GATEWAY_API_KEY)", "stored API key": "API key (stored)", "Vercel login": auth.DisplayTeam() + " (gx login)"}[auth.Source]
 	member := auth.Source == "Vercel login"
 	if member && auth.Team == "" {
 		return r.problem("unavailable", "no_team")
@@ -384,6 +467,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 		identity = auth.loginID
 	}
 	id := sha256.Sum256([]byte(origin + "\x00" + auth.Source + "\x00" + identity + "\x00" + auth.Team))
+	r.account = id
 	path = filepath.Join(filepath.Dir(path), "usage-cache", fmt.Sprintf("%x.json", id))
 	lock, err := filelock.ForPath(ctx, path)
 	if err != nil {
@@ -391,13 +475,13 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 	}
 	defer lock.Close()
 	var cache usageDays
-	if raw, err := readPrivateFile(path, 2<<20); err == nil {
+	if raw, err := ReadPrivateFile(path, 2<<20); err == nil {
 		if err := json.Unmarshal(raw, &cache); err != nil {
 			cache = usageDays{}
 		}
 	}
 	if cache.Day != "" && cache.Day < today && cache.Ranges != nil {
-		cache.stale = map[string]bool{"month": true, "7d": true}
+		cache.stale = map[string]string{"month": cache.Day, "7d": cache.Day}
 		delete(cache.Ranges, "today")
 		delete(cache.Performance, "today")
 		cache.At = 0
@@ -423,7 +507,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 		end := yesterday
 		if name == "today" {
 			end = now
-		} else if _, ok := cache.Ranges[name]; ok && !cache.stale[name] {
+		} else if _, ok := cache.Ranges[name]; ok && cache.stale[name] == "" {
 			continue
 		}
 		rows := []ModelUsage{}
@@ -468,7 +552,7 @@ func fetchUsageAt(ctx context.Context, period, provider string, now time.Time, p
 	}
 	cache.Budget = r.Budget
 	raw, err := json.Marshal(cache)
-	if err != nil || writePrivateFile(path, raw) != nil {
+	if err != nil || WritePrivateFile(path, raw) != nil {
 		return r.problem("failed", "cache")
 	}
 	r.Status = "ready"
@@ -516,19 +600,22 @@ func fetchUsageBudget(ctx context.Context, origin string, auth RequestAuth, toda
 }
 
 func (r UsageReport) Text() string {
+	if r.Source == "grok" {
+		return r.grokText()
+	}
 	if r.Source == "chatgpt" {
 		return r.codexText()
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Usage (%s, UTC) from AI Gateway", r.Period)
 	if r.Fetched != nil {
-		fmt.Fprintf(&b, ", updated %s", time.UnixMilli(*r.Fetched).Local().Format("15:04 MST"))
+		fmt.Fprintf(&b, ", updated %s", localtime.Format(*r.Fetched, "15:04 MST"))
 	}
 	b.WriteByte('\n')
 	if r.Reason != nil {
 		msg := map[string]string{
 			"cache":                "Refresh failed: couldn't save the usage cache.",
-			"no_gateway_sign_in":   "Usage needs an AI Gateway sign-in: run gx login vercel or set an API key.",
+			"no_gateway_sign_in":   "Usage needs an AI Gateway sign-in: run gx login or set an API key.",
 			"no_team":              "Usage needs a team: run gx teams and pick one.",
 			"unsupported_provider": "Usage isn't shown for this provider yet; it reads AI Gateway.",
 			"refresh_needed":       "The sign-in needs a refresh: send a message in gx, then run gx usage again.",

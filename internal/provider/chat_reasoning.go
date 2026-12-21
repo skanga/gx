@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"gx/internal/jsonwire"
 	"gx/internal/model"
 )
 
@@ -64,7 +65,7 @@ func (r *chatReasoning) accept(fields [3]json.RawMessage) error {
 			return errInvalid
 		}
 		for _, item := range items {
-			if len(item) == 0 || item[0] != '{' || !validJSONWithinDepth(string(item), 64) {
+			if len(item) == 0 || item[0] != '{' || !jsonwire.ValidWithinDepth(string(item), 64) {
 				return errInvalid
 			}
 			var compact bytes.Buffer
@@ -115,59 +116,32 @@ func (r *chatReasoning) replay(calls []model.Call) (*model.ChatReplay, error) {
 }
 
 // A projected history may omit calls. Signed metadata travels only with the whole original batch.
-func replayChat(item object, m model.Message, binding, name string) ([]string, bool, error) {
+func chatReplayMatches(m model.Message, binding, name string) bool {
 	r := m.Chat
 	if r == nil || r.Binding != binding || r.Model != name || len(r.CallIDs) != len(m.Calls) {
-		return nil, false, nil
+		return false
 	}
 	for i, c := range m.Calls {
 		if c.ID != r.CallIDs[i] {
-			return nil, false, nil
+			return false
 		}
 	}
-	invalid := errors.New("invalid saved chat reasoning")
-	if len(r.Parts) > maxChatReplay || !validJSONWithinDepth(r.Parts, 64) {
-		return nil, false, invalid
+	return true
+}
+func replayChat(item object, m model.Message, binding, name string) ([]string, bool, error) {
+	if !chatReplayMatches(m, binding, name) {
+		return nil, false, nil
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal([]byte(r.Parts), &fields) != nil {
-		return nil, false, invalid
+	r := m.Chat
+	fields, ids, err := model.ChatReplayFields(r.Parts)
+	if err != nil {
+		return nil, false, err
 	}
-	var ids []string
-	if json.Unmarshal(fields["_tool_call_ids"], &ids) != nil || ids == nil || len(ids) != len(m.Calls) {
-		return nil, false, invalid
+	if len(ids) != len(m.Calls) {
+		return nil, false, errors.New("invalid saved chat reasoning")
 	}
-	seen := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		if len(id) == 0 || len(id) > maxToolIDBytes || seen[id] {
-			return nil, false, invalid
-		}
-		seen[id] = true
-	}
-	delete(fields, "_tool_call_ids")
-	if len(fields) == 0 {
-		return nil, false, invalid
-	}
-	for key, v := range fields {
-		switch key {
-		case "reasoning", "reasoning_content":
-			if string(v) != "null" && v[0] != '"' {
-				return nil, false, invalid
-			}
-		case "reasoning_details":
-			var details []json.RawMessage
-			if json.Unmarshal(v, &details) != nil {
-				return nil, false, invalid
-			}
-			for _, detail := range details {
-				if detail[0] != '{' {
-					return nil, false, invalid
-				}
-			}
-		default:
-			return nil, false, invalid
-		}
-		item[key] = v
+	for key, value := range fields {
+		item[key] = value
 	}
 	return ids, true, nil
 }

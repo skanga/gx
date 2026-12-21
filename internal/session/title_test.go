@@ -48,7 +48,7 @@ func TestRenameValidationAndPersistence(t *testing.T) {
 		}
 		for _, row := range page.Sessions {
 			if row.ID == id {
-				if row.Title != want || row.Preview == nil || *row.Preview != "Regression check" || row.Turns != 1 {
+				if row.Title != want || row.Preview != nil || row.Turns != 1 {
 					t.Fatal(row)
 				}
 				return
@@ -67,4 +67,19 @@ func TestRenameValidationAndPersistence(t *testing.T) {
 		check(source, "Release checklist (fork)")
 	}
 	check(s.ID(), "Release checklist")
+}
+
+func TestNativeSummaryUsesOnlyBoundedFirstPromptTitle(t *testing.T) {
+	long := strings.Repeat("x", 238)
+	for _, tc := range []struct{ prompt, title string }{
+		{" \n\t one two three four five six seven eight nine\nextra details", "one two three four five six seven eight"},
+		{long + " ✓", long},
+		{long + " abc", long + " a"},
+		{"one\u00a0two three", "one\u00a0two three"},
+	} {
+		d := summarize(snapshot{Messages: []model.Message{{Role: "user", Content: tc.prompt}}, Interrupted: true}, 1)
+		if d.Preview != nil || d.Title != tc.title || d.Turns != 1 {
+			t.Fatalf("summary = %+v, want %q without preview", d, tc.title)
+		}
+	}
 }

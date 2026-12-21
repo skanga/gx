@@ -15,6 +15,8 @@ import (
 )
 
 type Form struct {
+	RequestedSchema          json.RawMessage
+	Metadata                 json.RawMessage
 	ConfirmBrowserCompletion bool
 	Browser                  *BrowserRequest
 	Message                  string
@@ -31,8 +33,10 @@ type FormField struct {
 }
 type FormOption struct{ Value, Label string }
 type FormAnswer struct {
-	Action  string
-	Content map[string]json.RawMessage
+	// OnComplete notifies an editor when an accepted URL request completes.
+	OnComplete func() `json:"-"`
+	Action     string
+	Content    map[string]json.RawMessage
 }
 
 func parseConfirmation(raw json.RawMessage) (Form, error) {
@@ -65,6 +69,7 @@ func parseInputParams(raw json.RawMessage, version string) (Form, error) {
 	if version == "2025-06-18" && params["mode"] != nil {
 		return form, unsupportedInput
 	}
+	form.Metadata = params["_meta"]
 	if string(params["mode"]) == `"url"` {
 		var destination string
 		var eid string
@@ -136,6 +141,7 @@ func parseInputParams(raw json.RawMessage, version string) (Form, error) {
 	if len(required) > 0 {
 		return form, malformedRound
 	}
+	form.RequestedSchema = params["requestedSchema"]
 	return form, nil
 }
 
@@ -154,7 +160,7 @@ func parseFormField(entry entry) (FormField, error) {
 		return f, malformedRound
 	}
 	if secretFieldText(f.Name) || secretFieldText(f.Title) {
-		return f, unsupportedInput
+		return f, unshowableForm
 	}
 	lower, upper := "", ""
 	switch f.Kind {

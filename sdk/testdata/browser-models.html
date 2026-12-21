@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>gx browser SDK test</title>
+<body>
+<script type="module">
+import { libgxApiVersion, gxSdkApiVersion, supportsJspi, listModels, createMemoryPersistence, FxFencedError, memory, encodeXtermKeyEvent } from '../browser.mjs';
+
+if (libgxApiVersion !== 3 || gxSdkApiVersion !== 2 ||
+    supportsJspi() !== (typeof WebAssembly.Suspending === 'function' && typeof WebAssembly.promising === 'function')) {
+  throw new Error('unexpected SDK version or JSPI capability');
+}
+const ids = await listModels({apiKey: 'fixture', fetch(url, init) {
+  if (new Headers(init.headers).get('authorization') !== 'Bearer fixture') throw new Error('missing authorization');
+  return Response.json({data: [{id: 'z'}, {id: 'a'}, {id: 'a'}, {id: 'skip', type: 'image'}]});
+}});
+if (ids.join(',') !== 'a,z') throw new Error('incorrect model list');
+const store = createMemoryPersistence();
+const record = {expected: null, idempotencyKey: 'one', data: Uint8Array.of(42), barrier: true};
+await store.append(record);
+try {
+  await store.append({...record, idempotencyKey: 'two'});
+  throw new Error('accepted stale writer');
+} catch (error) {
+  if (!(error instanceof FxFencedError)) throw error;
+}
+if ((await store.load()).journal[0].data[0] !== 42) throw new Error('incorrect journal bytes');
+if (!memory() || encodeXtermKeyEvent({type: 'keydown', key: 'Enter', shiftKey: true}) !== '\x1b[13;2u') {
+  throw new Error('browser adapters unavailable');
+}
+document.body.dataset.result = 'passed';
+</script>
