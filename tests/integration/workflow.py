@@ -9248,7 +9248,7 @@ for filename, keys, allowed in (("default-approved.txt", b"\r", True),
     assert (repo / filename).exists() == allowed
 requests.clear()
 steps = [("ask_user_question", {"questions": [{"question":"Which format?", "options":[
-    {"label":"Short","description":"Keep **this** brief."},{"label":"Long"}]}]})]
+    {"label":"Short","description":"Keep **this** brief."},{"label":"Long"}]}]}), "Format received."]
 t.send(b"Choose a format.")
 t.expect("\x1b[38;2;171;205;239m❯ [1] Short".encode())
 t.expect(b"\x1b[39m"+b" "*26+b"\x1b[38;2;103;137;171mKeep \x1b[1mthis\x1b[0m\x1b[38;2;103;137;171m brief.")
@@ -9258,8 +9258,11 @@ t.expect(b"\x1b[39m\r\n      \x1b[38;2;103;137;171mKeep \x1b[1mthis\x1b[0m\x1b[3
 os.write(t.fd,b"\x0a\x0b\x1b[106;5u\x1b[107;5u\x1b[B")
 t.expect("\x1b[38;2;171;205;239m❯ [2] Long".encode())
 os.write(t.fd,b"\r")
-t.expect(b"Session continued.")
-assert json.loads(requests[-1]["messages"][-1]["content"])[0]["answer"] == "Long"
+# Resizing can repaint "Session continued." from earlier turns.
+t.expect(b"Format received.")
+result = requests[-1]["messages"][-1]
+assert result["role"] == "tool", result
+assert json.loads(result["content"])[0]["answer"] == "Long"
 t.close()
 steps = []
 requests.clear()
