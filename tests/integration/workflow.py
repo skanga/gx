@@ -193,6 +193,7 @@ speed_catalog_release.set()
 speed_shortcut_release = threading.Event()
 ask_interrupted = threading.Event()
 suspended_requests = {}
+resume_gate = None
 resume_note = "Resuming from unexpected session interruption."
 parent_question_received = threading.Event()
 release_parent_question = threading.Event()
@@ -1717,6 +1718,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.wfile.flush()
             release_markdown.wait(15)
             self.wfile.write(final)
+            return
+        # Long resumes can attach context to the user message. Pause the
+        # first model turn independently of the rendered prompt text.
+        gate = resume_gate
+        if gate and request.get("tools") and not gate[0].is_set():
+            held, release = gate
+            held.set()
+            release.wait(15)
+            self.close_connection = True
             return
         held_prompt = prompt
         if prompt == resume_note:
@@ -4375,6 +4385,7 @@ repo.mkdir(parents=True)
 subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
 env = dict(os.environ, GX_HOME=str(repo.parent / "state"))
 def check_long_resume():
+    global resume_gate
     state = tmp / "long-resume-profile"
     env = {"GX_HOME": str(state)}
     history = [f"saved-row-{i:04d}" for i in range(3000)]
@@ -4462,7 +4473,7 @@ def check_long_resume():
             assert sum(sent_prompt(req) for req in requests) == 1
         first, second = "Hold this resumed turn.", "Answer the replacement prompt."
         held, release = threading.Event(), threading.Event()
-        suspended_requests[first] = held, release
+        resume_gate = held, release
         steps[:] = ["Replacement finished."] * (len(requests) + 1)
         try:
             resumed = Terminal(flags=("--resume", record.stem, first), extra_env=env,
@@ -4481,7 +4492,7 @@ def check_long_resume():
             resumed.close()
         finally:
             release.set()
-            del suspended_requests[first]
+            resume_gate = None
         tape = resumed.output
         frames = re.findall(rb"\x1b\[\?2026h(.*?)\x1b\[\?2026l", tape, re.S)
         frames = [frame for frame in frames if b"saved-row-" in frame]
@@ -8617,7 +8628,9 @@ assert saved[0] in t.permissions()
 requests.clear()
 steps = [("shell", {"action": "run", "timeout_ms": 600000, "command": "touch remembered-marker"}), "DENIAL_CHECKED"]
 t.send(b"Run the remembered command.")
-t.expect(b"DENIAL_CHECKED")
+# Status redraws may interrupt streamed text between words.
+t.expect(b"DENIAL")
+t.expect(b"_CHECKED")
 t.expect(b"gx> ")
 assert any(m["role"] == "tool" and "policy_denied" in m["content"] for m in requests[-1]["messages"])
 steps = []
