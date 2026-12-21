@@ -62,6 +62,17 @@ parse:
 	if !valid || unknown {
 		return sessionUsageFailure(out, asJSON, "workspace", "InvalidWorkspaceArgs", workspaceUsage, errors.New("invalid arguments"))
 	}
+	if storage == "" {
+		if action != "list" {
+			return homeFailure(out, asJSON, "workspace")
+		}
+		dir, cleanup, err := temporaryProfile()
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		storage = dir
+	}
 	primary, err := os.Getwd()
 	if err != nil {
 		return err

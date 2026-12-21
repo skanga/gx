@@ -525,6 +525,17 @@ Keys are dotted, as in status_line.context. Use gx config get experimental to se
 	if op == "schema" {
 		return schemas.Write(out, project)
 	}
+	if root == "" {
+		if op == "set" || op == "unset" {
+			return homeFailure(out, asJSON, "config")
+		}
+		dir, cleanup, err := temporaryProfile()
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		root = dir
+	}
 	experimentalKey := len(words) > 1 && (words[1] == "experimental" || savedExperiment(words[1]) || slices.Contains(experimentalConfigKeys, words[1]))
 	modelKey := len(words) > 1 && (slices.Contains([]string{"models", "model", "grok_model", "codex_model"}, words[1]) || strings.HasPrefix(words[1], "models."))
 	limitKey := len(words) > 1 && (words[1] == "context_limits" || strings.HasPrefix(words[1], "context_limits."))

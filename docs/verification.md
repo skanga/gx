@@ -92,6 +92,8 @@ New saved MCP decisions bind the exact argument text to the alias, server config
 
 ## CLI and configuration
 
+On Linux and macOS, `go test -count=1 -run '^TestMissingProfileHome$' ./cmd/gx` exercises 14 commands with no configured home. The fixture places a full-access settings file in the current directory and verifies that gx ignores it as a user profile. Read-only commands remain available, doctor reports a session storage warning, and session lookups and writes return structured errors. This covers the missing HOME cases in `fx/tests/e2e/cli.test.ts`.
+
 The schema comparison follows local references to check nested project, global and workspace keys. `TestCompletionCLI` checks the read-only `models.<provider>` completions for built-in providers.
 
 Build gx with `go build -o dist/gx ./cmd/gx`, then run `python3 tests/integration/compare_config.py fx dist/gx` with the local fx binary available. The comparison creates temporary homes and checks the profile, workspace and project schema property names. It exercises 1,268 cases across the two binaries.

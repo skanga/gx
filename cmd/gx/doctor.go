@@ -47,6 +47,7 @@ type doctorCheck struct {
 }
 
 type diagnosis struct {
+	missingHome bool
 	Kind        string        `json:"kind"`
 	OK          int           `json:"ok_count"`
 	Warnings    int           `json:"warn_count"`
@@ -111,7 +112,7 @@ func (d *diagnosis) checkProvider(storage string, c *provider.Client) {
 		d.add("Config", "startup", "ok", fmt.Sprintf("resolved model=%s, permission_mode=%s, agent_step_limit=%d", d.Model, d.Mode, d.Limit), "")
 	}
 
-	auth := c.Status(nil).Auth
+	auth := diagnosticAuth(c, c.Status(nil).Auth, d.missingHome)
 	d.Auth, d.Refreshable, d.Team = auth.Source, auth.Refreshable, auth.Team
 	d.Expired = auth.Expired
 	status, detail, fix := "ok", auth.Source+" is configured", ""
@@ -258,7 +259,7 @@ func (d *diagnosis) checkEnvironment() {
 	}
 }
 
-func doctor(parent context.Context, storage, mode string, c *provider.Client, configErr error, args []string, out io.Writer, proxyWarning string) error {
+func doctor(parent context.Context, storage, mode string, c *provider.Client, configErr error, args []string, out io.Writer, proxyWarning string, missingHome bool) error {
 	progress := newDoctorProgress(slices.Contains(args, "--json"))
 	defer progress.clear()
 	cwd, err := canonicalLaunchDirectory()
@@ -319,6 +320,7 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	for _, issue := range unknown {
 		d.add("Config", "config", "warn", issue.String(), "check the setting name")
 	}
+	d.missingHome = missingHome
 	d.checkProvider(storage, c)
 	ctx, cancel := context.WithTimeout(parent, doctorTimeout)
 	defer cancel()
@@ -342,7 +344,11 @@ func doctor(parent context.Context, storage, mode string, c *provider.Client, co
 	if deep {
 		scanCtx = parent
 	}
-	d.checkSessions(scanCtx, storage, cwd, deep, progress.sessions)
+	if missingHome {
+		d.add("Sessions", "state", "warn", "failed to inspect sessions: HomeNotSet", "set HOME, then run gx doctor again")
+	} else {
+		d.checkSessions(scanCtx, storage, cwd, deep, progress.sessions)
+	}
 	sweep, sweepErr := session.SweepOrphans(scanCtx, storage, slices.Contains(args, "--fix"))
 	if sweep.Removable > 0 {
 		d.add("Sessions", "session", "warn", fmt.Sprintf("%d old terminal or side folder(s) whose session is gone can be removed", sweep.Removable), "gx doctor --fix")

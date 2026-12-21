@@ -140,6 +140,16 @@ func prepareProfileHome(path string) error {
 	return nil
 }
 
+// An empty path would let profile readers resolve settings.json, sessions,
+// and credential paths against a potentially untrusted working directory.
+func temporaryProfile() (string, func(), error) {
+	dir, err := os.MkdirTemp("", "gx-profile-")
+	if err != nil {
+		return "", nil, err
+	}
+	return filepath.Join(dir, "profile"), func() { os.RemoveAll(dir) }, nil
+}
+
 func run() error {
 	// Only CLI startup owns the process transport. Leave injected transports
 	// and the address-pinned web fetcher alone.
@@ -553,11 +563,29 @@ Options:
 		return writeCLIHelp(os.Stdout, cli, false)
 	}
 	if storage == "" {
-		config, err := os.UserConfigDir()
-		if err == nil {
+		if config, err := os.UserConfigDir(); err == nil && filepath.IsAbs(config) {
 			storage = filepath.Join(config, "gx")
-		} else if verb != "acp" {
-			return err
+		}
+	}
+	missingHome := storage == ""
+	if missingHome {
+		switch {
+		case isAsk, verb == "status", verb == "doctor", verb == "permissions":
+			dir, cleanup, err := temporaryProfile()
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			storage = dir
+			ask.missingHome = true
+		case verb == "acp", verb == "sessions", verb == "session" && subcommand != "resume", verb == "config", verb == "workspace":
+			// These commands validate their arguments before resolving storage.
+		case verb == "mcp", verb == "hook", verb == "hooks":
+			if !slices.Contains(command, "--help") && !slices.Contains(command, "-h") {
+				return homeFailure(os.Stdout, false, verb)
+			}
+		default:
+			return errors.New(homeMessage)
 		}
 	}
 	if verb == "upgrade" || verb == "update" {
@@ -866,11 +894,11 @@ Options:
 	client := newClient(*protocol)
 	if verb == "doctor" {
 		return runDoctor(func(ctx context.Context) error {
-			return doctor(ctx, storage, *mode, client, configErr, command[1:], os.Stdout, proxyWarning)
+			return doctor(ctx, storage, *mode, client, configErr, command[1:], os.Stdout, proxyWarning, missingHome)
 		})
 	}
 	if verb == "status" {
-		return showStatus(storage, *mode, effort, ultra, client, newClient, modelFlag, slices.Contains(command, "--json"), os.Stdout)
+		return showStatus(storage, *mode, effort, ultra, client, newClient, modelFlag, slices.Contains(command, "--json"), missingHome, os.Stdout)
 	}
 	if verb == "provider" {
 		ctx, stop := askContext()

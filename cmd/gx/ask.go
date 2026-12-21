@@ -212,6 +212,7 @@ func (o askOverrides) apply(w *workspace.Workspace) {
 }
 
 type askOptions struct {
+	missingHome                                             bool
 	overrides                                               askOverrides
 	finalReply                                              *string
 	explicitProvider                                        string
@@ -658,6 +659,17 @@ func (o askOptions) run(args []string, storage string, client *provider.Client, 
 	}
 	if missing := client.MissingModel(storage, cmp.Or(client.Model, startupModel)); missing != nil {
 		return o.inputFailure(1, missing.Code, missing.Error())
+	}
+	if o.missingHome {
+		if o.resume != "" {
+			return o.inputFailure(1, "HomeNotSet", "home not set")
+		}
+		if client.Protocol == "gateway" && client.LocalAuth().Source == "unavailable" {
+			return o.inputFailure(1, "CredentialStorageUnavailable", "Saved credential storage is unavailable. Check the saved credential, then retry.")
+		}
+		if !o.noSave {
+			return o.inputFailure(1, "HomeNotSet", homeMessage)
+		}
 	}
 	repo := repositoryRoot(cwd)
 	w, err := workspace.OpenConfigured(repo, client.AuthPath, storage, cwd, o.directories)

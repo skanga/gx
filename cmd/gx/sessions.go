@@ -46,6 +46,9 @@ func listSessions(storage string, args []string, out io.Writer) error {
 	if err != nil {
 		return sessionUsageFailure(out, asJSON, "sessions", "InvalidLocalSurfaceArgs", sessionsUsage, err)
 	}
+	if storage == "" {
+		return homeFailure(out, asJSON, "sessions")
+	}
 	dir, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
@@ -400,6 +403,9 @@ func convertSessions(storage string, args []string, out io.Writer) error {
 	}
 	if err != nil {
 		return sessionUsageFailure(out, asJSON, "sessions", "InvalidLocalSurfaceArgs", sessionsUsage, err)
+	}
+	if storage == "" {
+		return homeFailure(out, asJSON, "sessions")
 	}
 	report, err := session.ConvertLegacySessions(storage)
 	if err != nil {

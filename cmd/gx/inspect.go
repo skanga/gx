@@ -15,6 +15,23 @@ import (
 	"gx/internal/session"
 )
 
+const homeMessage = "HOME is not set to an absolute path"
+
+func homeFailure(out io.Writer, asJSON bool, kind string) error {
+	message := homeMessage
+	if kind == "config" {
+		message = "failed to save ~/.config/gx/settings.json: HomeNotSet"
+	}
+	if asJSON {
+		if err := json.NewEncoder(out).Encode(map[string]string{"kind": kind, "error": message, "code": "HomeNotSet"}); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintf(os.Stderr, "gx %s: %s\n", kind, message)
+	}
+	return errReported
+}
+
 var errReported = errors.New("command failed")
 
 type sessionTarget struct {
@@ -45,6 +62,9 @@ func sessionCommand(storage string, args []string, out io.Writer) error {
 			code = "InvalidSessionRecoveryArgs"
 		}
 		return sessionUsageFailure(out, target.asJSON, "session", code, sessionUsage, err)
+	}
+	if storage == "" {
+		return homeFailure(out, target.asJSON, "session")
 	}
 	if err := session.CheckStorage(storage); err != nil {
 		return sessionLookupError(out, target.asJSON, "session", err)

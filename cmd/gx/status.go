@@ -73,7 +73,15 @@ func statusText(value string) string {
 	return b.String()
 }
 
-func showStatus(storage, mode, effort string, ultra *bool, client *provider.Client, newClient func(string) *provider.Client, modelFlag, asJSON bool, out io.Writer) error {
+func diagnosticAuth(client *provider.Client, auth provider.AuthStatus, missingHome bool) provider.AuthStatus {
+	if missingHome && client.Protocol == "gateway" && auth.Source == "unavailable" {
+		auth.Source = "missing"
+		auth.Help = "gx could not read the stored API key from profile file. A key may be saved but unreadable. Set GX_TRACE_LOG for the failing step, or set AI_GATEWAY_API_KEY."
+	}
+	return auth
+}
+
+func showStatus(storage, mode, effort string, ultra *bool, client *provider.Client, newClient func(string) *provider.Client, modelFlag, asJSON, missingHome bool, out io.Writer) error {
 	cwd, err := canonicalLaunchDirectory()
 	if err != nil {
 		return err
@@ -145,6 +153,7 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 			auth.Help = help
 		}
 	}
+	auth = diagnosticAuth(client, auth, missingHome)
 	field("auth", auth.Source)
 	if connection.Name != "" {
 		field("connected_providers", connection.ConnectedLabel)
@@ -165,7 +174,7 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 	data["modes"] = profile.ModeChoices()
 	data["commands"] = acp.AvailableCommands()
 	field("workspace", w.LaunchDirectory)
-	if inventory, err := profile.LoadHooks(storage, w.LaunchDirectory); err == nil {
+	if inventory, err := profile.LoadHooks(storage, w.LaunchDirectory); !missingHome && err == nil {
 		summary := summarizeHooks(inventory)
 		data["hooks"] = summary
 		fmt.Fprintf(&text, "[status] hooks=%s\n", summary.statusText())
@@ -173,7 +182,9 @@ func showStatus(storage, mode, effort string, ultra *bool, client *provider.Clie
 		data["hooks"] = nil
 		text.WriteString("[status] hooks=unavailable\n")
 	}
-	field("gx_home", storage)
+	if !missingHome {
+		field("gx_home", storage)
+	}
 	field("history_turns", 0)
 	field("session_permission_grants", 0)
 	field("agent_step_limit", w.MaxAgentSteps)
