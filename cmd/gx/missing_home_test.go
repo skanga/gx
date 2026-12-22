@@ -14,6 +14,11 @@ import (
 
 // Port of fx's missing durable home and read-only no-create scenarios.
 func TestMissingProfileHome(t *testing.T) {
+	t.Run("unset", func(t *testing.T) { checkUnavailableHome(t, nil) })
+	t.Run("relative", func(t *testing.T) { checkUnavailableHome(t, []string{"HOME=relative"}) })
+}
+
+func checkUnavailableHome(t *testing.T, env []string) {
 	root := t.TempDir()
 	// A repository-local file must never be mistaken for user settings.
 	path := filepath.Join(root, "settings.json")
@@ -46,6 +51,7 @@ func TestMissingProfileHome(t *testing.T) {
 			cmd := exec.Command(os.Args[0], append(args, "--json")...)
 			cmd.Dir = root
 			cmd.Env = []string{"GX_ASK_CHILD=1", "PATH=" + os.Getenv("PATH"), "GX_DISABLE_KEYCHAIN=1", "GX_AUTO_UPGRADE=0", "TMPDIR=" + t.TempDir()}
+			cmd.Env = append(cmd.Env, env...)
 			var out, diag bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &diag
 			err := cmd.Run()

@@ -171,3 +171,29 @@ func TestExactGatewayCredential(t *testing.T) {
 		})
 	}
 }
+
+func TestRelativeCredentialHome(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("HOME-based config directory")
+	}
+	for _, key := range []string{"GX_HOME", "XDG_CONFIG_HOME", "VERCEL_OIDC_TOKEN", "AI_GATEWAY_API_KEY"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("HOME", "relative")
+	t.Setenv("GX_DISABLE_KEYCHAIN", "1")
+	if path, err := ProfileKeyPath(KeyFile); err == nil || path != "" {
+		t.Fatalf("resolved repository-relative credential path %q: %v", path, err)
+	}
+	if _, err := LocalCredentialStatus(); err == nil {
+		t.Fatal("expected unavailable credential storage")
+	}
+	t.Setenv("AI_GATEWAY_API_KEY", "fixture")
+	if key, _, err := LocalCredential(); err != nil || key != "fixture" {
+		t.Fatalf("environment-only authentication failed: %v", err)
+	}
+	root := t.TempDir()
+	t.Setenv("GX_HOME", root)
+	if path, err := ProfileKeyPath(KeyFile); err != nil || path != filepath.Join(root, KeyFile) {
+		t.Fatalf("absolute override: %q %v", path, err)
+	}
+}

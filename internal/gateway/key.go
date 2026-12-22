@@ -35,7 +35,10 @@ func ProfileKeyPath(filename string) (string, error) {
 		}
 		root = filepath.Join(dir, "gx")
 	}
-	return filepath.Abs(filepath.Join(root, filename))
+	if !filepath.IsAbs(root) {
+		return "", errors.New("credential profile must be an absolute path")
+	}
+	return filepath.Join(root, filename), nil
 }
 
 // KeychainDisabled reports the profile key storage override from the environment.
@@ -136,7 +139,7 @@ func LocalCredential() (key, source string, err error) {
 func gatewayPreference() (string, error) {
 	// Stateless editor sessions can authenticate with the environment alone.
 	if os.Getenv("GX_HOME") == "" {
-		if _, err := os.UserConfigDir(); err != nil {
+		if dir, err := os.UserConfigDir(); err != nil || !filepath.IsAbs(dir) {
 			return "", nil
 		}
 	}
