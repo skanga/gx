@@ -108,7 +108,28 @@ def check(directory, target):
     print(f"{target} passed")
 
 
+def check_bundle(directory):
+    targets = [f"{system}-{arch}" for system in ("linux", "darwin", "windows")
+               for arch in ("amd64", "arm64")]
+    expected = {f"gx-{target}.tar.gz{suffix}" for target in targets for suffix in ("", ".sha256")}
+    actual = {path.name for path in directory.iterdir()}
+    if actual != expected:
+        raise ValueError(f"Missing assets {sorted(expected - actual)}, unexpected assets {sorted(actual - expected)}")
+    for name in expected:
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Expected regular release file {name}")
+    # Validate every other archive before running the host executable.
+    for target in sorted(targets, key=lambda name: name == native):
+        check(directory, target)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--bundle"]:
+        if len(sys.argv) != 3 or not __debug__:
+            sys.exit("Run python3 tests/platform/release.py --bundle DIRECTORY with assertions enabled")
+        check_bundle(Path(sys.argv[2]))
+        sys.exit(0)
     if sys.argv[1:] == ["--published"]:
         published()
         sys.exit(0)

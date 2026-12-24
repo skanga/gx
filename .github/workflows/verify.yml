@@ -153,3 +153,21 @@ jobs:
             gx-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
             gx-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz.sha256
           if-no-files-found: error
+
+  bundle:
+    name: Verify release bundle
+    needs: binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gx-*
+          merge-multiple: true
+          path: dist/bundle
+      - name: Check all six archive and checksum pairs
+        run: |
+          if [[ $GITHUB_REF == refs/tags/v[0-9]* ]]; then
+            export GX_RELEASE_VERSION="$GITHUB_REF_NAME"
+          fi
+          python3 tests/platform/release.py --bundle dist/bundle
