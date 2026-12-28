@@ -24,14 +24,15 @@ func TestTerminalWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(python, "workflow.py", root, t.TempDir())
+	cmd := exec.Command(python, "-u", "workflow.py", root, t.TempDir())
 	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1", "GX_TEST_SKIP_ONBOARDING=1")
 	if instrumentCLI {
 		cmd.Env = append(cmd.Env, "GX_FIXTURE_RACE=1")
 	}
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, output)
-	} else {
-		t.Log(string(output))
+	// Stream progress and macOS faulthandler stacks before a CI timeout
+	// can kill the test process along with its buffered diagnostics.
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
 	}
 }
