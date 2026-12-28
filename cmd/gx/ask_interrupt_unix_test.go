@@ -283,7 +283,15 @@ func TestUnwritableStdout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sink.Close()
-	for _, args := range [][]string{{"--version"}, {"status"}, {"sessions", "--json"}, {"ask", "hello"}, {"ask", "--json", "hello"}} {
+	cases := [][]string{
+		{"--version"}, {"status"}, {"sessions", "--json"},
+		{"hook", "list"}, {"hook", "list", "--json"}, {"mcp", "list"},
+		{"ask", "hello"}, {"ask", "--json", "hello"},
+	}
+	for _, command := range strings.Fields("acp doctor hook login logout models permissions provider slack status upgrade usage workspace") {
+		cases = append(cases, []string{command, "--help"})
+	}
+	for _, args := range cases {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			home := t.TempDir()
 			trace := filepath.Join(home, "trace.log")

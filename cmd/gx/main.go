@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -149,6 +150,19 @@ func temporaryProfile() (string, func(), error) {
 		return "", nil, err
 	}
 	return filepath.Join(dir, "profile"), func() { os.RemoveAll(dir) }, nil
+}
+
+func printCommandHelp(text string) error {
+	_, err := fmt.Fprintln(os.Stdout, text)
+	return err
+}
+
+func stdoutWriteFailure(err error) *os.PathError {
+	var write *os.PathError
+	if errors.As(err, &write) && write.Op == "write" && write.Path == os.Stdout.Name() {
+		return write
+	}
+	return nil
 }
 
 func run() error {
@@ -379,8 +393,7 @@ func run() error {
 		createDraft = create
 	}
 	if verb == "help" && subcommand == "acp" || verb == "acp" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(acpHelp)
-		return nil
+		return printCommandHelp(acpHelp)
 	}
 	editor := editorLaunch{limits: limits, placement: placement, directories: directories}
 	if verb == "acp" {
@@ -418,23 +431,20 @@ func run() error {
 		return err
 	}
 	if verb == "teams" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) || verb == "help" && subcommand == "teams" {
-		fmt.Println("gx teams\n\nChoose the Vercel team used by AI Gateway\n\nUsage:\n  gx teams")
-		return nil
+		return printCommandHelp("gx teams\n\nChoose the Vercel team used by AI Gateway\n\nUsage:\n  gx teams")
 	}
 	if verb == "teams" && len(command) != 1 {
 		fmt.Fprintln(os.Stderr, "usage: gx teams")
 		return errors.Join(errReported, &usageError{"invalid arguments"})
 	}
 	if verb == "help" && subcommand == "usage" || verb == "usage" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(usageHelp)
-		return nil
+		return printCommandHelp(usageHelp)
 	}
 	if verb == "balance" {
 		verb = "credits"
 	}
 	if verb == "help" && (subcommand == "credits" || subcommand == "balance") || verb == "credits" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(creditsHelp)
-		return nil
+		return printCommandHelp(creditsHelp)
 	}
 	if verb == "credits" {
 		if err := validateDiagnosticArgs(verb, command[1:]); err != nil {
@@ -463,8 +473,7 @@ func run() error {
 		return err
 	}
 	if verb == "help" && subcommand == "replay" || verb == "replay" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(replay.Help)
-		return nil
+		return printCommandHelp(replay.Help)
 	}
 	if verb == "replay" {
 		switch replay.Run(command[1:], os.Stdout, os.Stderr) {
@@ -483,7 +492,7 @@ func run() error {
 		return shellCompletion(cli, []string{"--help"}, os.Stdout)
 	}
 	if verb == "help" && subcommand == "status" || verb == "status" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(`gx status
+		return printCommandHelp(`gx status
 
 Show configuration and runtime information.
 
@@ -492,19 +501,15 @@ Usage:
 
 Options:
   --json  Print the current status as JSON`)
-		return nil
 	}
 	if verb == "help" && subcommand == "doctor" || verb == "doctor" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(doctorHelp)
-		return nil
+		return printCommandHelp(doctorHelp)
 	}
 	if verb == "help" && subcommand == "permissions" || verb == "permissions" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(permissionsHelp)
-		return nil
+		return printCommandHelp(permissionsHelp)
 	}
 	if verb == "models" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(modelsHelp)
-		return nil
+		return printCommandHelp(modelsHelp)
 	}
 	if verb == "status" || verb == "doctor" || verb == "permissions" || verb == "models" {
 		if err := validateDiagnosticArgs(verb, command[1:]); err != nil {
@@ -513,15 +518,12 @@ Options:
 	}
 	if (verb == "login" || verb == "logout") && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
 		if verb == "login" {
-			fmt.Println(loginGuide)
-		} else {
-			fmt.Println(logoutGuide)
+			return printCommandHelp(loginGuide)
 		}
-		return nil
+		return printCommandHelp(logoutGuide)
 	}
 	if (verb == "provider" && (slices.Contains(command, "--help") || slices.Contains(command, "-h"))) || (verb == "help" && subcommand == "provider") {
-		fmt.Println("gx provider\n\nChoose the model provider used by gx\n\nUsage:\n  gx provider <name>")
-		return nil
+		return printCommandHelp("gx provider\n\nChoose the model provider used by gx\n\nUsage:\n  gx provider <name>")
 	}
 	if verb == "provider" {
 		if len(command) != 2 {
@@ -534,31 +536,25 @@ Options:
 		}
 	}
 	if verb == "help" && (subcommand == "upgrade" || subcommand == "update") || (verb == "upgrade" || verb == "update") && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(upgradeHelp)
-		return nil
+		return printCommandHelp(upgradeHelp)
 	}
 	if verb == "help" && subcommand == "slack" || verb == "slack" && (len(command) == 1 || slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(slackHelp)
-		return nil
+		return printCommandHelp(slackHelp)
 	}
 	if verb == "help" && (subcommand == "mod" || subcommand == "mods") {
-		fmt.Println(modUsage)
-		return nil
+		return printCommandHelp(modUsage)
 	}
 	if verb == "help" && subcommand == "workspace" || verb == "workspace" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(workspaceHelp)
-		return nil
+		return printCommandHelp(workspaceHelp)
 	}
 	if verb == "help" && subcommand == "config" {
 		return configCommand("", []string{"--help"}, os.Stdout)
 	}
 	if verb == "help" && subcommand == "session" {
-		fmt.Println(sessionGuide)
-		return nil
+		return printCommandHelp(sessionGuide)
 	}
 	if verb == "help" && subcommand == "mcp" {
-		fmt.Println(mcp.Usage)
-		return nil
+		return printCommandHelp(mcp.Usage)
 	}
 	if verb == "help" {
 		return writeCLIHelp(os.Stdout, cli, false)
@@ -644,6 +640,9 @@ Options:
 		if errors.Is(err, errTerminalHangup) || subcommand == "add" && errors.Is(err, syscall.EIO) && loginTerminalGone() {
 			return errTerminalHangup
 		}
+		if stdoutWriteFailure(err) != nil {
+			return err
+		}
 		if errors.Is(err, mcp.ErrReported) {
 			return errReported
 		}
@@ -690,8 +689,7 @@ Options:
 		return workspaceCommand(storage, command[1:], os.Stdout)
 	}
 	if verb == "help" && (subcommand == "hook" || subcommand == "hooks") || (verb == "hook" || verb == "hooks") && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
-		fmt.Println(hookHelp)
-		return nil
+		return printCommandHelp(hookHelp)
 	}
 	if verb == "hook" || verb == "hooks" {
 		signals := []os.Signal{syscall.SIGTERM}
@@ -700,7 +698,13 @@ Options:
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), signals...)
 		defer stop()
-		err := hookCommand(ctx, storage, command[1:], os.Stdout)
+		// Hook reports use multiple formatted writes. Flush also returns the
+		// first failed write when an individual formatter ignored its error.
+		out := bufio.NewWriter(os.Stdout)
+		err := hookCommand(ctx, storage, command[1:], out)
+		if writeErr := out.Flush(); writeErr != nil {
+			return writeErr
+		}
 		if err != nil && !errors.Is(err, errReported) {
 			fmt.Fprintln(os.Stderr, err)
 			return errors.Join(errReported, err)
@@ -1237,8 +1241,7 @@ func main() {
 			}
 			os.Exit(128 + int(syscall.Signal(stop)))
 		}
-		var write *os.PathError
-		if errors.As(err, &write) && write.Op == "write" && write.Path == os.Stdout.Name() {
+		if write := stdoutWriteFailure(err); write != nil {
 			if errors.Is(write, syscall.EPIPE) {
 				os.Exit(141)
 			}
