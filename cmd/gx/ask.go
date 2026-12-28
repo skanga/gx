@@ -524,6 +524,10 @@ type askOutput struct {
 	cancel context.CancelCauseFunc
 }
 
+type askWriteError struct{ error }
+
+func (e *askWriteError) Unwrap() error { return e.error }
+
 func (out askOutput) Fd() uintptr { return out.file.Fd() }
 
 func (out askOutput) Write(p []byte) (int, error) {
@@ -533,6 +537,8 @@ func (out askOutput) Write(p []byte) (int, error) {
 			err = errors.Join(errReported, &askFailure{141, err})
 		} else if errors.Is(err, syscall.EIO) && terminalHungUp(out.file) {
 			err = errTerminalHangup
+		} else if out.file == os.Stdout {
+			err = &askWriteError{err}
 		}
 		if out.cancel != nil {
 			out.cancel(err)

@@ -274,3 +274,52 @@ func testAskOutputDisconnect(t *testing.T, open func() (*os.File, *os.File, erro
 		t.Fatalf("resume: %s (%v)", out, err)
 	}
 }
+
+func TestUnwritableStdout(t *testing.T) {
+	// An open read-only descriptor forces write to fail even when the Go
+	// runtime would otherwise replace a closed standard descriptor with /dev/null.
+	sink, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sink.Close()
+	for _, args := range [][]string{{"--version"}, {"status"}, {"sessions", "--json"}, {"ask", "hello"}, {"ask", "--json", "hello"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			home := t.TempDir()
+			trace := filepath.Join(home, "trace.log")
+			cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home, "GX_TRACE_LOG="+trace, "GX_TRACE_SCOPES=core", "GX_PROVIDER=chat", "GX_MODEL=fixture", "GX_BASE_URL=http://fixture", "GX_API_KEY=fixture", "GX_TEST_FINAL_REPLY=saved-output-fixture")
+			var diag bytes.Buffer
+			cmd.Stdout, cmd.Stderr = sink, &diag
+			err := cmd.Run()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || diag.String() != "gx: couldn't write the output\n" {
+				t.Fatalf("%v: %q", err, diag.String())
+			}
+			source := "command"
+			if args[0] == "ask" {
+				source = "ask"
+				repo, err := filepath.EvalSymlinks(cmd.Dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				latest, err := session.LatestSummary(home, repo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				detail, err := session.Inspect(home, repo, latest.ID, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				history, err := json.Marshal(detail.History)
+				if err != nil || !bytes.Contains(history, []byte(`"saved-output-fixture"`)) {
+					t.Fatalf("missing saved answer: %s", history)
+				}
+			}
+			log, err := os.ReadFile(trace)
+			if err != nil || !bytes.Contains(log, []byte(source+" output write failed err=WriteFailed")) || !bytes.Contains(log, []byte("command error err=OutputWriteFailed")) {
+				t.Fatalf("%v: %s", err, log)
+			}
+		})
+	}
+}

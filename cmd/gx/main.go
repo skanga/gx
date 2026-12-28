@@ -23,6 +23,7 @@ import (
 
 	"gx/internal/acp"
 	"gx/internal/agent"
+	"gx/internal/debugtrace"
 	"gx/internal/filelock"
 	"gx/internal/gateway"
 	"gx/internal/mcp"
@@ -1235,6 +1236,23 @@ func main() {
 				time.Sleep(time.Second)
 			}
 			os.Exit(128 + int(syscall.Signal(stop)))
+		}
+		var write *os.PathError
+		if errors.As(err, &write) && write.Op == "write" && write.Path == os.Stdout.Name() {
+			if errors.Is(write, syscall.EPIPE) {
+				os.Exit(141)
+			}
+			source := "command"
+			var ask *askWriteError
+			if errors.As(err, &ask) {
+				source = "ask"
+			}
+			trace := debugtrace.Open("", nil)
+			trace.Line("core", "%s output write failed err=WriteFailed cause=%v", source, write.Err)
+			trace.Line("core", "command error err=OutputWriteFailed")
+			trace.Close()
+			fmt.Fprintln(os.Stderr, "gx: couldn't write the output")
+			os.Exit(1)
 		}
 		if !errors.Is(err, errReported) {
 			fmt.Fprintln(os.Stderr, "gx:", err)
