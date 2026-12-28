@@ -6558,7 +6558,11 @@ func (t *Terminal) Run(in io.Reader, resumed bool) (runErr error) {
 				var role string
 				if err == nil {
 					msg := model.Message{Content: line, Images: slices.Concat(t.images, input.draftImages()), SkillContext: skills, SkillLoad: report, SkillSpans: spans}
-					role, err = t.Agent.Session.QueueInput(msg, t.Agent.ChildProvider != nil)
+					if turnCtx != nil && errors.Is(context.Cause(turnCtx), agent.ErrUserInterrupt) {
+						role, err = t.Agent.Session.QueueReplacement(msg)
+					} else {
+						role, err = t.Agent.Session.QueueInput(msg, t.Agent.ChildProvider != nil)
+					}
 				}
 				if err != nil {
 					t.print("Could not steer: " + err.Error() + "\n")

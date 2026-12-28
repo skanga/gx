@@ -99,10 +99,20 @@ func (s *Session) QueueTerminalInput(text string, images []model.Image, skills s
 }
 
 func (s *Session) QueueInput(input model.Message, allowNextTurn bool) (string, error) {
+	return s.queueInput(input, allowNextTurn, false)
+}
+
+// QueueReplacement keeps a prompt submitted after cancellation separate from
+// steering that InterruptTurn discards while the old turn unwinds.
+func (s *Session) QueueReplacement(input model.Message) (string, error) {
+	return s.queueInput(input, true, true)
+}
+
+func (s *Session) queueInput(input model.Message, allowNextTurn, replacement bool) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state
-	running := next.TurnRunning && next.SuspendedSystem != nil
+	running := !replacement && next.TurnRunning && next.SuspendedSystem != nil
 	if !running && !allowNextTurn && !next.hasPendingForegroundWork() {
 		return "", errors.New("no running turn")
 	}
@@ -116,7 +126,9 @@ func (s *Session) QueueInput(input model.Message, allowNextTurn bool) (string, e
 	if err := s.save(next); err != nil {
 		return "", err
 	}
-	s.signalSteering()
+	if !replacement {
+		s.signalSteering()
+	}
 	return m.Role, nil
 }
 
