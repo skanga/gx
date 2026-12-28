@@ -217,3 +217,26 @@ func TestAccountCommandsWithDamagedSettings(t *testing.T) {
 		t.Fatalf("settings changed: %q, %v", data, err)
 	}
 }
+
+func TestRootHelpColumns(t *testing.T) {
+	for _, alias := range []string{"help", "-h", "--help"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", alias)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+t.TempDir(), "COLUMNS=60")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil || stderr.Len() != 0 {
+			t.Fatalf("%s: %v stderr=%s", alias, err, &stderr)
+		}
+		for _, label := range []string{"Commands:", "ask", "login", "status", "doctor"} {
+			if !bytes.Contains(out, []byte(label)) {
+				t.Errorf("%s missing %s", alias, label)
+			}
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			if len(line) > 60 {
+				t.Fatalf("%s exceeds 60 columns: %q", alias, line)
+			}
+		}
+	}
+}

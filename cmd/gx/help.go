@@ -4,6 +4,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"strconv"
+	"strings"
 	"text/tabwriter"
 )
 
@@ -157,6 +160,50 @@ to stderr. With --json, output holds the accumulated text and final_output holds
 the completed reply. Use --stream-events for JSON Lines during the request.`
 
 func writeCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
+	if ask {
+		return formatCLIHelp(out, cli, true)
+	}
+	var guide strings.Builder
+	if err := formatCLIHelp(&guide, cli, false); err != nil {
+		return err
+	}
+	columns, err := strconv.Atoi(os.Getenv("COLUMNS"))
+	if err != nil || columns <= 0 {
+		columns = 80
+	}
+	return writeRootGuide(out, guide.String(), max(60, columns))
+}
+
+// Root help uses ASCII labels and descriptions separated by padded spaces.
+// Keep wrapped descriptions aligned under their first word.
+func writeRootGuide(out io.Writer, guide string, columns int) error {
+	for _, line := range strings.Split(strings.TrimSuffix(guide, "\n"), "\n") {
+		indent := ""
+		if strings.HasPrefix(line, "  ") {
+			label := line[2:]
+			if i := strings.Index(label, "  "); i >= 0 {
+				description := strings.TrimLeft(label[i:], " ")
+				indent = strings.Repeat(" ", len(line)-len(description))
+			}
+		}
+		for len(line) > columns {
+			i := strings.LastIndexByte(line[:columns+1], ' ')
+			if i <= len(indent) {
+				break
+			}
+			if _, err := fmt.Fprintln(out, line[:i]); err != nil {
+				return err
+			}
+			line = indent + line[i+1:]
+		}
+		if _, err := fmt.Fprintln(out, line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func formatCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
 	command := ""
 	if ask {
 		command = "ask"
