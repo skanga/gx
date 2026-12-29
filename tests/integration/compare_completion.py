@@ -56,6 +56,21 @@ def main(fx, gx):
             raise AssertionError("completion modified the isolated home")
         print(f"Matched fx candidates for {len(probes)} Bash completion cases")
 
+        # Compare both directions so a disabled experiment cannot leak commands.
+        profile = Path(home) / "profile"
+        profile.mkdir()
+        env.update(FX_HOME=str(profile), GX_HOME=str(profile))
+        probes = [["mod"], ["mod", ""], ["mods", ""]]
+        for enabled in ("false", "true"):
+            (profile / "settings.json").write_text('{"experimental":{"mods":' + enabled + '}}')
+            results = []
+            for binary, name in ((fx / "zig-out/bin/fx", "fx"), (gx, "gx")):
+                script = subprocess.check_output([binary, "completion", "bash"], env=env, text=True, timeout=10)
+                results.append(complete(script, name, probes, env))
+            if results[0] != results[1]:
+                raise AssertionError((enabled, results))
+        print("Matched exact mod candidates with experimental.mods off and on")
+
 
 if __name__ == "__main__":
     main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())

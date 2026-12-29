@@ -68,9 +68,9 @@ complete -c gx -a '(__gx_complete)'
 `,
 }
 
-func shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
+func (catalog commandCatalog) shellCompletion(cli *flag.FlagSet, args []string, out io.Writer) error {
 	if len(args) > 0 && args[0] == "--words" {
-		for _, candidate := range completionWords(cli, args[1:]) {
+		for _, candidate := range catalog.completionWords(cli, args[1:]) {
 			if _, err := fmt.Fprintln(out, candidate); err != nil {
 				return err
 			}
@@ -96,7 +96,7 @@ Tab completes commands, flags, setting keys after gx config get, set, and unset,
 	}
 	if len(args) == 1 {
 		if adapter, ok := completionScripts[args[0]]; ok {
-			_, err := io.WriteString(out, standaloneCompletion(cli, args[0])+adapter)
+			_, err := io.WriteString(out, catalog.standaloneCompletion(cli, args[0])+adapter)
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "gx completion: %s; choose bash, zsh, or fish\n", unknownName("shell", args[0], ""))
@@ -106,9 +106,9 @@ Tab completes commands, flags, setting keys after gx config get, set, and unset,
 }
 
 var completionCommands = map[string]string{
-	"":      "help ask pr issue acp hook hooks login logout mcp mod mods models provider session sessions teams usage credits balance doctor status permissions completion config workspace slack upgrade update",
+	"":      "help ask pr issue acp hook hooks login logout mcp mod models provider session sessions teams usage credits balance doctor status permissions completion config workspace slack upgrade update",
 	"login": "vercel google codex grok copilot anthropic", "logout": "vercel google codex grok",
-	"mod": "list ls show add update enable disable remove on off rm", "mods": "list ls show add update enable disable remove on off rm",
+	"mod":  "list show add update enable disable remove",
 	"hook": "list ls show trust untrust enable disable test log", "hooks": "list ls show trust untrust enable disable test log",
 	"mcp": "list show add remove login logout approve reject call", "mcp call": "list search help", "mcp add": "slack",
 	"config": "list get set unset schema",
@@ -123,8 +123,8 @@ var completionFlags = map[string]string{
 	"hook test": "--input --json --match",
 	"acp":       acpFlags,
 	"login":     "--api-key --help", "login vercel": "--api-key --help", "login google": "--api-key", "logout": "--help --disconnect", "logout google": "--disconnect",
-	"mod update": "--yes", "mods update": "--yes", "mod add": "--yes", "mods add": "--yes", "mod show": "--json", "mods show": "--json",
-	"mod list": "--json", "mods list": "--json", "mod ls": "--json", "mods ls": "--json",
+	"mod update": "--yes", "mod add": "--yes", "mod show": "--json",
+	"mod list":  "--json",
 	"workspace": "--json --help", "workspace list": "--json", "workspace add": "--json", "workspace remove": "--json", "workspace clear": "--json", "config schema": "--project",
 	"mcp add": "--env --global --header --help --no-login --project", "mcp remove": "--global --help --project",
 	"mcp login": "--help --no-browser", "mcp logout": "--help", "mcp show": "--help --json", "mcp list": "--help --json", "mcp approve": "--help --all",
@@ -163,7 +163,7 @@ func configKeys(writable bool) []string {
 	return keys
 }
 
-func completionArguments(path string) []string {
+func (catalog commandCatalog) completionArguments(path string) []string {
 	switch path {
 	case "config get":
 		return configKeys(false)
@@ -184,12 +184,16 @@ func completionArguments(path string) []string {
 			return profile.BuiltinThemeNames()
 		}
 	}
-	return strings.Fields(completionCommands[path])
+	words := strings.Fields(completionCommands[path])
+	if path == "" && !catalog.mods {
+		words = slices.DeleteFunc(words, func(word string) bool { return word == "mod" })
+	}
+	return words
 }
 
 // The last word is always the text under the cursor, including an empty word
 // after a space. Earlier words select the command and consume flag arguments.
-func completionWords(cli *flag.FlagSet, words []string) []string {
+func (catalog commandCatalog) completionWords(cli *flag.FlagSet, words []string) []string {
 	if len(words) == 0 {
 		return nil
 	}
@@ -210,7 +214,7 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 			}
 			continue
 		}
-		if !positional && slices.Contains(completionArguments(path), word) {
+		if !positional && slices.Contains(catalog.completionArguments(path), word) {
 			path = strings.TrimSpace(path + " " + word)
 		} else {
 			positional = true
@@ -275,7 +279,7 @@ func completionWords(cli *flag.FlagSet, words []string) []string {
 			}
 		}
 	case !positional:
-		candidates = completionArguments(path)
+		candidates = catalog.completionArguments(path)
 	}
 	var matches []string
 	for _, v := range candidates {

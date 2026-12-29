@@ -184,3 +184,57 @@ check --add-dir '/two words' ask --str
 		})
 	}
 }
+
+func TestModCommandVisibility(t *testing.T) {
+	home := t.TempDir()
+	run := func(code int, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, args...)...)
+		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+home)
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code {
+			t.Fatalf("%q: %v %s", args, err, out)
+		}
+		return string(out)
+	}
+	for _, word := range []string{"mod", "mods"} {
+		if got := run(2, word, "list"); got != "gx: put the prompt in quotes: gx \""+word+" list\"\n" {
+			t.Fatal(got)
+		}
+	}
+	if got := run(2, "modles"); !strings.Contains(got, "did you mean models?") {
+		t.Fatal(got)
+	}
+	for _, enabled := range []bool{false, true} {
+		if enabled {
+			if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"experimental":{"mods":true}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			run(0, "mod", "list")
+			run(0, "mods", "list")
+			if got := run(0, "mods", "--help"); got != modGuide+"\n" {
+				t.Fatal(got)
+			}
+		}
+		for _, args := range [][]string{{"help"}, {"help", "mod"}, {"completion", "--words", "mod"}, {"completion", "bash"}, {"completion", "zsh"}, {"completion", "fish"}} {
+			out := run(0, args...)
+			visible := strings.Contains(out, "flags:mod add")
+			if len(args) > 1 && args[1] == "--words" {
+				want := "models\n"
+				if enabled {
+					want = "mod\n" + want
+				}
+				if out != want {
+					t.Fatalf("got %q, want %q", out, want)
+				}
+				continue
+			}
+			if args[0] == "help" {
+				visible = strings.Contains(out, "  mod ") || strings.Contains(out, "gx mod ")
+			}
+			if visible != enabled {
+				t.Fatalf("%q: visible=%t, enabled=%t", args, visible, enabled)
+			}
+		}
+	}
+}

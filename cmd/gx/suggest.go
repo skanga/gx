@@ -29,7 +29,7 @@ func unknownName(kind, word, suggestion string) error {
 	return &usageError{msg}
 }
 
-func launchSuggestion(word string) string {
+func (catalog commandCatalog) launchSuggestion(word string) string {
 	switch word {
 	case "version", "continue":
 		return "--" + word
@@ -38,7 +38,11 @@ func launchSuggestion(word string) string {
 	if len(word) <= 4 {
 		limit = 1
 	}
-	return nearestName(word, append(strings.Fields(completionCommands[""]), "replay"), limit)
+	names := append(catalog.completionArguments(""), "replay")
+	if catalog.mods {
+		names = append(names, "mods")
+	}
+	return nearestName(word, names, limit)
 }
 
 func unknownFlag(word string, flags []string) error {

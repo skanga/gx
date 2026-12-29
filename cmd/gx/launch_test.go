@@ -28,13 +28,13 @@ func TestLaunchArguments(t *testing.T) {
 	} {
 		cli := flag.NewFlagSet("gx", flag.ContinueOnError)
 		model := cli.String("model", "", "")
-		got, command, err := parseLaunch(cli, tc.args)
+		got, command, err := (commandCatalog{}).parseLaunch(cli, tc.args)
 		if err != nil || command != nil || got.prompt != tc.prompt || got.resume != tc.resume || got.resumeID != tc.id || *model != tc.model {
 			t.Fatalf("%q: got %+v, %v, model %q, err %v", tc.args, got, command, *model, err)
 		}
 	}
 	for _, args := range [][]string{{"fix", "it"}, {"  "}, {"-r", "id", "one", "two"}, {"--bad"}} {
-		if _, _, err := parseLaunch(flag.NewFlagSet("gx", flag.ContinueOnError), args); err == nil {
+		if _, _, err := (commandCatalog{}).parseLaunch(flag.NewFlagSet("gx", flag.ContinueOnError), args); err == nil {
 			t.Fatalf("accepted %q", args)
 		}
 	}
@@ -58,7 +58,7 @@ func TestInteractiveResumeRejectsForeignFolderBeforeProviderSetup(t *testing.T) 
 func TestSessionResumeAcceptsFastOverride(t *testing.T) {
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
 	fast := cli.Bool("fast", false, "")
-	_, command, err := parseLaunch(cli, []string{"session", "resume", "last", "--fast"})
+	_, command, err := (commandCatalog{}).parseLaunch(cli, []string{"session", "resume", "last", "--fast"})
 	if err != nil || !*fast || strings.Join(command, " ") != "session resume last" {
 		t.Fatal(command, *fast, err)
 	}
@@ -176,7 +176,7 @@ func TestResumeTargetAndUsage(t *testing.T) {
 	} {
 		cli := flag.NewFlagSet("gx", flag.ContinueOnError)
 		cli.Bool("fast", false, "")
-		got, cmd, err := parseLaunch(cli, tc.args)
+		got, cmd, err := (commandCatalog{}).parseLaunch(cli, tc.args)
 		if tc.hint != "" {
 			var usage *usageError
 			if !errors.As(err, &usage) || !strings.Contains(err.Error(), tc.hint) {

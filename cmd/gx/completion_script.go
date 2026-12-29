@@ -9,7 +9,7 @@ import (
 
 // The generated lookup contains only CLI vocabulary. All user input stays in
 // shell variables, including flag values that contain spaces or metacharacters.
-func standaloneCompletion(cli *flag.FlagSet, shell string) string {
+func (catalog commandCatalog) standaloneCompletion(cli *flag.FlagSet, shell string) string {
 	entries := make(map[string][]string)
 	add := func(key string, words []string) {
 		if len(words) != 0 {
@@ -24,14 +24,14 @@ func standaloneCompletion(cli *flag.FlagSet, shell string) string {
 			return
 		}
 		visited[path] = true
-		args := completionArguments(path)
+		args := catalog.completionArguments(path)
 		if path == "config get" || path == "config set" || path == "config unset" {
 			slices.Sort(args)
 			args = slices.Compact(args)
 		}
 		add("args:"+path, args)
 		words := append(strings.Fields(path), "-")
-		flags := completionWords(cli, words)
+		flags := catalog.completionWords(cli, words)
 		if !slices.Equal(flags, []string{"--help"}) {
 			add("flags:"+path, flags)
 		}
@@ -41,7 +41,7 @@ func standaloneCompletion(cli *flag.FlagSet, shell string) string {
 				continue
 			}
 			if strings.HasPrefix(child, "config set ") {
-				add("args:"+child, completionArguments(child))
+				add("args:"+child, catalog.completionArguments(child))
 				continue
 			}
 			visit(child)
@@ -49,7 +49,7 @@ func standaloneCompletion(cli *flag.FlagSet, shell string) string {
 	}
 	visit("")
 	// With a positional prompt the root still accepts its run flags.
-	add("flags:prompt", completionWords(cli, []string{"some prompt", "-"}))
+	add("flags:prompt", catalog.completionWords(cli, []string{"some prompt", "-"}))
 	var valueFlags []string
 	for key, values := range completionValues {
 		valueFlags = append(valueFlags, key)

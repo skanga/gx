@@ -19,6 +19,8 @@ func TestTypoCLI(t *testing.T) {
 		{[]string{"sesions", "--json"}, "unknown command sesions (did you mean sessions?)"},
 		{[]string{"version"}, "unknown command version (did you mean --version?)"},
 		{[]string{"continue"}, "unknown command continue (did you mean --continue?)"},
+		{[]string{"fix this", "--help"}, "unknown flag --help"},
+		{[]string{"mods", "-h"}, "unknown flag -h"},
 		{[]string{"--verison"}, "unknown flag --verison (did you mean --version?)"},
 		{[]string{"fix it", "--providre=chat"}, "unknown flag --providre (did you mean --provider?)"},
 		{[]string{"ask", "--model"}, "--model needs a value"},
@@ -71,7 +73,7 @@ func TestSimilarPromptRemainsReachable(t *testing.T) {
 		{[]string{"--", "sesions"}, "sesions"},
 		{[]string{"--continue", "sesions"}, "sesions"},
 	} {
-		launch, _, err := parseLaunch(flag.NewFlagSet("gx", flag.ContinueOnError), tc.args)
+		launch, _, err := (commandCatalog{}).parseLaunch(flag.NewFlagSet("gx", flag.ContinueOnError), tc.args)
 		if err != nil || launch.prompt != tc.want {
 			t.Fatal(tc, launch, err)
 		}

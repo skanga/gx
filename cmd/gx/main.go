@@ -186,6 +186,12 @@ func run() error {
 	if err := prepareProfileHome(storage); err != nil {
 		return err
 	}
+	if storage == "" {
+		if config, err := os.UserConfigDir(); err == nil && filepath.IsAbs(config) {
+			storage = filepath.Join(config, "gx")
+		}
+	}
+	catalog := commandCatalog{mods: storage != "" && profile.ModsEnabled(storage)}
 	cli := flag.NewFlagSet("gx", flag.ContinueOnError)
 	envProvider := os.Getenv("GX_PROVIDER")
 	if strings.Trim(envProvider, " \t\r\n") == "" {
@@ -304,7 +310,7 @@ func run() error {
 	var ask askOptions
 	if isAsk {
 		defer catchAskSIGPIPE()()
-		if _, _, err := parseLaunch(cli, args[:askIndex]); err != nil {
+		if _, _, err := catalog.parseLaunch(cli, args[:askIndex]); err != nil {
 			return err
 		}
 		args = args[askIndex+1:]
@@ -321,15 +327,15 @@ func run() error {
 	if isAsk {
 		parseErr = ask.parseFlags(cli, args)
 	} else {
-		launch, command, parseErr = parseLaunch(cli, args)
+		launch, command, parseErr = catalog.parseLaunch(cli, args)
 	}
 
 	if err := parseErr; err != nil {
 		if err == flag.ErrHelp {
 			if isAsk {
-				return writeCLIHelp(askOutput{file: os.Stdout}, cli, true)
+				return catalog.writeCLIHelp(askOutput{file: os.Stdout}, cli, true)
 			}
-			return writeCLIHelp(os.Stdout, cli, false)
+			return catalog.writeCLIHelp(os.Stdout, cli, false)
 		}
 		var resume resumeDiagnostic
 		if errors.As(err, &resume) {
@@ -486,10 +492,10 @@ func run() error {
 		}
 	}
 	if verb == "completion" {
-		return shellCompletion(cli, command[1:], os.Stdout)
+		return catalog.shellCompletion(cli, command[1:], os.Stdout)
 	}
 	if verb == "help" && subcommand == "completion" {
-		return shellCompletion(cli, []string{"--help"}, os.Stdout)
+		return catalog.shellCompletion(cli, []string{"--help"}, os.Stdout)
 	}
 	if verb == "help" && subcommand == "status" || verb == "status" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
 		return printCommandHelp(`gx status
@@ -541,8 +547,8 @@ Options:
 	if verb == "help" && subcommand == "slack" || verb == "slack" && (len(command) == 1 || slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
 		return printCommandHelp(slackHelp)
 	}
-	if verb == "help" && (subcommand == "mod" || subcommand == "mods") {
-		return printCommandHelp(modUsage)
+	if catalog.mods && verb == "help" && (subcommand == "mod" || subcommand == "mods") {
+		return printCommandHelp(modGuide)
 	}
 	if verb == "help" && subcommand == "workspace" || verb == "workspace" && (slices.Contains(command, "--help") || slices.Contains(command, "-h")) {
 		return printCommandHelp(workspaceHelp)
@@ -557,12 +563,7 @@ Options:
 		return printCommandHelp(mcp.Usage)
 	}
 	if verb == "help" {
-		return writeCLIHelp(os.Stdout, cli, false)
-	}
-	if storage == "" {
-		if config, err := os.UserConfigDir(); err == nil && filepath.IsAbs(config) {
-			storage = filepath.Join(config, "gx")
-		}
+		return catalog.writeCLIHelp(os.Stdout, cli, false)
 	}
 	missingHome := storage == ""
 	if missingHome {

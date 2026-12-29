@@ -9,6 +9,11 @@ import (
 	"gx/internal/profile"
 )
 
+// Use one profile snapshot for parsing, typo suggestions, help and completion.
+type commandCatalog struct {
+	mods bool
+}
+
 const resumeUsage = "gx session resume [last|<id>|<folder>] | -r, --resume [last|<id>|<folder>] | --continue | -c"
 const resumeHelp = "gx --resume\n\nContinue a saved interactive session.\n\n" + resumeUsage + "\n\nUse -r or --resume alone to choose a session. Use last for the most recently active session, or give its ID or absolute session folder. Use -c to continue the last session you worked in interactively in this workspace."
 
@@ -87,7 +92,7 @@ func setLaunchFlag(cli *flag.FlagSet, key, value string) error {
 
 // parseLaunch leaves command-specific arguments for the command, but accepts
 // launch flags on either side of a single interactive prompt.
-func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, error) {
+func (catalog commandCatalog) parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, error) {
 	var launch launchOptions
 	literal := false
 	var command []string
@@ -106,6 +111,9 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 				break
 			}
 			if word == "--help" || word == "-h" || word == "-help" {
+				if launch.prompt != "" {
+					return launch, nil, launchOverrideError(unknownFlag(word, nil).Error())
+				}
 				if len(command) > 0 {
 					launch.helpText = sessionGuide
 				} else if launch.resume {
@@ -219,13 +227,17 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 				return launch, nil, &usageError{"gx resume was removed; use gx --resume [last|<id>] or gx session resume [last|<id>]"}
 			case "setup":
 				return launch, nil, &usageError{"gx setup was removed; use gx login vercel --api-key"}
-			case "replay", "pr", "issue", "hook", "hooks", "acp", "mod", "mods", "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status", "doctor", "workspace", "credits", "balance", "teams", "usage", "slack", "upgrade", "update":
+			case "mod", "mods":
+				if catalog.mods {
+					command = args[i:]
+				}
+			case "replay", "pr", "issue", "hook", "hooks", "acp", "mcp", "models", "session", "sessions", "login", "logout", "help", "completion", "permissions", "config", "provider", "status", "doctor", "workspace", "credits", "balance", "teams", "usage", "slack", "upgrade", "update":
 				command = args[i:]
 			}
 			if command != nil {
 				break
 			}
-			if suggested := launchSuggestion(word); suggested != "" && suggested != word {
+			if suggested := catalog.launchSuggestion(word); suggested != "" && suggested != word {
 				return launch, nil, unknownName("command", word, suggested)
 			}
 

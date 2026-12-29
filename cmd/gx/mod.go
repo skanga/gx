@@ -17,6 +17,26 @@ import (
 	"gx/internal/profile"
 )
 
+const modGuide = `gx mod
+
+Install and manage gx mods
+
+Usage:
+  gx mod <list|show|add|update|enable|disable|remove> ...
+
+Commands:
+  list           List installed mods
+  show NAME      Show details for an installed mod
+  add SOURCE     Install a mod from a folder or Git URL[@ref]
+  update [NAME]  Update one mod, or every installed mod
+  enable NAME    Enable an installed mod (alias: on)
+  disable NAME   Disable an installed mod (alias: off)
+  remove NAME    Remove an installed mod (alias: rm)
+
+Options:
+  --yes   Skip the install or update confirmation prompt
+  --json  Print JSON output for list or show`
+
 const modUsage = "gx mod [list [--json]] | gx mod update [NAME] [--yes] | gx mod add SOURCE [--yes] | gx mod show NAME [--json] | gx mod <enable|disable|remove> NAME (aliases: on, off, rm)"
 
 func modCommand(storage string, args []string, out io.Writer) error {
@@ -53,6 +73,8 @@ func (ui modConsole) run(ctx context.Context, storage string, args []string, out
 	if len(args) > 0 && (args[0] == "help" || slices.Contains(args, "--help") || slices.Contains(args, "-h")) {
 		if sub := ui.verbUsage(args[0]); sub != "" {
 			usage = "usage: " + sub
+		} else if ui.stdin != nil {
+			usage = modGuide
 		}
 		_, err := fmt.Fprintln(out, usage)
 		return err

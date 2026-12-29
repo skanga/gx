@@ -10,6 +10,8 @@ import (
 	"text/tabwriter"
 )
 
+const modGuideLine = "  mod                        Install and manage mods\n"
+
 const rootGuide = `gx starts an interactive session by default. Use gx ask for one noninteractive request.
 
 Usage:
@@ -43,8 +45,7 @@ Commands:
   mcp                        Manage MCP servers and call tools
   slack                      Install, inspect, or refresh the workspace Slack bot
   hook                       Inspect and manage hooks
-  mod                        Install and manage mods
-  acp                        Start an ACP server over stdio
+` + modGuideLine + `  acp                        Start an ACP server over stdio
   upgrade, update            Upgrade gx on the selected release channel
   completion <shell>         Generate bash, zsh, or fish completions
   help                       Show this guide`
@@ -159,12 +160,12 @@ When stdout is redirected, gx writes assistant Markdown to stdout and tool progr
 to stderr. With --json, output holds the accumulated text and final_output holds
 the completed reply. Use --stream-events for JSON Lines during the request.`
 
-func writeCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
+func (catalog commandCatalog) writeCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
 	if ask {
-		return formatCLIHelp(out, cli, true)
+		return catalog.formatCLIHelp(out, cli, true)
 	}
 	var guide strings.Builder
-	if err := formatCLIHelp(&guide, cli, false); err != nil {
+	if err := catalog.formatCLIHelp(&guide, cli, false); err != nil {
 		return err
 	}
 	columns, err := strconv.Atoi(os.Getenv("COLUMNS"))
@@ -203,13 +204,17 @@ func writeRootGuide(out io.Writer, guide string, columns int) error {
 	return nil
 }
 
-func formatCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
+func (catalog commandCatalog) formatCLIHelp(out io.Writer, cli *flag.FlagSet, ask bool) error {
 	command := ""
 	if ask {
 		command = "ask"
 		fmt.Fprintln(out, "gx ask\n\nRun one noninteractive request\n\nUsage:\n  "+askUsage)
 	} else {
-		fmt.Fprintf(out, "gx %s\n%s\n", buildVersion(), rootGuide)
+		guide := rootGuide
+		if !catalog.mods {
+			guide = strings.Replace(guide, modGuideLine, "", 1)
+		}
+		fmt.Fprintf(out, "gx %s\n%s\n", buildVersion(), guide)
 	}
 	fmt.Fprintln(out, "\nFlags:")
 	if err := writeFlagGuide(out, cli, command); err != nil {
