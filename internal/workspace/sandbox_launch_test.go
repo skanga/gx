@@ -70,10 +70,12 @@ func TestInterruptForegroundSandbox(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("provider fixture uses POSIX signal traps")
 	}
+	// Some shells defer TERM traps until the foreground sleep returns.
+	// Keep that wait well inside the one-second shutdown grace period.
 	checkForegroundSandboxInterrupt(t, []string{"/bin/sh", "-c",
 		`trap 'echo stopped > acknowledged; exit 0' TERM
         echo ready > ready
-        while :; do sleep 1; done`})
+        while :; do sleep 0.1; done`})
 }
 
 func checkForegroundSandboxInterrupt(t *testing.T, provider []string) {
