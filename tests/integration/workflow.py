@@ -3294,6 +3294,19 @@ def journal_calls(home, session_id):
             if msg["Role"] == "user"]
 
 
+# Fixture HTTP handlers run on other threads. Never execute Python in a
+# forked copy of that interpreter. A fresh interpreter claims the already
+# sized PTY and execs gx in place so signals and waitpid use the same PID.
+terminal_launcher = """
+import fcntl, os, sys, termios
+os.setsid()
+if sys.argv[1] == "control":
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+os.chdir(sys.argv[2])
+os.execv(sys.argv[3], sys.argv[3:])
+"""
+
+
 class Terminal:
     def __init__(self, resume=False, pick=False, model="fixture", flags=(), first_output=None, extra_env=None, controlling=True, workdir=None, prior_output=None, second_http=False, job_shell=False, stderr_path=None):
         request_read, request_write = os.pipe()
@@ -3314,39 +3327,27 @@ class Terminal:
             env.update(extra_env)
             env = {key: value for key, value in env.items() if value is not None}
         self.profile = Path(env["GX_HOME"])
-        ready, start = os.pipe()
-        if controlling:
-            self.pid, self.fd = pty.fork()
-        else:
-            self.fd, slave = pty.openpty()
-            self.pid = os.fork()
-            if self.pid == 0:
-                os.setsid()
-                os.close(self.fd)
-                for fd in (0, 1, 2):
-                    os.dup2(slave, fd)
-            os.close(slave)
-        if self.pid == 0:
-            os.close(start)
-            os.read(ready, 1)
-            os.close(ready)
+        self.fd, slave = pty.openpty()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
+            self.original_mode = termios.tcgetattr(slave)
+            actions = [(os.POSIX_SPAWN_DUP2, slave, fd) for fd in (0, 1, 2)]
             for fd in (reply_read, request_write) + ((extra_reply, extra_write) if extra_pipe else ()):
                 os.set_blocking(fd, False)
-                os.set_inheritable(fd, True)
-            os.chdir(workdir or repo)
+                actions.append((os.POSIX_SPAWN_DUP2, fd, fd))
             if stderr_path is not None:
-                with open(stderr_path, "wb") as stderr_file:
-                    os.dup2(stderr_file.fileno(), 2)
+                actions.append((os.POSIX_SPAWN_OPEN, 2, str(stderr_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666))
             if prior_output:
-                os.write(1, prior_output)
+                os.write(slave, prior_output)
+            argv = [str(binary)] + (["-r"] if pick else ["-resume"] if resume else []) + list(flags)
             if job_shell:
-                os.execve("/bin/sh", ["sh", "-i"], dict(env, PS1="gx-job-shell> ", ENV=""))
-            os.execve(binary, [str(binary)] + (["-r"] if pick else ["-resume"] if resume else []) + list(flags), env)
-        os.close(ready)
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 100, 0, 0))
-        self.original_mode = termios.tcgetattr(self.fd)
-        os.write(start, b"1")
-        os.close(start)
+                argv = ["/bin/sh", "-i"]
+                env.update(PS1="gx-job-shell> ", ENV="")
+            launcher = [sys.executable, "-IS", "-c", terminal_launcher,
+                        "control" if controlling else "detached", str(workdir or repo)]
+            self.pid = os.posix_spawn(sys.executable, launcher + argv, env, file_actions=actions)
+        finally:
+            os.close(slave)
         os.close(reply_read)
         os.close(request_write)
         if not server:
