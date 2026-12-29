@@ -16,7 +16,9 @@ jobs:
       matrix:
         runner: [ubuntu-latest, macos-15, windows-latest]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    # Serial macOS packages can take several minutes before the terminal
+    # workflow starts. Leave room for its full 15-minute Go test deadline.
+    timeout-minutes: ${{ matrix.runner == 'macos-15' && 30 || 20 }}
     env:
       GX_TEST_RELEASE_DIR: ${{ github.workspace }}/dist/test-release
     steps:
