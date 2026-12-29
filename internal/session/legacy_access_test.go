@@ -95,3 +95,17 @@ func TestLegacyWriteHintWithAliasedAncestor(t *testing.T) {
 		t.Fatal("suggested changing permissions in a different profile")
 	}
 }
+
+func TestLegacyWriteErrorEscapesMemberName(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sessions", "example")
+	for _, tc := range []struct{ entry, want string }{
+		{"subagent/bad\x1b[31m\x07img\n", "subagent/bad\\x1b[31m\\x07img\\x0a"},
+		{"subagent/file\u202e.txt", "subagent/file\\u{202e}.txt"},
+		{strings.Repeat("a", 180), strings.Repeat("a", 180)},
+	} {
+		got := (&LegacyWriteError{dir: dir, entry: tc.entry}).Error()
+		if !strings.Contains(got, "others can write "+tc.want+" in its folder") {
+			t.Fatal(got)
+		}
+	}
+}

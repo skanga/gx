@@ -729,3 +729,53 @@ tool: (none)
 		t.Fatal(out.String())
 	}
 }
+
+func TestLegacySessionReadGuidance(t *testing.T) {
+	const id = "IerT7Kltrcr8"
+	for _, tc := range []struct{ file, contents, reason string }{
+		{"session.json", "{", "session.json is not valid JSON"},
+		{"session.json", "{}", "session.json can't be read in any format this fx knows (InvalidSessionFormat)"},
+		{"session.json", `{"schema_version":99}`, "session.json can't be read in any format this fx knows (UnsupportedSessionSchema)"},
+		{"permissions.json", "broken", "permissions.json can't be read (InvalidPermissionState)"},
+	} {
+		root := t.TempDir()
+		dir := filepath.Join(root, "sessions", id)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if tc.file != "session.json" {
+			header, err := os.ReadFile(filepath.Join("..", "..", "testdata", "legacy-session", "sessions", id, "session.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "session.json"), header, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+		want := "session " + id + " can't be read: " + tc.reason + "; run `gx doctor`"
+		for _, asJSON := range []bool{false, true} {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestAskProcess$", "--", "session", id)
+			cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+root)
+			if asJSON {
+				cmd.Args = append(cmd.Args, "--json")
+			}
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			data, err := cmd.Output()
+			if err == nil || cmd.ProcessState.ExitCode() != 1 {
+				t.Fatalf("%s: %v %s", tc.file, err, data)
+			}
+			if asJSON {
+				var got struct{ Kind, Code, Error string }
+				if json.Unmarshal(data, &got) != nil || got.Kind != "session" || got.Code != "InvalidSessionFormat" || got.Error != want || stderr.Len() != 0 {
+					t.Fatalf("%s: %s %s", tc.file, data, &stderr)
+				}
+			} else if len(data) != 0 || stderr.String() != "gx session: "+want+"\n" {
+				t.Fatalf("%s: %s %s", tc.file, data, &stderr)
+			}
+		}
+	}
+}

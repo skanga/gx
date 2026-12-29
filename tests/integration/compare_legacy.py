@@ -189,7 +189,9 @@ def check_writable_members(fx, gx, fixtures, groups):
             for item in [folder, *folder.rglob("*")]
         }
 
-    for group, index, entry in (("side", 0, ""), ("side", 0, "events.jsonl"), ("family", 1, "")):
+    escaped_member = "subagent/bad\x1b[31m\x07img\n"
+    for group, index, entry in (("side", 0, ""), ("side", 0, "events.jsonl"),
+                                ("side", 0, escaped_member), ("family", 1, "")):
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)
             root_id = groups[group][0]
@@ -199,6 +201,9 @@ def check_writable_members(fx, gx, fixtures, groups):
                 home = workspace / ("." + name)
                 prepare(fixtures / group, home)
                 source = home / "sessions" / member
+                if entry == escaped_member:
+                    (source / entry).parent.mkdir(mode=0o700, exist_ok=True)
+                    (source / entry).touch()
                 (source / entry).chmod(0o646 if entry else 0o757)
                 before = source_state(source)
                 refused = []

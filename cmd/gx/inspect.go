@@ -392,7 +392,8 @@ func sessionLookupError(out io.Writer, asJSON bool, kind string, err error) erro
 		code = "DurablePathUnsafe"
 	}
 	var corruptJournal *session.CorruptFXJournal
-	if errors.Is(err, session.ErrInvalidSessionFormat) && !errors.As(err, &corruptJournal) {
+	var legacyRead *session.LegacyReadError
+	if errors.Is(err, session.ErrInvalidSessionFormat) && !errors.As(err, &corruptJournal) && !errors.As(err, &legacyRead) {
 		err = session.ErrInvalidSessionFormat
 	}
 	if errors.Is(err, session.ErrUnsupportedVersion) {

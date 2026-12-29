@@ -87,6 +87,35 @@ type legacyFormatError string
 func (e legacyFormatError) Error() string { return string(e) }
 func (e legacyFormatError) Unwrap() error { return ErrInvalidSessionFormat }
 
+// LegacyReadError identifies a damaged legacy file during session inspection.
+// The original error remains available for classification by callers.
+type LegacyReadError struct {
+	id     string
+	reason legacyFormatError
+}
+
+func (e *LegacyReadError) Error() string {
+	return fmt.Sprintf("session %s can't be read: %s; run `gx doctor`", e.id, e.reason)
+}
+
+func (e *LegacyReadError) Unwrap() error { return e.reason }
+
+func legacyReadError(id string, err error) error {
+	var reason legacyFormatError
+	switch {
+	case errors.As(err, &reason):
+		if reason == errInvalidLegacyMarker {
+			reason = errInvalidLegacyMetadata
+		}
+	case err == ErrInvalidSessionFormat:
+		reason = "session.json can't be read in any format this fx knows (InvalidSessionFormat)"
+	default:
+		return err
+	}
+	return &LegacyReadError{id, reason}
+}
+
+const errInvalidLegacyMarker = legacyFormatError("its subagent marker can't be read (InvalidSessionFormat)")
 const errInvalidLegacyMetadata = legacyFormatError("session.json InvalidSessionMetadata")
 
 var legacyExponent = regexp.MustCompile(`^[+-]?[0-9](?:_?[0-9])*$`)
@@ -248,7 +277,7 @@ func decodeLegacyHeader(raw []byte, id string, rootsOnly bool) (legacyHeader, er
 		}
 		marker := string(fields["subagent_child"])
 		if marker != "true" && marker != "false" {
-			return meta, legacyFormatError("its subagent marker can't be read (InvalidSessionFormat)")
+			return meta, errInvalidLegacyMarker
 		}
 		if rootsOnly && marker == "true" {
 			// A child is imported and validated while processing its parent.
@@ -626,7 +655,7 @@ func inspectLegacy(root, id string, tail int) (Detail, error) {
 	}
 	meta, err := readLegacyHeader(dir, id)
 	if err != nil {
-		return result, err
+		return result, legacyReadError(id, err)
 	}
 	if meta.Child {
 		return result, os.ErrNotExist
@@ -640,7 +669,7 @@ func inspectLegacy(root, id string, tail int) (Detail, error) {
 		return result, err
 	}
 	if _, err := readLegacyPermissionFile(filepath.Join(dir, "permissions.json"), false); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return Detail{}, fmt.Errorf("session %s can't be read: %w; run `gx doctor`", id, err)
+		return Detail{}, legacyReadError(id, err)
 	}
 	f, err := openSnapshotFile(filepath.Join(dir, "events.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {

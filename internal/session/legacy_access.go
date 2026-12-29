@@ -26,10 +26,8 @@ func (e *LegacyWriteError) Error() string {
 	}
 	object := "its folder"
 	if e.entry != "" {
-		name := e.entry
-		if len(name) > 160 || strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
-			name = "something"
-		}
+		// Keep the offending path identifiable without emitting terminal controls.
+		name, _ := previewText(e.entry)
 		object = name + " in its folder"
 	}
 	path := "'" + strings.ReplaceAll(e.dir, "'", "'\\''") + "'"
