@@ -296,6 +296,29 @@ def check_conversion_errors(fx, gx):
     print("inline and pending conversion errors passed")
 
 
+def check_dash_id(fx, gx, fixture, old_id):
+    # fx session IDs use base64url. A single leading dash is part of the ID.
+    key = "-_u88j00skyI"
+    with tempfile.TemporaryDirectory() as tmp:
+        workspace = Path(tmp)
+        profile = workspace / ".fx"
+        prepare(fixture, profile)
+        folder = (profile / "sessions" / old_id).rename(profile / "sessions" / key)
+        metadata = folder / "session.json"
+        record = json.loads(metadata.read_bytes())
+        record["id"] = key
+        metadata.write_text(json.dumps(record))
+        for marker in (profile / "continue").iterdir():
+            marker.write_bytes(marker.read_bytes().replace(old_id.encode(), key.encode()))
+        original = client(fx, workspace, profile)
+        original("sessions", "convert")
+        reference = inspect(original, [key])
+        if reference[key][0] or reference[key][1]["id"] != key:
+            raise AssertionError(reference[key])
+        check_journals(workspace, gx, original, reference)
+        print("single-dash session inspection, fork and recovery passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fx_checkout", type=Path)
@@ -304,6 +327,7 @@ def main():
     fx = args.fx_checkout.resolve()
     fixtures = fx / "tests/fixtures/v1-sessions"
     groups = json.loads((fixtures / "manifest.json").read_bytes())["kinds"]
+    check_dash_id(fx / "zig-out/bin/fx", args.gx_binary.resolve(), fixtures / "cancelled", groups["cancelled"][0])
     check_pending_discovery(fx / "zig-out/bin/fx", args.gx_binary.resolve())
     check_conversion_errors(fx / "zig-out/bin/fx", args.gx_binary.resolve())
     check_writable_members(fx / "zig-out/bin/fx", args.gx_binary.resolve(), fixtures, groups)

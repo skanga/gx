@@ -107,10 +107,14 @@ type parsedSessionArgs struct {
 // Read through the argument list after a bad flag so a later --json still
 // selects the diagnostic stream. A flag value and words after -- are literal.
 func sessionArgs(args []string, command string) (parsedSessionArgs, error) {
-	return parseCommandArgs(args, strings.Fields(completionFlags[command]))
+	return parseCommandOperands(args, strings.Fields(completionFlags[command]), command == "session")
 }
 
 func parseCommandArgs(args, allowed []string) (parsedSessionArgs, error) {
+	return parseCommandOperands(args, allowed, false)
+}
+
+func parseCommandOperands(args, allowed []string, dashOperands bool) (parsedSessionArgs, error) {
 	options := parsedSessionArgs{values: make(map[string]string), limit: 100}
 
 	var issue, valueError error
@@ -121,7 +125,9 @@ func parseCommandArgs(args, allowed []string) (parsedSessionArgs, error) {
 			options.words = append(options.words, args[i+1:]...)
 			break
 		}
-		if word == "-" || !strings.HasPrefix(word, "-") {
+		// A base64url session ID can start with a single dash. Keep
+		// double-dash options subject to normal flag validation.
+		if word == "-" || !strings.HasPrefix(word, "-") || dashOperands && !strings.HasPrefix(word, "--") {
 			options.words = append(options.words, word)
 			continue
 		}

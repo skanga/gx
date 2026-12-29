@@ -195,6 +195,22 @@ func TestSessionForkCLI(t *testing.T) {
 	}
 }
 
+func TestDashSessionID(t *testing.T) {
+	const id = "-_u88j00skyI"
+	for _, args := range [][]string{{id, "--json"}, {"--json", id}, {"--id", id, "--json"}, {"--json", "--", id}} {
+		target, err := parseSessionTarget(args)
+		if err != nil || target.id != id || !target.asJSON {
+			t.Fatalf("%q: %+v %v", args, target, err)
+		}
+	}
+	if _, err := parseSessionTarget([]string{"--jsno"}); err == nil {
+		t.Fatal("accepted a misspelled long option")
+	}
+	if _, err := sessionArgs([]string{id}, "sessions"); err == nil {
+		t.Fatal("accepted an unknown flag for session listing")
+	}
+}
+
 func TestSessionArgumentErrors(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "unused-profile")
 	cases := []struct {
