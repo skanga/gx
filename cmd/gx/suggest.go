@@ -38,7 +38,7 @@ func launchSuggestion(word string) string {
 	if len(word) <= 4 {
 		limit = 1
 	}
-	return nearestName(word, strings.Fields(completionCommands[""]), limit)
+	return nearestName(word, append(strings.Fields(completionCommands[""]), "replay"), limit)
 }
 
 func unknownFlag(word string, flags []string) error {

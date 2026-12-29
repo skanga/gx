@@ -148,8 +148,15 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 				}
 				continue
 			}
-			if key == "print" || key == "p" {
-				return launch, nil, &usageError{"use gx ask to run one request and exit"}
+			if launch.prompt == "" && !launch.resume && len(command) == 0 && (word == "-p" || word == "--print" || strings.HasPrefix(word, "--print=")) {
+				name, _, _ := strings.Cut(word, "=")
+				if !assigned && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					value = args[i+1]
+				}
+				if value == "" {
+					value = "<prompt>"
+				}
+				return launch, nil, &usageError{fmt.Sprintf("%s isn't a gx flag; to run one request and exit, use gx ask %q", name, value)}
 			}
 			f := cli.Lookup(key)
 			if f == nil {
@@ -227,10 +234,10 @@ func parseLaunch(cli *flag.FlagSet, args []string) (launchOptions, []string, err
 			if launch.resume {
 				return launch, nil, resumeDiagnostic{&usageError{"usage: " + resumeUsage}}
 			}
-			return launch, nil, fmt.Errorf("quote the initial prompt as a single argument")
+			return launch, nil, unquotedPromptError(cli, launch.prompt, args[i:], literal)
 		}
 		if strings.TrimSpace(word) == "" {
-			return launch, nil, fmt.Errorf("initial prompt is empty")
+			return launch, nil, &usageError{"the prompt is empty"}
 		}
 		launch.prompt = word
 	}
@@ -299,4 +306,29 @@ func rejectAgentFlags(cli *flag.FlagSet, fast, ultra, strict *bool) error {
 		return toggle("provider-strict", *strict)
 	}
 	return nil
+}
+
+// Collect the remaining prompt words without applying any more launch flags.
+func unquotedPromptError(cli *flag.FlagSet, first string, rest []string, literal bool) error {
+	words := []string{first}
+	for i := 0; i < len(rest); i++ {
+		word := rest[i]
+		if literal || !strings.HasPrefix(word, "-") || word == "-" {
+			words = append(words, word)
+			continue
+		}
+		if word == "--" {
+			literal = true
+			continue
+		}
+		name, _, assigned := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(word, "-"), "-"), "=")
+		f := cli.Lookup(name)
+		if f == nil {
+			break
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !assigned && (!ok || !b.IsBoolFlag()) {
+			i++
+		}
+	}
+	return &usageError{fmt.Sprintf("put the prompt in quotes: gx %q", strings.Join(words, " "))}
 }

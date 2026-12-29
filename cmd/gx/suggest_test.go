@@ -27,7 +27,16 @@ func TestTypoCLI(t *testing.T) {
 		{[]string{"ask", "--streem-events", "hello"}, "unknown flag --streem-events (did you mean --stream-events?)"},
 		{[]string{"session", "--jsno"}, "unknown flag --jsno (did you mean --json?)"},
 		{[]string{"completion", "bsh"}, "unknown shell bsh; choose bash, zsh, or fish"},
-		{[]string{"--print=hello"}, "use gx ask to run one request and exit"},
+		{[]string{"--print=hello"}, `--print isn't a gx flag; to run one request and exit, use gx ask "hello"`},
+		{[]string{"-p", "fix the bug"}, `-p isn't a gx flag; to run one request and exit, use gx ask "fix the bug"`},
+		{[]string{"--print"}, `--print isn't a gx flag; to run one request and exit, use gx ask "<prompt>"`},
+		{[]string{"--print", "--fast"}, `--print isn't a gx flag; to run one request and exit, use gx ask "<prompt>"`},
+		{[]string{"fix", "the", "login", "bug"}, `put the prompt in quotes: gx "fix the login bug"`},
+		{[]string{"--fast", "fix", "it", "--model", "m", "now"}, `put the prompt in quotes: gx "fix it now"`},
+		{[]string{"fix", "--", "--foo"}, `put the prompt in quotes: gx "fix --foo"`},
+		{[]string{"fix", "a\nb"}, `put the prompt in quotes: gx "fix a\nb"`},
+		{[]string{" "}, "the prompt is empty"},
+		{[]string{"replayy"}, "unknown command replayy (did you mean replay?)"},
 	} {
 		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestAskProcess$", "--"}, tc.args...)...)
 		cmd.Env = append(os.Environ(), "GX_ASK_CHILD=1", "GX_HOME="+profile)
